@@ -1,0 +1,25 @@
+{
+  "alerts": "C:\\path\\to\\prompit\\.prompit_loop\\alerts.jsonl",
+  "gotify_url": "http://192.168.1.20:8090",
+  "gotify_token": "PASTE-YOUR-GOTIFY-APPLICATION-TOKEN",
+  "poll_seconds": 15,
+  "heartbeat_minutes": 30,
+  "digest_hour": 8,
+  "include_detail": false,
+
+  "smtp": { "host": "smtp.example.com", "port": 465, "user": "butler@example.com", "pass": "APP-PASSWORD-NOT-YOUR-REAL-ONE", "from": "butler@example.com" },
+
+  "discord_webhooks": {
+    "team": "PASTE-THE-DISCORD-WEBHOOK-ADDRESS-FOR-TEAM",
+    "me": "PASTE-THE-DISCORD-WEBHOOK-ADDRESS-FOR-ME"
+  },
+
+  "routes": [
+    {
+      "project": "intake-clerk",
+      "outbox": "D:\\butler-projects\\intake-clerk\\outbox",
+      "allow_to": ["you@example.com", "accounts@example.com"],
+      "auto_approve_to": ["you@example.com"]
+    }
+  ]
+}

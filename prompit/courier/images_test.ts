@@ -1,0 +1,1743 @@
+// Images through the connectors (v12.53): offline like every courier test. Discord's CDN, Telegram's file host and Gmail
+// are injected stand-ins; nothing here reaches a network. Each test opens with what it believes it measures (VALIDITY)
+// where a silent no-op could read as a pass.
+import {
+  imageKind, imageName, readCapped, fetchImage, takeImages, discordImageUrl, discordCandidates, telegramImageRef, frozenImage, approvedImage, namesImage,
+  base64Bytes, base64Lines, sha256Hex, imageVerdict,
+  IMAGE_MAX_BYTES, IMAGES_PER_MESSAGE, IMAGES_PER_DAY, OUTBOX_IMAGES_DIR, DISCORD_IMAGE_HOST, TELEGRAM_FILE_PATH_RE,
+  type ImageFetch, type FrozenFile,
+} from "./images.ts";
+import {
+  readChannel, deliverDiscord, discordStatus, parseConnectorsFile, freshReadState, freshDiscordDay, snowflakeAt, SUPPRESS_EMBEDS,
+  type ConnectorsFile, type DiscordBotCall, type DiscordDestination, type DiscordRead, type DiscordUpload, type DiscordPost,
+} from "./discord.ts";
+import { telegramPass, parseTelegramSettings, TELEGRAM_IN_DIR, TELEGRAM_CAPTION_TEXT_MAX, type TelegramAnswer, type TelegramCall, type TelegramSettings, type TelegramUpload } from "./telegram.ts";
+import { emailPass, parseEmailSettings, buildMail, messageText, parseMail, freshEmailState, EMAIL_IN_DIR, EMAIL_RAW_MAX, type EmailIO, type EmailSettings, type EmailState } from "./email.ts";
+import { SUPPORT_IN_DIR } from "./discord.ts";
+import { deliverOutbox, parseApproved } from "./outbox.ts";
+
+function assert(c: unknown, msg = "assertion failed"): asserts c { if (!c) throw new Error(msg); }
+function assertEquals(a: unknown, b: unknown, msg = ""): void {
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg ? msg + ": " : ""}expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);
+}
+const te = new TextEncoder();
+function tmp(): string { return Deno.makeTempDirSync({ prefix: "courier1253_" }).replace(/\\/g, "/") + "/"; }
+function ls(d: string): string[] { try { return [...Deno.readDirSync(d)].map((e) => e.name).sort(); } catch { return []; } }
+function readJson(p: string): Record<string, unknown> { return JSON.parse(Deno.readTextFileSync(p)); }
+function exists(p: string): boolean { try { Deno.lstatSync(p); return true; } catch { return false; } }
+const all = () => true;
+
+/** Bytes that open as each type does, padded to `n` with a counting pattern (so two of different sizes differ). */
+const HEAD = {
+  png: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  jpg: [0xff, 0xd8, 0xff, 0xe0],
+  gif: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61],
+  webp: [0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50],
+};
+function pic(kind: keyof typeof HEAD, n = 64): Uint8Array {
+  const b = new Uint8Array(n);
+  for (let i = 0; i < n; i++) b[i] = (i * 7 + n) & 0xff;
+  b.set(HEAD[kind]);
+  return b;
+}
+const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
+const answer = (bytes: Uint8Array, status = 200, headers: Record<string, string> = {}) => new Response(bytes as BodyInit, { status, headers });
+
+Deno.test("images v12.53: a file is what its first bytes say, never its name: PNG, JPEG, GIF and WebP, and nothing else", () => {
+  assertEquals([imageKind(pic("png")), imageKind(pic("jpg")), imageKind(pic("gif")), imageKind(pic("webp"))], ["png", "jpg", "gif", "webp"]);
+  for (const [what, b] of [
+    ["an SVG", te.encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')],
+    ["HTML", te.encode("<!doctype html><img src=x>")],
+    ["a script", te.encode("#!/bin/sh\nrm -rf ~\n")],
+    ["a Windows program", Uint8Array.from([0x4d, 0x5a, 0x90, 0x00, 0x03, 0, 0, 0, 4, 0, 0, 0])],
+    ["a PDF", te.encode("%PDF-1.7\n")],
+    ["a zip", Uint8Array.from([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0, 0, 0, 0, 0])],
+    ["a PNG cut short", Uint8Array.from(HEAD.png.slice(0, 7))],
+    ["a RIFF that is not WebP (a WAV)", te.encode("RIFF\x10\x00\x00\x00WAVEfmt ")],
+    ["nothing", new Uint8Array(0)],
+  ] as [string, Uint8Array][]) assertEquals(imageKind(b), null, what);
+  assertEquals(imageVerdict(new Uint8Array(0)), { error: "it is empty" });
+  assert("error" in imageVerdict(pic("png", IMAGE_MAX_BYTES + 1)), "one byte past the size is not taken");
+  assertEquals(imageVerdict(pic("png", IMAGE_MAX_BYTES)), { ext: "png" }, "VALIDITY: exactly the size is");
+  assertEquals(imageName("123", 2, "jpg"), "123-2.jpg");
+  assertEquals([IMAGE_MAX_BYTES, IMAGES_PER_MESSAGE, IMAGES_PER_DAY], [4 * 1024 * 1024, 4, 40]);
+});
+
+Deno.test("images v12.53: a download stops at the size cap whatever was declared, follows no redirect, and its error names no address", async () => {
+  const URL_ = "https://cdn.discordapp.com/attachments/1/2/secret-name.png?ex=1&is=2&hm=deadbeef";
+  // The bytes, under the cap.
+  let seen: RequestInit | null = null;
+  const ok = await fetchImage(URL_, (_u, init) => { seen = init; return Promise.resolve(answer(pic("png", 500))); });
+  assert("bytes" in ok && ok.bytes.length === 500, "VALIDITY: a small image comes through");
+  assertEquals([(seen as unknown as RequestInit).redirect, (seen as unknown as RequestInit).method], ["error", "GET"], "a redirect is an error, never followed");
+  // Declared larger than the cap: refused from the header, the body never read.
+  let pulled = 0;
+  const big = new ReadableStream<Uint8Array>({ pull(c) { pulled++; c.enqueue(new Uint8Array(65536)); } });
+  const declared = await fetchImage(URL_, () => Promise.resolve(new Response(big, { status: 200, headers: { "content-length": String(IMAGE_MAX_BYTES + 1) } })));
+  assert("error" in declared && /larger than 4\.0 MB/.test(declared.error), JSON.stringify(declared));
+  assert(pulled <= 1, `the body was not read (${pulled} chunks pulled)`);
+  // Declared small (or not at all) and longer in truth: cut at the cap, the rest never read.
+  let sent = 0;
+  const endless = new ReadableStream<Uint8Array>({ pull(c) { sent += 65536; c.enqueue(new Uint8Array(65536)); } });
+  const lied = await fetchImage(URL_, () => Promise.resolve(new Response(endless, { status: 200 })));
+  assert("error" in lied && /larger than 4\.0 MB/.test(lied.error), JSON.stringify(lied));
+  assert(sent <= IMAGE_MAX_BYTES + 4 * 65536, `it stopped near the cap (${sent} bytes were asked for)`);
+  // readCapped itself: exactly the cap is read, one more byte is not.
+  assertEquals((await readCapped(answer(new Uint8Array(1000)), 1000))!.length, 1000);
+  assertEquals(await readCapped(answer(new Uint8Array(1001)), 1000), null);
+  // Every failure in fixed words: no address, no signature, no token.
+  for (const fail of [
+    () => Promise.resolve(answer(new Uint8Array(0), 404)),
+    () => Promise.resolve(answer(new Uint8Array(0), 302, { location: "https://evil.example/x" })),
+    () => Promise.reject(new TypeError(`error sending request for url (${URL_}): dns error`)),
+    () => Promise.reject(Object.assign(new Error("timed out"), { name: "TimeoutError" })),
+  ] as ImageFetch[]) {
+    const r = await fetchImage(URL_, fail);
+    assert("error" in r, "a failure is a failure");
+    assert(!/:\/\/|secret-name|deadbeef|cdn\.discord/.test(r.error), "no address in: " + r.error);
+  }
+});
+
+Deno.test("images v12.53: a message's images are named by the courier, four at most, within the day's count, and one that cannot be taken is a note", async () => {
+  const dir = tmp();
+  try {
+    let fetched = 0;
+    const cand = (b: Uint8Array, declared?: number) => ({ get: () => { fetched++; return Promise.resolve({ bytes: b }); }, ...(declared !== undefined ? { declared } : {}) });
+    const r = await takeImages(dir + "in", "777", [cand(pic("png")), cand(te.encode("not an image")), cand(pic("jpg")), cand(pic("gif")), cand(pic("webp")), cand(pic("png", 99))], 0);
+    assertEquals(r.images, ["777-1.png", "777-3.jpg", "777-4.gif"], "named <message>-<place>.<what it is>; the place is its place in the message");
+    assertEquals(r.taken, 3);
+    assertEquals(ls(dir + "in"), ["777-1.png", "777-3.jpg", "777-4.gif"], "exactly those files, and no temp file left");
+    assert(r.notes.some((n) => /^image 2 not taken: it is not a PNG, JPEG, GIF or WebP image$/.test(n)), JSON.stringify(r.notes));
+    assert(r.notes.some((n) => /^2 more not taken: at most 4 images a message$/.test(n)), JSON.stringify(r.notes));
+    assertEquals(fetched, 4, "the fifth and sixth were never fetched");
+    assert(same(Deno.readFileSync(dir + "in/777-3.jpg"), pic("jpg")), "the bytes as they came");
+    // Declared too large: not fetched at all.
+    fetched = 0;
+    const big = await takeImages(dir + "in", "778", [cand(pic("png"), IMAGE_MAX_BYTES + 1)], 0);
+    assertEquals([big.images, fetched], [[], 0]);
+    assert(/image 1 not taken: it is larger than 4\.0 MB/.test(big.notes[0]), big.notes[0]);
+    // The day's count: what is left of it, then a note.
+    const day = await takeImages(dir + "in", "779", [cand(pic("png")), cand(pic("png")), cand(pic("png"))], IMAGES_PER_DAY - 1);
+    assertEquals([day.images, day.taken], [["779-1.png"], 1]);
+    assert(/image 2 and any after it not taken: today's limit of 40 images is reached/.test(day.notes[0]), day.notes[0]);
+    // The same message again (a pass that died before the message's own file was written): nothing counted twice.
+    const again = await takeImages(dir + "in", "777", [cand(pic("png"))], 0);
+    assertEquals([again.images, again.taken], [["777-1.png"], 0], "there already: named, not counted again");
+    // A download that throws is a note, never an exception.
+    const thrown = await takeImages(dir + "in", "780", [{ get: () => Promise.reject(new Error("boom https://x/y?token=abc")) }], 0);
+    assertEquals([thrown.images, thrown.notes], [[], ["image 1 not taken: it could not be downloaded"]]);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("images v12.53: only an address Discord's own answer gave, on Discord's CDN, is ever fetched", () => {
+  const good = "https://cdn.discordapp.com/attachments/123/456/shot.png?ex=6a&is=6b&hm=abc";
+  assertEquals(discordImageUrl(good), good);
+  assertEquals(DISCORD_IMAGE_HOST, "cdn.discordapp.com");
+  for (const bad of [
+    "http://cdn.discordapp.com/attachments/1/2/a.png",
+    "https://cdn.discordapp.com.evil.example/attachments/1/2/a.png",
+    "https://evil.example/attachments/1/2/a.png?x=cdn.discordapp.com",
+    "https://user:pass@cdn.discordapp.com/attachments/1/2/a.png",
+    "https://cdn.discordapp.com:8443/attachments/1/2/a.png",
+    "https://cdn.discordapp.com/avatars/1/2.png",
+    "https://media.discordapp.net/attachments/1/2/a.png",
+    "https://discord.com/api/webhooks/1/secret",
+    "file:///C:/Windows/win.ini",
+    "https://cdn.discordapp.com/attachments/" + "a".repeat(1000),
+    "", null, 5, {},
+  ]) assertEquals(discordImageUrl(bad), null, String(bad).slice(0, 70));
+  // An attachment without a usable address is no candidate; `size` is what Discord declared.
+  const c = discordCandidates([{ url: good, size: 1234 }, { url: "https://evil.example/a.png", size: 5 }, null, "x", { size: 9 }]);
+  assertEquals([c.length, c[0].declared], [1, 1234]);
+});
+
+Deno.test("images v12.53: a Telegram photo is its largest size within the cap; a file only when its sender marked it an image", () => {
+  const photo = [{ file_id: "small_1", file_size: 1_000 }, { file_id: "mid_2", file_size: 90_000 }, { file_id: "big_3", file_size: 900_000 }];
+  assertEquals(telegramImageRef({ photo }), { file_id: "big_3", declared: 900_000 });
+  assertEquals(telegramImageRef({ photo: [...photo, { file_id: "huge_4", file_size: IMAGE_MAX_BYTES + 1 }] }), { file_id: "big_3", declared: 900_000 }, "the largest that fits");
+  assertEquals(telegramImageRef({ document: { file_id: "doc_1", mime_type: "image/png", file_size: 77 } }), { file_id: "doc_1", declared: 77 });
+  for (const m of [
+    { document: { file_id: "doc_2", mime_type: "application/pdf" } },
+    { document: { file_id: "doc_3", mime_type: "image/svg+xml" } },
+    { document: { file_id: "../../etc/passwd", mime_type: "image/png" } },
+    { photo: [{ file_id: "has space" }] },
+    { video: { file_id: "v_1" } }, { text: "hello" }, {},
+  ]) assertEquals(telegramImageRef(m), null, JSON.stringify(m));
+  // The path Telegram answers goes into an address that holds the token: only its plain form.
+  for (const p of ["photos/file_7.jpg", "documents/file_12.png", "file_1"]) assert(TELEGRAM_FILE_PATH_RE.test(p), p);
+  for (const p of ["/etc/passwd", "photos/../../x", "a b", "x?y=1", "x#y", "", "é.jpg", "http://x/y"]) assert(!TELEGRAM_FILE_PATH_RE.test(p) || p.includes(".."), "must not be used: " + p);
+});
+
+Deno.test("images v12.53: the courier sends only the image PROMPIT froze for the approval: by its hash, from its own folder, and only while it is still that image", async () => {
+  const dir = tmp();
+  try {
+    const bytes = pic("png", 300);
+    const sha = await sha256Hex(bytes);
+    Deno.mkdirSync(dir + OUTBOX_IMAGES_DIR, { recursive: true });
+    Deno.writeFileSync(`${dir}${OUTBOX_IMAGES_DIR}/${sha}.png`, bytes);
+    const got = await frozenImage(dir, sha, "png");
+    assert("bytes" in got && same(got.bytes, bytes) && got.name === "image.png", "VALIDITY: the frozen image is found, with or without the folder's last slash");
+    assert("bytes" in await frozenImage(dir.replace(/\/$/, ""), sha, "png"));
+    // Nothing a model wrote decides which file is read: a hash and a type, never a path.
+    for (const [s, e] of [["../../courier", "json"], [sha, "json"], [sha.toUpperCase(), "png"], [sha.slice(1), "png"], [`../${sha}`, "png"], [sha, "../png"], [5, "png"], [sha, undefined]] as [unknown, unknown][]) {
+      const r = await frozenImage(dir, s, e);
+      assert("error" in r && /not named the way PROMPIT names one/.test(r.error), JSON.stringify([s, e, r]));
+    }
+    // Not there; changed since; a type that is not what the bytes are.
+    assert(/is not there/.test((await frozenImage(dir, "0".repeat(64), "png") as { error: string }).error));
+    Deno.writeFileSync(`${dir}${OUTBOX_IMAGES_DIR}/${sha}.png`, pic("png", 301));
+    assert(/not the one that was approved/.test((await frozenImage(dir, sha, "png") as { error: string }).error), "a frozen file that changed is not sent");
+    const jpg = pic("jpg", 200), jsha = await sha256Hex(jpg);
+    Deno.writeFileSync(`${dir}${OUTBOX_IMAGES_DIR}/${jsha}.png`, jpg);
+    assert(/not the type its name says/.test((await frozenImage(dir, jsha, "png") as { error: string }).error));
+    // A link where the frozen file should be is not read, whatever it points to (a symlink to a file with exactly the
+    // approved bytes; making one on Windows needs a privilege, so this leg runs off Windows only).
+    if (Deno.build.os !== "windows") {
+      const real = pic("png", 310), rsha = await sha256Hex(real);
+      Deno.writeFileSync(`${dir}elsewhere.png`, real);
+      Deno.symlinkSync(`${dir}elsewhere.png`, `${dir}${OUTBOX_IMAGES_DIR}/${rsha}.png`);
+      assert(/not a plain file/.test(String((await frozenImage(dir, rsha, "png") as { error?: string }).error)), "a link is not the file PROMPIT froze");
+    }
+    // approvedImage: none named; the switch; a path alone (never approved through OUTBOX).
+    Deno.writeFileSync(`${dir}${OUTBOX_IMAGES_DIR}/${sha}.png`, bytes);
+    assertEquals(await approvedImage(dir, { kind: "telegram", text: "hi" }, true, "Telegram"), null);
+    assertEquals(await approvedImage(dir, { image: "shots/a.png", image_sha256: sha, image_ext: "png" }, false, "Telegram"), { error: "images are switched off for Telegram (DEPLOY, Telegram)" });
+    assertEquals(await approvedImage(dir, { image: "shots/a.png" }, true, "Discord"), { error: "its image was not approved in PROMPIT's OUTBOX" });
+    const ok = await approvedImage(dir, { image: "C:/Windows/win.ini", image_sha256: sha, image_ext: "png" }, true, "Email");
+    assert(ok && "img" in ok && same(ok.img.bytes, bytes), "the path a model wrote is never opened: the frozen bytes are what goes");
+    assertEquals([namesImage({}), namesImage({ image: "" }), namesImage({ image: null }), namesImage({ image: "a.png" }), namesImage({ image_sha256: sha }), namesImage({ image_ext: "png" })], [false, false, false, true, true, true]);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("images v12.53: base64 as mail writes it, both ways; too large is decided before anything is decoded", () => {
+  const b = pic("webp", 1000);
+  const lines = base64Lines(b);
+  assert(lines.split("\r\n").every((l) => l.length <= 76) && !/[^A-Za-z0-9+/=\r\n]/.test(lines), "lines of 76, base64 only");
+  assert(same(base64Bytes(lines, 5000)!, b), "VALIDITY: the round trip gives the bytes back");
+  assertEquals(base64Bytes(lines, 999), null, "one byte over the cap");
+  assert(same(base64Bytes(lines, 1000)!, b), "exactly the cap");
+  for (const bad of ["", "not base64!", "abc", "ab=c", "a".repeat(5) + "\u00e9"]) assertEquals(base64Bytes(bad, 1000), null, bad);
+  // Too large is decided from the text's length: the decoder is never called for it.
+  const real = globalThis.atob;
+  let decodes = 0;
+  globalThis.atob = (s: string) => { decodes++; return real(s); };
+  try {
+    assertEquals([base64Bytes(lines, 500), decodes], [null, 0], "over the cap by its length: not decoded at all");
+    assert(base64Bytes(lines, 1000) !== null && decodes === 1, "VALIDITY: within the cap it is decoded, once");
+  } finally { globalThis.atob = real; }
+  // 4 MB of image is megabytes of text: the chunked encoder does not overflow the stack.
+  assertEquals(base64Lines(new Uint8Array(IMAGE_MAX_BYTES)).length > IMAGE_MAX_BYTES, true);
+});
+
+/* ---- Discord: in --------------------------------------------------------------------------------------------------- */
+
+const now = new Date("2026-10-12T10:00:00");
+const CH = "123456789012345678", USER = "111111111111111111", OTHER = "222222222222222222";
+const BOT_TOKEN = "A".repeat(26) + "." + "b".repeat(6) + "." + "c".repeat(38);
+const sf = (k: number) => (BigInt(snowflakeAt(now.getTime())) + BigInt(k)).toString();
+function dest(mode: "support" | "butler" | "hall", dir: string): DiscordDestination {
+  const read: DiscordRead = { mode, project: "Home", ...(mode === "butler" ? { inbox: dir } : {}), allow_from: mode === "support" ? [] : [USER], per_author_hour: 5, daily_files: 500, reply_daily_cap: 200,
+    ...(mode === "hall" ? { members: [{ address: "pip", project: "Home" }] } : {}) } as DiscordRead;
+  return { name: "home", mine: false, kind: "bot", channel: CH, read };
+}
+const dmsg = (k: number, over: Record<string, unknown> = {}) => ({ id: sf(k), type: 0, content: `hello ${k}`, timestamp: "2026-10-12T10:00:01.000000+00:00", author: { id: USER, username: "alice", global_name: "Alice" }, attachments: [], ...over });
+const att = (name: string, size: number, path = name) => ({ id: "9", filename: name, size, url: `https://cdn.discordapp.com/attachments/${CH}/9/${path}?ex=1&is=2&hm=3` });
+function botList(list: unknown[]): { call: DiscordBotCall; calls: string[] } {
+  const calls: string[] = [];
+  return { calls, call: (method, path) => { calls.push(`${method} ${path}`); return Promise.resolve({ status: 200, body: list }); } };
+}
+function cdn(files: Record<string, Uint8Array>): { fetch: ImageFetch; urls: string[] } {
+  const urls: string[] = [];
+  return { urls, fetch: (url) => { urls.push(url); const name = new URL(url).pathname.split("/").pop() ?? ""; return Promise.resolve(files[name] ? answer(files[name]) : answer(new Uint8Array(0), 404)); } };
+}
+
+Deno.test("discord v12.53: with images on, a Prop channel's message from someone under Who may write brings its images; off, or in a support channel, nothing is ever fetched", async () => {
+  const root = tmp(); const dir = root + "in";
+  try {
+    const files = { "shot.png": pic("png", 900), "notes.txt": te.encode("just text"), "photo.jpg": pic("jpg", 700) };
+    const m = dmsg(1, { content: "what is wrong here?", attachments: [att("shot.png", 900), att("notes.txt", 9), att("photo.jpg", 700)] });
+    // ON, a Prop channel.
+    const c1 = cdn(files), b1 = botList([m]);
+    const r1 = await readChannel(dest("butler", dir), BOT_TOKEN, freshReadState("home", now), now, dir, b1.call, { on: true, fetch: c1.fetch });
+    assertEquals(r1.written, [sf(1)]);
+    assertEquals(ls(dir), [`${sf(1)}-1.png`, `${sf(1)}-3.jpg`, `${sf(1)}.json`], "the images beside the message, named by the courier, never by their sender");
+    const j = readJson(`${dir}/${sf(1)}.json`);
+    assertEquals(j.images, [`${sf(1)}-1.png`, `${sf(1)}-3.jpg`]);
+    assertEquals(j.image_notes, ["image 2 not taken: it is not a PNG, JPEG, GIF or WebP image"]);
+    assertEquals(j.attachments, ["shot.png", "notes.txt", "photo.jpg"], "the names the message always carried are still there, as before");
+    assert(same(Deno.readFileSync(`${dir}/${sf(1)}-1.png`), files["shot.png"]), "the bytes Discord served");
+    assertEquals(r1.rs.images, 2, "counted toward the day");
+    assertEquals(c1.urls.length, 3, "VALIDITY: each attachment was asked for once");
+    // The same message read again (the cursor did not move): nothing fetched again, nothing counted again.
+    const c1b = cdn(files);
+    const r1b = await readChannel(dest("butler", dir), BOT_TOKEN, { ...r1.rs, after: freshReadState("home", now).after }, now, dir, botList([m]).call, { on: true, fetch: c1b.fetch });
+    assertEquals([c1b.urls.length, r1b.rs.images], [0, 2], "a message already written takes nothing again");
+    // OFF: exactly as before v12.53.
+    const c2 = cdn(files), dir2 = root + "off";
+    await readChannel(dest("butler", dir2), BOT_TOKEN, freshReadState("home", now), now, dir2, botList([m]).call, { on: false, fetch: c2.fetch });
+    assertEquals([c2.urls.length, ls(dir2)], [0, [`${sf(1)}.json`]], "off: no download, no file");
+    assertEquals("images" in readJson(`${dir2}/${sf(1)}.json`), false);
+    const c2b = cdn(files), dir2b = root + "default";
+    await readChannel(dest("butler", dir2b), BOT_TOKEN, freshReadState("home", now), now, dir2b, botList([m]).call);
+    assertEquals([c2b.urls.length, ls(dir2b)], [0, [`${sf(1)}.json`]], "and off is what a caller that says nothing gets");
+    // A support channel: strangers. Named and dropped, as always, switch or no switch.
+    const c3 = cdn(files), dir3 = root + "support";
+    await readChannel(dest("support", dir3), BOT_TOKEN, freshReadState("home", now), now, dir3, botList([m]).call, { on: true, fetch: c3.fetch });
+    assertEquals([c3.urls.length, ls(dir3)], [0, [`${sf(1)}.json`]], "a support question's attachment is never fetched");
+    // Someone not under Who may write, in a Prop channel: their message is not kept, so nothing of theirs is fetched.
+    const c4 = cdn(files), dir4 = root + "stranger";
+    await readChannel(dest("butler", dir4), BOT_TOKEN, freshReadState("home", now), now, dir4, botList([dmsg(1, { author: { id: OTHER, username: "mallory" }, attachments: [att("shot.png", 900)] })]).call, { on: true, fetch: c4.fetch });
+    assertEquals([c4.urls.length, ls(dir4)], [0, []]);
+    // A hall takes them too (PROMPIT routes the message and its images to the Prop it names).
+    const c5 = cdn(files), dir5 = root + "hall";
+    await readChannel(dest("hall", dir5), BOT_TOKEN, freshReadState("home", now), now, dir5, botList([m]).call, { on: true, fetch: c5.fetch });
+    assertEquals(ls(dir5), [`${sf(1)}-1.png`, `${sf(1)}-3.jpg`, `${sf(1)}.json`]);
+    // An attachment whose address is not Discord's CDN is never fetched, whatever its name says.
+    const c6 = cdn(files), dir6 = root + "elsewhere";
+    await readChannel(dest("butler", dir6), BOT_TOKEN, freshReadState("home", now), now, dir6, botList([dmsg(1, { attachments: [{ filename: "shot.png", size: 900, url: "https://evil.example/attachments/1/2/shot.png" }] })]).call, { on: true, fetch: c6.fetch });
+    assertEquals([c6.urls.length, ls(dir6)], [0, [`${sf(1)}.json`]]);
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("discord v12.53: a courier started before images were switched on says a restart is needed, and DEPLOY is told what THIS courier does", () => {
+  const conn = (images: boolean): ConnectorsFile => ({ discord: { enabled: true, destinations: [dest("butler", "C:/p/inbox/discord")], mine_daily_cap: 20, ...(images ? { images: true as const } : {}) }, routes: [] });
+  const off = discordStatus(conn(false), {}, freshDiscordDay("d"), { net: true, unreadable: [] });
+  assertEquals(["images" in off, off.restart_needed], [false, false]);
+  const ready = discordStatus(conn(true), {}, freshDiscordDay("d"), { net: true, unreadable: [], imagesNet: true });
+  assertEquals([ready.images, ready.images_net, ready.restart_needed], [true, true, false]);
+  const stale = discordStatus(conn(true), {}, freshDiscordDay("d"), { net: true, unreadable: [], imagesNet: false });
+  assertEquals([stale.images, stale.images_net, stale.restart_needed], [true, false, true], "may not reach the image host yet: restart");
+});
+
+/* ---- Discord: out -------------------------------------------------------------------------------------------------- */
+
+const HOOK = "https://discord.com/api/webhooks/123456789012345678/" + "a".repeat(68);
+function connFile(over: Partial<ConnectorsFile["discord"]> = {}, bot = false): ConnectorsFile {
+  const team: DiscordDestination = bot ? { name: "team", mine: false, kind: "bot", channel: CH } : { name: "team", mine: false };
+  return { discord: { enabled: true, destinations: [team, { name: "me", mine: true, auto_send: true }], mine_daily_cap: 20, images: true, ...over }, routes: [] };
+}
+async function frozen(dir: string, bytes: Uint8Array, ext: string): Promise<string> {
+  const sha = await sha256Hex(bytes);
+  Deno.mkdirSync(dir + OUTBOX_IMAGES_DIR, { recursive: true });
+  Deno.writeFileSync(`${dir}${OUTBOX_IMAGES_DIR}/${sha}.${ext}`, bytes);
+  return sha;
+}
+const approved = (o: Record<string, unknown>) => JSON.stringify({ kind: "message", to: "team", text: "here it is", decided: "approve", decided_by: "operator", decided_at: "2026-10-12T09:00:00Z", ...o });
+function uploads(): { upload: DiscordUpload; calls: { target: unknown; body: Record<string, unknown>; img: FrozenFile }[] } {
+  const calls: { target: unknown; body: Record<string, unknown>; img: FrozenFile }[] = [];
+  return { calls, upload: (target, body, img) => { calls.push({ target, body, img }); return Promise.resolve({ ok: true as const, id: "4242" }); } };
+}
+const noPost: DiscordPost = () => Promise.reject(new Error("a text post was made where none should be"));
+
+Deno.test("discord v12.53: an approved message with an image is uploaded with exactly the frozen bytes; anything short of that is refused, and nothing with an image goes by itself", async () => {
+  const dir = tmp(); const outbox = dir + "proj/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const bytes = pic("png", 5000), sha = await frozen(dir, bytes, "png");
+    const route = { project: "proj", outbox, allow: ["team", "me"] };
+    // A webhook destination.
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, approved({ image: "shots/page.png", image_sha256: sha, image_ext: "png" }));
+    const u1 = uploads();
+    const r1 = await deliverDiscord(route, connFile(), { team: HOOK, me: HOOK }, freshDiscordDay(), now, noPost, undefined, { dir, upload: u1.upload });
+    assertEquals(r1.sent, ["a.json"]);
+    assertEquals(u1.calls.length, 1);
+    assertEquals(u1.calls[0].target, { url: HOOK });
+    assertEquals(u1.calls[0].body, { content: "here it is", allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS }, "mentions and link previews off, as for every post");
+    assert(same(u1.calls[0].img.bytes, bytes) && u1.calls[0].img.name === "image.png", "the frozen bytes, under the courier's own name for them");
+    const receipt = Deno.readTextFileSync(`${outbox}/sent/a.json`);
+    assert(!receipt.includes("://") && JSON.parse(receipt).courier.detail === "Discord message 4242", receipt);
+    assert(exists(`${dir}${OUTBOX_IMAGES_DIR}/${sha}.png`), "the courier never deletes a frozen image: another approved request may name the same bytes, and PROMPIT clears them");
+    // As the bot, a reply stays a reply.
+    Deno.writeTextFileSync(`${outbox}/approved/b.json`, approved({ reply_to: sf(5), image: "x.png", image_sha256: sha, image_ext: "png" }));
+    const u2 = uploads();
+    const r2 = await deliverDiscord(route, connFile({}, true), {}, freshDiscordDay(), now, noPost, { token: BOT_TOKEN, call: () => Promise.reject(new Error("a text post as the bot")) }, { dir, upload: u2.upload });
+    assertEquals(r2.sent, ["b.json"]);
+    assertEquals(u2.calls[0].target, { channel: CH, token: BOT_TOKEN });
+    assertEquals(u2.calls[0].body.message_reference, { message_id: sf(5), fail_if_not_exists: false });
+    // Refused, each for its own reason, and never uploaded.
+    const cases: [string, string, ConnectorsFile, RegExp][] = [
+      ["off.json", approved({ image: "x.png", image_sha256: sha, image_ext: "png" }), connFile({ images: undefined }), /images are switched off for Discord/],
+      ["nosha.json", approved({ image: "x.png" }), connFile(), /was not approved in PROMPIT's OUTBOX/],
+      ["wrong.json", approved({ image: "x.png", image_sha256: "0".repeat(64), image_ext: "png" }), connFile(), /is not there/],
+      ["path.json", approved({ image: "x.png", image_sha256: "../../courier", image_ext: "json" }), connFile(), /not named the way PROMPIT names one/],
+      ["note.json", JSON.stringify({ kind: "notify", text: "fyi", image_sha256: sha, image_ext: "png", decided: "approve", decided_by: "operator" }), connFile(), /a note carries no image/],
+      ["model.json", approved({ decided_by: "model", image: "x.png", image_sha256: sha, image_ext: "png" }), connFile(), /not approved by the operator/],
+    ];
+    for (const [name, raw, conn, why] of cases) {
+      Deno.writeTextFileSync(`${outbox}/approved/${name}`, raw);
+      const u = uploads();
+      const r = await deliverDiscord(route, conn, { team: HOOK, me: HOOK }, freshDiscordDay(), now, noPost, undefined, { dir, upload: u.upload });
+      assertEquals([r.sent, u.calls.length], [[], 0], name);
+      assert(why.test(r.failed[0]?.why ?? ""), `${name}: ${JSON.stringify(r.failed)}`);
+    }
+    // A caller that hands in no image folder cannot send one (and says so).
+    Deno.writeTextFileSync(`${outbox}/approved/nodir.json`, approved({ image: "x.png", image_sha256: sha, image_ext: "png" }));
+    const r3 = await deliverDiscord(route, connFile(), { team: HOOK, me: HOOK }, freshDiscordDay(), now, noPost);
+    assert(/was not told where approved images are kept/.test(r3.failed[0]?.why ?? ""), JSON.stringify(r3.failed));
+    // By itself: a message to Mine with approval off goes without a tap; the same message with an image waits.
+    Deno.writeTextFileSync(`${outbox}/plain.json`, JSON.stringify({ kind: "message", to: "me", text: "no picture" }));
+    Deno.writeTextFileSync(`${outbox}/withpic.json`, JSON.stringify({ kind: "message", to: "me", text: "a picture", image: "shots/page.png" }));
+    const texts: string[] = [];
+    const u4 = uploads();
+    const r4 = await deliverDiscord(route, connFile(), { team: HOOK, me: HOOK }, freshDiscordDay(), now, (_u, b) => { texts.push(b.content); return Promise.resolve({ ok: true as const, id: "1" }); }, undefined, { dir, upload: u4.upload });
+    assertEquals([r4.sent, texts, u4.calls.length], [["plain.json"], ["no picture"], 0], "VALIDITY: the plain one went by itself; the one with an image did not");
+    assert(exists(`${outbox}/withpic.json`), "it waits in the outbox for the operator");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+/* ---- Telegram ------------------------------------------------------------------------------------------------------ */
+
+const TG = "123456789:AAEhBP0av28q2yKxQbcrH-h8wVfJmzQ0VrI";
+const ME = "111111111", STRANGER = "999999999";
+const TNOW = new Date("2026-10-12T10:00:00Z");
+function tgSettings(dir: string, o: Partial<TelegramSettings> = {}): TelegramSettings {
+  return { allow_ids: [ME], members: [{ address: "pip", project: "pip", outbox: dir + "pip/outbox" }], default: "pip", daily_cap: 20, auto_send: false, pair_code: "", images: true, images_auto: false, ...o };
+}
+function tg(updates: unknown[], file: (id: string) => TelegramAnswer = () => ({ status: 200, body: { ok: true, result: { file_path: "photos/file_7.jpg" } } })): { call: TelegramCall; calls: { method: string; body: Record<string, unknown> }[] } {
+  const calls: { method: string; body: Record<string, unknown> }[] = [];
+  let given = false;
+  return { calls, call: (method, _token, body) => {
+    calls.push({ method, body });
+    if (method === "getUpdates") { const r = given ? [] : updates; given = true; return Promise.resolve({ status: 200, body: { ok: true, result: r } }); }
+    if (method === "getFile") return Promise.resolve(file(String(body.file_id)));
+    return Promise.resolve({ status: 200, body: { ok: true, result: { message_id: 6001 } } });
+  } };
+}
+const photoUpdate = (uid: number, from: string, o: Record<string, unknown> = {}) => ({
+  update_id: uid,
+  message: { message_id: uid + 70, date: 1791540000, chat: { id: Number(from), type: "private" }, from: { id: Number(from), first_name: "Ann" },
+    photo: [{ file_id: "small_1", file_size: 900 }, { file_id: "big_2", file_size: 4000 }], ...o },
+});
+
+Deno.test("telegram v12.53: with images on, a photo from someone on the list is a message, its caption its text, the picture beside it; off, a photo is ignored as before; a stranger's is never asked for", async () => {
+  const dir = tmp();
+  try {
+    const bytes = pic("jpg", 4000);
+    const urls: string[] = [];
+    const fetchIt: ImageFetch = (url) => { urls.push(url); return Promise.resolve(answer(bytes)); };
+    // ON.
+    const t1 = tg([photoUpdate(41, ME, { caption: "@pip what is this?" }), photoUpdate(42, ME), photoUpdate(43, STRANGER, { caption: "let me in" })]);
+    const r1 = await telegramPass(dir, tgSettings(dir), TG, undefined, TNOW, t1.call, all, { fetch: fetchIt });
+    assertEquals(ls(dir + TELEGRAM_IN_DIR), ["41-1.jpg", "41.json", "42-1.jpg", "42.json"]);
+    const j = readJson(`${dir}${TELEGRAM_IN_DIR}/41.json`);
+    assertEquals([j.text, j.images, j.message_id], ["@pip what is this?", ["41-1.jpg"], "41"], "the caption is the text");
+    assertEquals(readJson(`${dir}${TELEGRAM_IN_DIR}/42.json`).text, "", "a photo with no caption is still a message");
+    assert(same(Deno.readFileSync(`${dir}${TELEGRAM_IN_DIR}/41-1.jpg`), bytes));
+    assertEquals(t1.calls.filter((c) => c.method === "getFile").map((c) => c.body.file_id), ["big_2", "big_2"], "the largest size, once each; the stranger's photo was never asked for");
+    assertEquals(urls, [`https://api.telegram.org/file/bot${TG}/photos/file_7.jpg`, `https://api.telegram.org/file/bot${TG}/photos/file_7.jpg`], "from Telegram's own host, by the path Telegram answered");
+    assertEquals([r1.state.images, r1.state.offset, r1.status.images], [2, 44, true]);
+    assert(r1.state.seen.some((s) => s.id === STRANGER), "the stranger is listed for pairing, as before");
+    assert(!JSON.stringify([r1.status, r1.state, readJson(`${dir}${TELEGRAM_IN_DIR}/41.json`)]).includes(TG.split(":")[1]), "the token is in no file and no status");
+    // OFF: exactly as before.
+    const dir2 = tmp();
+    try {
+      const t2 = tg([photoUpdate(41, ME, { caption: "look" })]);
+      const fetched: string[] = [];
+      const r2 = await telegramPass(dir2, tgSettings(dir2, { images: false }), TG, undefined, TNOW, t2.call, all, { fetch: (u) => { fetched.push(u); return Promise.resolve(answer(bytes)); } });
+      assertEquals([ls(dir2 + TELEGRAM_IN_DIR), r2.state.ignored, fetched.length, t2.calls.some((c) => c.method === "getFile"), "images" in r2.status], [[], 1, 0, false, false]);
+    } finally { Deno.removeSync(dir2, { recursive: true }); }
+    // A path Telegram did not give in its plain form never goes into an address; the message still arrives, with a note.
+    for (const bad of ["../../../etc/passwd", "photos/../x.jpg", "http://evil.example/x.jpg", ""]) {
+      const dir3 = tmp();
+      try {
+        const fetched: string[] = [];
+        const t3 = tg([photoUpdate(51, ME, { caption: "hi" })], () => ({ status: 200, body: { ok: true, result: { file_path: bad } } }));
+        await telegramPass(dir3, tgSettings(dir3), TG, undefined, TNOW, t3.call, all, { fetch: (u) => { fetched.push(u); return Promise.resolve(answer(bytes)); } });
+        const j3 = readJson(`${dir3}${TELEGRAM_IN_DIR}/51.json`);
+        assertEquals([fetched.length, ls(dir3 + TELEGRAM_IN_DIR), j3.image_notes], [0, ["51.json"], ["image 1 not taken: Telegram did not say where it is"]], bad);
+      } finally { Deno.removeSync(dir3, { recursive: true }); }
+    }
+    // What came is not an image, whatever Telegram called it: a note, no file.
+    const dir4 = tmp();
+    try {
+      const t4 = tg([{ update_id: 61, message: { message_id: 9, date: 1791540000, chat: { id: Number(ME), type: "private" }, from: { id: Number(ME), first_name: "Ann" }, document: { file_id: "doc_1", mime_type: "image/png", file_size: 30 }, caption: "a png, honest" } }]);
+      await telegramPass(dir4, tgSettings(dir4), TG, undefined, TNOW, t4.call, all, { fetch: () => Promise.resolve(answer(te.encode("MZ this is a program"))) });
+      assertEquals([ls(dir4 + TELEGRAM_IN_DIR), readJson(`${dir4}${TELEGRAM_IN_DIR}/61.json`).image_notes], [["61.json"], ["image 1 not taken: it is not a PNG, JPEG, GIF or WebP image"]]);
+    } finally { Deno.removeSync(dir4, { recursive: true }); }
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+function tgUploads(answerOf: (method: string, n: number) => TelegramAnswer = () => ({ status: 200, body: { ok: true, result: { message_id: 7001 } } })): { upload: TelegramUpload; calls: { method: string; form: FormData }[] } {
+  const calls: { method: string; form: FormData }[] = [];
+  return { calls, upload: (method, _token, form) => { calls.push({ method, form }); return Promise.resolve(answerOf(method, calls.length)); } };
+}
+const tgApproved = (o: Record<string, unknown>) => JSON.stringify({ kind: "telegram", text: "the page, as asked", decided: "approve", decided_by: "operator", ...o });
+
+Deno.test("telegram v12.53: an approved reply with an image goes as a photo with its text as the caption, the frozen bytes exactly; a GIF as a file; never by itself, never with the switch off", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const png = pic("png", 3000), sha = await frozen(dir, png, "png");
+    const gif = pic("gif", 2000), gsha = await frozen(dir, gif, "gif");
+    // A photo.
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, tgApproved({ image: "shots/page.png", image_sha256: sha, image_ext: "png" }));
+    const t1 = tg([]), u1 = tgUploads();
+    const r1 = await telegramPass(dir, tgSettings(dir), TG, undefined, TNOW, t1.call, all, { upload: u1.upload });
+    assertEquals([u1.calls.map((c) => c.method), t1.calls.filter((c) => c.method === "sendMessage").length, r1.state.sent], [["sendPhoto"], 0, 1]);
+    const f = u1.calls[0].form;
+    assertEquals([f.get("chat_id"), f.get("caption")], [ME, "@pip: the page, as asked"], "to the first person on the list, the Prop's address in front, put there by the courier");
+    const sentFile = f.get("photo") as File;
+    assert(same(new Uint8Array(await sentFile.arrayBuffer()), png) && sentFile.name === "image.png" && sentFile.type === "image/png", "the frozen bytes, the courier's own file name");
+    // v12.76: a receipt also says the run of the numbering its post went out in (the state's epoch).
+    assertEquals(readJson(`${outbox}/sent/a.json`).courier, { at: TNOW.toISOString(), epoch: r1.state.epoch, outcome: "sent", detail: `Telegram message ${ME}:7001` });
+    assert(exists(`${dir}${OUTBOX_IMAGES_DIR}/${sha}.png`), "sent, and the frozen image is left where it is");
+    // A GIF goes as a file; a photo Telegram refuses as one (400) is sent again as a file.
+    Deno.writeTextFileSync(`${outbox}/approved/b.json`, tgApproved({ image: "a.gif", image_sha256: gsha, image_ext: "gif" }));
+    const u2 = tgUploads();
+    await telegramPass(dir, tgSettings(dir), TG, undefined, TNOW, tg([]).call, all, { upload: u2.upload });
+    assertEquals(u2.calls.map((c) => c.method), ["sendDocument"]);
+    assert((u2.calls[0].form.get("document") as File).type === "image/gif");
+    Deno.writeTextFileSync(`${outbox}/approved/c.json`, tgApproved({ image: "x.png", image_sha256: sha, image_ext: "png" }));
+    const u3 = tgUploads((m) => m === "sendPhoto" ? { status: 400, body: { ok: false, description: "Bad Request: PHOTO_INVALID_DIMENSIONS" } } : { status: 200, body: { ok: true, result: { message_id: 7002 } } });
+    const r3 = await telegramPass(dir, tgSettings(dir), TG, undefined, TNOW, tg([]).call, all, { upload: u3.upload });
+    assertEquals([u3.calls.map((c) => c.method), r3.state.sent], [["sendPhoto", "sendDocument"], 1]);
+    // Refused, each for its own reason; nothing uploaded, nothing sent as text instead.
+    const cases: [string, string, Partial<TelegramSettings>, RegExp][] = [
+      ["off.json", tgApproved({ image: "x.png", image_sha256: sha, image_ext: "png" }), { images: false }, /images are switched off for Telegram/],
+      ["nosha.json", tgApproved({ image: "x.png" }), {}, /was not approved in PROMPIT's OUTBOX/],
+      ["gone.json", tgApproved({ image: "x.png", image_sha256: "f".repeat(64), image_ext: "png" }), {}, /is not there/],
+      ["long.json", tgApproved({ text: "x".repeat(TELEGRAM_CAPTION_TEXT_MAX + 1), image: "x.png", image_sha256: sha, image_ext: "png" }), {}, /text longer than 950 characters, the most that goes with an image/],
+    ];
+    for (const [name, raw, over, why] of cases) {
+      Deno.writeTextFileSync(`${outbox}/approved/${name}`, raw);
+      const t = tg([]), u = tgUploads();
+      await telegramPass(dir, tgSettings(dir, over), TG, undefined, TNOW, t.call, all, { upload: u.upload });
+      assertEquals([u.calls.length, t.calls.filter((c) => c.method === "sendMessage").length], [0, 0], name);
+      assert(why.test(String((readJson(`${outbox}/failed/${name}`).courier as { detail: string }).detail)), name + ": " + Deno.readTextFileSync(`${outbox}/failed/${name}`));
+    }
+    // By itself: with approval off for Telegram a plain reply goes; one that names an image waits in the outbox.
+    Deno.writeTextFileSync(`${outbox}/plain.json`, JSON.stringify({ kind: "telegram", text: "no picture" }));
+    Deno.writeTextFileSync(`${outbox}/withpic.json`, JSON.stringify({ kind: "telegram", text: "a picture", image: "shots/page.png" }));
+    const t5 = tg([]), u5 = tgUploads();
+    const r5 = await telegramPass(dir, tgSettings(dir, { auto_send: true }), TG, undefined, TNOW, t5.call, all, { upload: u5.upload });
+    assertEquals([t5.calls.filter((c) => c.method === "sendMessage").map((c) => c.body.text), u5.calls.length, r5.state.auto], [["@pip: no picture"], 0, 1], "VALIDITY: the plain one went by itself");
+    assert(exists(`${outbox}/withpic.json`) && !exists(`${outbox}/sent/withpic.json`), "the one with an image waits for the operator");
+    // One of PROMPIT's own answers (fixed words, the courier's telegram-out/) never carries an image.
+    Deno.mkdirSync(dir + "telegram-out/approved", { recursive: true });
+    Deno.writeTextFileSync(dir + "telegram-out/approved/41.json", JSON.stringify({ kind: "reply", to: "telegram", text: "PROMPIT: ok", decided: "approve", decided_by: "operator", image_sha256: sha, image_ext: "png" }));
+    const t6 = tg([]), u6 = tgUploads();
+    await telegramPass(dir, tgSettings(dir), TG, undefined, TNOW, t6.call, all, { upload: u6.upload });
+    assertEquals([u6.calls.length, t6.calls.filter((c) => c.method === "sendMessage").length], [0, 0]);
+    assert(/an image goes only with a Prop's message the operator approved/.test(Deno.readTextFileSync(dir + "telegram-out/failed/41.json")));
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("telegram v12.53: the images switch is read from connectors.json, and absent is off", () => {
+  const m = [{ address: "pip", project: "pip", outbox: "/x/outbox" }];
+  assertEquals(parseTelegramSettings({ enabled: true, allow_ids: [ME], members: m })!.images, false);
+  assertEquals(parseTelegramSettings({ enabled: true, allow_ids: [ME], members: m, images: "yes" })!.images, false, "only true is on");
+  assertEquals(parseTelegramSettings({ enabled: true, allow_ids: [ME], members: m, images: true })!.images, true);
+  const e = { enabled: true, address: "bot@gmail.com", mine: ["me@gmail.com"], members: [{ address: "pip", project: "p", outbox: "/o" }] };
+  assertEquals([parseEmailSettings(e)!.images, parseEmailSettings({ ...e, images: 1 })!.images, parseEmailSettings({ ...e, images: true })!.images], [false, false, true]);
+  // Discord's, in the same file: only the boolean true, and absent is off.
+  const d = (images?: unknown) => {
+    const r = parseConnectorsFile(JSON.stringify({ discord: { enabled: true, destinations: [{ name: "me", mine: true }], mine_daily_cap: 3, ...(images === undefined ? {} : { images }) }, routes: [] }));
+    assert(!("error" in r), "VALIDITY: the file was read: " + JSON.stringify(r));
+    return (r as ConnectorsFile).discord.images ?? null;
+  };
+  assertEquals([d(), d("yes"), d(1), d("true"), d(true)], [null, null, null, null, true]);
+});
+
+/* ---- Email --------------------------------------------------------------------------------------------------------- */
+
+const PASS = "abcdefghijklmnop";
+const BOT = "prompit.bot@gmail.com", OWNER = "owner@gmail.com";
+function emSettings(dir: string, o: Partial<EmailSettings> = {}): EmailSettings {
+  return { address: BOT, mine: [OWNER], members: [{ address: "pip", project: "pip", outbox: dir + "pip/outbox" }], default: "pip", daily_cap: 20, auto_send: false, support: { daily_in: 100, reply_daily_cap: 50 }, images: true, images_auto: false, ...o };
+}
+/** A message as Gmail stores it, with attachments: Gmail's own Authentication-Results on top. */
+function mailWith(parts: { type: string; name?: string; disposition?: string; bytes: Uint8Array }[], o: { from?: string; subject?: string; body?: string } = {}): Uint8Array {
+  const from = o.from ?? `Owner <${OWNER}>`;
+  const domain = /@([^>]+)>?$/.exec(from)?.[1] ?? "gmail.com";
+  const B = "=_bound_1253";
+  const lines = [
+    "Delivered-To: " + BOT,
+    `Authentication-Results: mx.google.com;\r\n       spf=pass smtp.mailfrom=x;\r\n       dmarc=pass (p=NONE sp=QUARANTINE dis=NONE) header.from=${domain}`,
+    `From: ${from}`, `To: ${BOT}`, `Subject: ${o.subject ?? "@pip look at this"}`, "Message-ID: <img1@mail.gmail.com>", "Date: Mon, 12 Oct 2026 10:00:00 +0000",
+    "MIME-Version: 1.0", `Content-Type: multipart/mixed; boundary="${B}"`, "",
+    `--${B}`, "Content-Type: text/plain; charset=UTF-8", "", o.body ?? "What is wrong in the picture?",
+    ...parts.flatMap((p) => [
+      `--${B}`, `Content-Type: ${p.type}${p.name ? `; name="${p.name}"` : ""}`, "Content-Transfer-Encoding: base64",
+      ...(p.disposition === "" ? [] : [`Content-Disposition: ${p.disposition ?? "attachment"}${p.name ? `; filename="${p.name}"` : ""}`]), "", base64Lines(p.bytes),
+    ]),
+    `--${B}--`, "",
+  ];
+  return te.encode(lines.join("\r\n"));
+}
+function mailbox(batches: Uint8Array[][]) {
+  const sent: { to: string[]; mime: string }[] = [];
+  let uid = 100;
+  const io: EmailIO = {
+    fetch: () => { const b = batches.shift() ?? []; const messages = b.map((raw) => ({ uid: uid++, raw })); return Promise.resolve({ uidvalidity: "7", next_uid: uid, messages, too_large: 0 }); },
+    send: (_cfg, to, mime) => { sent.push({ to, mime }); return Promise.resolve({ ok: true as const, reply: "250 ok" }); },
+  };
+  return { io, sent };
+}
+const placed = (o: Partial<EmailState> = {}): EmailState => ({ ...freshEmailState(), uidvalidity: "7", next_uid: 100, ...o });
+const NOLEGACY = { imapUser: null, routeOutboxes: [], routeProjects: [] };
+
+Deno.test("email v12.53: the images in the operator's own authenticated mail are kept beside it; a stranger's, or anyone's with the switch off, stay named and dropped as before", async () => {
+  const png = pic("png", 1500), jpg = pic("jpg", 800);
+  const parts = [
+    { type: "image/png", name: "shot.png", bytes: png },
+    { type: "application/pdf", name: "paper.pdf", bytes: te.encode("%PDF-1.7 not an image") },
+    { type: "image/jpeg", name: "inline.jpg", disposition: "inline", bytes: jpg },
+    { type: "image/png", name: "fake.png", bytes: te.encode("<html>not a png</html>") },
+  ];
+  // The walker itself: every part offered as an image is listed, and each is STILL named as omitted (a caller that
+  // takes none says exactly what it always said).
+  const walked = messageText(mailWith(parts));
+  assertEquals(walked.omitted, ["attachment omitted: shot.png", "attachment omitted: paper.pdf", "attachment omitted: inline.jpg", "attachment omitted: fake.png"]);
+  assertEquals(walked.images.map((i) => i.note), ["attachment omitted: shot.png", "attachment omitted: inline.jpg", "attachment omitted: fake.png"]);
+  assert(same(walked.images[0].get()!, png), "VALIDITY: a listed part decodes to the bytes that were attached");
+  assertEquals(parseMail(mailWith([])).images, [], "a mail with no image lists none");
+  // ON, the operator's own.
+  const dir = tmp();
+  try {
+    const r = await emailPass(dir, emSettings(dir), PASS, placed(), TNOW, NOLEGACY, mailbox([[mailWith(parts)]]).io, all, {});
+    assertEquals(ls(dir + EMAIL_IN_DIR), ["e1-1.png", "e1-2.jpg", "e1.json"], "named by the courier for the email's own ID, by what each is");
+    const j = readJson(`${dir}${EMAIL_IN_DIR}/e1.json`);
+    assertEquals(j.images, ["e1-1.png", "e1-2.jpg"]);
+    assertEquals(j.image_notes, ["image 3 not taken: it is not a PNG, JPEG, GIF or WebP image"]);
+    const text = String(j.text);
+    assert(text.includes("[attachment omitted: paper.pdf]") && text.includes("[attachment omitted: fake.png]"), "what was not taken is still said to be omitted: " + text);
+    assert(!text.includes("shot.png") && !text.includes("inline.jpg"), "what WAS taken is no longer said to be omitted: " + text);
+    assert(same(Deno.readFileSync(`${dir}${EMAIL_IN_DIR}/e1-1.png`), png) && same(Deno.readFileSync(`${dir}${EMAIL_IN_DIR}/e1-2.jpg`), jpg));
+    assertEquals([r.state.images, r.state.instructions, r.status.images], [2, 1, true]);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+  // OFF: as before v12.53, byte for byte in what is written.
+  const dir2 = tmp();
+  try {
+    await emailPass(dir2, emSettings(dir2, { images: false }), PASS, placed(), TNOW, NOLEGACY, mailbox([[mailWith(parts)]]).io, all, {});
+    assertEquals(ls(dir2 + EMAIL_IN_DIR), ["e1.json"]);
+    const j = readJson(`${dir2}${EMAIL_IN_DIR}/e1.json`);
+    assertEquals(["images" in j, String(j.text).includes("[attachment omitted: shot.png]")], [false, true]);
+  } finally { Deno.removeSync(dir2, { recursive: true }); }
+  // A stranger's mail is a support question: its picture is never kept, switch or no switch.
+  const dir3 = tmp();
+  try {
+    await emailPass(dir3, emSettings(dir3), PASS, placed(), TNOW, NOLEGACY, mailbox([[mailWith(parts, { from: "Someone <someone@example.org>", subject: "help" })]]).io, all, {});
+    assertEquals([ls(dir3 + EMAIL_IN_DIR), ls(dir3 + SUPPORT_IN_DIR)], [[], ["e1.json"]]);
+    const j = readJson(`${dir3}${SUPPORT_IN_DIR}/e1.json`);
+    assertEquals(["images" in j, String(j.text).includes("[attachment omitted: shot.png]")], [false, true]);
+  } finally { Deno.removeSync(dir3, { recursive: true }); }
+  // The size a message may be has not moved: an image near the cap cannot ride in one (said in the manual).
+  assertEquals(EMAIL_RAW_MAX, 5_000_000, "not raised for images");
+});
+
+const emApproved = (o: Record<string, unknown>) => JSON.stringify({ kind: "email", to: [], subject: "The page you asked for", body: "Attached.", decided: "approve", decided_by: "operator", ...o });
+
+Deno.test("email v12.53: an approved email with an image is one message of two parts, the frozen bytes attached under the courier's name for them, only to the operator's own address", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const png = pic("png", 50_000), sha = await frozen(dir, png, "png");
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, emApproved({ image: "shots/page.png", image_sha256: sha, image_ext: "png" }));
+    const box = mailbox([]);
+    const r = await emailPass(dir, emSettings(dir), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, box.io, all, {});
+    assertEquals([box.sent.length, box.sent[0].to, r.state.sent], [1, [OWNER], 1]);
+    const mime = box.sent[0].mime;
+    const boundary = /Content-Type: multipart\/mixed; boundary="([^"]+)"/.exec(mime)?.[1] ?? "";
+    assert(boundary, "one message of two parts: " + mime.slice(0, 400));
+    const chunks = mime.split("--" + boundary);
+    assertEquals(chunks.length, 4, "the head, the text, the image, the close");
+    assert(/Content-Type: text\/plain; charset=utf-8/.test(chunks[1]) && atob(chunks[1].split("\r\n\r\n")[1].replace(/\s+/g, "")) === "Attached.");
+    assert(/Content-Type: image\/png; name="image\.png"/.test(chunks[2]) && /Content-Disposition: attachment; filename="image\.png"/.test(chunks[2]), chunks[2].slice(0, 200));
+    assert(same(base64Bytes(chunks[2].split("\r\n\r\n")[1], IMAGE_MAX_BYTES)!, png), "the frozen bytes, exactly");
+    assert(!mime.includes("shots/page.png"), "the path in the project is not in the mail");
+    assert(chunks[3].startsWith("--"), "closed");
+    assert(exists(`${dir}${OUTBOX_IMAGES_DIR}/${sha}.png`), "sent, and the frozen image is left where it is");
+    // The boundary cannot be a line of the content: base64 has no '_' and no '=' before its end.
+    assert(boundary.startsWith("=_"), boundary);
+    // A mail without an image is exactly the plain message it always was.
+    const plain = buildMail({ from: BOT, to: [OWNER], subject: "s", body: "b", messageId: "m@x", date: TNOW });
+    assert(!/multipart/.test(plain) && /Content-Type: text\/plain; charset=utf-8\r\nContent-Transfer-Encoding: base64\r\n\r\nYg==\r\n$/.test(plain), plain);
+    // Refused: the switch; never approved through OUTBOX; by itself.
+    const cases: [string, string, Partial<EmailSettings>, RegExp][] = [
+      ["off.json", emApproved({ image: "x.png", image_sha256: sha, image_ext: "png" }), { images: false }, /images are switched off for Email/],
+      ["nosha.json", emApproved({ image: "x.png" }), {}, /was not approved in PROMPIT's OUTBOX/],
+      ["else.json", emApproved({ to: ["someone@example.org"], image: "x.png", image_sha256: sha, image_ext: "png" }), {}, /sends only to your own addresses/],
+    ];
+    for (const [name, raw, over, why] of cases) {
+      Deno.writeTextFileSync(`${outbox}/approved/${name}`, raw);
+      const b = mailbox([]);
+      await emailPass(dir, emSettings(dir, over), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, b.io, all, {});
+      assertEquals(b.sent.length, 0, name);
+      assert(why.test(Deno.readTextFileSync(`${outbox}/failed/${name}`)), name + ": " + Deno.readTextFileSync(`${outbox}/failed/${name}`));
+    }
+    Deno.writeTextFileSync(`${outbox}/plain.json`, JSON.stringify({ kind: "email", subject: "s", body: "no picture" }));
+    Deno.writeTextFileSync(`${outbox}/withpic.json`, JSON.stringify({ kind: "email", subject: "s", body: "a picture", image: "shots/page.png" }));
+    const b2 = mailbox([]);
+    await emailPass(dir, emSettings(dir, { auto_send: true }), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, b2.io, all, {});
+    assertEquals(b2.sent.length, 1, "VALIDITY: the plain one went by itself");
+    assert(!/multipart/.test(b2.sent[0].mime) && exists(`${outbox}/withpic.json`), "the one with an image waits for the operator");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("email v12.53: a hand-written mail route never sends a request that names an image (it would go without it, and say nothing)", async () => {
+  assert(/carries an image/.test((parseApproved(emApproved({ to: ["a@b.co"], image: "x.png" })) as { error: string }).error));
+  assert(/carries an image/.test((parseApproved(emApproved({ to: ["a@b.co"], image_sha256: "0".repeat(64) })) as { error: string }).error));
+  assert("item" in parseApproved(emApproved({ to: ["a@b.co"] })), "VALIDITY: the same request without one is deliverable");
+  const dir = tmp(); const outbox = dir + "outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, emApproved({ to: ["a@b.co"], image: "x.png", image_sha256: "0".repeat(64), image_ext: "png" }));
+    // On the auto-approve list too: a pending request that names an image is not taken by the route.
+    Deno.writeTextFileSync(`${outbox}/pending.json`, JSON.stringify({ kind: "email", to: ["a@b.co"], subject: "s", body: "b", image: "x.png" }));
+    let sends = 0;
+    const r = await deliverOutbox({ outbox, allow_to: ["a@b.co"], auto_approve_to: ["a@b.co"] }, { host: "x", port: 465, user: "u", pass: "p", from: "f@x.co" }, () => { sends++; return Promise.resolve({ ok: true as const, reply: "250" }); });
+    assertEquals([sends, r.sent], [0, []]);
+    assert(/carries an image/.test(r.failed[0]?.why ?? ""), JSON.stringify(r.failed));
+    assert(exists(`${outbox}/pending.json`), "the pending one is left for the operator");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+/* ---- v12.54: an image that goes by the operator's rule ------------------------------------------------------------------
+ * Appended tests. They use the helpers above (tmp, pic, same, ls, readJson, exists, frozen, connFile, uploads, tgSettings, tg,
+ * tgUploads, emSettings, mailbox, placed) and add their own below. Every negative case runs the same fixture as the positive
+ * one with ONE thing wrong, and each test opens with the positive as its VALIDITY line, so a refusal cannot be a fixture that
+ * never ran. */
+import { ruleTicketName, ruleImage, ruledImage, RULE_TICKETS_DIR, RULE_PROJECT_MAX } from "./images.ts";
+import type { TelegramState } from "./telegram.ts";
+import type { DiscordDay, DiscordRoute } from "./discord.ts";
+
+/** A ticket as PROMPIT writes it (prompit_images.ts writeRuleTicket) for the pending request `name` of `project` whose bytes
+ *  are `raw`. `project`, `name` and `raw` make it a ticket for another request (the file is then named for THAT one); `fields`
+ *  changes what it says inside while the file keeps the name the courier will look for; `text` replaces its content. */
+interface R54Ticket { project?: string; name?: string; raw?: Uint8Array; fields?: Record<string, unknown>; text?: string }
+async function r54Ticket(dir: string, project: string, name: string, raw: Uint8Array, img: { sha: string; ext: string; bytes: number }, o: R54Ticket = {}): Promise<string> {
+  const p = o.project ?? project, n = o.name ?? name, r = o.raw ?? raw;
+  const requestSha = await sha256Hex(r);
+  const folder = `${dir}${OUTBOX_IMAGES_DIR}/${RULE_TICKETS_DIR}`;
+  Deno.mkdirSync(folder, { recursive: true });
+  const path = `${folder}/${await ruleTicketName(p, n, requestSha)}`;
+  Deno.writeTextFileSync(path, o.text ?? JSON.stringify({
+    v: 1, project: p.slice(0, RULE_PROJECT_MAX), name: n, request_sha256: requestSha, image_sha256: img.sha, image_ext: img.ext, image_bytes: img.bytes,
+    at: "2026-10-12T09:00:00.000Z", ...o.fields,
+  }, null, 2) + "\n");
+  return path;
+}
+
+/** One pending request in `outbox`, its picture frozen in the courier's folder `dir`, and a ticket for it, each of which `o` can
+ *  withhold or spoil: `ticket: false` writes none, `freeze: false` leaves the ticket naming a picture that is not there, `corrupt`
+ *  changes the frozen file after the ticket was made, `rewrite` replaces the request's bytes after it was ticketed. */
+interface R54Fx { name?: string; req?: Record<string, unknown>; ticket?: false | R54Ticket; freeze?: boolean; corrupt?: boolean; rewrite?: Record<string, unknown>; png?: Uint8Array }
+async function r54Fixture(dir: string, outbox: string, project: string, base: Record<string, unknown>, o: R54Fx = {}): Promise<{ name: string; raw: Uint8Array; sha: string; png: Uint8Array; ticket: string | null }> {
+  const name = o.name ?? "a-pic.json";
+  const png = o.png ?? pic("png", 3000);
+  const raw = te.encode(JSON.stringify(o.req ?? base));
+  Deno.mkdirSync(outbox, { recursive: true });
+  Deno.writeFileSync(`${outbox}/${name}`, raw);
+  const sha = o.freeze === false ? await sha256Hex(png) : await frozen(dir, png, "png");
+  const ticket = o.ticket === false ? null : await r54Ticket(dir, project, name, raw, { sha, ext: "png", bytes: png.length }, o.ticket ?? {});
+  if (o.corrupt) Deno.writeFileSync(`${dir}${OUTBOX_IMAGES_DIR}/${sha}.png`, pic("png", png.length + 1));
+  if (o.rewrite) Deno.writeFileSync(`${outbox}/${name}`, te.encode(JSON.stringify(o.rewrite)));
+  return { name, raw, sha, png, ticket };
+}
+
+Deno.test("images v12.54: a ticket is named by a hash of the project's first 60 characters, the request's file name and its bytes, worked out the way PROMPIT works it out", async () => {
+  assertEquals([RULE_TICKETS_DIR, RULE_PROJECT_MAX], ["by-rule", 60]);
+  const req = te.encode('{"kind":"telegram","text":"hi","image":"a.png"}');
+  const reqSha = await sha256Hex(req);
+  const by = async (project: string, name: string, sha: string) => await sha256Hex(te.encode(project.slice(0, 60) + "\n" + name + "\n" + sha)) + ".json";
+  assertEquals(await ruleTicketName("pip", "a.json", reqSha), await by("pip", "a.json", reqSha), "the documented recipe, computed here independently");
+  assert(/^[0-9a-f]{64}\.json$/.test(await ruleTicketName("pip", "a.json", reqSha)), "shape: 64 hex digits and .json");
+  // A project name longer than 60 characters is its first 60.
+  const sixty = "P".repeat(60);
+  assertEquals(await ruleTicketName(sixty + "tail", "a.json", reqSha), await ruleTicketName(sixty, "a.json", reqSha), "past the 60th character nothing counts");
+  assertEquals(await ruleTicketName(sixty + "tail", "a.json", reqSha), await by(sixty + "tail", "a.json", reqSha));
+  const one = await ruleTicketName(sixty, "a.json", reqSha);
+  assert(await ruleTicketName("P".repeat(59) + "Q", "a.json", reqSha) !== one, "a difference inside the first 60 is another project");
+  assert(await ruleTicketName("P".repeat(59), "a.json", reqSha) !== one, "59 is not 60");
+  // Each ingredient matters.
+  const base = await ruleTicketName("pip", "a.json", reqSha);
+  assert(await ruleTicketName("pop", "a.json", reqSha) !== base && await ruleTicketName("pip", "b.json", reqSha) !== base
+    && await ruleTicketName("pip", "a.json", await sha256Hex(new Uint8Array([...req, 0x20]))) !== base, "project, file name and bytes each change the name");
+});
+
+Deno.test("images v12.54: ruleImage gives the frozen picture only for a ticket made for exactly this project, file name and request bytes; everything else is null, and an error only when the ticket is right and the picture is not", async () => {
+  const dir = tmp();
+  try {
+    const raw = te.encode(JSON.stringify({ kind: "telegram", text: "the page", image: "shots/page.png" }));
+    const png = pic("png", 2000), sha = await frozen(dir, png, "png");
+    const img = { sha, ext: "png", bytes: png.length };
+    const tpath = await r54Ticket(dir, "pip", "a.json", raw, img);
+    const works = async (project = "pip", name = "a.json", req = raw) => {
+      const g = await ruleImage(dir, project, name, req);
+      return !!g && "img" in g && g.sha256 === sha && same(g.img.bytes, png) && g.img.ext === "png" && g.img.name === "image.png";
+    };
+    // VALIDITY: the right ticket and the frozen file give exactly the frozen bytes, with or without the folder's last slash.
+    assert(await works(), "VALIDITY: a correct ticket and its frozen file give { img, sha256 }");
+    const slashless = await ruleImage(dir.replace(/\/$/, ""), "pip", "a.json", raw);
+    assert(slashless && "img" in slashless && same(slashless.img.bytes, png), "the courier's folder with or without its last slash");
+
+    // A ticket genuinely made for something else is simply not found: null, never an error.
+    assertEquals(await ruleImage(dir, "other", "a.json", raw), null, "another project");
+    assertEquals(await ruleImage(dir, "pip", "b.json", raw), null, "another file name");
+    assertEquals(await ruleImage(dir, "pip", "a.json", te.encode(JSON.stringify({ kind: "telegram", text: "edited", image: "shots/page.png" }))), null, "the request was edited after the ticket");
+    assertEquals(await ruleImage(dir, "pip", "a.json", new Uint8Array([...raw, 0x20])), null, "one byte more");
+    // Tickets of two projects for the same file name and bytes sit side by side, each found by its own.
+    await r54Ticket(dir, "other", "a.json", raw, { sha: await frozen(dir, pic("png", 2100), "png"), ext: "png", bytes: 2100 });
+    assert(await works(), "VALIDITY: the other project's ticket did not replace this one");
+    const theirs = await ruleImage(dir, "other", "a.json", raw);
+    assert(theirs && "img" in theirs && theirs.img.bytes.length === 2100, "and each project gets its own picture");
+
+    // A ticket that carries the right name but says something else inside, or is not a ticket at all: null.
+    const text = Deno.readTextFileSync(tpath);
+    const t = JSON.parse(text) as Record<string, unknown>;
+    const put = (body: string) => Deno.writeTextFileSync(tpath, body);
+    const withPad = JSON.stringify({ ...t, pad: "" });
+    const nulls: [string, string][] = [
+      ["v is 2", JSON.stringify({ ...t, v: 2 })],
+      ["v is the string 1", JSON.stringify({ ...t, v: "1" })],
+      ["v is missing", JSON.stringify({ ...t, v: undefined })],
+      ["it says another project inside", JSON.stringify({ ...t, project: "other" })],
+      ["it says another file name inside", JSON.stringify({ ...t, name: "b.json" })],
+      ["it says other request bytes inside", JSON.stringify({ ...t, request_sha256: "0".repeat(64) })],
+      ["it is 4001 bytes", JSON.stringify({ ...t, pad: "x".repeat(4001 - withPad.length) })],
+      ["it is a JSON array", JSON.stringify([t])],
+      ["it is a JSON string", JSON.stringify("pip")],
+      ["it is JSON null", "null"],
+      ["it is a JSON number", "42"],
+      ["it is not JSON", "{ not json"],
+      ["it is empty", ""],
+    ];
+    for (const [why, body] of nulls) { put(body); assertEquals(await ruleImage(dir, "pip", "a.json", raw), null, why); }
+    // VALIDITY of the size rule: exactly 4000 bytes is still read.
+    put(JSON.stringify({ ...t, pad: "x".repeat(4000 - withPad.length) }));
+    assert(Deno.statSync(tpath).size === 4000 && await works(), "VALIDITY: a ticket of exactly 4000 bytes is read");
+    put(text);
+    assert(await works(), "VALIDITY: the restored ticket works again");
+
+    // A link where the ticket should be is not read, whatever it points to (a ticket's exact text elsewhere). Making a symbolic
+    // link needs a privilege on Windows: where this account cannot, the leg is skipped and says so.
+    const elsewhere = `${dir}elsewhere.json`;
+    Deno.writeTextFileSync(elsewhere, text);
+    Deno.removeSync(tpath);
+    let linked = false;
+    try { Deno.symlinkSync(elsewhere, tpath); linked = true; } catch { /* no privilege to make a link */ }
+    if (linked) assertEquals(await ruleImage(dir, "pip", "a.json", raw), null, "a symbolic link is not a ticket");
+    else console.log("images v12.54: the symbolic-link leg of the ticket test was NOT run (this account cannot create one)");
+    if (linked) Deno.removeSync(tpath);
+    put(text);
+    assert(await works(), "VALIDITY: a plain file with the same text works");
+
+    // Errors: the ticket is right and the picture cannot be sent (frozenImage's own reasons).
+    const frozenPath = `${dir}${OUTBOX_IMAGES_DIR}/${sha}.png`;
+    Deno.removeSync(frozenPath);
+    const gone = await ruleImage(dir, "pip", "a.json", raw);
+    assert(gone && "error" in gone && /is not there/.test(gone.error), "the frozen picture is missing: " + JSON.stringify(gone));
+    Deno.writeFileSync(frozenPath, pic("png", 2001));
+    const changed = await ruleImage(dir, "pip", "a.json", raw);
+    assert(changed && "error" in changed && /not the one that was approved/.test(changed.error), "its bytes no longer hash to its name: " + JSON.stringify(changed));
+    Deno.writeFileSync(frozenPath, png);
+    assert(await works(), "VALIDITY: the picture restored");
+    const jpg = pic("jpg", 900), jsha = await sha256Hex(jpg);
+    Deno.writeFileSync(`${dir}${OUTBOX_IMAGES_DIR}/${jsha}.png`, jpg);
+    await r54Ticket(dir, "pip", "b.json", raw, { sha: jsha, ext: "png", bytes: jpg.length });
+    const wrongType = await ruleImage(dir, "pip", "b.json", raw);
+    assert(wrongType && "error" in wrongType && /not the type its name says/.test(wrongType.error), "a JPEG under a .png name: " + JSON.stringify(wrongType));
+    const bad: Record<string, unknown>[] = [
+      { image_sha256: "../../x" }, { image_sha256: sha.toUpperCase() }, { image_sha256: sha.slice(1) }, { image_sha256: 5 }, { image_sha256: undefined },
+      { image_ext: "json" }, { image_ext: "../png" }, { image_ext: 5 }, { image_ext: undefined },
+    ];
+    for (const [i, fields] of bad.entries()) {
+      const name = `n${i}.json`;
+      await r54Ticket(dir, "pip", name, raw, img, { fields });
+      const r = await ruleImage(dir, "pip", name, raw);
+      assert(r && "error" in r && /not named the way PROMPIT names one/.test(r.error), `${JSON.stringify(fields)}: ${JSON.stringify(r)}`);
+    }
+
+    // A project name longer than 60 characters is found under its first 60, and only by a name that agrees to the 60th.
+    const long = "L".repeat(61);
+    await r54Ticket(dir, long, "a.json", raw, img);
+    assert(await works(long) && await works("L".repeat(60)), "the full name and its first 60 find the same ticket");
+    assertEquals(await ruleImage(dir, "L".repeat(59) + "M", "a.json", raw), null, "a name that differs inside the first 60 does not");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("images v12.54: ruledImage says yes only with both switches on, an image named by a path, none of the fields an approval adds, and PROMPIT's ticket for exactly these bytes", async () => {
+  const dir = tmp();
+  try {
+    const png = pic("png", 1500), sha = await frozen(dir, png, "png");
+    const img = { sha, ext: "png", bytes: png.length };
+    const base: Record<string, unknown> = { kind: "telegram", text: "the page", image: "shots/page.png" };
+    // Each request gets its OWN ticket, made for its own bytes, so what a refusal can be about is the one thing under test.
+    let n = 0;
+    const ask = async (o: Record<string, unknown>, on = true, byRule = true) => {
+      const name = `r${n++}.json`, raw = te.encode(JSON.stringify(o));
+      await r54Ticket(dir, "pip", name, raw, img);
+      return await ruledImage(dir, on, byRule, "pip", name, raw, o);
+    };
+    const yes = await ask(base);
+    assert(yes && same(yes.img.bytes, png) && yes.sha256 === sha, "VALIDITY: both switches, a path, a ticket: the frozen picture and its hash, from the ticket");
+    assert(await ask({ ...base, image: "another/path.png", flag: 1 }) !== null, "VALIDITY: any path, and fields of other kinds, are fine");
+    assertEquals(await ask(base, false, true), null, "images off in this courier");
+    assertEquals(await ask(base, true, false), null, "images_auto off in this courier");
+    assertEquals(await ask(base, false, false), null, "both off");
+    const refused: [string, Record<string, unknown>][] = [
+      ["no image at all", { kind: "telegram", text: "the page" }],
+      ["an empty path", { ...base, image: "" }],
+      ["a null path", { ...base, image: null }],
+      ["a number for the path", { ...base, image: 5 }],
+      ["true for the path", { ...base, image: true }],
+      ["an array for the path", { ...base, image: ["shots/page.png"] }],
+      ["an object for the path", { ...base, image: { path: "shots/page.png" } }],
+      ["image_sha256, even the very hash of the frozen picture", { ...base, image_sha256: sha }],
+      ["image_sha256 null", { ...base, image_sha256: null }],
+      ["image_ext", { ...base, image_ext: "png" }],
+      ["image_bytes", { ...base, image_bytes: png.length }],
+      ["all three of what an approval adds", { ...base, image_sha256: sha, image_ext: "png", image_bytes: png.length }],
+    ];
+    for (const [why, o] of refused) assertEquals(await ask(o), null, why);
+    // No ticket for this file name: null. A ticket whose picture cannot be sent: null too (the request waits, it does not fail).
+    assertEquals(await ruledImage(dir, true, true, "pip", "never-ticketed.json", te.encode(JSON.stringify(base)), base), null, "no ticket");
+    const frozenPath = `${dir}${OUTBOX_IMAGES_DIR}/${sha}.png`;
+    Deno.removeSync(frozenPath);
+    assertEquals(await ask(base), null, "the ticket is right and the frozen picture is gone");
+    Deno.writeFileSync(frozenPath, pic("png", 1501));
+    assertEquals(await ask(base), null, "the frozen picture is no longer what was frozen");
+    Deno.writeFileSync(frozenPath, png);
+    assert(await ask(base) !== null, "VALIDITY: with the picture back, the same request is yes again");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("images v12.54: images_auto is read as on only when images is on too, by the Telegram, Email and Discord parsers", () => {
+  const rows: [string, Record<string, unknown>, [boolean, boolean]][] = [
+    ["both true", { images: true, images_auto: true }, [true, true]],
+    ["images_auto alone", { images_auto: true }, [false, false]],
+    ["images alone", { images: true }, [true, false]],
+    ["neither", {}, [false, false]],
+    ["images false", { images: false, images_auto: true }, [false, false]],
+    ["images_auto false", { images: true, images_auto: false }, [true, false]],
+    ["images_auto not the boolean true: 'yes'", { images: true, images_auto: "yes" }, [true, false]],
+    ["images_auto not the boolean true: 1", { images: true, images_auto: 1 }, [true, false]],
+    ["images not the boolean true", { images: "yes", images_auto: true }, [false, false]],
+  ];
+  const m = [{ address: "pip", project: "pip", outbox: "/x/outbox" }];
+  const e = { enabled: true, address: "bot@gmail.com", mine: ["me@gmail.com"], members: [{ address: "pip", project: "p", outbox: "/o" }] };
+  const discord = (o: Record<string, unknown>) => {
+    const r = parseConnectorsFile(JSON.stringify({ discord: { enabled: true, destinations: [{ name: "me", mine: true }], mine_daily_cap: 3, ...o }, routes: [] }));
+    assert(!("error" in r), "VALIDITY: the file was read: " + JSON.stringify(r));
+    const d = (r as ConnectorsFile).discord;
+    return [d.images === true, d.images_auto === true];
+  };
+  for (const [why, o, want] of rows) {
+    const t = parseTelegramSettings({ enabled: true, allow_ids: [ME], members: m, ...o });
+    assert(t, "VALIDITY: Telegram settings were read: " + why);
+    assertEquals([t.images, t.images_auto], want, "Telegram, " + why);
+    const em = parseEmailSettings({ ...e, ...o });
+    assert(em, "VALIDITY: Email settings were read: " + why);
+    assertEquals([em.images, em.images_auto], want, "Email, " + why);
+    assertEquals(discord(o), want, "Discord, " + why);
+  }
+  // Discord's own: images_auto is not written at all unless it is on (the file is read as it always was).
+  const none = parseConnectorsFile(JSON.stringify({ discord: { enabled: true, destinations: [{ name: "me", mine: true }], mine_daily_cap: 3, images: true }, routes: [] })) as ConnectorsFile;
+  assertEquals("images_auto" in none.discord, false);
+});
+
+/* ---- v12.54: Telegram's auto path ---------------------------------------------------------------------------------------- */
+
+const TG54_REQ = { kind: "telegram", text: "the page, by the rule", image: "shots/page.png" };
+const TG54_PLAIN = { kind: "telegram", text: "plain sibling" };
+const TG54_ON: Partial<TelegramSettings> = { auto_send: true, images: true, images_auto: true };
+async function tg54Pass(dir: string, over: Partial<TelegramSettings> = {}, st?: TelegramState) {
+  const t = tg([]), u = tgUploads();
+  const r = await telegramPass(dir, tgSettings(dir, { ...TG54_ON, ...over }), TG, st, TNOW, t.call, all, { upload: u.upload });
+  return { r, u, texts: t.calls.filter((c) => c.method === "sendMessage").map((c) => String(c.body.text)) };
+}
+
+Deno.test("telegram v12.54: with images, images_auto and auto_send on and PROMPIT's ticket, a pending reply with an image goes by itself as a photo of the FROZEN bytes, and its receipt says it went by the rule", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    // The path the request names holds a DIFFERENT picture: the courier must never read it.
+    const decoy = pic("jpg", 777), decoyPath = `${dir}pip/shots/page.png`;
+    Deno.mkdirSync(`${dir}pip/shots`, { recursive: true });
+    Deno.writeFileSync(decoyPath, decoy);
+    const fx = await r54Fixture(dir, outbox, "pip", { ...TG54_REQ, image: decoyPath });
+    Deno.writeTextFileSync(`${outbox}/z-plain.json`, JSON.stringify(TG54_PLAIN));
+    const x = await tg54Pass(dir);
+    assertEquals(x.u.calls.map((c) => c.method), ["sendPhoto"], "one photo, by itself");
+    assertEquals(x.texts, ["@pip: plain sibling"], "VALIDITY: the auto path ran, and the plain one beside it went as text");
+    const f = x.u.calls[0].form;
+    assertEquals([f.get("chat_id"), f.get("caption")], [ME, "@pip: the page, by the rule"], "the text as the caption, the Prop's address in front");
+    const sentFile = f.get("photo") as File;
+    assert(same(new Uint8Array(await sentFile.arrayBuffer()), fx.png), "the FROZEN bytes");
+    assert(!same(fx.png, decoy) && sentFile.size === fx.png.length, "VALIDITY: the picture at the request's path was a different one, and it was not read");
+    assert(sentFile.name === "image.png" && sentFile.type === "image/png", "the courier's own file name for it");
+    const rec = readJson(`${outbox}/sent/${fx.name}`);
+    const courier = rec.courier as Record<string, unknown>;
+    assertEquals([courier.outcome, courier.detail, courier.auto, courier.image_sha256, courier.image_by], ["sent", `Telegram message ${ME}:7001`, true, fx.sha, "rule"], "the receipt says by whom");
+    assertEquals([rec.text, rec.image], [TG54_REQ.text, decoyPath], "and keeps the request as it was");
+    assertEquals(readJson(`${outbox}/sent/z-plain.json`).courier, { at: TNOW.toISOString(), epoch: x.r.state.epoch, outcome: "sent", detail: `Telegram message ${ME}:6001`, auto: true }, "a plain one's receipt is as before (v12.76: with its numbering): no image fields (it went as text: the stand-in's text id is 6001)");
+    assertEquals([x.r.state.sent, x.r.state.auto, x.r.state.failed, x.r.messages.length, x.r.status.images, x.r.status.images_auto], [2, 2, 0, 0, true, true]);
+    assertEquals([exists(`${outbox}/${fx.name}`), ls(`${outbox}/approved`)], [false, []], "the request is filed, no claim left behind");
+    assert(exists(`${dir}${OUTBOX_IMAGES_DIR}/${fx.sha}.png`), "the courier never deletes a frozen picture");
+    assert(!JSON.stringify([x.r.state, x.r.status]).includes(TG.split(":")[1]), "the token is in no state and no status");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("telegram v12.54: a Prop whose project name is longer than 60 characters is ticketed under its first 60, as PROMPIT names it", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  const long = "A-project-with-a-very-long-name-".repeat(3).slice(0, 75);
+  try {
+    assert(long.length > RULE_PROJECT_MAX, "VALIDITY: the name is longer than 60");
+    const members = [{ address: "pip", project: long, outbox }];
+    const fx = await r54Fixture(dir, outbox, long, TG54_REQ);
+    const x = await tg54Pass(dir, { members, default: long });
+    assertEquals(x.u.calls.map((c) => c.method), ["sendPhoto"], "VALIDITY: the ticket made under the long name is found");
+    assertEquals((readJson(`${outbox}/sent/${fx.name}`).courier as { image_by: string }).image_by, "rule");
+    // A ticket for a project that differs from it INSIDE the first 60 characters is another project's.
+    const other = "X" + long.slice(1);
+    const fy = await r54Fixture(dir, outbox, other, { ...TG54_REQ, text: "for the other" }, { name: "b-pic.json" });
+    const y = await tg54Pass(dir, { members, default: long });
+    assertEquals([y.u.calls.length, exists(`${outbox}/${fy.name}`)], [0, true], "left in the outbox");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("telegram v12.54: without a switch, a ticket for exactly this request, or with anything a model could add, the image waits in the outbox: nothing uploaded, no failure reported", async () => {
+  const PNG = pic("png", 3000), PNGSHA = await sha256Hex(PNG);
+  type Case = { why: string; fx?: R54Fx; over?: Partial<TelegramSettings> };
+  const cases: Case[] = [
+    { why: "no ticket", fx: { ticket: false } },
+    { why: "a ticket for another file name", fx: { ticket: { name: "other.json" } } },
+    { why: "a ticket for another project name", fx: { ticket: { project: "another" } } },
+    { why: "a ticket for other request bytes", fx: { ticket: { raw: te.encode(JSON.stringify({ ...TG54_REQ, text: "something else" })) } } },
+    { why: "the request rewritten after the ticket", fx: { rewrite: { ...TG54_REQ, text: "now says something else" } } },
+    { why: "a ticket that says another project inside", fx: { ticket: { fields: { project: "another" } } } },
+    { why: "a ticket whose v is 2", fx: { ticket: { fields: { v: 2 } } } },
+    { why: "a ticket that is not JSON", fx: { ticket: { text: "{ not json" } } },
+    { why: "the frozen picture missing", fx: { freeze: false } },
+    { why: "the frozen picture changed since", fx: { corrupt: true } },
+    { why: "the ticket naming a hash that is not PROMPIT's kind", fx: { ticket: { fields: { image_sha256: "../../x" } } } },
+    { why: "the request itself carries image_sha256 (the very hash of the frozen picture)", fx: { req: { ...TG54_REQ, image_sha256: PNGSHA } } },
+    { why: "the request itself carries image_ext", fx: { req: { ...TG54_REQ, image_ext: "png" } } },
+    { why: "the request itself carries image_bytes", fx: { req: { ...TG54_REQ, image_bytes: PNG.length } } },
+    { why: "the image is not a path (a number)", fx: { req: { ...TG54_REQ, image: 5 } } },
+    { why: "a link in the text", fx: { req: { ...TG54_REQ, text: "see https://example.com/x" } } },
+    { why: "images_auto off (a ticket is there)", over: { images_auto: false } },
+    { why: "images off (images_auto on, a ticket is there)", over: { images: false, images_auto: true } },
+    { why: "auto_send off (a ticket is there)", over: { auto_send: false } },
+  ];
+  // VALIDITY: the same fixture with nothing wrong goes, by itself, as a photo.
+  const ok = tmp();
+  try {
+    const fx = await r54Fixture(ok, ok + "pip/outbox", "pip", TG54_REQ);
+    Deno.writeTextFileSync(`${ok}pip/outbox/z-plain.json`, JSON.stringify(TG54_PLAIN));
+    const x = await tg54Pass(ok);
+    assertEquals([x.u.calls.map((c) => c.method), x.texts, exists(`${ok}pip/outbox/${fx.name}`)], [["sendPhoto"], ["@pip: plain sibling"], false], "VALIDITY: the fixture sends");
+  } finally { Deno.removeSync(ok, { recursive: true }); }
+  for (const c of cases) {
+    const dir = tmp(); const outbox = dir + "pip/outbox";
+    try {
+      const fx = await r54Fixture(dir, outbox, "pip", TG54_REQ, c.fx);
+      Deno.writeTextFileSync(`${outbox}/z-plain.json`, JSON.stringify(TG54_PLAIN));
+      const before = Deno.readFileSync(`${outbox}/${fx.name}`);
+      const x = await tg54Pass(dir, c.over);
+      const autoOn = c.over?.auto_send !== false;
+      assertEquals(x.u.calls.length, 0, `${c.why}: nothing uploaded`);
+      assertEquals(x.texts, autoOn ? ["@pip: plain sibling"] : [], `${c.why}: ${autoOn ? "VALIDITY: the plain one beside it still went, so the auto path ran" : "nothing went as text either"}`);
+      assert(exists(`${outbox}/${fx.name}`) && same(Deno.readFileSync(`${outbox}/${fx.name}`), before), `${c.why}: still in the outbox, untouched`);
+      assert(!exists(`${outbox}/sent/${fx.name}`) && !exists(`${outbox}/failed/${fx.name}`), `${c.why}: neither sent nor failed`);
+      assert(!ls(`${outbox}/approved`).some((n) => n.startsWith(fx.name)), `${c.why}: no claim left`);
+      assertEquals([x.r.state.failed, x.r.state.last_error, x.r.messages.length], [0, null, 0], `${c.why}: not reported as a failure`);
+    } finally { Deno.removeSync(dir, { recursive: true }); }
+  }
+  // The status says what THIS courier does: images_auto only when it is on.
+  const off = tmp();
+  try {
+    const x = await tg54Pass(off, { images_auto: false });
+    assertEquals(["images_auto" in x.r.status, x.r.status.images], [false, true], "images on, images_auto off: the status does not say images_auto");
+  } finally { Deno.removeSync(off, { recursive: true }); }
+});
+
+Deno.test("telegram v12.54: a send by the rule counts against the day's cap like any other automatic one, and a request that waits for want of a ticket costs none", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    // Taken in name order: a0 has no ticket, a1 and a2 do.
+    await r54Fixture(dir, outbox, "pip", { ...TG54_REQ, text: "zero" }, { name: "a0.json", ticket: false });
+    await r54Fixture(dir, outbox, "pip", { ...TG54_REQ, text: "one" }, { name: "a1.json" });
+    await r54Fixture(dir, outbox, "pip", { ...TG54_REQ, text: "two" }, { name: "a2.json" });
+    const p1 = await tg54Pass(dir, { daily_cap: 1 });
+    assertEquals(p1.u.calls.map((c) => (c.form.get("caption") as string)), ["@pip: one"], "VALIDITY: the first ticketed one went; the ticketless one before it cost no cap");
+    assertEquals([p1.r.state.auto, p1.r.state.sent, p1.r.state.failed], [1, 1, 0]);
+    assertEquals([exists(`${outbox}/a0.json`), exists(`${outbox}/a2.json`)], [true, true], "the next waits for tomorrow's cap, and is not a failure");
+    const p2 = await tg54Pass(dir, { daily_cap: 1 }, p1.r.state);
+    assertEquals([p2.u.calls.length, p2.r.state.auto, p2.r.state.failed], [0, 1, 0], "the cap is used up: the ruled one counted");
+    const p3 = await tg54Pass(dir, { daily_cap: 2 }, p2.r.state);
+    assertEquals(p3.u.calls.map((c) => (c.form.get("caption") as string)), ["@pip: two"], "VALIDITY: with room under the cap the waiting one goes");
+    assertEquals([p3.r.state.auto, exists(`${outbox}/a0.json`), exists(`${outbox}/failed`)], [2, true, false], "and the ticketless one still waits, unfailed");
+    // A plain one first and a ruled one after it, at a cap of one: the plain one used the cap.
+    const d2 = tmp(); const o2 = d2 + "pip/outbox";
+    try {
+      Deno.mkdirSync(o2, { recursive: true });
+      Deno.writeTextFileSync(`${o2}/a-plain.json`, JSON.stringify(TG54_PLAIN));
+      await r54Fixture(d2, o2, "pip", TG54_REQ, { name: "b-pic.json" });
+      const q1 = await tg54Pass(d2, { daily_cap: 1 });
+      assertEquals([q1.texts, q1.u.calls.length, exists(`${o2}/b-pic.json`)], [["@pip: plain sibling"], 0, true], "the plain one took the cap; the ruled one waits");
+      const q2 = await tg54Pass(d2, { daily_cap: 2 }, q1.r.state);
+      assertEquals([q2.u.calls.length, q2.r.state.auto], [1, 2], "VALIDITY: at a cap of two both go");
+    } finally { Deno.removeSync(d2, { recursive: true }); }
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("telegram v12.54: an approved reply with an image goes exactly as in v12.53 with images_auto on or off, its receipt does not say it went by the rule, and the rule never reaches approved/ without an approval", async () => {
+  for (const autoOn of [false, true]) {
+    const dir = tmp(); const outbox = dir + "pip/outbox";
+    try {
+      Deno.mkdirSync(outbox + "/approved", { recursive: true });
+      const png = pic("png", 3000), sha = await frozen(dir, png, "png");
+      Deno.writeTextFileSync(`${outbox}/approved/a.json`, tgApproved({ image: "shots/page.png", image_sha256: sha, image_ext: "png" }));
+      // A request in approved/ that names only a path, with a ticket made for its exact bytes: the rule is for PENDING requests.
+      const rawB = te.encode(tgApproved({ image: "shots/page.png" }));
+      Deno.writeFileSync(`${outbox}/approved/b.json`, rawB);
+      await r54Ticket(dir, "pip", "b.json", rawB, { sha, ext: "png", bytes: png.length });
+      const x = await tg54Pass(dir, { images_auto: autoOn });
+      assertEquals(x.u.calls.map((c) => c.method), ["sendPhoto"], `images_auto ${autoOn}: the approved one went as a photo, and only it`);
+      const f = x.u.calls[0].form;
+      assertEquals([f.get("caption"), same(new Uint8Array(await (f.get("photo") as File).arrayBuffer()), png)], ["@pip: the page, as asked", true]);
+      assertEquals(readJson(`${outbox}/sent/a.json`).courier, { at: TNOW.toISOString(), epoch: x.r.state.epoch, outcome: "sent", detail: `Telegram message ${ME}:7001` }, "exactly v12.53's receipt (v12.76: with its numbering): no auto, no image_by");
+      assert(!JSON.stringify(readJson(`${outbox}/sent/a.json`)).includes("image_by"), "no mention of the rule anywhere");
+      const refused = readJson(`${outbox}/failed/b.json`).courier as { detail: string };
+      assert(/was not approved in PROMPIT's OUTBOX/.test(refused.detail), `the one without an approval failed as before: ${refused.detail}`);
+      assertEquals([x.r.state.sent, x.r.state.failed, x.r.state.auto], [1, 1, 0], "no automatic send was counted");
+    } finally { Deno.removeSync(dir, { recursive: true }); }
+  }
+});
+
+/* ---- v12.54: Discord's auto path ------------------------------------------------------------------------------------------ */
+
+const DC54_REQ = { kind: "message", to: "me", text: "a picture, by the rule", image: "shots/page.png" };
+const DC54_PLAIN = { kind: "message", to: "me", text: "plain sibling" };
+async function dc54Pass(dir: string, outbox: string, conn: ConnectorsFile, o: { day?: DiscordDay; img?: boolean; route?: Partial<DiscordRoute>; bot?: { token: string; call: DiscordBotCall } } = {}) {
+  const route: DiscordRoute = { project: "proj", outbox, allow: ["team", "me"], ...o.route };
+  const texts: string[] = [];
+  const u = uploads();
+  const r = await deliverDiscord(route, conn, { team: HOOK, me: HOOK }, o.day ?? freshDiscordDay(), now,
+    (_u, b) => { texts.push(b.content); return Promise.resolve({ ok: true as const, id: "1" }); }, o.bot, o.img === false ? null : { dir, upload: u.upload });
+  return { r, texts, u };
+}
+const conn54 = (over: Partial<ConnectorsFile["discord"]> = {}) => connFile({ images_auto: true, ...over });
+
+Deno.test("discord v12.54: with images and images_auto on and PROMPIT's ticket, a pending message with an image to the operator's own destination goes by itself with the FROZEN bytes, and its receipt says it went by the rule", async () => {
+  const dir = tmp(); const outbox = dir + "proj/outbox";
+  try {
+    const decoy = pic("jpg", 777), decoyPath = `${dir}proj/shots/page.png`;
+    Deno.mkdirSync(`${dir}proj/shots`, { recursive: true });
+    Deno.writeFileSync(decoyPath, decoy);
+    const fx = await r54Fixture(dir, outbox, "proj", { ...DC54_REQ, image: decoyPath });
+    Deno.writeTextFileSync(`${outbox}/z-plain.json`, JSON.stringify(DC54_PLAIN));
+    const x = await dc54Pass(dir, outbox, conn54());
+    assertEquals(x.texts, ["plain sibling"], "VALIDITY: the auto path ran, and the plain one beside it went as text");
+    assertEquals(x.u.calls.length, 1, "one upload, by itself");
+    assertEquals(x.u.calls[0].target, { url: HOOK });
+    assertEquals(x.u.calls[0].body, { content: "a picture, by the rule", allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS }, "mentions and link previews off, as for every post");
+    assert(same(x.u.calls[0].img.bytes, fx.png) && x.u.calls[0].img.name === "image.png", "the FROZEN bytes, under the courier's name for them");
+    assert(!same(fx.png, decoy), "VALIDITY: the picture at the request's path was a different one, and it was not read");
+    assertEquals([x.r.sent.sort(), x.r.failed, x.r.stuck, x.r.blocked, x.r.day.auto, x.r.day.sent, x.r.day.failed], [[fx.name, "z-plain.json"].sort(), [], [], null, 2, 2, 0]);
+    const rec = readJson(`${outbox}/sent/${fx.name}`);
+    const courier = rec.courier as Record<string, unknown>;
+    assertEquals([rec.decided, rec.decided_by, courier.outcome, courier.detail, courier.image_sha256, courier.image_by], ["approve", "auto-send", "sent", "Discord message 4242", fx.sha, "rule"], "the receipt says by whom");
+    assert(!JSON.stringify(rec).includes("://"), "and holds no address");
+    const plain = readJson(`${outbox}/sent/z-plain.json`).courier as Record<string, unknown>;
+    assertEquals(["image_by" in plain, "image_sha256" in plain], [false, false], "a plain one's receipt has no image fields");
+    assertEquals([exists(`${outbox}/${fx.name}`), ls(`${outbox}/approved`)], [false, []], "the request is filed, no claim left behind");
+    assert(exists(`${dir}${OUTBOX_IMAGES_DIR}/${fx.sha}.png`), "the courier never deletes a frozen picture");
+    // As the bot, to the operator's own channel: a reply stays a reply.
+    const botConn: ConnectorsFile = { discord: { enabled: true, destinations: [{ name: "me", mine: true, kind: "bot", channel: CH, auto_send: true }], mine_daily_cap: 20, images: true, images_auto: true }, routes: [] };
+    const bo = dir + "proj/bot-outbox";
+    const fb = await r54Fixture(dir, bo, "proj", { ...DC54_REQ, reply_to: sf(5) });
+    const y = await dc54Pass(dir, bo, botConn, { route: { allow: ["me"] }, bot: { token: BOT_TOKEN, call: () => Promise.reject(new Error("a text post as the bot")) } });
+    assertEquals(y.u.calls.length, 1, "VALIDITY: the bot's own channel works the same");
+    assertEquals(y.u.calls[0].target, { channel: CH, token: BOT_TOKEN });
+    assertEquals(y.u.calls[0].body.message_reference, { message_id: sf(5), fail_if_not_exists: false });
+    assertEquals((readJson(`${bo}/sent/${fb.name}`).courier as { image_by: string }).image_by, "rule");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("discord v12.54: without a switch, a ticket for exactly this request, the operator's own destination, or with anything a model could add, the image waits in the outbox: nothing uploaded, no failure", async () => {
+  const PNG = pic("png", 3000), PNGSHA = await sha256Hex(PNG);
+  const meNoAuto: ConnectorsFile = { discord: { enabled: true, destinations: [{ name: "team", mine: false }, { name: "me", mine: true }], mine_daily_cap: 20, images: true, images_auto: true }, routes: [] };
+  type Case = { why: string; fx?: R54Fx; conn?: ConnectorsFile; img?: false; route?: Partial<DiscordRoute>; plain?: false };
+  const cases: Case[] = [
+    { why: "no ticket", fx: { ticket: false } },
+    { why: "a ticket for another file name", fx: { ticket: { name: "other.json" } } },
+    { why: "a ticket for another project (the route's is proj)", fx: { ticket: { project: "elsewhere" } } },
+    { why: "a ticket for other request bytes", fx: { ticket: { raw: te.encode(JSON.stringify({ ...DC54_REQ, text: "something else" })) } } },
+    { why: "the request rewritten after the ticket", fx: { rewrite: { ...DC54_REQ, text: "now says something else" } } },
+    { why: "a ticket that says another project inside", fx: { ticket: { fields: { project: "elsewhere" } } } },
+    { why: "a ticket whose v is 2", fx: { ticket: { fields: { v: 2 } } } },
+    { why: "the frozen picture missing", fx: { freeze: false } },
+    { why: "the frozen picture changed since", fx: { corrupt: true } },
+    { why: "the request itself carries image_sha256 (the very hash of the frozen picture)", fx: { req: { ...DC54_REQ, image_sha256: PNGSHA } } },
+    { why: "the request itself carries image_ext", fx: { req: { ...DC54_REQ, image_ext: "png" } } },
+    { why: "the request itself carries image_bytes", fx: { req: { ...DC54_REQ, image_bytes: PNG.length } } },
+    { why: "the image is not a path (an array)", fx: { req: { ...DC54_REQ, image: ["shots/page.png"] } } },
+    { why: "a link in the text", fx: { req: { ...DC54_REQ, text: "see https://example.com/x" } } },
+    { why: "a message to a destination that is not the operator's own", fx: { req: { ...DC54_REQ, to: "team" } } },
+    { why: "a note (kind notify) that names an image", fx: { req: { kind: "notify", text: "fyi, with a picture", image: "shots/page.png" } } },
+    { why: "images_auto absent (a ticket is there)", conn: connFile() },
+    { why: "images absent though images_auto is set (hand-built)", conn: connFile({ images: undefined, images_auto: true }) },
+    { why: "the operator's destination without auto_send", conn: meNoAuto, plain: false },
+    { why: "this caller handed in no image folder", img: false },
+    { why: "a route that may not send to the operator's own destination", route: { allow: ["team"] }, plain: false },
+  ];
+  // VALIDITY: the same fixture with nothing wrong goes, by itself, with the frozen picture.
+  const ok = tmp();
+  try {
+    const fx = await r54Fixture(ok, ok + "proj/outbox", "proj", DC54_REQ);
+    Deno.writeTextFileSync(`${ok}proj/outbox/z-plain.json`, JSON.stringify(DC54_PLAIN));
+    const x = await dc54Pass(ok, ok + "proj/outbox", conn54());
+    assertEquals([x.u.calls.length, x.texts, exists(`${ok}proj/outbox/${fx.name}`)], [1, ["plain sibling"], false], "VALIDITY: the fixture sends");
+  } finally { Deno.removeSync(ok, { recursive: true }); }
+  for (const c of cases) {
+    const dir = tmp(); const outbox = dir + "proj/outbox";
+    try {
+      const fx = await r54Fixture(dir, outbox, "proj", DC54_REQ, c.fx);
+      Deno.writeTextFileSync(`${outbox}/z-plain.json`, JSON.stringify(DC54_PLAIN));
+      const before = Deno.readFileSync(`${outbox}/${fx.name}`);
+      const x = await dc54Pass(dir, outbox, c.conn ?? conn54(), { img: c.img, route: c.route });
+      const plainGoes = c.plain !== false;
+      assertEquals(x.u.calls.length, 0, `${c.why}: nothing uploaded`);
+      assertEquals(x.texts, plainGoes ? ["plain sibling"] : [], `${c.why}: ${plainGoes ? "VALIDITY: the plain one beside it still went, so the auto path ran" : "nothing went as text either"}`);
+      assert(exists(`${outbox}/${fx.name}`) && same(Deno.readFileSync(`${outbox}/${fx.name}`), before), `${c.why}: still in the outbox, untouched`);
+      assert(!exists(`${outbox}/sent/${fx.name}`) && !exists(`${outbox}/failed/${fx.name}`), `${c.why}: neither sent nor failed`);
+      assert(!ls(`${outbox}/approved`).some((n) => n.startsWith(fx.name)), `${c.why}: no claim left`);
+      assertEquals([x.r.failed, x.r.stuck, x.r.blocked, x.r.day.failed, x.r.day.last_error], [[], [], null, 0, null], `${c.why}: not reported as a failure`);
+    } finally { Deno.removeSync(dir, { recursive: true }); }
+  }
+});
+
+Deno.test("discord v12.54: a send by the rule counts against the day's cap like any other automatic one, and a request that waits for want of a ticket costs none", async () => {
+  const dir = tmp(); const outbox = dir + "proj/outbox";
+  try {
+    await r54Fixture(dir, outbox, "proj", { ...DC54_REQ, text: "one" }, { name: "a1.json" });
+    const p1 = await dc54Pass(dir, outbox, conn54({ mine_daily_cap: 1 }));
+    assertEquals([p1.u.calls.map((c) => c.body.content), p1.r.day.auto], [["one"], 1], "VALIDITY: the first ruled one went and counted");
+    // Two more: one ticketed, one not. At a cap of one neither goes; neither is a failure.
+    await r54Fixture(dir, outbox, "proj", { ...DC54_REQ, text: "two" }, { name: "a2.json" });
+    await r54Fixture(dir, outbox, "proj", { ...DC54_REQ, text: "zero" }, { name: "a0.json", ticket: false });
+    const p2 = await dc54Pass(dir, outbox, conn54({ mine_daily_cap: 1 }), { day: p1.r.day });
+    assertEquals([p2.u.calls.length, p2.texts.length, p2.r.day.auto, p2.r.day.failed, p2.r.failed], [0, 0, 1, 0, []], "the cap is used up: the ruled one counted");
+    assertEquals([exists(`${outbox}/a2.json`), exists(`${outbox}/a0.json`)], [true, true]);
+    // With room, the ticketed one goes and the ticketless one costs nothing and still waits.
+    const p3 = await dc54Pass(dir, outbox, conn54({ mine_daily_cap: 2 }), { day: p2.r.day });
+    assertEquals([p3.u.calls.map((c) => c.body.content), p3.r.day.auto, exists(`${outbox}/a0.json`), exists(`${outbox}/failed`)], [["two"], 2, true, false], "VALIDITY: with room under the cap the waiting one goes");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("discord v12.54: an approved message with an image goes exactly as in v12.53 with images_auto on or off, its receipt does not say it went by the rule, and the rule never reaches approved/ without an approval", async () => {
+  for (const autoOn of [false, true]) {
+    const dir = tmp(); const outbox = dir + "proj/outbox";
+    try {
+      Deno.mkdirSync(outbox + "/approved", { recursive: true });
+      const png = pic("png", 5000), sha = await frozen(dir, png, "png");
+      Deno.writeTextFileSync(`${outbox}/approved/a.json`, approved({ image: "shots/page.png", image_sha256: sha, image_ext: "png" }));
+      const rawB = te.encode(approved({ image: "shots/page.png" }));
+      Deno.writeFileSync(`${outbox}/approved/b.json`, rawB);
+      await r54Ticket(dir, "proj", "b.json", rawB, { sha, ext: "png", bytes: png.length });
+      const x = await dc54Pass(dir, outbox, autoOn ? conn54() : connFile());
+      assertEquals([x.r.sent, x.u.calls.length, x.texts], [["a.json"], 1, []], `images_auto ${autoOn}: the approved one was uploaded, and only it`);
+      assertEquals(x.u.calls[0].target, { url: HOOK });
+      assert(same(x.u.calls[0].img.bytes, png), "the frozen bytes");
+      const rec = readJson(`${outbox}/sent/a.json`);
+      assertEquals(Object.keys(rec.courier as object), ["at", "outcome", "detail"], "v12.53's receipt: no image fields");
+      assert(!JSON.stringify(rec).includes("image_by") && rec.decided_by === "operator", "no mention of the rule anywhere, and the approval is still the operator's");
+      assertEquals(x.r.failed.map((f) => f.name), ["b.json"]);
+      assert(/was not approved in PROMPIT's OUTBOX/.test(x.r.failed[0].why), `the one without an approval failed as before: ${x.r.failed[0].why}`);
+      assertEquals(x.r.day.auto, 0, "no automatic send was counted");
+    } finally { Deno.removeSync(dir, { recursive: true }); }
+  }
+});
+
+Deno.test("discord v12.54: the status says images_auto only when both switches are on in this courier's own copy of the file", () => {
+  const conn = (d: Partial<ConnectorsFile["discord"]>): ConnectorsFile => ({ discord: { enabled: true, destinations: [{ name: "me", mine: true }], mine_daily_cap: 20, ...d }, routes: [] });
+  const status = (c: ConnectorsFile) => discordStatus(c, {}, freshDiscordDay("d"), { net: true, unreadable: [], imagesNet: true });
+  const both = status(conn({ images: true, images_auto: true }));
+  assertEquals([both.images, both.images_auto], [true, true], "VALIDITY: both on says so");
+  assertEquals("images_auto" in status(conn({ images: true })), false, "images only");
+  assertEquals("images_auto" in status(conn({})), false, "neither");
+  assertEquals("images_auto" in status(conn({ images_auto: true })), false, "images_auto without images (hand-built)");
+  // Through the parser, the way the courier really reads it.
+  const parsed = (o: Record<string, unknown>) => status(parseConnectorsFile(JSON.stringify({ discord: { enabled: true, destinations: [{ name: "me", mine: true }], mine_daily_cap: 3, ...o }, routes: [] })) as ConnectorsFile);
+  assertEquals(parsed({ images: true, images_auto: true }).images_auto, true, "VALIDITY: the parsed file says it");
+  assertEquals("images_auto" in parsed({ images_auto: true }), false, "images_auto alone is off once parsed");
+});
+
+/* ---- v12.54: Email's auto path ---------------------------------------------------------------------------------------------- */
+
+const EM54_REQ = { kind: "email", subject: "The page, by the rule", body: "Attached.", image: "shots/page.png" };
+const EM54_PLAIN = { kind: "email", subject: "plain", body: "plain sibling" };
+const EM54_ON: Partial<EmailSettings> = { auto_send: true, images: true, images_auto: true };
+async function em54Pass(dir: string, over: Partial<EmailSettings> = {}, st: EmailState = placed({ pass_n: 1 })) {
+  const box = mailbox([]);
+  const r = await emailPass(dir, emSettings(dir, { ...EM54_ON, ...over }), PASS, st, TNOW, NOLEGACY, box.io, all, {});
+  return { r, box };
+}
+/** The picture in a sent message of two parts, or null when the message has no such part. */
+function em54Image(mime: string): Uint8Array | null {
+  const boundary = /Content-Type: multipart\/mixed; boundary="([^"]+)"/.exec(mime)?.[1];
+  if (!boundary) return null;
+  const chunks = mime.split("--" + boundary);
+  return chunks.length === 4 && /Content-Type: image\/png; name="image\.png"/.test(chunks[2]) ? base64Bytes(chunks[2].split("\r\n\r\n")[1], IMAGE_MAX_BYTES) : null;
+}
+
+Deno.test("email v12.54: with images and images_auto on and PROMPIT's ticket, a pending email with an image goes by itself to the operator's own address, one message of two parts with the FROZEN bytes", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    const decoy = pic("jpg", 777), decoyPath = `${dir}pip/shots/page.png`;
+    Deno.mkdirSync(`${dir}pip/shots`, { recursive: true });
+    Deno.writeFileSync(decoyPath, decoy);
+    const fx = await r54Fixture(dir, outbox, "pip", { ...EM54_REQ, image: decoyPath });
+    Deno.writeTextFileSync(`${outbox}/z-plain.json`, JSON.stringify(EM54_PLAIN));
+    const x = await em54Pass(dir);
+    assertEquals(x.box.sent.length, 2, "VALIDITY: the auto path ran: the picture's email and the plain one beside it");
+    const [withPic, plain] = x.box.sent;
+    assertEquals([withPic.to, plain.to], [[OWNER], [OWNER]], "to the operator's own address, as a request with no `to` always went");
+    const got = em54Image(withPic.mime);
+    assert(got && same(got, fx.png), "the FROZEN bytes, attached under the courier's name for them");
+    assert(!same(fx.png, decoy), "VALIDITY: the picture at the request's path was a different one");
+    assert(!withPic.mime.includes(decoyPath) && !withPic.mime.includes("pip/shots"), "the path in the project is not in the mail");
+    assert(!/multipart/.test(plain.mime), "the plain one is the plain message it always was");
+    const courier = readJson(`${outbox}/sent/${fx.name}`).courier as Record<string, unknown>;
+    assertEquals([courier.outcome, courier.auto, courier.image_sha256, courier.image_by], ["sent", true, fx.sha, "rule"], "the receipt says which picture went and by whom");
+    const plainRec = readJson(`${outbox}/sent/z-plain.json`).courier as Record<string, unknown>;
+    assertEquals(["image_by" in plainRec, "image_sha256" in plainRec], [false, false], "a plain one's receipt has no image fields");
+    assertEquals([x.r.state.sent, x.r.state.auto, x.r.state.failed, x.r.messages.length, x.r.status.images, x.r.status.images_auto], [2, 2, 0, 0, true, true]);
+    assertEquals([exists(`${outbox}/${fx.name}`), ls(`${outbox}/approved`)], [false, []], "the request is filed, no claim left behind");
+    assert(exists(`${dir}${OUTBOX_IMAGES_DIR}/${fx.sha}.png`), "the courier never deletes a frozen picture");
+    assert(!JSON.stringify([x.r.state, x.r.status]).includes(PASS), "the app password is in no state and no status");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("email v12.54: without a switch, a ticket for exactly this request, the operator's own address, or with anything a model could add, the image waits in the outbox: nothing sent, no failure", async () => {
+  const PNG = pic("png", 3000), PNGSHA = await sha256Hex(PNG);
+  type Case = { why: string; fx?: R54Fx; over?: Partial<EmailSettings> };
+  const cases: Case[] = [
+    { why: "no ticket", fx: { ticket: false } },
+    { why: "a ticket for another file name", fx: { ticket: { name: "other.json" } } },
+    { why: "a ticket for another project name", fx: { ticket: { project: "another" } } },
+    { why: "a ticket for other request bytes", fx: { ticket: { raw: te.encode(JSON.stringify({ ...EM54_REQ, body: "something else" })) } } },
+    { why: "the request rewritten after the ticket", fx: { rewrite: { ...EM54_REQ, body: "now says something else" } } },
+    { why: "a ticket that says another project inside", fx: { ticket: { fields: { project: "another" } } } },
+    { why: "a ticket whose v is 2", fx: { ticket: { fields: { v: 2 } } } },
+    { why: "the frozen picture missing", fx: { freeze: false } },
+    { why: "the frozen picture changed since", fx: { corrupt: true } },
+    { why: "the request itself carries image_sha256 (the very hash of the frozen picture)", fx: { req: { ...EM54_REQ, image_sha256: PNGSHA } } },
+    { why: "the request itself carries image_ext", fx: { req: { ...EM54_REQ, image_ext: "png" } } },
+    { why: "the request itself carries image_bytes", fx: { req: { ...EM54_REQ, image_bytes: PNG.length } } },
+    { why: "the image is not a path (an object)", fx: { req: { ...EM54_REQ, image: { path: "shots/page.png" } } } },
+    { why: "a link in the body", fx: { req: { ...EM54_REQ, body: "see https://example.com/x" } } },
+    { why: "a link in the subject", fx: { req: { ...EM54_REQ, subject: "see www.example.com" } } },
+    { why: "an address that is not the operator's own", fx: { req: { ...EM54_REQ, to: ["someone@example.org"] } } },
+    { why: "images_auto off (a ticket is there)", over: { images_auto: false } },
+    { why: "images off (images_auto on, a ticket is there)", over: { images: false, images_auto: true } },
+    { why: "auto_send off (a ticket is there)", over: { auto_send: false } },
+  ];
+  // VALIDITY: the same fixture with nothing wrong goes, by itself, with the frozen picture.
+  const ok = tmp();
+  try {
+    const fx = await r54Fixture(ok, ok + "pip/outbox", "pip", EM54_REQ);
+    Deno.writeTextFileSync(`${ok}pip/outbox/z-plain.json`, JSON.stringify(EM54_PLAIN));
+    const x = await em54Pass(ok);
+    assertEquals([x.box.sent.length, exists(`${ok}pip/outbox/${fx.name}`)], [2, false], "VALIDITY: the fixture sends");
+    assert(em54Image(x.box.sent[0].mime) !== null, "VALIDITY: and the first of the two carries the picture");
+  } finally { Deno.removeSync(ok, { recursive: true }); }
+  for (const c of cases) {
+    const dir = tmp(); const outbox = dir + "pip/outbox";
+    try {
+      const fx = await r54Fixture(dir, outbox, "pip", EM54_REQ, c.fx);
+      Deno.writeTextFileSync(`${outbox}/z-plain.json`, JSON.stringify(EM54_PLAIN));
+      const before = Deno.readFileSync(`${outbox}/${fx.name}`);
+      const x = await em54Pass(dir, c.over);
+      const autoOn = c.over?.auto_send !== false;
+      assertEquals(x.box.sent.filter((m) => /multipart/.test(m.mime)).length, 0, `${c.why}: nothing with a picture sent`);
+      assertEquals(x.box.sent.length, autoOn ? 1 : 0, `${c.why}: ${autoOn ? "VALIDITY: the plain one beside it still went, so the auto path ran" : "nothing went at all"}`);
+      assert(exists(`${outbox}/${fx.name}`) && same(Deno.readFileSync(`${outbox}/${fx.name}`), before), `${c.why}: still in the outbox, untouched`);
+      assert(!exists(`${outbox}/sent/${fx.name}`) && !exists(`${outbox}/failed/${fx.name}`), `${c.why}: neither sent nor failed`);
+      assert(!ls(`${outbox}/approved`).some((n) => n.startsWith(fx.name)), `${c.why}: no claim left`);
+      assertEquals([x.r.state.failed, x.r.state.last_error, x.r.messages.length], [0, null, 0], `${c.why}: not reported as a failure`);
+    } finally { Deno.removeSync(dir, { recursive: true }); }
+  }
+  // The status says what THIS courier does: images_auto only when it is on.
+  const off = tmp();
+  try {
+    const x = await em54Pass(off, { images_auto: false });
+    assertEquals(["images_auto" in x.r.status, x.r.status.images], [false, true], "images on, images_auto off: the status does not say images_auto");
+  } finally { Deno.removeSync(off, { recursive: true }); }
+});
+
+Deno.test("email v12.54: a send by the rule counts against the day's cap like any other automatic one, and a request that waits for want of a ticket costs none", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    // Taken in name order: a0 has no ticket, a1 and a2 do.
+    await r54Fixture(dir, outbox, "pip", { ...EM54_REQ, subject: "zero" }, { name: "a0.json", ticket: false });
+    await r54Fixture(dir, outbox, "pip", { ...EM54_REQ, subject: "one" }, { name: "a1.json" });
+    await r54Fixture(dir, outbox, "pip", { ...EM54_REQ, subject: "two" }, { name: "a2.json" });
+    const subjectOf = (mime: string) => /^Subject: (.*)$/m.exec(mime)?.[1]?.trim() ?? "";
+    const p1 = await em54Pass(dir, { daily_cap: 1 });
+    assertEquals(p1.box.sent.map((m) => [subjectOf(m.mime), em54Image(m.mime) !== null]), [["one", true]], "VALIDITY: the first ticketed one went; the ticketless one before it cost no cap");
+    assertEquals([p1.r.state.auto, p1.r.state.sent, p1.r.state.failed], [1, 1, 0]);
+    assertEquals([exists(`${outbox}/a0.json`), exists(`${outbox}/a2.json`)], [true, true], "the next waits for tomorrow's cap, and is not a failure");
+    const p2 = await em54Pass(dir, { daily_cap: 1 }, { ...p1.r.state, pass_n: 1 });
+    assertEquals([p2.box.sent.length, p2.r.state.auto, p2.r.state.failed], [0, 1, 0], "the cap is used up: the ruled one counted");
+    const p3 = await em54Pass(dir, { daily_cap: 2 }, { ...p2.r.state, pass_n: 1 });
+    assertEquals(p3.box.sent.map((m) => subjectOf(m.mime)), ["two"], "VALIDITY: with room under the cap the waiting one goes");
+    assertEquals([p3.r.state.auto, exists(`${outbox}/a0.json`), exists(`${outbox}/failed`)], [2, true, false], "and the ticketless one still waits, unfailed");
+    // A plain one first and a ruled one after it, at a cap of one: the plain one used the cap.
+    const d2 = tmp(); const o2 = d2 + "pip/outbox";
+    try {
+      Deno.mkdirSync(o2, { recursive: true });
+      Deno.writeTextFileSync(`${o2}/a-plain.json`, JSON.stringify(EM54_PLAIN));
+      await r54Fixture(d2, o2, "pip", EM54_REQ, { name: "b-pic.json" });
+      const q1 = await em54Pass(d2, { daily_cap: 1 });
+      assertEquals([q1.box.sent.length, em54Image(q1.box.sent[0].mime), exists(`${o2}/b-pic.json`)], [1, null, true], "the plain one took the cap; the ruled one waits");
+      const q2 = await em54Pass(d2, { daily_cap: 2 }, { ...q1.r.state, pass_n: 1 });
+      assertEquals([q2.box.sent.length, q2.r.state.auto], [1, 2], "VALIDITY: at a cap of two both go");
+    } finally { Deno.removeSync(d2, { recursive: true }); }
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("email v12.54: an approved email with an image goes exactly as in v12.53 with images_auto on or off, its receipt does not say it went by the rule, and the rule never reaches approved/ without an approval", async () => {
+  for (const autoOn of [false, true]) {
+    const dir = tmp(); const outbox = dir + "pip/outbox";
+    try {
+      Deno.mkdirSync(outbox + "/approved", { recursive: true });
+      const png = pic("png", 3000), sha = await frozen(dir, png, "png");
+      Deno.writeTextFileSync(`${outbox}/approved/a.json`, emApproved({ image: "shots/page.png", image_sha256: sha, image_ext: "png" }));
+      const rawB = te.encode(emApproved({ image: "shots/page.png" }));
+      Deno.writeFileSync(`${outbox}/approved/b.json`, rawB);
+      await r54Ticket(dir, "pip", "b.json", rawB, { sha, ext: "png", bytes: png.length });
+      const x = await em54Pass(dir, { images_auto: autoOn });
+      assertEquals(x.box.sent.length, 1, `images_auto ${autoOn}: only the approved one went`);
+      const got = em54Image(x.box.sent[0].mime);
+      assert(got && same(got, png), "with the frozen bytes");
+      assertEquals(x.box.sent[0].to, [OWNER]);
+      const rec = readJson(`${outbox}/sent/a.json`);
+      assertEquals(Object.keys(rec.courier as object), ["at", "outcome", "detail"], "v12.53's receipt: no auto, no image fields");
+      assert(!JSON.stringify(rec).includes("image_by"), "no mention of the rule anywhere");
+      assert(/was not approved in PROMPIT's OUTBOX/.test(Deno.readTextFileSync(`${outbox}/failed/b.json`)), "the one without an approval failed as before");
+      assertEquals([x.r.state.sent, x.r.state.failed, x.r.state.auto], [1, 1, 0], "no automatic send was counted");
+    } finally { Deno.removeSync(dir, { recursive: true }); }
+  }
+});
+
+/* ---- v12.85: one video out --------------------------------------------------------------------------------------------
+ * Appended tests. A video goes out only with the operator's approval, never by a rule, and only as the bytes PROMPIT froze
+ * then (outbox-videos/<sha256>.webm), checked again before each send: the hash its name says, a WebM by its first bytes,
+ * within what that connector takes, and within today's VIDEOS_PER_DAY. They use the helpers above and add their own. */
+import {
+  approvedVideo, frozenVideo, namesVideo, isWebm, fileMime, VIDEO_MAX_BYTES, TELEGRAM_VIDEO_MAX_BYTES, DISCORD_VIDEO_MAX_BYTES, EMAIL_VIDEO_MAX_BYTES,
+  VIDEOS_PER_DAY, OUTBOX_VIDEOS_DIR, WEBM_HEAD_BYTES, VIDEO_MIME, type FrozenVideo,
+} from "./images.ts";
+import { discordUpload } from "./discord.ts";
+
+/** Bytes that open as a WebM does: the EBML magic, then a header whose DocType is `doc`; `n` long, and two sizes differ. */
+function webm(n = 4096, doc = "webm"): Uint8Array {
+  const b = new Uint8Array(n);
+  for (let i = 0; i < n; i++) b[i] = (i * 13 + n) & 0xff;
+  b.set([0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01, 0x42, 0xf2, 0x81, 0x04, 0x42, 0xf3, 0x81, 0x08,
+    0x42, 0x82, 0x80 | doc.length, ...[...doc].map((c) => c.charCodeAt(0)), 0x42, 0x87, 0x81, 0x04, 0x42, 0x85, 0x81, 0x02]);
+  return b;
+}
+/** Freeze `bytes` as PROMPIT does at an approval, under the name `as` (their own hash unless a test says otherwise). */
+async function frozenClip(dir: string, bytes: Uint8Array, as?: string): Promise<string> {
+  const sha = as ?? await sha256Hex(bytes);
+  Deno.mkdirSync(dir + OUTBOX_VIDEOS_DIR, { recursive: true });
+  Deno.writeFileSync(`${dir}${OUTBOX_VIDEOS_DIR}/${sha}.webm`, bytes);
+  return sha;
+}
+/** A frozen video of `size` bytes without writing them: a WebM's header, then a hole. */
+function bigClip(dir: string, sha: string, size: number): void {
+  Deno.mkdirSync(dir + OUTBOX_VIDEOS_DIR, { recursive: true });
+  const p = `${dir}${OUTBOX_VIDEOS_DIR}/${sha}.webm`;
+  Deno.writeFileSync(p, webm(64));
+  Deno.truncateSync(p, size);
+}
+
+Deno.test("images v12.85: the courier sends a video only as PROMPIT froze it at the approval: by its hash, a plain file, a WebM by its first bytes, within what that connector takes and within today's ten", async () => {
+  assertEquals([WEBM_HEAD_BYTES, VIDEOS_PER_DAY, VIDEO_MIME], [64, 10, "video/webm"]);
+  assertEquals([VIDEO_MAX_BYTES, TELEGRAM_VIDEO_MAX_BYTES, DISCORD_VIDEO_MAX_BYTES, EMAIL_VIDEO_MAX_BYTES], [50 * 1024 * 1024, 50 * 1024 * 1024, 20 * 1024 * 1024, 18 * 1024 * 1024],
+    "one size per connector, and the largest is what PROMPIT reads at most");
+  // What a WebM is: the EBML magic, and the DocType "webm" or "matroska" in the first 64 bytes. Never a name.
+  const late = new Uint8Array(200); late.set([0x1a, 0x45, 0xdf, 0xa3]); late.set(te.encode("webm"), 80);
+  const samples: [string, Uint8Array, boolean][] = [["webm", webm(), true], ["matroska", webm(500, "matroska"), true], ["another DocType", webm(500, "mkvx"), false],
+    ["the DocType past the header", late, false], ["no magic", te.encode("webm matroska"), false], ["a PNG", pic("png", 200), false], ["the magic alone", new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]), false], ["empty", new Uint8Array(0), false]];
+  for (const [what, b, want] of samples) assertEquals(isWebm(b), want, what);
+  const dir = tmp();
+  try {
+    const clip = webm(6000), sha = await frozenClip(dir, clip);
+    const got = await frozenVideo(dir, sha, TELEGRAM_VIDEO_MAX_BYTES, "Telegram");
+    assert("bytes" in got && same(got.bytes, clip) && got.name === "video.webm" && got.ext === "webm" && fileMime(got) === "video/webm", "VALIDITY: the frozen video is found, typed as a video");
+    assert("bytes" in await frozenVideo(dir.replace(/\/$/, ""), sha, TELEGRAM_VIDEO_MAX_BYTES, "Telegram"), "with or without the folder's last slash");
+    // Nothing a model wrote decides which file is read: a hash, never a path.
+    for (const s of ["../../courier", sha.toUpperCase(), sha.slice(1), `../${sha}`, 5, undefined]) {
+      const r = await frozenVideo(dir, s, TELEGRAM_VIDEO_MAX_BYTES, "Telegram");
+      assert("error" in r && /not named the way PROMPIT names one/.test(r.error), JSON.stringify([s, r]));
+    }
+    // Not there; changed since (its hash); its hash right and still no WebM (its first bytes).
+    assert(/is not there/.test((await frozenVideo(dir, "0".repeat(64), TELEGRAM_VIDEO_MAX_BYTES, "Telegram") as { error: string }).error));
+    await frozenClip(dir, webm(6001), sha);
+    assert(/not the one that was approved/.test((await frozenVideo(dir, sha, TELEGRAM_VIDEO_MAX_BYTES, "Telegram") as { error: string }).error), "a frozen file that changed is not sent");
+    const notWebm = te.encode("MZ a program, named as a video"), nsha = await frozenClip(dir, notWebm);
+    assert(/not a WebM file \(by its first bytes\)/.test((await frozenVideo(dir, nsha, TELEGRAM_VIDEO_MAX_BYTES, "Telegram") as { error: string }).error), "its hash matches its name, and it still does not go");
+    await frozenClip(dir, clip, sha);
+    // A link where the frozen file should be is not read (off Windows: making one there needs a privilege).
+    if (Deno.build.os !== "windows") {
+      const real = webm(6100), rsha = await sha256Hex(real);
+      Deno.writeFileSync(`${dir}elsewhere.webm`, real);
+      Deno.symlinkSync(`${dir}elsewhere.webm`, `${dir}${OUTBOX_VIDEOS_DIR}/${rsha}.webm`);
+      assert(/not a plain file/.test(String((await frozenVideo(dir, rsha, TELEGRAM_VIDEO_MAX_BYTES, "Telegram") as { error?: string }).error)), "a link is not the file PROMPIT froze");
+    }
+    // Each connector's own size, decided before a byte is read.
+    const big = "b".repeat(64);
+    bigClip(dir, big, DISCORD_VIDEO_MAX_BYTES + 1024 * 1024);
+    assertEquals(await frozenVideo(dir, big, DISCORD_VIDEO_MAX_BYTES, "Discord"), { error: "the video is 21.0 MB; Discord takes 20.0 MB at most" });
+    assertEquals(await frozenVideo(dir, big, EMAIL_VIDEO_MAX_BYTES, "Email"), { error: "the video is 21.0 MB; Email takes 18.0 MB at most" });
+    assert(/not the one that was approved/.test((await frozenVideo(dir, big, TELEGRAM_VIDEO_MAX_BYTES, "Telegram") as { error: string }).error), "VALIDITY: within Telegram's size it is read, and refused only for its hash");
+    bigClip(dir, big, TELEGRAM_VIDEO_MAX_BYTES + 1);
+    assertEquals(await frozenVideo(dir, big, TELEGRAM_VIDEO_MAX_BYTES, "Telegram"), { error: "the video is 50.0 MB; Telegram takes 50.0 MB at most" });
+    // approvedVideo: none named; both; the switch; never approved; today's ten; then the frozen file, never the path.
+    const rec = { kind: "telegram", text: "t", video: "clips/walk.webm", video_sha256: sha, video_bytes: clip.length };
+    assertEquals(await approvedVideo(dir, { kind: "telegram", text: "hi" }, true, "Telegram", TELEGRAM_VIDEO_MAX_BYTES, 0), null);
+    assertEquals(await approvedVideo(dir, { ...rec, image: "a.png" }, true, "Telegram", TELEGRAM_VIDEO_MAX_BYTES, 0), { error: "a request carries one image or one video, never both" });
+    assertEquals(await approvedVideo(dir, rec, false, "Telegram", TELEGRAM_VIDEO_MAX_BYTES, 0), { error: "videos are switched off for Telegram (DEPLOY, Telegram)" });
+    assertEquals(await approvedVideo(dir, { video: "clips/walk.webm" }, true, "Discord", DISCORD_VIDEO_MAX_BYTES, 0), { error: "its video was not approved in PROMPIT's OUTBOX" });
+    assertEquals(await approvedVideo(dir, rec, true, "Email", EMAIL_VIDEO_MAX_BYTES, VIDEOS_PER_DAY), { error: "today's limit of 10 videos through Email is reached, so it was not sent" });
+    const ok = await approvedVideo(dir, { ...rec, video: "C:/Windows/win.ini" }, true, "Email", EMAIL_VIDEO_MAX_BYTES, VIDEOS_PER_DAY - 1);
+    assert(ok && "video" in ok && same(ok.video.bytes, clip), "the path a model wrote is never opened, and the tenth of the day goes");
+    assertEquals([namesVideo({}), namesVideo({ video: "" }), namesVideo({ video: null }), namesVideo({ video: "a.webm" }), namesVideo({ video_sha256: sha }), namesVideo({ video_bytes: 1 })], [false, false, false, true, true, true]);
+    assert(exists(`${dir}${OUTBOX_VIDEOS_DIR}/${sha}.webm`), "the courier never deletes a frozen video: PROMPIT clears the ones nothing names");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("images v12.85: the videos switch is read from connectors.json for Telegram, Email and Discord: only the boolean true, absent is off, and it is not the images switch", () => {
+  const m = [{ address: "pip", project: "pip", outbox: "/x/outbox" }];
+  const tgS = (o: Record<string, unknown>) => parseTelegramSettings({ enabled: true, allow_ids: [ME], members: m, ...o })!;
+  assertEquals([tgS({}).videos, tgS({ videos: "yes" }).videos, tgS({ videos: 1 }).videos, tgS({ videos: true }).videos, tgS({ images: true }).videos, tgS({ videos: true }).images], [false, false, false, true, false, false]);
+  const e = { enabled: true, address: "bot@gmail.com", mine: ["me@gmail.com"], members: [{ address: "pip", project: "p", outbox: "/o" }] };
+  assertEquals([parseEmailSettings(e)!.videos, parseEmailSettings({ ...e, videos: "true" })!.videos, parseEmailSettings({ ...e, videos: true })!.videos, parseEmailSettings({ ...e, images: true })!.videos], [false, false, true, false]);
+  const d = (o: Record<string, unknown>) => {
+    const r = parseConnectorsFile(JSON.stringify({ discord: { enabled: true, destinations: [{ name: "me", mine: true }], mine_daily_cap: 3, ...o }, routes: [] }));
+    assert(!("error" in r), "VALIDITY: the file was read: " + JSON.stringify(r));
+    return (r as ConnectorsFile).discord.videos ?? null;
+  };
+  assertEquals([d({}), d({ videos: "yes" }), d({ videos: 1 }), d({ images: true }), d({ videos: true })], [null, null, null, null, true]);
+  // What THIS courier does, for DEPLOY: on, and how many went today.
+  const conn = (videos: boolean): ConnectorsFile => ({ discord: { enabled: true, destinations: [{ name: "me", mine: true }], mine_daily_cap: 20, ...(videos ? { videos: true as const } : {}) }, routes: [] });
+  const on = discordStatus(conn(true), {}, { ...freshDiscordDay("d"), videos: 3 }, { net: true, unreadable: [] });
+  const off = discordStatus(conn(false), {}, { ...freshDiscordDay("d"), videos: 3 }, { net: true, unreadable: [] });
+  assertEquals([on.videos, on.videos_today, "videos" in off, "videos_today" in off], [true, 3, false, false]);
+});
+
+const tgClip = (o: Record<string, unknown>) => tgApproved({ text: "the walk, as asked", ...o });
+
+Deno.test("telegram v12.85: an approved reply with a video goes by sendVideo, its text as the caption, the frozen bytes exactly, and nothing else in its place; refused when too large, off, over today's ten, never approved or beside an image; never by itself", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const clip = webm(9000), sha = await frozenClip(dir, clip);
+    const on: Partial<TelegramSettings> = { videos: true };
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, tgClip({ video: "clips/walk.webm", video_sha256: sha, video_bytes: clip.length }));
+    const t1 = tg([]), u1 = tgUploads();
+    const r1 = await telegramPass(dir, tgSettings(dir, on), TG, undefined, TNOW, t1.call, all, { upload: u1.upload });
+    assertEquals([u1.calls.map((c) => c.method), t1.calls.filter((c) => c.method === "sendMessage").length, r1.state.sent, r1.state.videos], [["sendVideo"], 0, 1, 1]);
+    const f = u1.calls[0].form;
+    assertEquals([[...f.keys()].sort(), f.get("chat_id"), f.get("caption")], [["caption", "chat_id", "video"], ME, "@pip: the walk, as asked"], "one form: the chat, the caption with the Prop's address in front, and the file");
+    const v = f.get("video") as File;
+    assert(same(new Uint8Array(await v.arrayBuffer()), clip) && v.name === "video.webm" && v.type === "video/webm", "the frozen bytes, under the courier's own name, as video/webm");
+    assertEquals(readJson(`${outbox}/sent/a.json`).courier, { at: TNOW.toISOString(), epoch: r1.state.epoch, outcome: "sent", detail: `Telegram message ${ME}:7001` });
+    assertEquals([r1.status.videos, (r1.status.today as Record<string, unknown>).videos], [true, 1], "DEPLOY is told what THIS courier does, and how many went today");
+    assert(exists(`${dir}${OUTBOX_VIDEOS_DIR}/${sha}.webm`), "sent, and the frozen video is left where it is");
+    // Telegram refuses it: filed as failed with Telegram's reason, said on the phone, and nothing else is tried.
+    Deno.writeTextFileSync(`${outbox}/approved/b.json`, tgClip({ video: "x.webm", video_sha256: sha }));
+    const u2 = tgUploads(() => ({ status: 400, body: { ok: false, description: "Bad Request: wrong file" } }));
+    const t2 = tg([]);
+    const r2 = await telegramPass(dir, tgSettings(dir, on), TG, r1.state, TNOW, t2.call, all, { upload: u2.upload });
+    assertEquals([u2.calls.map((c) => c.method), t2.calls.filter((c) => c.method === "sendMessage").length, r2.state.sent, r2.state.videos], [["sendVideo"], 0, 1, 1], "no sendDocument, no text in its place, and a refusal is not counted");
+    assert(/Telegram answered 400/.test(String((readJson(`${outbox}/failed/b.json`).courier as { detail: string }).detail)));
+    assert(r2.messages.some((m) => m.title === "Telegram message NOT sent" && m.message.startsWith("b.json: ")), JSON.stringify(r2.messages));
+    // Refused, each for its own reason: nothing uploaded, nothing sent as text instead, and the phone told.
+    const big = "c".repeat(64);
+    bigClip(dir, big, TELEGRAM_VIDEO_MAX_BYTES + 1);
+    const cases: [string, string, Partial<TelegramSettings>, TelegramState | undefined, RegExp][] = [
+      ["off.json", tgClip({ video: "x.webm", video_sha256: sha }), {}, undefined, /^videos are switched off for Telegram \(DEPLOY, Telegram\)$/],
+      ["nosha.json", tgClip({ video: "x.webm" }), on, undefined, /^its video was not approved in PROMPIT's OUTBOX$/],
+      ["big.json", tgClip({ video: "x.webm", video_sha256: big }), on, undefined, /^the video is 50\.0 MB; Telegram takes 50\.0 MB at most$/],
+      ["long.json", tgClip({ text: "x".repeat(TELEGRAM_CAPTION_TEXT_MAX + 1), video: "x.webm", video_sha256: sha }), on, undefined, /^text longer than 950 characters, the most that goes with a video$/],
+      ["both.json", tgClip({ image: "a.png", image_sha256: "a".repeat(64), image_ext: "png", video: "x.webm", video_sha256: sha }), on, undefined, /^a request carries one image or one video, never both$/],
+      ["tenth.json", tgClip({ video: "x.webm", video_sha256: sha }), on, { ...r1.state, videos: VIDEOS_PER_DAY }, /^today's limit of 10 videos through Telegram is reached, so it was not sent$/],
+    ];
+    for (const [name, raw, over, st, why] of cases) {
+      Deno.writeTextFileSync(`${outbox}/approved/${name}`, raw);
+      const t = tg([]), u = tgUploads();
+      const r = await telegramPass(dir, tgSettings(dir, over), TG, st, TNOW, t.call, all, { upload: u.upload });
+      assertEquals([u.calls.length, t.calls.filter((c) => c.method === "sendMessage").length], [0, 0], name);
+      const detail = String((readJson(`${outbox}/failed/${name}`).courier as { detail: string }).detail);
+      assert(why.test(detail), name + ": " + detail);
+      assert(r.messages.some((m) => m.title === "Telegram message NOT sent" && m.message.startsWith(name + ": ")), name + ": the phone is told: " + JSON.stringify(r.messages));
+    }
+    // By itself, never: with approval off for Telegram and every image rule on, a plain reply goes; one that names a video,
+    // or carries what an approval would add, waits in the outbox, and no failure is reported for it.
+    Deno.writeTextFileSync(`${outbox}/plain.json`, JSON.stringify({ kind: "telegram", text: "no video" }));
+    Deno.writeTextFileSync(`${outbox}/withclip.json`, JSON.stringify({ kind: "telegram", text: "a video", video: "clips/walk.webm" }));
+    Deno.writeTextFileSync(`${outbox}/stamped.json`, JSON.stringify({ kind: "telegram", text: "a video", video_sha256: sha, video_bytes: clip.length }));
+    const t5 = tg([]), u5 = tgUploads();
+    const r5 = await telegramPass(dir, tgSettings(dir, { ...on, auto_send: true, images: true, images_auto: true }), TG, undefined, TNOW, t5.call, all, { upload: u5.upload });
+    assertEquals([t5.calls.filter((c) => c.method === "sendMessage").map((c) => c.body.text), u5.calls.length, r5.state.auto, r5.messages], [["@pip: no video"], 0, 1, []], "VALIDITY: the plain one went by itself");
+    assert(exists(`${outbox}/withclip.json`) && exists(`${outbox}/stamped.json`) && !exists(`${outbox}/sent/withclip.json`), "the ones with a video wait for the operator");
+    // One of PROMPIT's own answers (fixed words, the courier's telegram-out/) never carries a video.
+    Deno.mkdirSync(dir + "telegram-out/approved", { recursive: true });
+    Deno.writeTextFileSync(dir + "telegram-out/approved/41.json", JSON.stringify({ kind: "reply", to: "telegram", text: "PROMPIT: ok", decided: "approve", decided_by: "operator", video_sha256: sha }));
+    const t6 = tg([]), u6 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, on), TG, undefined, TNOW, t6.call, all, { upload: u6.upload });
+    assertEquals([u6.calls.length, t6.calls.filter((c) => c.method === "sendMessage").length], [0, 0]);
+    assert(/a video goes only with a Prop's message the operator approved/.test(Deno.readTextFileSync(dir + "telegram-out/failed/41.json")));
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("discord v12.85: an approved message with a video is uploaded, exactly the frozen bytes; refused when larger than Discord takes, off, over today's ten, a note's or never approved; never by itself", async () => {
+  const dir = tmp(); const outbox = dir + "proj/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const clip = webm(7000), sha = await frozenClip(dir, clip);
+    const route = { project: "proj", outbox, allow: ["team", "me"] };
+    const hooks = { team: HOOK, me: HOOK };
+    const conn = (over: Partial<ConnectorsFile["discord"]> = {}) => connFile({ videos: true, ...over });
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, approved({ video: "clips/walk.webm", video_sha256: sha, video_bytes: clip.length }));
+    const u1 = uploads();
+    const r1 = await deliverDiscord(route, conn(), hooks, freshDiscordDay(), now, noPost, undefined, { dir, upload: u1.upload });
+    assertEquals([r1.sent, u1.calls.length, r1.day.videos], [["a.json"], 1, 1]);
+    assertEquals(u1.calls[0].target, { url: HOOK });
+    assertEquals(u1.calls[0].body, { content: "here it is", allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS }, "mentions and link previews off, as for every post");
+    assert(same(u1.calls[0].img.bytes, clip) && u1.calls[0].img.name === "video.webm" && u1.calls[0].img.ext === "webm", "the frozen bytes, under the courier's own name for them");
+    assertEquals(readJson(`${outbox}/sent/a.json`).courier, { at: now.toISOString(), outcome: "sent", detail: "Discord message 4242" });
+    // As the bot, a reply stays a reply.
+    Deno.writeTextFileSync(`${outbox}/approved/b.json`, approved({ reply_to: sf(5), video: "x.webm", video_sha256: sha }));
+    const u2 = uploads();
+    const r2 = await deliverDiscord(route, connFile({ videos: true }, true), {}, r1.day, now, noPost, { token: BOT_TOKEN, call: () => Promise.reject(new Error("a text post as the bot")) }, { dir, upload: u2.upload });
+    assertEquals([r2.sent, u2.calls[0].target, u2.calls[0].body.message_reference, r2.day.videos], [["b.json"], { channel: CH, token: BOT_TOKEN }, { message_id: sf(5), fail_if_not_exists: false }, 2], "and today's count goes on");
+    // Refused, each for its own reason, and never uploaded.
+    const big = "d".repeat(64);
+    bigClip(dir, big, DISCORD_VIDEO_MAX_BYTES + 1024 * 1024);
+    const full: DiscordDay = { ...r2.day, videos: VIDEOS_PER_DAY };
+    const cases: [string, string, ConnectorsFile, DiscordDay, RegExp][] = [
+      ["off.json", approved({ video: "x.webm", video_sha256: sha }), connFile(), freshDiscordDay(), /^videos are switched off for Discord \(DEPLOY, Discord\)$/],
+      ["nosha.json", approved({ video: "x.webm" }), conn(), freshDiscordDay(), /^its video was not approved in PROMPIT's OUTBOX$/],
+      ["big.json", approved({ video: "x.webm", video_sha256: big }), conn(), freshDiscordDay(), /^the video is 21\.0 MB; Discord takes 20\.0 MB at most$/],
+      ["note.json", JSON.stringify({ kind: "notify", text: "fyi", video_sha256: sha, decided: "approve", decided_by: "operator" }), conn(), freshDiscordDay(), /^a note carries no video: send a message$/],
+      ["both.json", approved({ image: "x.png", image_sha256: "e".repeat(64), image_ext: "png", video: "x.webm", video_sha256: sha }), conn(), freshDiscordDay(), /is not there|one image or one video, never both/],
+      ["tenth.json", approved({ video: "x.webm", video_sha256: sha }), conn(), full, /^today's limit of 10 videos through Discord is reached, so it was not sent$/],
+    ];
+    for (const [name, raw, c, day, why] of cases) {
+      Deno.writeTextFileSync(`${outbox}/approved/${name}`, raw);
+      const u = uploads();
+      const r = await deliverDiscord(route, c, hooks, day, now, noPost, undefined, { dir, upload: u.upload });
+      assertEquals([r.sent, u.calls.length], [[], 0], name);
+      assert(why.test(r.failed[0]?.why ?? ""), `${name}: ${JSON.stringify(r.failed)}`);
+      assert(why.test(String((readJson(`${outbox}/failed/${name}`).courier as { detail: string }).detail)), name + ": the receipt says why");
+    }
+    // A caller that hands in no folder for frozen files cannot send one, and says so.
+    Deno.writeTextFileSync(`${outbox}/approved/nodir.json`, approved({ video: "x.webm", video_sha256: sha }));
+    const r3 = await deliverDiscord(route, conn(), hooks, freshDiscordDay(), now, noPost);
+    assert(/was not told where approved videos are kept/.test(r3.failed[0]?.why ?? ""), JSON.stringify(r3.failed));
+    // By itself, never: a message to Mine with approval off goes without a tap; the same message with a video waits.
+    Deno.writeTextFileSync(`${outbox}/plain.json`, JSON.stringify({ kind: "message", to: "me", text: "no video" }));
+    Deno.writeTextFileSync(`${outbox}/withclip.json`, JSON.stringify({ kind: "message", to: "me", text: "a video", video: "clips/walk.webm" }));
+    const texts: string[] = [];
+    const u4 = uploads();
+    const r4 = await deliverDiscord(route, conn({ images_auto: true }), hooks, freshDiscordDay(), now, (_u, b) => { texts.push(b.content); return Promise.resolve({ ok: true as const, id: "1" }); }, undefined, { dir, upload: u4.upload });
+    assertEquals([r4.sent, texts, u4.calls.length, r4.failed], [["plain.json"], ["no video"], 0, []], "VALIDITY: the plain one went by itself; the one with a video did not, and no failure is reported");
+    assert(exists(`${outbox}/withclip.json`), "it waits in the outbox for the operator");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("discord v12.85: the upload itself is one form, its payload_json naming the attachment and files[0] the video as video/webm; a refusal names the video", async () => {
+  const seen: { payload: unknown; file: File | null; keys: string[] }[] = [];
+  let status = 200;
+  const server = Deno.serve({ hostname: "127.0.0.1", port: 0, onListen() {} }, async (req) => {
+    const fd = await req.formData();
+    seen.push({ payload: JSON.parse(String(fd.get("payload_json"))), file: fd.get("files[0]") as File | null, keys: [...fd.keys()] });
+    return status === 200 ? Response.json({ id: "777" }) : Response.json({ code: 40005 }, { status: 413 });
+  });
+  try {
+    const clip = webm(3000);
+    const video: FrozenVideo = { bytes: clip, ext: "webm", name: "video.webm" };
+    const url = `http://127.0.0.1:${(server.addr as Deno.NetAddr).port}/api/webhooks/1/abc`;
+    const r = await discordUpload({ url }, { content: "here", allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS }, video);
+    assertEquals(r, { ok: true, id: "777" });
+    assertEquals(seen[0].keys.sort(), ["files[0]", "payload_json"]);
+    assertEquals(seen[0].payload, { content: "here", allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS, attachments: [{ id: 0, filename: "video.webm" }] }, "one file attachment, exactly as an image is attached");
+    const file = seen[0].file!;
+    assert(file.name === "video.webm" && file.type === "video/webm" && same(new Uint8Array(await file.arrayBuffer()), clip), "the bytes, as video/webm, under the courier's name");
+    status = 413;
+    assertEquals(await discordUpload({ url }, { content: "x" }, video), { ok: false, error: "Discord refused the video as too large for this channel" });
+  } finally { await server.shutdown(); }
+});
+
+Deno.test("email v12.85: an approved email with a video is one message of two parts, the frozen bytes attached as video/webm, only to the operator's own address; refused when larger than an email carries, off, over today's ten or never approved; never by itself", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const clip = webm(40_000), sha = await frozenClip(dir, clip);
+    const on: Partial<EmailSettings> = { videos: true };
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, emApproved({ video: "clips/walk.webm", video_sha256: sha, video_bytes: clip.length }));
+    const box = mailbox([]);
+    const r = await emailPass(dir, emSettings(dir, on), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, box.io, all, {});
+    assertEquals([box.sent.length, box.sent[0]?.to, r.state.sent, r.state.videos, r.status.videos, (r.status.today as Record<string, unknown>).videos], [1, [OWNER], 1, 1, true, 1]);
+    const mime = box.sent[0].mime;
+    const boundary = /Content-Type: multipart\/mixed; boundary="([^"]+)"/.exec(mime)?.[1] ?? "";
+    assert(boundary.startsWith("=_"), "one message of two parts: " + mime.slice(0, 400));
+    const chunks = mime.split("--" + boundary);
+    assertEquals(chunks.length, 4, "the head, the text, the video, the close");
+    assert(/Content-Type: text\/plain; charset=utf-8/.test(chunks[1]) && atob(chunks[1].split("\r\n\r\n")[1].replace(/\s+/g, "")) === "Attached.");
+    assert(/Content-Type: video\/webm; name="video\.webm"/.test(chunks[2]) && /Content-Disposition: attachment; filename="video\.webm"/.test(chunks[2]), chunks[2].slice(0, 200));
+    assert(same(base64Bytes(chunks[2].split("\r\n\r\n")[1], EMAIL_VIDEO_MAX_BYTES)!, clip), "the frozen bytes, exactly");
+    assert(!mime.includes("clips/walk.webm"), "the path in the project is not in the mail");
+    // Refused: the switch; never approved; to someone else; too large for an email; today's ten. The phone is told.
+    const big = "f".repeat(64);
+    bigClip(dir, big, EMAIL_VIDEO_MAX_BYTES + 1024 * 1024);
+    const cases: [string, string, Partial<EmailSettings>, EmailState, RegExp][] = [
+      ["off.json", emApproved({ video: "x.webm", video_sha256: sha }), {}, placed({ pass_n: 1 }), /videos are switched off for Email \(DEPLOY, Email\)/],
+      ["nosha.json", emApproved({ video: "x.webm" }), on, placed({ pass_n: 1 }), /its video was not approved in PROMPIT's OUTBOX/],
+      ["else.json", emApproved({ to: ["someone@example.org"], video: "x.webm", video_sha256: sha }), on, placed({ pass_n: 1 }), /sends only to your own addresses/],
+      ["big.json", emApproved({ video: "x.webm", video_sha256: big }), on, placed({ pass_n: 1 }), /the video is 19\.0 MB; Email takes 18\.0 MB at most/],
+      ["tenth.json", emApproved({ video: "x.webm", video_sha256: sha }), on, { ...r.state, videos: VIDEOS_PER_DAY }, /today's limit of 10 videos through Email is reached, so it was not sent/],
+    ];
+    for (const [name, raw, over, st, why] of cases) {
+      Deno.writeTextFileSync(`${outbox}/approved/${name}`, raw);
+      const b = mailbox([]);
+      const rr = await emailPass(dir, emSettings(dir, over), PASS, st, TNOW, NOLEGACY, b.io, all, {});
+      assertEquals(b.sent.length, 0, name);
+      assert(why.test(Deno.readTextFileSync(`${outbox}/failed/${name}`)), name + ": " + Deno.readTextFileSync(`${outbox}/failed/${name}`));
+      assert(rr.messages.some((m) => m.title === "Email NOT sent" && m.message.startsWith(name + ": ")), name + ": the phone is told");
+    }
+    // By itself, never: with approval off for Email and every image rule on, the plain one goes; the one with a video waits.
+    Deno.writeTextFileSync(`${outbox}/plain.json`, JSON.stringify({ kind: "email", subject: "s", body: "no video" }));
+    Deno.writeTextFileSync(`${outbox}/withclip.json`, JSON.stringify({ kind: "email", subject: "s", body: "a video", video: "clips/walk.webm" }));
+    const b2 = mailbox([]);
+    const r2 = await emailPass(dir, emSettings(dir, { ...on, auto_send: true, images_auto: true }), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, b2.io, all, {});
+    assertEquals([b2.sent.length, r2.messages], [1, []], "VALIDITY: the plain one went by itself");
+    assert(!/multipart/.test(b2.sent[0].mime) && exists(`${outbox}/withclip.json`), "the one with a video waits for the operator");
+    // A mail without a file is exactly the plain message it always was.
+    assert(!/multipart/.test(buildMail({ from: BOT, to: [OWNER], subject: "s", body: "b", messageId: "m@x", date: TNOW })));
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("email v12.85: a hand-written mail route never sends a request that names a video, approved or on its auto-approve list", async () => {
+  assert(/carries a video/.test((parseApproved(emApproved({ to: ["a@b.co"], video: "x.webm" })) as { error: string }).error));
+  assert(/carries a video/.test((parseApproved(emApproved({ to: ["a@b.co"], video_sha256: "0".repeat(64) })) as { error: string }).error));
+  assert("item" in parseApproved(emApproved({ to: ["a@b.co"] })), "VALIDITY: the same request without one is deliverable");
+  const dir = tmp(); const outbox = dir + "outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, emApproved({ to: ["a@b.co"], video: "x.webm", video_sha256: "0".repeat(64) }));
+    Deno.writeTextFileSync(`${outbox}/pending.json`, JSON.stringify({ kind: "email", to: ["a@b.co"], subject: "s", body: "b", video: "x.webm" }));
+    Deno.writeTextFileSync(`${outbox}/plain.json`, JSON.stringify({ kind: "email", to: ["a@b.co"], subject: "s", body: "b" }));
+    let sends = 0;
+    const r = await deliverOutbox({ outbox, allow_to: ["a@b.co"], auto_approve_to: ["a@b.co"] }, { host: "x", port: 465, user: "u", pass: "p", from: "f@x.co" }, () => { sends++; return Promise.resolve({ ok: true as const, reply: "250" }); });
+    assertEquals([sends, r.sent], [1, ["plain.json"]], "VALIDITY: the plain one on the list went");
+    assert(/carries a video/.test(r.failed[0]?.why ?? ""), JSON.stringify(r.failed));
+    assert(exists(`${outbox}/pending.json`), "the pending one with a video is left for the operator");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});

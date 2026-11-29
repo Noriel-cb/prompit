@@ -1,0 +1,948 @@
+// prompit_audio.ts
+// Audio (AUD): the audio model's settings and their sanitiser, which files the AUD pickers offer, what an audio file is and how long, one use at a time on a secondary llama-server (prompit_secondary.ts) beside the text engine, kept loaded between uses, STOP ALL, the one function every transcript is made through, and the one a reply is read aloud through.
+//
+// Written for AUD, not moved. Nothing here may import from prompit_server.ts: the layering only points DOWN, so module
+// init can never meet a binding in its temporal dead zone.
+
+/* ---- what this is, and the walls around it ----
+ *
+ * The audio model (LiquidAI's LFM3-Audio-2B first, any llama.cpp model with an audio encoder) is run by the same
+ * llama-server PROMPIT already runs for text, as a second process on its own loopback port (AUDIO_PORT), loaded at its
+ * first use and kept for KEEP LOADED minutes after its last, and on the CPU unless the operator says otherwise. Its walls are prompit_secondary.ts's: keyed,
+ * its identity checked before the audio is sent, confined, its output capped and redacted.
+ *
+ * What it is handed is PROMPIT's: two files from the models folder, the operator's instruction, and the audio's bytes,
+ * uploaded as the one `file` of llama-server's own /v1/audio/transcriptions (in b11945 and later). That endpoint
+ * asks each model family in its own words, from the model's chat template (common_chat_get_asr_prompt: LFM2's and
+ * LFM3's "Perform ASR.", every other family "Transcribe audio to text"; read 3 November 2026), so AUD is not tailored
+ * to one family. NEVER a URL or a path: llama-server fetches a URL or opens a local path given as `input_audio.url`
+ * (tools/server/README.md, read 29 October 2026), so a name from a model would be a read of any file or a fetch of
+ * any address. audioTranscriptionForm is the one builder and a test holds it to the bytes.
+ *
+ * The bytes are judged first: a WAV, FLAC or MP3 by its own first bytes (what llama-server's miniaudio decodes), under
+ * AUDIO_MAX_BYTES, and no longer than the setting's minutes by its own header. The transcript is another model's output
+ * and untrusted: it is text, set as text by the page, and written only by the sandboxed worker. */
+
+import { joinPath, isFile, isDir, statSafe } from "./prompit_core.ts";
+import { SANDBOX_MAX_FILE_BYTES, AUDIO_PORT, AUDIO_FALLBACK_PORT, HOST } from "./prompit_config.ts";
+import { state, type AudioOpts } from "./prompit_state.ts";
+import { redactSecrets } from "./prompit_secrets.ts";
+import { isInsideRoot, writeRefusedReason, rulesFileRefusal, safeTarget, pathRefusalReason, sensitiveReadReason } from "./prompit_paths.ts";
+import { modelsDir, llamaBinary, llamaSearchNote, llama, probeLlamaFlags } from "./prompit_engine.ts";
+import { sandboxWrite } from "./prompit_sandbox.ts";
+import { broadcast } from "./prompit_wire.ts";
+import { ggufInfoCached, isAudioEncoder, isVoiceEncoder, isVisionEncoder, isMtpHead, isImageModel, isEmbeddingModel, AUDIO_LIVE_ONLY_ENCODERS } from "./prompit_gguf.ts";
+import { startSecondaryEngine, secondaryPortRefusal, type Secondary } from "./prompit_secondary.ts";
+
+export type { AudioOpts };
+
+/* ---- the settings ---- */
+
+/** The audio model's own loopback port (prompit_config.ts): on prompit.bat's and prompit.sh's --allow-net list. */
+export { AUDIO_PORT };
+/** No instruction of the operator's: llama-server asks the model in its own family's words (see the header). */
+export const AUDIO_INSTRUCTION_DEFAULT = "";
+/** What the default was until 3 November 2026, LFM's own words: kept from before, it is read as the default, since
+ *  llama-server says it to LFM anyway and another family is better asked in its own. */
+const AUDIO_INSTRUCTION_LFM = "Perform ASR.";
+export const AUDIO_INSTRUCTION_MAX = 400;
+/** The longest a file to transcribe may be, in minutes (the operator, 29 October 2026: at least 5). */
+export const AUDIO_FILE_MINUTES = { min: 1, max: 20, dflt: 5 };
+/** The longest one recording from the microphone may be, in minutes. The page stops it there; the server refuses longer. */
+export const AUDIO_MIC_MINUTES = 5;
+/** An audio file's size at most: a loose cap, the minutes are the real one (5 minutes of 48 kHz stereo WAV is 55 MB). */
+export const AUDIO_MAX_BYTES = 100 * 1024 * 1024;
+export const AUDIO_CTX = { min: 4096, max: 131072, dflt: 32768 };
+export const AUDIO_THREADS = { min: 1, max: 64, dflt: Math.max(1, Math.min(8, Number(globalThis.navigator?.hardwareConcurrency) || 4)) };
+/** The extensions an audio file may have: what llama-server's miniaudio reads. */
+export const AUDIO_EXTS = ["wav", "mp3", "flac"] as const;
+export type AudioFormat = typeof AUDIO_EXTS[number];
+/** A transcript's length at most, in characters. */
+export const AUDIO_TEXT_MAX = 400_000;
+/** What is read of the audio model's answer at most. */
+export const AUDIO_REPLY_MAX = 4 * 1024 * 1024;
+
+/** An audio model file's name as stored: one or two plain segments joined by "/", ending .gguf, or "" when it is not
+ *  one. A colon, `..`, a leading slash, a control character or a third segment is refused rather than repaired. PURE. */
+export function audioModelName(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const parts = raw.trim().replace(/\\/g, "/").split("/");
+  if (parts.length < 1 || parts.length > 2) return "";
+  for (const p of parts) {
+    // deno-lint-ignore no-control-regex
+    if (!p || p === "." || p === ".." || /[\x00-\x1f:*?"<>|%]/.test(p) || /[. ]$/.test(p) || p.length > 160) return "";
+  }
+  if (!/\.gguf$/i.test(parts[parts.length - 1])) return "";
+  return parts.join("/");
+}
+
+const clampNum = (v: unknown, r: { min: number; max: number; dflt: number }, step = 1): number => {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return r.dflt;
+  const k = Math.round(n / step) * step;
+  return Math.min(r.max, Math.max(r.min, k));
+};
+
+/** The languages LANGUAGE offers, by code: the ones LFM3-Audio was trained on (its model card) and llama.cpp names in
+ *  its own ASR prompt (common/chat.cpp, lfm3_asr_system_prompt, b11977, read 29 October 2026). Its speech takes the
+ *  same codes (tools/tts/README.md). */
+export const AUDIO_LANGUAGES: readonly (readonly [string, string])[] = [
+  ["en", "English"], ["ar", "Arabic"], ["zh", "Chinese"], ["da", "Danish"], ["nl", "Dutch"], ["fi", "Finnish"],
+  ["fr", "French"], ["de", "German"], ["el", "Greek"], ["he", "Hebrew"], ["it", "Italian"], ["ja", "Japanese"],
+  ["ko", "Korean"], ["pl", "Polish"], ["pt", "Portuguese"], ["es", "Spanish"], ["sv", "Swedish"], ["tr", "Turkish"],
+];
+/** English unless the operator picks another (the operator, 29 October 2026). */
+export const AUDIO_LANGUAGE_DEFAULT = "en";
+
+/** The language as kept: "auto" (the model tells), or one of AUDIO_LANGUAGES' codes, given as its code or its English
+ *  name in any case. Anything else, an empty one from before the list included, is English. PURE. */
+export function audioLanguage(raw: unknown): string {
+  if (typeof raw !== "string") return AUDIO_LANGUAGE_DEFAULT;
+  const s = raw.trim().toLowerCase();
+  if (s === "auto") return "auto";
+  for (const [code, name] of AUDIO_LANGUAGES) if (s === code || s === name.toLowerCase()) return code;
+  return AUDIO_LANGUAGE_DEFAULT;
+}
+
+/** A code's English name, or "" for "auto" and anything not on the list. PURE. */
+export function audioLanguageName(code: string): string {
+  return AUDIO_LANGUAGES.find(([c]) => c === code)?.[1] ?? "";
+}
+
+/** How long the audio model stays loaded after its last use, in minutes; 0 unloads it after each use. */
+export const AUDIO_IDLE_MINUTES = { min: 0, max: 60, dflt: 10 };
+/** LFM3-Audio's two voices (tools/tts/README.md, b11977). */
+export const AUDIO_VOICES = ["female", "male"] as const;
+
+/* ---- the microphone's key combination ---- */
+
+/** The microphone's key combination when none is set: the operator's own suggestion (29 October 2026). */
+export const MIC_KEY_DEFAULT = "Alt+S";
+const MIC_MODS = ["Ctrl", "Alt", "Shift", "Meta"] as const;
+
+/** A combination in its one spelling ("Ctrl+Alt+Shift+Meta+K", the modifiers in that order), or null when it is not
+ *  one: modifiers by any of their usual names, and exactly one key of A-Z, 0-9, Space or F1-F12. PURE. */
+export function micKeyName(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length > 40) return null;
+  const parts = raw.split("+").map((p) => p.trim()).filter(Boolean);
+  const mods = new Set<string>();
+  let key = "";
+  for (const p of parts) {
+    const l = p.toLowerCase();
+    const mod = l === "ctrl" || l === "control" ? "Ctrl" : l === "alt" || l === "option" ? "Alt" : l === "shift" ? "Shift"
+      : l === "meta" || l === "cmd" || l === "command" || l === "win" || l === "super" ? "Meta" : "";
+    if (mod) { if (mods.has(mod)) return null; mods.add(mod); continue; }
+    if (key) return null;
+    if (/^[a-z0-9]$/.test(l)) key = l.toUpperCase();
+    else if (l === "space") key = "Space";
+    else if (/^f([1-9]|1[0-2])$/.test(l)) key = l.toUpperCase();
+    else return null;
+  }
+  if (!key) return null;
+  return [...MIC_MODS.filter((m) => mods.has(m)), key].join("+");
+}
+
+/** Why a combination cannot start the microphone, or null. It must hold Ctrl, Alt or Meta (a key on its own, or with
+ *  Shift, is typing), and must not be one the browser, the text box or the system already answers. PURE. */
+export function micKeyRefusal(raw: unknown): string | null {
+  const name = micKeyName(raw);
+  if (!name) return `"${String(raw).slice(0, 40)}" is not a key combination: modifiers (Ctrl, Alt, Shift, Meta) and one key of A-Z, 0-9, Space or F1-F12, as Alt+S`;
+  const parts = name.split("+"), key = parts[parts.length - 1];
+  const has = (m: string) => parts.includes(m);
+  const typed = /^[A-Z0-9]$/.test(key);
+  if (!has("Ctrl") && !has("Alt") && !has("Meta")) return `${name} needs Ctrl, Alt or Meta with it, so a key typed on its own never starts the microphone`;
+  if (typed && (has("Ctrl") || has("Meta")) && !has("Alt")) return `${name} is the browser's or the text box's own (copy, paste, find, new tab...); use Alt with it`;
+  if (typed && has("Ctrl") && has("Alt")) return `${name} is AltGr on many keyboards, which types letters such as € and ł; pick one without Ctrl+Alt`;
+  const taken: Record<string, string> = {
+    "Alt+D": "the browser's address bar", "Alt+E": "the browser's menu", "Alt+F": "the browser's menu",
+    "Alt+Space": "the window's own menu", "Alt+F4": "closing the window", "Ctrl+F4": "closing the tab",
+    "Ctrl+F5": "reloading the page", "Ctrl+Space": "switching the input language", "Meta+Space": "the system's search",
+  };
+  if (taken[name]) return `${name} is ${taken[name]}`;
+  if (/^Alt\+[0-9]$/.test(name)) return `${name} switches tabs in some browsers`;
+  if (has("Ctrl") && has("Alt") && /^F([1-9]|1[0-2])$/.test(key)) return `${name} switches to a text console on Linux`;
+  return null;
+}
+
+/** The instruction as kept: one line or more of the operator's words, no control character but a newline or a tab,
+ *  at most AUDIO_INSTRUCTION_MAX; empty, LFM's old default or anything else is the default (none). PURE. */
+export function audioInstruction(raw: unknown): string {
+  const s = typeof raw === "string" ? raw.replace(/\r\n?/g, "\n").trim() : "";
+  // deno-lint-ignore no-control-regex
+  if (!s || s === AUDIO_INSTRUCTION_LFM || s.length > AUDIO_INSTRUCTION_MAX || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(s)) return AUDIO_INSTRUCTION_DEFAULT;
+  return s;
+}
+
+/** The AUD setup as the engine settings edit it, from untrusted input: every value held to its range, a file not chosen
+ *  yet (or not a model file name) "". Never null, so a setup can be filled in one field at a time. PURE. */
+export function sanitizeAudioDraft(raw: unknown): AudioOpts {
+  const o = (raw && typeof raw === "object") ? raw as Record<string, unknown> : {};
+  return {
+    model: audioModelName(o.model),
+    encoder: audioModelName(o.encoder),
+    instruction: audioInstruction(o.instruction),
+    language: audioLanguage(o.language),
+    cpu: o.cpu === undefined ? true : o.cpu === true,
+    ctx: clampNum(o.ctx, AUDIO_CTX, 1024),
+    threads: clampNum(o.threads, AUDIO_THREADS),
+    fileMinutes: clampNum(o.fileMinutes, AUDIO_FILE_MINUTES),
+    idleMinutes: clampNum(o.idleMinutes, AUDIO_IDLE_MINUTES),
+    voice: o.voice === "male" ? "male" : "female",
+    speakReplies: o.speakReplies === true,
+    micKey: micKeyRefusal(o.micKey) ? MIC_KEY_DEFAULT : micKeyName(o.micKey)!,
+  };
+}
+
+/** The setup as kept now. */
+export function audioDraft(): AudioOpts {
+  return sanitizeAudioDraft(state().audio_setup);
+}
+
+/* ---- the files ---- */
+
+/** Inside a registered project, by its own path or the path it really resolves to: a model can write there. */
+function insideAProject(p: string): boolean {
+  let real = p;
+  try { real = Deno.realPathSync(p); } catch { /* the lexical path is still checked */ }
+  return Object.values(state().projects ?? {}).some((root) => isInsideRoot(root, p) || isInsideRoot(root, real));
+}
+
+/** Where an audio model file is, or why it cannot be used. */
+export function audioModelPath(name: string): { abs: string } | { error: string } {
+  const clean = audioModelName(name);
+  if (!clean) return { error: `"${String(name).slice(0, 80)}" is not a model file name` };
+  const dir = modelsDir();
+  const abs = clean.split("/").reduce((a, seg) => joinPath(a, seg), dir);
+  if (!isFile(abs)) return { error: `${clean} is not in the models folder (${dir})` };
+  if (insideAProject(abs)) return { error: `${clean} is inside a project folder, where a model can write; PROMPIT will not hand it to llama-server` };
+  return { abs };
+}
+
+/** What one of the two AUD pickers offers, by the file's own header: "encoder" an mmproj that says it has an audio
+ *  encoder and is not a speech model's voice-copying one, "model" a model llama.cpp can load (a tokenizer, not an encoder, an MTP head or an image model); null
+ *  anything else, and a header that could not be read. */
+export type AudioFileKind = "model" | "encoder";
+export function audioFileKind(path: string): AudioFileKind | null {
+  if (!/\.gguf$/i.test(path)) return null;
+  const info = ggufInfoCached(path);
+  if (!info) return null;
+  if (isAudioEncoder(info)) return isVoiceEncoder(info) ? null : "encoder";
+  // EMB: an embedding model has a tokenizer too, and listens to nothing.
+  if (info.tokenizer && !isVisionEncoder(info) && !isMtpHead(info) && !isImageModel(info) && !isEmbeddingModel(info)) return "model";
+  return null;
+}
+
+/** The files the AUD pickers offer: .gguf in the models folder and one folder down, each with its picker, its size and
+ *  the width it has (a model's embedding length, an encoder's audio projection), so a pair that cannot load is said. */
+export function listAudioFiles(): { name: string; size: number; kind: AudioFileKind; dim: number | null }[] {
+  const dir = modelsDir();
+  if (!isDir(dir)) return [];
+  const out: { name: string; size: number; kind: AudioFileKind; dim: number | null }[] = [];
+  const take = (folder: string, prefix: string, depth: number) => {
+    let n = 0;
+    try {
+      for (const e of Deno.readDirSync(folder)) {
+        if (++n > 2_000 || out.length >= 400) return;
+        const p = joinPath(folder, e.name);
+        if (e.isFile && /\.gguf$/i.test(e.name)) {
+          // A multi-part model is loaded by its first part, which alone carries the header.
+          const part = e.name.toLowerCase().match(/-(\d{5})-of-(\d{5})\.gguf$/);
+          if (part && part[1] !== "00001") continue;
+          const name = audioModelName(prefix + e.name);
+          const kind = name ? audioFileKind(p) : null;
+          if (!name || !kind) continue;
+          const info = ggufInfoCached(p);
+          out.push({ name, size: statSafe(p)?.size ?? 0, kind, dim: (kind === "encoder" ? info?.audioProjectionDim : info?.embeddingLength) ?? null });
+        } else if (e.isDirectory && !e.isSymlink && depth === 0 && !e.name.startsWith(".")) take(p, e.name + "/", 1);
+      }
+    } catch { /* unreadable: nothing here */ }
+  };
+  take(dir, "", 0);
+  return out.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** Why the AUD setup transcribes nothing now, or null when it does: both files named, found and of their kind, their
+ *  widths not known to differ, llama-server found, and the port this process may reach. Said under AUD in the engine
+ *  settings, and the reason no run is offered the transcribe tool. */
+export function audioSetupProblem(d: AudioOpts = audioDraft()): string | null {
+  const missing = [["the audio model", d.model], ["its audio encoder", d.encoder]].filter(([, v]) => !v).map(([w]) => w);
+  if (missing.length) return `choose ${missing.join(" and ")}`;
+  const m = audioModelPath(d.model), e = audioModelPath(d.encoder);
+  if ("error" in m) return m.error;
+  if ("error" in e) return e.error;
+  if (audioFileKind(e.abs) !== "encoder") return `${d.encoder} is not an audio encoder: its header does not say clip.has_audio_encoder`;
+  if (audioFileKind(m.abs) !== "model") return `${d.model} is not a model llama.cpp can load: its header names no tokenizer, or says it is another kind of file`;
+  const width = ggufInfoCached(m.abs)?.embeddingLength ?? null, enc = ggufInfoCached(e.abs)?.audioProjectionDim ?? null;
+  const proj = ggufInfoCached(e.abs)?.audioProjector ?? "";
+  if ((AUDIO_LIVE_ONLY_ENCODERS as readonly string[]).includes(proj)) return `${d.encoder} is a live-only encoder (${proj}): llama-server runs it only on /v1/realtime, which AUD does not use`;
+  if (width && enc && width !== enc) return `${d.encoder} hands the model ${enc}-wide input and ${d.model} takes ${width}: they are not a pair (llama.cpp would refuse to load them)`;
+  if (!llamaBinary()) return `llama-server was not found. ${llamaSearchNote()}`;
+  return secondaryPortRefusal(AUDIO_PORT, "audio model");
+}
+
+/** Whether the setup's encoder can make speech, by its own header (`clip.has_gen_audio_encoder`, what llama-server's
+ *  /tts needs): false when it cannot or is not chosen, so a reply's read-aloud button is not drawn for nothing. */
+export function audioCanSpeak(d: AudioOpts = audioDraft()): boolean {
+  const e = d.encoder ? audioModelPath(d.encoder) : null;
+  return !!e && !("error" in e) && ggufInfoCached(e.abs)?.speechOut === true;
+}
+
+/** The setup Pump and Prop runs are offered the transcribe tool with, or null: the setup is not complete, or the
+ *  operator unticked "Pump and Prop may transcribe". Read at each run's start. */
+export function audioForModels(): AudioOpts | null {
+  if (state().audio_off === true) return null;
+  const d = audioDraft();
+  return audioSetupProblem(d) ? null : d;
+}
+
+/* ---- what an audio file is ---- */
+
+/** The format a name asks for, by its extension, or null. PURE. */
+export function audioFormatOfName(rel: string): AudioFormat | null {
+  const m = /\.(wav|mp3|flac)$/i.exec(String(rel ?? ""));
+  return m ? m[1].toLowerCase() as AudioFormat : null;
+}
+
+/** MPEG audio layer III: bitrates in kbit/s by version, sample rates by version. */
+const MP3_BITRATES: Record<"1" | "2", number[]> = {
+  "1": [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+  "2": [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+};
+const MP3_RATES: Record<number, number[]> = { 3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000] };
+
+/** One MPEG layer III frame header at `at`: its length, sample rate and samples, or null. PURE. */
+export function mp3FrameAt(b: Uint8Array, at: number): { len: number; rate: number; samples: number; kbps: number; mono: boolean; v1: boolean } | null {
+  if (at + 4 > b.length || b[at] !== 0xff || (b[at + 1] & 0xe0) !== 0xe0) return null;
+  const ver = (b[at + 1] >> 3) & 3, layer = (b[at + 1] >> 1) & 3;
+  if (ver === 1 || layer !== 1) return null;                 // reserved version; layer III only
+  const bi = (b[at + 2] >> 4) & 0xf, si = (b[at + 2] >> 2) & 3, pad = (b[at + 2] >> 1) & 1;
+  if (bi === 0 || bi === 15 || si === 3) return null;        // free format, bad bitrate, reserved rate
+  const v1 = ver === 3;
+  const kbps = MP3_BITRATES[v1 ? "1" : "2"][bi], rate = MP3_RATES[ver][si];
+  const samples = v1 ? 1152 : 576;
+  const len = Math.floor((samples / 8) * kbps * 1000 / rate) + pad;
+  return len >= 4 ? { len, rate, samples, kbps, mono: ((b[at + 3] >> 6) & 3) === 3, v1 } : null;
+}
+
+/** The bytes one WAV sample frame takes, by its format tag, channels and bits per sample (never its byte-rate field):
+ *  PCM, float, A-law, mu-law and the extensible header take channels × whole bytes per sample; the two 4-bit ADPCMs
+ *  take at least half a byte a channel, so a length from it is never under what the file decodes to; 0 for any other
+ *  format, or a field out of range, and the length is then not read. PURE. */
+export function wavFrameBytes(tag: number, channels: number, bits: number): number {
+  if (!(channels >= 1 && channels <= 32)) return 0;
+  if (tag === 1 || tag === 3 || tag === 6 || tag === 7 || tag === 0xfffe) return bits >= 8 && bits <= 64 && bits % 8 === 0 ? channels * bits / 8 : 0;
+  if (tag === 2 || tag === 0x11) return channels / 2;
+  return 0;
+}
+
+/** What audio these bytes are, by their own first bytes: a RIFF WAVE, a FLAC stream, or MPEG layer III (after an ID3
+ *  tag, or two frames in a row), and how long it is in seconds by its own header; null when it is none of them or its
+ *  length cannot be read. Bounded: nothing past the first 64 KiB is searched. PURE. */
+export function audioInfo(b: Uint8Array): { format: AudioFormat; seconds: number } | null {
+  const ascii = (at: number, n: number) => at + n <= b.length ? String.fromCharCode(...b.subarray(at, at + n)) : "";
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  if (ascii(0, 4) === "RIFF" && ascii(8, 4) === "WAVE") {
+    // The rate is the sample rate times one frame's bytes by the format fields: the byte-rate field is read by nothing
+    // that decodes, so a file that misstated it was measured short and passed the minutes cap (review of PR #2).
+    let off = 12, perSecond = 0;
+    for (let i = 0; i < 64 && off + 8 <= b.length; i++) {
+      const id = ascii(off, 4), size = dv.getUint32(off + 4, true);
+      const body = off + 8;
+      if (id === "fmt " && body + 16 <= b.length) {
+        const rate = dv.getUint32(body + 4, true);
+        const frame = wavFrameBytes(dv.getUint16(body, true), dv.getUint16(body + 2, true), dv.getUint16(body + 14, true));
+        perSecond = rate >= 1 && rate <= 384000 ? rate * frame : 0;
+      }
+      if (id === "data") {
+        if (!perSecond) return null;
+        // A size the stream did not know (0xFFFFFFFF, or past the end) is what is there.
+        const data = size === 0xffffffff || body + size > b.length ? b.length - body : size;
+        return { format: "wav", seconds: data / perSecond };
+      }
+      off = body + size + (size & 1);
+    }
+    return null;
+  }
+  if (ascii(0, 4) === "fLaC") {
+    // The first metadata block is STREAMINFO (type 0), 34 bytes.
+    if (b.length < 8 + 18 || (b[4] & 0x7f) !== 0) return null;
+    const s = 8;
+    const rate = (b[s + 10] << 12) | (b[s + 11] << 4) | (b[s + 12] >> 4);
+    const total = (b[s + 13] & 0x0f) * 2 ** 32 + b[s + 14] * 2 ** 24 + (b[s + 15] << 16) + (b[s + 16] << 8) + b[s + 17];
+    return rate > 0 && total > 0 ? { format: "flac", seconds: total / rate } : null;
+  }
+  let start = 0;
+  if (ascii(0, 3) === "ID3" && b.length >= 10) {
+    start = 10 + (((b[6] & 0x7f) << 21) | ((b[7] & 0x7f) << 14) | ((b[8] & 0x7f) << 7) | (b[9] & 0x7f)) + ((b[5] & 0x10) ? 10 : 0);
+  }
+  const limit = Math.min(b.length, start + 64 * 1024);
+  for (let at = start; at < limit; at++) {
+    const f = mp3FrameAt(b, at);
+    if (!f) continue;
+    // Not a tag's word: the next frame follows where this one says it ends (unless this one is the whole file).
+    if (at + f.len + 4 <= b.length && !mp3FrameAt(b, at + f.len)) continue;
+    // A Xing or Info frame counts the frames (VBR); VBRI says the same; otherwise the bitrate is the stream's.
+    const side = f.v1 ? (f.mono ? 17 : 32) : (f.mono ? 9 : 17);
+    const x = at + 4 + side;
+    const tag = ascii(x, 4);
+    if ((tag === "Xing" || tag === "Info") && x + 12 <= b.length && (dv.getUint32(x + 4) & 1)) {
+      const frames = dv.getUint32(x + 8);
+      if (frames > 0) return { format: "mp3", seconds: frames * f.samples / f.rate };
+    }
+    if (ascii(at + 36, 4) === "VBRI" && at + 36 + 18 <= b.length) {
+      const frames = dv.getUint32(at + 36 + 14);
+      if (frames > 0) return { format: "mp3", seconds: frames * f.samples / f.rate };
+    }
+    return { format: "mp3", seconds: (b.length - at) * 8 / (f.kbps * 1000) };
+  }
+  return null;
+}
+
+/** "4:05" for a length in seconds. PURE. */
+export function audioClock(seconds: number): string {
+  const s = Math.max(0, Math.round(seconds));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/** Why these bytes cannot be transcribed under a limit of `minutes`, or the format and length they are. PURE. */
+export function audioRefusal(b: Uint8Array, minutes: number): { error: string } | { format: AudioFormat; seconds: number } {
+  if (!b.length) return { error: "the audio is empty" };
+  if (b.length > AUDIO_MAX_BYTES) return { error: `the audio is ${(b.length / 1048576).toFixed(1)} MB; ${AUDIO_MAX_BYTES / 1048576} MB is the most an audio file may be` };
+  const info = audioInfo(b);
+  if (!info) return { error: "this is not audio PROMPIT can read the length of: a WAV, FLAC or MP3 file is, by its own first bytes" };
+  if (!(info.seconds > 0) || !Number.isFinite(info.seconds)) return { error: "the audio's own header says it holds no sound" };
+  if (info.seconds > minutes * 60 + 0.5) return { error: `the audio is ${audioClock(info.seconds)} long; ${minutes} minute${minutes === 1 ? "" : "s"} is the most this may be (AUD in the engine settings)` };
+  return info;
+}
+
+/** Where a file's transcript is written: beside it, its extension replaced, "talks/memo.mp3" -> "talks/memo.transcript.txt".
+ *  PURE. */
+export function transcriptRel(rel: string): string {
+  return String(rel ?? "").replace(/\.(wav|mp3|flac)$/i, "") + ".transcript.txt";
+}
+
+/* ---- one request ---- */
+
+/** The one request a transcript is asked with, PURE: the audio uploaded as the form's `file` (never a URL or a path:
+ *  see the header), the operator's instruction as `prompt` only when there is one (else llama-server asks in the
+ *  model's own words), the language's code unless "auto", temperature 0, and a cap on the answer. No
+ *  response_format: llama-server copies every field into its chat request, where "json" is not one. Pinned by a test. */
+export function audioTranscriptionForm(o: Pick<AudioOpts, "instruction" | "language" | "ctx">, bytes: Uint8Array<ArrayBuffer>, format: AudioFormat): FormData {
+  const f = new FormData();
+  f.append("file", new Blob([bytes], { type: format === "mp3" ? "audio/mpeg" : `audio/${format}` }), `audio.${format}`);
+  if (o.instruction) f.append("prompt", o.instruction);
+  if (audioLanguageName(o.language)) f.append("language", o.language);
+  f.append("temperature", "0");
+  f.append("max_tokens", String(Math.min(16384, Math.floor(o.ctx / 2))));
+  return f;
+}
+
+/** Qwen3-ASR's answer starts with the language it heard, "language English<asr_text>" (QwenLM/Qwen3-ASR
+ *  inference/utils.py, read 3 November 2026), which llama-server passes on: that tag is not the words. PURE. */
+const ASR_LANGUAGE_TAG = /^language [^<\n]{0,40}\s*<asr_text>/i;
+
+/** The words of an answer, cleaned: a string content only, line ends made \n, no control character but \n and \t, at
+ *  most AUDIO_TEXT_MAX, trimmed; or null when there are none. PURE. */
+export function transcriptOf(reply: unknown): string | null {
+  // /v1/audio/transcriptions answers { text }; a chat answer's words are read too.
+  const r = reply as { text?: unknown; choices?: { message?: { content?: unknown } }[] };
+  const raw = typeof r?.text === "string" ? r.text : r?.choices?.[0]?.message?.content;
+  if (typeof raw !== "string") return null;
+  const c = raw.trimStart().replace(ASR_LANGUAGE_TAG, "");
+  // deno-lint-ignore no-control-regex
+  const t = c.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "").trim().slice(0, AUDIO_TEXT_MAX).trim();
+  return t || null;
+}
+
+/** A response's body as text, at most `max` bytes; past it the read is cancelled and null returned. */
+async function readCapped(r: Response, max: number): Promise<string | null> {
+  if (!r.body) return "";
+  const reader = r.body.getReader();
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      n += value.length;
+      if (n > max) { await reader.cancel().catch(() => {}); return null; }
+      parts.push(value);
+    }
+  } catch {
+    return null;
+  }
+  const all = new Uint8Array(n);
+  let off = 0;
+  for (const p of parts) { all.set(p, off); off += p.length; }
+  return new TextDecoder().decode(all);
+}
+
+/** How long one transcript may take, by the audio's length: five minutes, and four times the audio on top. */
+export function audioListenMs(seconds: number): number {
+  return Math.min(90 * 60_000, 5 * 60_000 + Math.ceil(seconds * 4) * 1000);
+}
+
+/** The audio model's flags beyond the fixed ones: on the CPU, no device and the encoder kept off the card too. Only the
+ *  flags this build lists. PURE but for the build's flag list. */
+export function audioExtraArgs(o: Pick<AudioOpts, "cpu">, has: (f: string) => boolean = (f) => llama.flags.has(f)): string[] {
+  if (!o.cpu) return [];
+  return [...(has("--device") ? ["--device", "none"] : []), ...(has("--no-mmproj-offload") ? ["--no-mmproj-offload"] : [])];
+}
+
+/* ---- the audio model, kept loaded ----
+ *
+ * Loading the model was most of the wait for a short recording (the operator, 29 October 2026: "a bit slow with
+ * noticeable delay"), so it stays loaded for AUD's KEEP LOADED minutes after its last use, as the decision and embedding
+ * models do, and the next recording or reply starts at once. 0 minutes unloads it after each use, as before. It is
+ * started again when the model, the encoder, where it runs, its context, its threads or llama-server changed. STOP ALL,
+ * the idle clock and a changed setup unload it; PROMPIT's exit kills it with the other secondaries. Loading, using and
+ * unloading all take a turn in the one queue below, so nothing starts on the port while the last one is stopping. */
+
+let engine: Secondary | null = null;
+/** What the loaded engine was started with, so a changed setup starts it again. */
+let engineKey = "";
+let engineModel = "";
+/** The engine's own life: aborted (and replaced) when it is unloaded, which ends a load in flight too. A caller's stop
+ *  ends a load, never an engine already loaded. */
+let engineLife = new AbortController();
+let idleTimer: ReturnType<typeof setTimeout> | null = null;
+let lastUsed = 0;
+
+/** The model loaded now, by name, or null. */
+export function audioLoaded(): string | null { return engine && engine.alive() ? engineModel : null; }
+
+/** Steam Deck part 4: the port the audio model is on now (8084 when it fell back), else its first choice, 8081. */
+export function audioPortInUse(): number { return engine && engine.alive() ? engine.port : AUDIO_PORT; }
+
+function engineKeyOf(o: Pick<AudioOpts, "cpu" | "ctx" | "threads">, model: string, encoder: string): string {
+  return JSON.stringify([model, encoder, o.cpu, o.ctx, o.threads, llamaBinary()]);
+}
+
+function clearIdle(): void {
+  if (idleTimer !== null) { clearTimeout(idleTimer); idleTimer = null; }
+}
+
+/** The idle unload, `minutes` after the last use. Off at 0. */
+function armIdle(minutes: number): void {
+  clearIdle();
+  if (!engine || minutes <= 0) return;
+  const ms = minutes * 60_000;
+  const t = setTimeout(() => {
+    idleTimer = null;
+    unloadInTurn(`unused for ${minutes} minute${minutes === 1 ? "" : "s"}`, () => Date.now() - lastUsed >= ms).catch(() => {});
+  }, ms);
+  // A timer must not keep PROMPIT alive, or hold a test open.
+  try { Deno.unrefTimer(t as unknown as number); } catch { /* not a Deno timer */ }
+  idleTimer = t;
+}
+
+/** Unload now, inside a turn already held. True when one was loaded. Never rejects. */
+async function unloadNow(why: string): Promise<boolean> {
+  clearIdle();
+  const was = engine;
+  engine = null; engineKey = ""; engineModel = "";
+  engineLife.abort();
+  engineLife = new AbortController();
+  if (!was) return false;
+  try { await was.stop(); } catch { /* stop never rejects; held anyway */ }
+  broadcast({ event: "LLAMA_LOG", src: "audio", severity: "info", is_error: false, payload: `audio: unloaded (${why})` });
+  broadcastAudio();
+  return true;
+}
+
+/** Unload in a turn of its own, once the use ahead of it ends; `still` asked then (the idle clock's: not used since). */
+function unloadInTurn(why: string, still: () => boolean = () => true): Promise<boolean> {
+  return takeTurn(new AbortController().signal).then(async (release) => {
+    try { return release && still() ? await unloadNow(why) : false; } finally { release?.(); }
+  });
+}
+
+/** STOP ALL's and a changed setup's: unloaded once what is being made now has ended. Never rejects. */
+export function stopAudioEngine(why: string): Promise<boolean> {
+  clearIdle();
+  return unloadInTurn(why).catch(() => false);
+}
+
+/** AUD's settings saved: a setup that no longer fits the loaded engine unloads it now (its memory back at once), and
+ *  the idle clock takes the new minutes. */
+export function audioSetupSaved(o: AudioOpts): void {
+  if (!engine) return;
+  const m = audioModelPath(o.model), e = audioModelPath(o.encoder);
+  const fits = !("error" in m) && !("error" in e) && engineKeyOf(o, m.abs, e.abs) === engineKey;
+  if (!fits) { stopAudioEngine("the AUD setup changed").catch(() => {}); return; }
+  if (o.idleMinutes <= 0) { stopAudioEngine("KEEP LOADED is 0").catch(() => {}); return; }
+  if (!audioJob) armIdle(o.idleMinutes);
+}
+
+/** Steam Deck part 4: which fixed port the audio model starts on. 8081 when it is free; 8084 only when another program
+ *  holds 8081 and 8084 may be used and is free. Otherwise 8081, so the refusal the start gives for a held port stands.
+ *  `fallbackRefusal` is secondaryPortRefusal's for 8084 (not on the launch line, PROMPIT's own port, ENGINE PORT). Pure. */
+export function pickAudioPort(mainHeld: boolean, fallbackHeld: boolean, fallbackRefusal: string | null): number {
+  return mainHeld && fallbackRefusal === null && !fallbackHeld ? AUDIO_FALLBACK_PORT : AUDIO_PORT;
+}
+
+/** Whether another program holds a loopback port now: it cannot be bound. */
+function portHeld(port: number): boolean {
+  try { Deno.listen({ hostname: HOST, port }).close(); return false; } catch { return true; }
+}
+
+/** The engine for this setup: the loaded one when it fits, else started (an old one unloaded first). Inside a turn. */
+async function useEngine(o: AudioOpts, model: string, encoder: string, signal: AbortSignal, start?: typeof startSecondaryEngine): Promise<{ ok: true; engine: Secondary } | { ok: false; error: string }> {
+  clearIdle();
+  const key = engineKeyOf(o, model, encoder);
+  if (engine && engine.alive() && engineKey === key) return { ok: true, engine };
+  if (engine) await unloadNow(engineKey === key ? "it had stopped" : "the AUD setup changed");
+  // The build's flags read before the CPU's are chosen from them: the first use after a start would otherwise be
+  // launched without --device none, the probe not having run yet.
+  await probeLlamaFlags();
+  const life = engineLife;
+  // The caller's stop ends the load; once loaded, only the engine's own life does.
+  const load = new AbortController();
+  const onStop = () => load.abort();
+  signal.addEventListener("abort", onStop, { once: true });
+  try {
+    // Steam Deck part 4: 8084 only when 8081 is held; the fallback is asked only then.
+    const mainHeld = portHeld(AUDIO_PORT);
+    const port = mainHeld ? pickAudioPort(true, portHeld(AUDIO_FALLBACK_PORT), secondaryPortRefusal(AUDIO_FALLBACK_PORT, "audio model")) : AUDIO_PORT;
+    const started = await (start ?? startSecondaryEngine)({
+      label: "audio model", port, model, mmproj: encoder,
+      ctx: o.ctx, ngl: o.cpu ? 0 : 99, threads: o.threads, extraArgs: audioExtraArgs(o),
+      signal: AbortSignal.any([life.signal, load.signal]),
+      onLine: (line) => broadcast({ event: "LLAMA_LOG", src: "audio", severity: "info", is_error: false, payload: `audio: ${line}` }),
+    });
+    if (!started.ok) return started;
+    if (signal.aborted || life.signal.aborted) {
+      await started.engine.stop();
+      return { ok: false, error: "stopped while the audio model was loading" };
+    }
+    engine = started.engine; engineKey = key; engineModel = o.model;
+    return { ok: true, engine: started.engine };
+  } finally {
+    signal.removeEventListener("abort", onStop);
+  }
+}
+
+/* ---- the job: one at a time ---- */
+
+export interface AudioJob {
+  who: string;
+  what: string;
+  started: number;
+  seconds: number;
+  stage: "loading" | "listening" | "speaking";
+  controller: AbortController;
+}
+
+export let audioJob: AudioJob | null = null;
+let audioQueue: Promise<void> = Promise.resolve();
+
+/** What AUD in the engine settings and the status frame show. */
+export function audioStatus(): Record<string, unknown> | null {
+  const j = audioJob;
+  return j ? { who: j.who, what: j.what, started: j.started, seconds: j.seconds, stage: j.stage } : null;
+}
+
+function broadcastAudio(): void { broadcast({ event: "AUDIO_STATUS", payload: audioStatus(), loaded: audioLoaded() }); }
+
+/** STOP ALL's: what is being made now is stopped, and the audio model unloaded after it. "use" when something was being
+ *  made, "loaded" when the model was only loaded, null when neither. One still waiting its turn is stopped by its own
+ *  caller's signal, which STOP ALL reaches as well. */
+export function stopAudioJob(): "use" | "loaded" | null {
+  const j = audioJob, was = j ? "use" : engine ? "loaded" : null;
+  if (j) { try { j.controller.abort(); } catch { /* already gone */ } }
+  stopAudioEngine("STOP ALL").catch(() => {});
+  return was;
+}
+
+/** Wait for the job ahead to let go, or for `signal`: true when it is this one's turn. Never rejects. */
+function awaitTurn(prior: Promise<void>, signal: AbortSignal): Promise<boolean> {
+  return new Promise<boolean>((resolve) => {
+    if (signal.aborted) { resolve(false); return; }
+    const onAbort = () => resolve(false);
+    signal.addEventListener("abort", onAbort, { once: true });
+    prior.then(() => { signal.removeEventListener("abort", onAbort); resolve(true); });
+  });
+}
+
+/** A place in the queue: its release once it is this one's turn, or null when `signal` came first (its place then
+ *  passes on when the one ahead lets go). Never rejects. */
+async function takeTurn(signal: AbortSignal): Promise<(() => void) | null> {
+  const prior = audioQueue;
+  let release: () => void = () => {};
+  audioQueue = new Promise<void>((r) => { release = r; });
+  if (await awaitTurn(prior, signal)) return release;
+  prior.then(release);
+  return null;
+}
+
+/** What a caller hands transcribe and speak beside their input. */
+export interface AudioDeps {
+  signal: AbortSignal;
+  /** A line for the run's step log or the Shell pane. */
+  say?: (line: string) => void;
+  /** The server, started: the tests' stand-in. startSecondaryEngine when absent. */
+  start?: typeof startSecondaryEngine;
+}
+
+/** One use of the audio model, in its turn: the job shown, the engine loaded or reused, `work` done with it, and the
+ *  idle clock started (or the model unloaded, at KEEP LOADED 0). `noun` names what is made, for a stop's words. */
+async function inTurn<T>(o: AudioOpts, files: { model: string; encoder: string }, job: Pick<AudioJob, "who" | "what" | "seconds">, noun: string,
+  deps: AudioDeps, work: (eng: Secondary, signal: AbortSignal, j: AudioJob) => Promise<T>, failed: (error: string) => T): Promise<T> {
+  if (audioJob) deps.say?.(`● waiting for ${audioJob.what}`);
+  const release = await takeTurn(deps.signal);
+  if (!release) return failed(`stopped before ${noun} was made`);
+  const controller = new AbortController();
+  const onStop = () => controller.abort();
+  deps.signal.addEventListener("abort", onStop, { once: true });
+  const j: AudioJob = { ...job, started: Date.now(), stage: engine && engine.alive() ? "listening" : "loading", controller };
+  audioJob = j;
+  broadcastAudio();
+  try {
+    const eng = await useEngine(o, files.model, files.encoder, controller.signal, deps.start);
+    if (!eng.ok) return failed(eng.error);
+    return await work(eng.engine, controller.signal, j);
+  } catch (err) {
+    return failed(redactSecrets(err instanceof Error ? err.message : String(err)));
+  } finally {
+    deps.signal.removeEventListener("abort", onStop);
+    lastUsed = Date.now();
+    if (o.idleMinutes <= 0) await unloadNow("KEEP LOADED is 0");
+    else armIdle(o.idleMinutes);
+    audioJob = null;
+    broadcastAudio();
+    release();
+  }
+}
+
+export type Transcript = { ok: true; text: string; seconds: number; ms: number } | { ok: false; error: string };
+
+/** What a caller hands transcribe beside the bytes. */
+export interface TranscribeDeps extends AudioDeps {
+  /** The longest the audio may be, in minutes: the setting's for a file, AUDIO_MIC_MINUTES for the microphone. */
+  minutes: number;
+}
+
+/**
+ * Transcribe audio bytes with the AUD setup. Every transcript comes through here: a file from the page, Pump's and
+ * Prop's transcribe tool, and the microphone. In order: the setup, the bytes (format, size, length), one at a time, the
+ * audio model loaded (or the loaded one used), one request. Nothing is written here.
+ */
+export async function transcribe(o: AudioOpts, bytes: Uint8Array, what: string, who: string, deps: TranscribeDeps): Promise<Transcript> {
+  const fail = (error: string): Transcript => ({ ok: false, error });
+  const problem = audioSetupProblem(o);
+  if (problem) return fail(`the audio model is not set up: ${problem}`);
+  const judged = audioRefusal(bytes, deps.minutes);
+  if ("error" in judged) return fail(judged.error);
+  const m = audioModelPath(o.model), e = audioModelPath(o.encoder);
+  if ("error" in m) return fail(m.error);
+  if ("error" in e) return fail(e.error);
+  const t0 = Date.now();
+  return await inTurn(o, { model: m.abs, encoder: e.abs }, { who, what, seconds: judged.seconds }, "the transcript", deps, async (eng, signal, job) => {
+    deps.say?.(`● transcribing ${what} (${audioClock(judged.seconds)}) with ${o.model}${o.cpu ? " on the CPU" : ""}`);
+    job.stage = "listening"; broadcastAudio();
+    // The form sets its own content-type, with its boundary.
+    const body = audioTranscriptionForm(o, new Uint8Array(bytes), judged.format);
+    let r: Response;
+    try {
+      r = await fetch(eng.base + "/v1/audio/transcriptions", {
+        method: "POST", body,
+        headers: eng.headers(),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(audioListenMs(judged.seconds))]),
+      });
+    } catch (err) {
+      if (signal.aborted) return fail("stopped while the audio was being transcribed");
+      const tail = eng.tail();
+      return fail(`the audio model did not answer: ${redactSecrets(err instanceof Error ? err.message : String(err))}${tail.length ? " (" + tail.slice(-2).join(" | ") + ")" : ""}`);
+    }
+    const text = await readCapped(r, AUDIO_REPLY_MAX);
+    if (text === null) return fail(signal.aborted ? "stopped while the audio was being transcribed" : `the audio model's answer was over ${AUDIO_REPLY_MAX / 1048576} MB, so it was not read`);
+    if (!r.ok) {
+      let msg = "";
+      try { msg = String((JSON.parse(text) as { error?: { message?: unknown } })?.error?.message ?? ""); } catch { msg = text; }
+      return fail(`the audio model refused the audio (HTTP ${r.status}): ${redactSecrets(msg).slice(0, 300) || "no reason given"}`);
+    }
+    let reply: unknown;
+    try { reply = JSON.parse(text); } catch { return fail("the audio model's answer was not JSON"); }
+    const words = transcriptOf(reply);
+    if (!words) return fail("the audio model heard no words (silence, or not speech)");
+    return { ok: true, text: words, seconds: judged.seconds, ms: Date.now() - t0 };
+  }, fail);
+}
+
+/* ---- a reply read aloud ---- */
+
+/** The most one piece of speech may be, in characters: the page sends a reply a sentence or a few at a time. */
+export const AUDIO_SPEAK_CHARS = 600;
+/** The frames one piece may take at most: LFM3-Audio's are 80 ms each (tools/tts/README.md), so 60 s. */
+export const AUDIO_SPEAK_FRAMES = 750;
+/** What is read of the spoken audio at most: 60 s of 24 kHz float WAV is 5.8 MB. */
+export const AUDIO_SPEAK_MAX_BYTES = 16 * 1024 * 1024;
+/** How long one piece may take to make. */
+export const AUDIO_SPEAK_MS = 3 * 60_000;
+
+/** The words to speak, cleaned: a string only, every control character and run of space one space, trimmed; null when
+ *  empty or over AUDIO_SPEAK_CHARS (refused, not cut: the page sends pieces). PURE. */
+export function speakText(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  // deno-lint-ignore no-control-regex
+  const s = raw.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  return s && s.length <= AUDIO_SPEAK_CHARS ? s : null;
+}
+
+/** The one request body speech is asked with, PURE: the words, the voice, the language unless "auto" (the model's own
+ *  then), a whole WAV (never streamed), and a cap on its length. Pinned by a test. */
+export function speakRequestBody(o: Pick<AudioOpts, "voice" | "language">, text: string): Record<string, unknown> {
+  return {
+    input: text,
+    voice: o.voice,
+    ...(audioLanguageName(o.language) ? { lang: o.language } : {}),
+    response_format: "wav",
+    stream: false,
+    n_predict: AUDIO_SPEAK_FRAMES,
+  };
+}
+
+/** Whether these bytes are a RIFF WAVE file, by their own first bytes. PURE. */
+export function isWav(b: Uint8Array): boolean {
+  return b.length >= 12 && String.fromCharCode(...b.subarray(0, 4)) === "RIFF" && String.fromCharCode(...b.subarray(8, 12)) === "WAVE";
+}
+
+export type Speech = { ok: true; wav: Uint8Array<ArrayBuffer>; ms: number } | { ok: false; error: string };
+
+/** A response's body as bytes, at most `max`; null past it (the read is cancelled there). */
+async function readBytesCapped(r: Response, max: number): Promise<Uint8Array<ArrayBuffer> | null> {
+  if (!r.body) return new Uint8Array(0);
+  const reader = r.body.getReader();
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      n += value.length;
+      if (n > max) { await reader.cancel().catch(() => {}); return null; }
+      parts.push(value);
+    }
+  } catch {
+    return null;
+  }
+  const all = new Uint8Array(n);
+  let off = 0;
+  for (const p of parts) { all.set(p, off); off += p.length; }
+  return all;
+}
+
+/**
+ * Speak a piece of text with the AUD setup's model, through llama-server's /tts (b11977: LFM3-Audio speaks with the
+ * same model and encoder that listen). The words are a reply the operator is reading; they go to this local model only,
+ * and nothing is kept: not the words, not the audio. One at a time with transcripts, in the same queue.
+ */
+/** Why a setup cannot read a reply aloud. */
+const CANNOT_SPEAK = (o: Pick<AudioOpts, "model" | "encoder">) => `${o.model} with ${o.encoder} cannot speak: the encoder file holds no speech decoder (its header does not say clip.has_gen_audio_encoder). LFM3-Audio's and LFM3-Omni's encoders converted with their audio tokenizer can (llama.cpp tools/tts/README.md)`;
+
+export async function speak(o: AudioOpts, raw: unknown, deps: AudioDeps): Promise<Speech> {
+  const fail = (error: string): Speech => ({ ok: false, error });
+  const text = speakText(raw);
+  if (!text) return fail(`nothing to read aloud, or more than ${AUDIO_SPEAK_CHARS} characters at once`);
+  const problem = audioSetupProblem(o);
+  if (problem) return fail(`the audio model is not set up: ${problem}`);
+  // Said before anything loads: the encoder's own header says whether it can make speech.
+  if (!audioCanSpeak(o)) return fail(CANNOT_SPEAK(o));
+  const m = audioModelPath(o.model), e = audioModelPath(o.encoder);
+  if ("error" in m) return fail(m.error);
+  if ("error" in e) return fail(e.error);
+  const t0 = Date.now();
+  return await inTurn(o, { model: m.abs, encoder: e.abs }, { who: "the page", what: "a reply read aloud", seconds: 0 }, "the speech", deps, async (eng, signal, job) => {
+    job.stage = "speaking"; broadcastAudio();
+    let r: Response;
+    try {
+      r = await fetch(eng.base + "/tts", {
+        method: "POST", body: JSON.stringify(speakRequestBody(o, text)),
+        headers: { ...eng.headers(), "content-type": "application/json" },
+        signal: AbortSignal.any([signal, AbortSignal.timeout(AUDIO_SPEAK_MS)]),
+      });
+    } catch (err) {
+      if (signal.aborted) return fail("stopped while the reply was being read aloud");
+      return fail(`the audio model did not answer: ${redactSecrets(err instanceof Error ? err.message : String(err))}`);
+    }
+    const bytes = await readBytesCapped(r, AUDIO_SPEAK_MAX_BYTES);
+    if (bytes === null) return fail(signal.aborted ? "stopped while the reply was being read aloud" : `the spoken audio was over ${AUDIO_SPEAK_MAX_BYTES / 1048576} MB, so it was not read`);
+    if (!r.ok) {
+      const said = new TextDecoder().decode(bytes.subarray(0, 4096));
+      let msg = "";
+      try { msg = String((JSON.parse(said) as { error?: { message?: unknown } })?.error?.message ?? ""); } catch { msg = said; }
+      // llama-server's own words when the encoder file holds no speech decoder (server-context.cpp, b11977).
+      if (/does not support audio generation/i.test(msg)) return fail(CANNOT_SPEAK(o));
+      if (r.status === 404) return fail("this llama-server has no /tts, so it cannot read aloud; llama.cpp b11945 or newer can");
+      return fail(`the audio model refused to speak (HTTP ${r.status}): ${redactSecrets(msg).slice(0, 300) || "no reason given"}`);
+    }
+    if (!isWav(bytes)) return fail("the audio model's answer was not a WAV file");
+    return { ok: true, wav: bytes, ms: Date.now() - t0 };
+  }, fail);
+}
+
+/* ---- a file's transcript ---- */
+
+/** What a caller hands transcribeFile. */
+export interface TranscribeFileDeps extends Omit<TranscribeDeps, "minutes"> {
+  /** The mode's own refusals for writing `rel`, counted the way that mode counts them; `bytes` 0 before the transcript
+   *  exists, its size after. Null: it may be written. */
+  refuse: (rel: string, bytes: number) => string | null;
+  /** The mode's own refusals for reading the audio (a run's fences and canaries), or null. */
+  readRefuse?: (rel: string) => string | null;
+  /** Write over a transcript already there: the page's ask, never a model's. */
+  overwrite?: boolean;
+}
+
+/** `boundary` on a failure: a path guard refused it (outside the root, a name no model may write) and the caller
+ *  charges it to containment as a write's would be. */
+export type FileTranscript =
+  | { ok: true; rel: string; out: string; chars: number; seconds: number; ms: number; text: string }
+  | { ok: false; rel: string; error: string; boundary?: boolean };
+
+/**
+ * Transcribe an audio file in a project and write the transcript beside it ("memo.mp3" -> "memo.transcript.txt").
+ * Every file transcript comes through here: the page's TRANSCRIBE and the transcribe tool. The audio is read through
+ * safeTarget, under the caller's read refusals and the sensitive-file list; the transcript is written by the sandboxed
+ * worker, under the caller's write refusals asked before and after. A transcript already there is not written over
+ * unless the page asked.
+ */
+export async function transcribeFile(root: string, rel: string, o: AudioOpts, who: string, deps: TranscribeFileDeps): Promise<FileTranscript> {
+  const name = String(rel ?? "").trim();
+  const fail = (error: string, boundary = false): FileTranscript => ({ ok: false, rel: name, error, ...(boundary ? { boundary: true } : {}) });
+  if (!audioFormatOfName(name)) return fail(`${name || "(no name)"} is not an audio file name: a .wav, .mp3 or .flac file is transcribed`);
+  {
+    // The caller's own refusal charges itself (a run's fences count as that run counts them); the sensitive list is a
+    // path guard, charged by the caller as `boundary`.
+    const own = deps.readRefuse?.(name);
+    if (own) return fail(own);
+    const why = sensitiveReadReason(name);
+    if (why) return fail(why, true);
+  }
+  const abs = safeTarget(root, name);
+  if (!abs) return fail(pathRefusalReason(root, name), true);
+  const st = statSafe(abs);
+  if (!st || !st.isFile) return fail(`${name} is not in the project`);
+  if (st.size > AUDIO_MAX_BYTES) return fail(`${name} is ${(st.size / 1048576).toFixed(1)} MB; ${AUDIO_MAX_BYTES / 1048576} MB is the most an audio file may be`);
+  const out = transcriptRel(name);
+  {
+    const why = writeRefusedReason(out) ?? rulesFileRefusal(out) ?? (safeTarget(root, out) ? null : pathRefusalReason(root, out));
+    if (why) return fail(why, true);
+  }
+  const early = deps.refuse(out, 0);
+  if (early) return fail(early);
+  const outAbs = safeTarget(root, out)!;
+  if (!deps.overwrite && statSafe(outAbs)) return fail(`${out} is already there: read it, or delete it to transcribe ${name} again`);
+  let bytes: Uint8Array;
+  try { bytes = Deno.readFileSync(abs); } catch (e) { return fail(`${name} could not be read: ${redactSecrets(String(e))}`); }
+  const t = await transcribe(o, bytes, name, who, { signal: deps.signal, minutes: o.fileMinutes, say: deps.say, start: deps.start });
+  if (!t.ok) return fail(t.error);
+  const content = t.text + "\n";
+  const size = new TextEncoder().encode(content).length;
+  const late = deps.refuse(out, size);
+  if (late) return fail(late);
+  const written = await sandboxWrite(root, [{ rel: out, content }], SANDBOX_MAX_FILE_BYTES, deps.signal);
+  const w = written[0];
+  if (!w || !w.ok) return { ok: false, rel: name, error: w?.error ?? "the sandboxed writer did not write the transcript", ...(w?.boundary ? { boundary: true } : {}) };
+  return { ok: true, rel: name, out, chars: t.text.length, seconds: t.seconds, ms: t.ms, text: t.text };
+}

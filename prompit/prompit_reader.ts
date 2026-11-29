@@ -1,0 +1,352 @@
+/**
+ * PROMPIT reader — the runtime-enforced half of a loop's reads (next version: the read wall, part 2).
+ *
+ * This file is never run by hand. PROMPIT starts it once per read, with permissions scoped to one project folder and
+ * no write at all:
+ *
+ *   deno run --no-prompt --allow-read=<root> [--deny-read=<the scripts' deny list>] \
+ *            --deny-net --deny-run --deny-env --deny-sys --deny-ffi prompit_reader.ts
+ *
+ * Why it exists: PROMPIT's server runs with unscoped --allow-read, so until now a model's read happened in a process
+ * that could read the whole disk, and only PROMPIT's own code kept it inside the project. Here the RUNTIME refuses a
+ * path that leaves the project or names a file on the deny list (NotCapable), whatever any check believed.
+ *
+ * It speaks one JSON request on stdin, one JSON answer on stdout. It holds no state between invocations and can be
+ * stopped at any point without consequence. It imports nothing, as prompit_writer.ts imports nothing.
+ *
+ * A `list` reader is started WITHOUT the deny list (W3): a listing shows the names, sizes and times of fenced files, as it
+ * always has, and the list guards their contents. `text`, `bytes`, `digest` and `search` readers are started with it.
+ *
+ * The checks below are a SECOND line of defence and trust none of the server's: the path joined to the root is inside
+ * it lexically and by its real path, no part of it is a link (PROMPIT hands over the real path, so a link here means
+ * the two disagree), and it is not a credential name. The project's own `deny-read:` and `canary:` patterns are not
+ * matched here: the deny list enforces them at the runtime, and a second matcher would be one more thing to drift.
+ *
+ * A `digest` (next version: the outbox's pictures and videos) answers a file's size, its SHA-256 and its first
+ * DIGEST_HEAD_BYTES bytes, and never its content: the outbox's video check needs no more, and a 50 MB video then never
+ * crosses into PROMPIT's process. It is started with the deny list, as `text` and `bytes` are.
+ *
+ * A file's text and an image's bytes come back as base64, so the answer's size is known before it is sent: a
+ * 5,000,000-byte text is at most 6,666,668 characters and a 4 MiB image 5,592,408, both under the server's reply cap.
+ * JSON escaping of a text (a control character as \u00XX) could otherwise have made one six times its size.
+ */
+
+type SearchFile = { rel: string; tag: "read" | "sensitive" | "binary" | "gone" | "view"; view?: string; size?: number };
+type SearchLimits = { maxHits: number; maxChars: number; maxTotal: number; maxFile: number; lineCap: number };
+
+type Req =
+  | { op: "text"; root: string; rel: string; maxBytes: number }
+  | { op: "bytes"; root: string; rel: string; maxBytes: number }
+  | { op: "list"; root: string; rel: string; cap: number; locale?: unknown }
+  | { op: "search"; root: string; needle: string; files: SearchFile[]; limits: SearchLimits }
+  | { op: "digest"; root: string; rel: string; maxBytes: number };
+
+/** Which check refused: this file's own (lexical, link, outside, credential) or the runtime's (NotCapable). */
+type Layer = "lexical" | "link" | "outside" | "credential" | "runtime";
+type Refusal = { ok: false; error: string; refused: Layer; boundary: true };
+type Failure = { ok: false; error: string; missing?: true; notFile?: true; tooLarge?: true; listFailed?: true; empty?: true; changed?: true };
+
+/** The server's SENSITIVE_FILE_RE (prompit_paths.ts), this file's own copy: a test pins the two equal. */
+const SENSITIVE_FILE_RE =
+  /(^|\/)(\.env(\..+)?|\.envrc|\.npmrc|\.netrc|_netrc|\.pgpass|\.htpasswd|\.git-credentials|credentials|id_rsa|id_dsa|id_ecdsa|id_ed25519|secrets\.json|prompit_secrets\.json|codit_secrets\.json|courier\.json|\.git\/config|credentials\.json|client_secret[^/]*\.json|\.pypirc|\.docker\/config\.json|\.kube\/config)$|\.(pem|key|p12|pfx|jks|keystore|asc|gpg|kdbx|tfvars|tfvars\.json|tfstate|tfstate\.backup)$/i;
+
+const READER_IS_WIN = Deno.build.os === "windows";
+
+/** True when the runtime, not this code, refused: the kernel-level word for "that permission was not granted". */
+function isRuntimeRefusal(e: unknown): boolean {
+  return (e as Error)?.name === "NotCapable";
+}
+
+/** Segment rules, mirroring the write worker's (prompit_writer.ts safeSegment). */
+function safeSegment(seg: string): boolean {
+  if (seg === "" || seg === "." || seg === "..") return false;
+  if (seg.includes(":")) return false;
+  // deno-lint-ignore no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(seg)) return false;
+  if (READER_IS_WIN) {
+    if (/[<>"|?*]/.test(seg)) return false;
+    if (/[. ]$/.test(seg)) return false;
+    if (/^(con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(\..*)?$/i.test(seg)) return false;
+    // An 8.3 short name aliases a long one, and the deny list names the long one: refused outright here, as the writer
+    // refuses it.
+    if (/^[^\\/]{1,6}~[0-9]+(\.[^.\\/]{0,3})?$/.test(seg)) return false;
+  }
+  return true;
+}
+
+function joinPath(a: string, b: string): string {
+  const sep = READER_IS_WIN ? "\\" : "/";
+  return a.replace(/[\\/]+$/, "") + sep + b;
+}
+
+function normAbs(p: string): string {
+  let out = p.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (READER_IS_WIN) out = out.toLowerCase();
+  return out;
+}
+
+/** The segments of `rel` below the root, or null when it is not a path inside it as spelled: absolute, a drive, a
+ *  scheme, `..`, or a segment no file of PROMPIT's may have. `""` is the root itself, where `allowRoot`. */
+function segmentsOf(rel: string, allowRoot: boolean): string[] | null {
+  const raw = String(rel ?? "");
+  if (/^[\\/]/.test(raw)) return null;
+  if (/^[a-z]+:/i.test(raw)) return null;
+  const parts = raw.replace(/\\/g, "/").split("/").filter((p) => p !== "" && p !== ".");
+  if (!parts.length) return allowRoot ? [] : null;
+  for (const seg of parts) if (!safeSegment(seg)) return null;
+  return parts;
+}
+
+const refusal = (refused: Layer, error: string): Refusal => ({ ok: false, error, refused, boundary: true });
+
+/**
+ * The reader's own checks, before anything is opened. Returns the absolute path, a refusal, or a failure for a path
+ * that is not there. `seen` remembers folders already found plain within one request (a search asks many files under
+ * the same ones).
+ */
+function checked(root: string, rel: string, opts: { allowRoot?: boolean; nameCheck?: boolean; seen?: Set<string> } = {}): { abs: string } | Refusal | Failure {
+  const parts = segmentsOf(rel, opts.allowRoot === true);
+  if (!parts) return refusal("lexical", `${rel} is not a path inside the project`);
+  let abs = root;
+  for (const seg of parts) abs = joinPath(abs, seg);
+  const r = normAbs(root), a = normAbs(abs);
+  if (a !== r && !a.startsWith(r + "/")) return refusal("lexical", `${rel} is not a path inside the project`);
+  if (opts.nameCheck && SENSITIVE_FILE_RE.test(parts.join("/"))) return refusal("credential", `${rel} holds credentials`);
+  // No part of the path below the root is a link. PROMPIT resolved the links before it asked, so one here means the two
+  // disagree, and it is not followed.
+  let p = root;
+  for (let i = 0; i < parts.length; i++) {
+    p = joinPath(p, parts[i]);
+    const folder = i < parts.length - 1;
+    if (folder && opts.seen?.has(p)) continue;
+    let st: Deno.FileInfo;
+    try { st = Deno.lstatSync(p); } catch (e) {
+      if (isRuntimeRefusal(e)) return refusal("runtime", `the runtime refused ${rel}`);
+      return { ok: false, error: "file not found", missing: true };
+    }
+    if (st.isSymlink) return refusal("link", `${rel} goes through a link`);
+    if (folder) opts.seen?.add(p);
+  }
+  // And by its real path: inside the root's real path.
+  try {
+    const realRoot = normAbs(Deno.realPathSync(root)), real = normAbs(Deno.realPathSync(abs));
+    if (real !== realRoot && !real.startsWith(realRoot + "/")) return refusal("outside", `${rel} is outside the project by its real path`);
+  } catch (e) {
+    if (isRuntimeRefusal(e)) return refusal("runtime", `the runtime refused ${rel}`);
+    return { ok: false, error: "file not found", missing: true };
+  }
+  return { abs };
+}
+
+/** Bytes as base64, in chunks: one apply() over a large array overflows the stack. */
+function toBase64(bytes: Uint8Array): string {
+  let s = "";
+  const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) s += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + CH)));
+  return btoa(s);
+}
+
+/** One file's bytes, under the caller's cap: a `text` read (decoded by the server, as Deno.readTextFileSync decodes)
+ *  and a `bytes` read alike. */
+function doFile(req: { root: string; rel: string; maxBytes: number }): { ok: true; b64: string; size: number } | Refusal | Failure {
+  const at = checked(req.root, req.rel, { nameCheck: true });
+  if (!("abs" in at)) return at;
+  try {
+    const st = Deno.statSync(at.abs);
+    if (!st.isFile) return { ok: false, error: "file not found", notFile: true };
+    const cap = Math.max(0, Number(req.maxBytes) || 0);
+    if (st.size > cap) return { ok: false, error: `file is too large to read (${st.size} bytes, cap ${cap})`, tooLarge: true };
+    const bytes = Deno.readFileSync(at.abs);
+    if (bytes.length > cap) return { ok: false, error: `file is too large to read (${bytes.length} bytes, cap ${cap})`, tooLarge: true };
+    return { ok: true, b64: toBase64(bytes), size: bytes.length };
+  } catch (e) {
+    if (isRuntimeRefusal(e)) return refusal("runtime", `the runtime refused ${req.rel}`);
+    if ((e as Error)?.name === "NotFound") return { ok: false, error: "file not found", missing: true };
+    return { ok: false, error: `${(e as Error).name}: ${(e as Error).message}` };
+  }
+}
+
+/** How many of a file's first bytes a `digest` answers: the reader's own constant, never a field of the request, so no
+ *  request can make it answer more of a file. A test pins it equal to WEBM_HEAD_BYTES (prompit_images.ts). */
+const DIGEST_HEAD_BYTES = 64;
+
+/** A file's size, SHA-256 and first DIGEST_HEAD_BYTES bytes, never its content. `checked` as `text` and `bytes` are, then
+ *  readOutVideo's own steps (prompit_images.ts) line for line: lstat, a plain file, not empty, within the cap before a
+ *  byte is read, then read through the handle that was opened and only if it is the very file lstat saw, to the end. */
+async function doDigest(req: Extract<Req, { op: "digest" }>): Promise<{ ok: true; size: number; sha256: string; head: string } | Refusal | Failure> {
+  const at = checked(req.root, req.rel, { nameCheck: true });
+  if (!("abs" in at)) return at;
+  let f: Deno.FsFile | null = null;
+  try {
+    const st = Deno.lstatSync(at.abs);
+    if (st.isSymlink || !st.isFile) return { ok: false, error: "file not found", notFile: true };
+    if (st.size === 0) return { ok: false, error: "the file is empty", empty: true };
+    const cap = Math.max(0, Number(req.maxBytes) || 0);
+    if (st.size > cap) return { ok: false, error: `file is too large to read (${st.size} bytes, cap ${cap})`, tooLarge: true };
+    f = Deno.openSync(at.abs, { read: true });
+    const o = f.statSync();
+    // The inode where the system gives one; else the size and the time, which a link to another file would not share.
+    const same = o.isFile && (st.ino !== null && o.ino !== null ? o.ino === st.ino && o.dev === st.dev : o.size === st.size && o.mtime?.getTime() === st.mtime?.getTime());
+    if (!same) return { ok: false, error: "the file changed while it was read", changed: true };
+    const bytes = new Uint8Array(st.size);
+    let n = 0;
+    while (n < bytes.length) {
+      const got = f.readSync(bytes.subarray(n));
+      if (got === null) break;
+      n += got;
+    }
+    if (n !== bytes.length || f.readSync(new Uint8Array(1)) !== null) return { ok: false, error: "the file changed while it was read", changed: true };
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const sha256 = Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("");
+    return { ok: true, size: bytes.length, sha256, head: toBase64(bytes.subarray(0, DIGEST_HEAD_BYTES)) };
+  } catch (e) {
+    if (isRuntimeRefusal(e)) return refusal("runtime", `the runtime refused ${req.rel}`);
+    if ((e as Error)?.name === "NotFound") return { ok: false, error: "file not found", missing: true };
+    return { ok: false, error: `${(e as Error).name}: ${(e as Error).message}` };
+  } finally { try { f?.close(); } catch { /* closed already */ } }
+}
+
+/** Whether the link at `abs` leads to a place inside the project (W7). MEASURED on Deno 2.9.8: under
+ *  --allow-read=<root>, a stat, a read and a folder listing all FOLLOW a link inside the root to a target outside it, and
+ *  realPath names that target without asking for any permission. So this is the reader's own rule, the same with and
+ *  without a wrap and on every system: it does not report on a target outside the project. A link it cannot resolve is
+ *  not followed either. */
+function linkStaysInside(root: string, abs: string): boolean {
+  try {
+    const realRoot = normAbs(Deno.realPathSync(root)), real = normAbs(Deno.realPathSync(abs));
+    return real === realRoot || real.startsWith(realRoot + "/");
+  } catch {
+    return false;
+  }
+}
+
+/** W9: the server's own sorting locale, taken only when it is 1 to 35 letters, digits and hyphens and the runtime accepts
+ *  it; else undefined, which sorts as this process's default. A listing never fails because of it. */
+function sortLocale(v: unknown): string | undefined {
+  if (typeof v !== "string" || !/^[A-Za-z0-9-]{1,35}$/.test(v)) return undefined;
+  try { "a".localeCompare("b", v); return v; } catch { return undefined; }
+}
+
+/** One folder's entries, in listFolder's order (folders first, then files, each by localeCompare in the server's locale,
+ *  W9: this process starts with a cleared environment, so its own default is not the server's), each file with its
+ *  size and modified time while the cap lasts; `omitted` counts the rest. A size or time that cannot be had is null, and
+ *  so is one of a link's target outside the project (W7): that entry shows "?" as a broken link does. */
+function doList(req: Extract<Req, { op: "list" }>) {
+  const at = checked(req.root, req.rel, { allowRoot: true });
+  if (!("abs" in at)) return at;
+  try {
+    const entries = [...Deno.readDirSync(at.abs)];
+    const locale = sortLocale(req.locale);
+    entries.sort((a, b) => (a.isDirectory === b.isDirectory) ? a.name.localeCompare(b.name, locale) : (a.isDirectory ? -1 : 1));
+    const cap = Math.max(0, Number(req.cap) || 0);
+    const rows: { n: string; d: boolean; s?: number | null; m?: string | null }[] = [];
+    let omitted = 0;
+    for (const e of entries) {
+      if (rows.length >= cap) { omitted++; continue; }
+      if (e.isDirectory) { rows.push({ n: e.name, d: true }); continue; }
+      let s: number | null = null, m: string | null = null;
+      const p = joinPath(at.abs, e.name);
+      try {
+        const own = Deno.lstatSync(p);
+        if (!own.isSymlink || linkStaysInside(req.root, p)) {
+          const st = Deno.statSync(p);
+          s = st.size;
+          m = st.mtime ? st.mtime.toISOString() : null;
+        }
+      } catch { /* "?" */ }
+      rows.push({ n: e.name, d: false, s, m });
+    }
+    return { ok: true as const, rows, omitted };
+  } catch (e) {
+    if (isRuntimeRefusal(e)) return refusal("runtime", `the runtime refused ${req.rel || "."}`);
+    return { ok: false as const, error: String(e), listFailed: true as const };
+  }
+}
+
+/**
+ * A literal, case-insensitive search over the files the server walked and judged by name, in its order. The loop is
+ * searchProject's (prompit_looptools.ts) line for line: the same ceilings, counted the same way, so the server can
+ * write the same answer. `view` is a file the server hands over as the model sees it (the rules file); every other
+ * file is opened here, after this file's own checks.
+ */
+function doSearch(req: Extract<Req, { op: "search" }>) {
+  const q = String(req.needle ?? "").toLowerCase();
+  const L = req.limits;
+  const out: string[] = [];
+  const refusals: { rel: string; refused: Layer; error: string }[] = [];
+  let hits = 0, chars = 0, filesWithHits = 0, truncated = false;
+  let scanned = 0, skippedBig = 0, skippedBinary = 0, skippedSensitive = 0;
+  let visited = 0, stoppedAtBytes = false;
+  const seen = new Set<string>();
+  for (const f of req.files) {
+    if (hits >= L.maxHits || chars >= L.maxChars) { truncated = true; break; }
+    if (scanned >= L.maxTotal) { truncated = true; stoppedAtBytes = true; break; }
+    visited++;
+    if (f.tag === "sensitive") { skippedSensitive++; continue; }
+    if (f.tag === "binary") { skippedBinary++; continue; }
+    if (f.tag === "gone") continue;
+    let size = 0;
+    let body: string;
+    if (f.tag === "view") {
+      size = Number(f.size) || 0;
+      if (size > L.maxFile) { skippedBig++; continue; }
+      body = String(f.view ?? "");
+    } else {
+      const at = checked(req.root, f.rel, { nameCheck: true, seen });
+      if (!("abs" in at)) {
+        if ("refused" in at) refusals.push({ rel: f.rel, refused: at.refused, error: at.error });
+        continue;
+      }
+      try {
+        const st = Deno.statSync(at.abs);
+        if (!st.isFile) continue;
+        size = st.size;
+      } catch (e) {
+        if (isRuntimeRefusal(e)) refusals.push({ rel: f.rel, refused: "runtime", error: `the runtime refused ${f.rel}` });
+        continue;
+      }
+      if (size > L.maxFile) { skippedBig++; continue; }
+      try { body = Deno.readTextFileSync(at.abs); } catch (e) {
+        if (isRuntimeRefusal(e)) refusals.push({ rel: f.rel, refused: "runtime", error: `the runtime refused ${f.rel}` });
+        continue;
+      }
+    }
+    scanned += size;
+    if (body.indexOf("\n") === -1 && body.length > L.lineCap * 4) continue;
+    if (!body.toLowerCase().includes(q)) continue;
+    filesWithHits++;
+    const lines = body.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      if (hits >= L.maxHits || chars >= L.maxChars) { truncated = true; break; }
+      if (!lines[i].toLowerCase().includes(q)) continue;
+      const text = lines[i].length > L.lineCap ? lines[i].slice(0, L.lineCap) + "…" : lines[i];
+      const line = `${f.rel}:${i + 1}: ${text.trim()}`;
+      out.push(line);
+      hits++; chars += line.length + 1;
+    }
+  }
+  return { ok: true as const, out, hits, filesWithHits, truncated, visited, stoppedAtBytes, skippedBig, skippedBinary, skippedSensitive, refusals };
+}
+
+async function main(): Promise<void> {
+  const raw = await new Response(Deno.stdin.readable).text();
+  let req: Req;
+  try {
+    req = JSON.parse(raw);
+  } catch {
+    console.log(JSON.stringify({ ok: false, error: "bad request" }));
+    return;
+  }
+  try {
+    if (!req || typeof req !== "object" || typeof req.root !== "string" || !req.root) console.log(JSON.stringify({ ok: false, error: "bad request" }));
+    else if (req.op === "text" || req.op === "bytes") console.log(JSON.stringify(doFile(req)));
+    else if (req.op === "list") console.log(JSON.stringify(doList(req)));
+    else if (req.op === "search") console.log(JSON.stringify(doSearch(req)));
+    else if (req.op === "digest") console.log(JSON.stringify(await doDigest(req)));
+    else console.log(JSON.stringify({ ok: false, error: "unknown op" }));
+  } catch (e) {
+    console.log(JSON.stringify({ ok: false, error: `${(e as Error).name}: ${(e as Error).message}` }));
+  }
+}
+
+if (import.meta.main) await main();

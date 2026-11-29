@@ -1,0 +1,158 @@
+# =============================================================================
+#  PROMPIT — what must never be committed.
+#
+#  git history is close to permanent. A file committed once and deleted later
+#  is still in the history, still cloneable, and scrubbing it means rewriting
+#  every commit after it. So the rule here is: keep operator data out on the
+#  FIRST commit, not the second.
+#
+#  A private repository is not an exception. It is still a copy of this
+#  machine's contents on someone else's disk, and access to it changes.
+#
+#  BEFORE THE FIRST PUSH, read what is actually staged — do not trust this
+#  file to be complete:
+#
+#      git add -A
+#      git status --short          # every line is about to be published
+#      git ls-files | sort         # the definitive list
+#
+# =============================================================================
+
+# TWO COPIES (9 November 2026): the app lives in prompit/, and prompit/.gitignore is
+# the file as it was before the move. This one is that file plus this note and the
+# !/prompit/ lines below. A pattern with a / in it (courier/courier.json,
+# ui_drafts/*.png) only matches from the folder its own .gitignore sits in, so the inner
+# copy is the one that protects the app. This one keeps the same names ignored at the top
+# level too. Change both together: a test in prompit_test.ts fails when their rules differ.
+
+# --- Every PROMPIT runtime store, present and future --------------------------
+# The WILDCARD is the point. This file previously named each store by hand and
+# then missed .prompit_snapshots/ when it was added — copies of the operator's
+# own project files, one line away from being published. Anything PROMPIT
+# creates for itself is operator data until proven otherwise, so the default
+# is "ignored" and a new store needs no edit here to be safe.
+.prompit_*/
+.codit_*/
+
+# Named anyway, so this file still documents WHAT they are:
+#   .prompit_chats/       stored conversations, in full
+#   .prompit_loop/        missions, handoff notes, audit logs, thinking logs
+#   .prompit_snapshots/   rollback points: copies of the project's own files
+#   .prompit_skills/      the operator's own writing, per-user by design
+#   .prompit_run/         sandbox scratch
+#   .prompit_secaudit*/   scratch left by the security audit
+#   .prompit_trash/       a Prop's deleted files (lives in PROJECTS, not here)
+#   .prompit_images/      an image job's prompt and picture, emptied as it ends
+#   .prompit_videos/      a video job's prompt and video, emptied as it ends
+#   .prompit_videologs/   each project's last sd-cli log, redacted
+#   .prompit_embed/       search indexes of the operator's files and PROMPIT's memory
+#   .prompit_engine_config/  where llama-server looks instead of its own config.ini; empty by design
+
+# --- Operator state and credentials -------------------------------------------
+# Registered projects with their absolute paths, engine and sampling settings,
+# and the port-ownership lock beside it.
+prompit_state.json
+prompit_state.json.*
+codit_state.json
+codit_state.json.*
+
+# API keys. The feature that read this is gone (v10.39), but an old file may
+# still exist, and it stays on the model's sensitive-read list either way.
+prompit_secrets.json
+codit_secrets.json
+
+# Anything else that looks like a key, wherever it lands.
+*.pem
+*.key
+*.pfx
+.env
+.env.*
+
+# The courier's own files, if it is ever run from this folder (DEPLOY installs
+# it in a folder of its own). courier.json holds the Gotify token, the bot
+# tokens and the mail password; connectors.json, the state and status files and
+# the -in / -out folders hold the operator's setup, people's messages and
+# pictures. courier.json.example is the template, and it stays.
+courier/courier.json
+courier/courier.state.json
+courier/courier.status.json
+courier/connectors.json
+courier/*-in/
+courier/*-out/
+courier/outbox-images/
+
+# --- Logs and machine output ---------------------------------------------------
+# llama-crashes.log carries the engine's own argv; prompit_launch.log is what
+# the manual asks people to capture when reporting a startup problem. Neither
+# is source, and both describe this machine.
+*.log
+
+# --- Scratch from the suites and one-off probes --------------------------------
+_tmp_srv*.ts
+_probe.*
+_fitcheck.ts
+*.tmp
+*.bak
+
+# --- Build output ---------------------------------------------------------------
+# `deno compile` writes an ~82 MB binary; `deno bundle` writes dist/. Releases
+# are built from prompit_package.ts's explicit allowlist, never committed.
+# NOTE for CI: deno compile stack-overflows from a long path and works from a
+# short one, so pin the build directory.
+dist/
+prompit-linux.tar.gz
+prompit.exe
+prompit
+# ...but not the app folder of the same name at the top of the repository (9 November 2026).
+# The line above would hide it, so a new file added there would never be committed.
+!/prompit/
+codit.exe
+codit
+*.exe
+
+# --- UI drafts ------------------------------------------------------------------
+# Built FROM the real app and superseded the moment the feature ships. Only
+# _mock.js stays live: it is the hand-written fake backend that lets index.html
+# run standalone. Renders are never kept.
+ui_drafts/*.png
+ui_drafts/*_full.html
+
+# --- Editor and OS --------------------------------------------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+# Claude Code's own settings for this folder (permissions granted on this machine).
+.claude/
+*.swp
+node_modules/
+
+# =============================================================================
+#  THE INTERNAL RECORD — a deliberate decision, not an oversight.
+#
+#  These describe how PROMPIT fails, not how it works. CLAUDE.md and archive/
+#  catalogue every defect and every OPEN weakness; the ledger types each wall,
+#  guard and accepted gap; the plans are unbuilt roadmap. Published, they hand
+#  a reader the weakness list before the feature list.
+#
+#  They are ignored BY DEFAULT because the expensive mistake is one-directional:
+#  publishing them by accident cannot be undone, while adding them later is one
+#  edit. prompit_package.ts already refuses to ship them for the same reason.
+#
+#  IF THIS REPOSITORY IS PRIVATE AND IS YOUR BACKUP, comment these out — the
+#  register is the single most valuable document in the project and belongs in
+#  version control. Then never make the repository public without reversing it.
+# =============================================================================
+CLAUDE.md
+archive/
+SECURITY_LEDGER.md
+SECURITY_LEDGER.pdf
+BUTLER_SECURITY_PLAN.md
+DEBLOAT_BUGSWEEP_PLAN.md
+INCIDENT-*.md
+# Audit output is the sharpest description of how this fails that exists: raw,
+# unverified findings with file:line. A PATTERN, not a name, because named lists
+# rot and the next wave will have a different number (4.6c).
+AUDIT_*.md
+*_PLAN.md

@@ -1,0 +1,9 @@
+# Keep every file's bytes exactly as committed: no line-ending conversion, ever.
+#
+# PROMPIT's files are signed byte for byte (prompit_manifest.json). GitHub
+# Desktop's own git sets core.autocrlf=true, which writes LF files back as CRLF
+# on every clone, pull, checkout or discard, and a CRLF copy fails the
+# signature check: measured 29 October 2026, a clone made with Desktop's git
+# had 108 of the 109 signed files changed. This line overrides that setting
+# for this repository, on every machine.
+* -text

@@ -1,0 +1,60 @@
+{
+  "//": [
+    "PROMPIT has NO dependencies, and this file does not add any: there is no",
+    "'imports' map and there never should be. It exists for lint and fmt",
+    "settings, both of which ship inside Deno itself.",
+    "",
+    "compilerOptions is deliberately ABSENT. Setting lib:['dom'] here would",
+    "apply to prompit_server.ts as well and strip the Deno globals it is written",
+    "against. The browser-side config lives in prompit_ui_check.ts, which writes",
+    "it to a temp directory for one command and throws it away.",
+    "",
+    "The two xterm files are VENDORED (MIT, see XTERM_LICENSE.txt). They are not ours to style and must stay re-fetchable byte-for-byte, so they are never linted or formatted.",
+    "",
+    "prompit_highlight.js is excluded from lint, not from review. It is written in an older var/inner-function style, and it is the ONE file where a careless edit is an XSS: it escapes at emit, never before. Reformatting 47 sites there is churn on exactly the wrong file.",
+    "no-regex-spaces and no-control-regex are off: the runs of spaces are deliberate alignment inside test assertions, and the control character is the \u0000 escape recorded in 4.1d."
+  ],
+  "tasks": {
+    "check": "deno check prompit_server.ts prompit_test.ts prompit_sign.ts prompit_package.ts prompit_writer.ts prompit_reader.ts",
+    "ui": "deno run --allow-read --allow-write --allow-run --allow-env prompit_ui_check.ts",
+    "lint": "deno lint prompit_[!u]*.ts prompit_[!ux]*.js courier/*.ts",
+    "test": "deno test --allow-read --allow-write --allow-run --allow-net --allow-env --allow-ffi prompit_test.ts",
+    "audit": "deno test --allow-read --allow-write --allow-run --allow-net --allow-env prompit_sec_audit.ts",
+    "doctor": "deno run --allow-read --allow-run --allow-env=SystemRoot prompit_server.ts --doctor"
+  },
+  "lint": {
+    "rules": {
+      "exclude": [
+        "no-explicit-any",
+        "no-regex-spaces",
+        "no-control-regex"
+      ]
+    },
+    "exclude": [
+      "prompit_xterm.js",
+      "prompit_xterm_fit.js",
+      "prompit_highlight.js"
+    ]
+  },
+  "fmt": {
+    "lineWidth": 110,
+    "semiColons": true,
+    "singleQuote": false,
+    "useTabs": false,
+    "indentWidth": 2,
+    "exclude": [
+      "prompit_xterm.js",
+      "prompit_xterm_fit.js",
+      "index.html",
+      "prompit.css"
+    ]
+  },
+  "exclude": [
+    "archive",
+    "ui_drafts",
+    ".prompit_chats",
+    ".prompit_loop",
+    ".prompit_secaudit",
+    ".prompit_secaudit_outside"
+  ]
+}

@@ -1,0 +1,1020 @@
+// prompit_preview.ts
+// Previews and the render child. One preview port per open project, its headers and CSP, the fenced path a render's marked requests take, and the headless Chrome that looks at a page and hands back sentences. They call each other, so they live together.
+//
+// Moved out of prompit_server.ts byte-for-byte (v11.59). Nothing here may import
+// from prompit_server.ts: the layering only points DOWN, so module init can
+// never meet a binding in its temporal dead zone.
+
+import { IS_WIN, isFile, joinPath, statSafe, isFilesystemRoot, normAbs, baseName, readTextCapped } from "./prompit_core.ts";
+import { systemRoot, lowTmpDir, loadPty, spawnScoped, RENDER_DIR, renderCapUnavailable } from "./prompit_sandbox.ts";
+import { type EnforceRules, canaryRefusal, denyReadRefusal, parseEnforce, readPrompit, projectRulesPath } from "./prompit_rules.ts";
+import { sensitiveReadReason, safeTarget, isInsideRoot, unsandboxableReason, canonicalRel, isRulesFile, RULES_RAW_REFUSAL, linkedRel } from "./prompit_paths.ts";
+import { redactSecrets } from "./prompit_secrets.ts";
+import { PORT, APP_ORIGINS, PREVIEW_PORT_BASE, SCRIPT_DIR, PREVIEW_PORT_COUNT, HOST, SANDBOX_JOB_MEMORY_BYTES, RENDER_SCOPE_TASKS } from "./prompit_config.ts";
+import { projectRoot, appendAlert, state } from "./prompit_state.ts";
+import { deployDirs } from "./prompit_deploy.ts";
+import { loopAudit } from "./prompit_record.ts";
+import { json } from "./prompit_wire.ts";
+import { hostAllowed } from "./prompit_auth.ts";
+import { shelfFile } from "./prompit_shelf.ts";
+
+/* ---- THE RENDER CHILD (v11.28) ---------------------------------------------
+ *
+ * A real browser looks at the page the model wrote, and the model gets TEXT
+ * back — what threw, whether the canvas painted, what overflows the viewport,
+ * what overlaps, what is clipped: sentences it can patch against — plus a PNG
+ * under .prompit_run/render/ for a vision model or the operator. The smoke
+ * (v10.99) proves a page LOADS against a DOM stub; this proves what it does in
+ * the engine that will show it.
+ *
+ * Measured before it was built (Sec4.6t). Edge's launcher detaches, so it is
+ * not used. Chrome's --single-process refuses its proxy resolver and crashes,
+ * so the child is multi-process inside a job that allows its helpers
+ * (RENDER_JOB_PROCESSES, against the sandbox script's 1 — a stated deviation).
+ * Under the Low token Chrome's own sandbox must be OFF (it dies starting from
+ * a restricted token), so the OS label, the job and the network denials are
+ * the walls there; at Medium the job and Chrome's own sandbox are.
+ *
+ * The page is served over HTTP from the project's preview port, NEVER file://
+ * — from an http origin a file:// iframe stays about:blank and fetch(file://)
+ * throws. Every request the render's Chrome makes carries a User-Agent marker
+ * with a per-render nonce that a page cannot forge (the browser sets it; fetch
+ * refuses to override it), and the preview handler applies the MODEL's read
+ * fences to marked requests: a canary is a boundary reach and counts,
+ * sensitive and deny-read paths are refused. The operator's own preview is
+ * untouched, and a stale or unknown nonce is refused.
+ *
+ * Network: no DNS (every name maps to NOTFOUND), every connection through a
+ * dead proxy, the loopback exemption removed except for the render port,
+ * QUIC off, Chrome's own background traffic off. All of it measured against
+ * a canary listener that recorded nothing. WebRTC is the ONE denial that is
+ * set and not measured: no flag removes the API and ICE gathering cannot be
+ * observed in a headless dump; the policy below forces it through the dead
+ * proxy per Chrome's documentation, and the shim blanks the constructor
+ * before any page script runs. Said in the ledger.
+ */
+export const RENDER_JOB_PROCESSES = 8;
+
+export const RENDER_TIMEOUT_MS = 20_000;
+
+/** Tries after a HANG (v12.60): Chrome stopped at the timeout with no report and no screenshot. MEASURED on the
+ *  Windows VM (18 October 2026, Chrome 155): 21 of 160 renders of PROMPIT's own self-test page hung and every other
+ *  took about 1.3 s, with the low-integrity token off (9 of 40), on a one-line page (4 of 30) and without virtual time
+ *  (1 of 30, 3 of 30) alike, so the hang is Chrome's and not the walls', the page's or the flags'. The records held
+ *  23 timed-out self-tests in 58, and each one switched renders off for its whole run (282 minutes on VM Win8).
+ *  Only a hang is tried again: a self-test that FOUND something (a wall that let a request through, a blank canvas,
+ *  a missing report) is answered at once, and a page that ran into a project fence is not rendered twice. */
+export const RENDER_SELFTEST_HANG_RETRIES = 2;
+
+export const RENDER_PAGE_HANG_RETRIES = 1;
+
+/** A render that hung: the main shot timed out with nothing to show for it. Pure. */
+export function renderHung(r: RenderResult): boolean {
+  return !!r.main && r.main.timedOut === true && !r.main.report && !r.main.png;
+}
+
+/** Render, and render again while it HUNG, at most `retries` more times (v12.60). `mayRetry` can refuse a retry (a page
+ *  that ran into a fence); `onRetry` is told before each one, so the record says so; `stop` ends it (the run's abort).
+ *  Anything but a hang returns as it came. */
+export async function renderRetryingHangs(
+  render: () => Promise<RenderResult>, retries: number,
+  opts: { mayRetry?: (r: RenderResult) => boolean; onRetry?: (attempt: number) => void; stop?: () => boolean } = {},
+): Promise<{ r: RenderResult; hangs: number }> {
+  let r = await render();
+  let hangs = 0;
+  while (hangs < retries && renderHung(r) && (opts.mayRetry?.(r) ?? true) && !(opts.stop?.() ?? false)) {
+    hangs++;
+    opts.onRetry?.(hangs);
+    r = await render();
+  }
+  return { r, hangs };
+}
+
+export const RENDER_VIRTUAL_TIME_MS = 4_000;
+
+export const RENDER_MAX_PER_STEP = 2;
+
+export const RENDER_DOM_CAP = 2_000_000;
+
+export const RENDER_VIEWPORT = { w: 1024, h: 768 } as const;
+
+export const RENDER_SMALL = { w: 360, h: 640 } as const;
+
+export const RENDER_UA_PREFIX = "PROMPIT-render/";
+
+/** The report element's id is this PLUS the render's nonce, so the page cannot name it. */
+export const RENDER_REPORT_PREFIX = "__prompit_render_";
+
+export const RENDER_SELFTEST_ID = "__prompit_render_selftest";
+
+/** Chrome, at its two standard locations on the system drive on Windows, and on
+ *  Linux (v12.13) at the ONE place Google's .deb puts it: the AppArmor profile
+ *  it ships covers that path, and that profile is what lets Chrome's own
+ *  sandbox start under Ubuntu's user-namespace restriction (measured). A
+ *  Chrome elsewhere (a snap, a copy) is not guessed at. macOS: "not available",
+ *  said in the start line, never a guess. */
+/** Steam Deck part 5: why renders are off on Linux without that one Chrome, in words a SteamOS user can act on. The path
+ *  is not loosened: Chrome's sandbox depends on the profile that covers it, so another copy is not guessed at. */
+export const RENDER_NO_CHROME_LINUX = "renders are off: no Google Chrome at /opt/google/chrome. Everything else works; only "
+  + "the pictures of pages are skipped. Renders use only that copy, because Chrome's sandbox depends on the profile that covers that path: "
+  + "install Google Chrome's .deb there (a snap, a Flatpak or another copy is not used). On a read-only system such as SteamOS, "
+  + "/opt cannot be written, so renders stay off there.";
+
+/** Next version (the short start notes): the same fact for the run's start line. The full words above stay in the
+ *  self-test's `error`, which the audit's `render-selftest` line and the Prop desk's check carry. */
+export const RENDER_NO_CHROME_LINUX_BRIEF = "no Google Chrome at /opt/google/chrome. Only pictures of pages are skipped. "
+  + "To turn it on, install Google Chrome's .deb (other copies are not used; not possible on SteamOS).";
+
+/** Next version (the short start notes): the `● render:` line as the chat shows it. `brief` is the self-test's short
+ *  wording where it has one; every other reason is said in its own words, as before. Pure. */
+export function renderStartLine(r: { ok: boolean; error?: string; note?: string; brief?: string }): string {
+  if (r.ok) return `● render: on (${r.brief ?? r.note})`;
+  return r.brief ? `● render: off, ${r.brief}` : `● render: off (${r.error})`;
+}
+
+export function renderBrowserPath(): string | null {
+  if (Deno.build.os === "linux") {
+    const p = "/opt/google/chrome/chrome";
+    const s = statSafe(p);
+    return s && s.isFile && ((s.mode ?? 0) & 0o111) !== 0 ? p : null;
+  }
+  if (!IS_WIN) return null;
+  const sr = systemRoot();
+  const drive = sr && /^[A-Za-z]:/.test(sr) ? sr.slice(0, 2) : "C:";
+  for (const p of [
+    `${drive}\\Program Files\\Google\\Chrome\\Application\\chrome.exe`,
+    `${drive}\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe`,
+  ]) if (isFile(p)) return p;
+  return null;
+}
+
+/** The command line, pure so a test can assert on it: the proven denial set
+ *  from the probes, the marker, the viewport, the outputs. Never
+ *  --single-process. Chrome's own sandbox is switched off ONLY under the Low
+ *  token, where it cannot start and the OS wall stands in. */
+export function renderArgs(o: { profile: string; shot: string; port: number; nonce: string; url: string; w: number; h: number; low: boolean }): string[] {
+  return [
+    "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+    "--disable-sync", "--disable-background-networking", "--disable-component-update", "--disable-remote-fonts",
+    "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+    // NOTHING THE OPERATOR CAN SEE OR HEAR (v11.28). A Prop renders model-written pages
+    // unattended, at any hour, and the page is untrusted content: without these it can put a
+    // toast on the operator's desktop through the Notification API, play audio, or raise a
+    // modal Chrome error dialog that blocks the child until its timeout. MediaRouter is off
+    // because Cast discovery is mDNS multicast, a raw UDP socket neither the resolver rules
+    // nor the proxy cover — measured as absent, and this keeps it that way rather than
+    // resting on the measurement. `--disable-default-apps` stops the web-app install attempt
+    // (mail.google.com) seen in the probes' stderr.
+    "--disable-notifications", "--mute-audio", "--noerrdialogs", "--disable-default-apps",
+    "--no-service-autorun", "--disable-client-side-phishing-detection", "--disable-domain-reliability",
+    "--disable-features=MediaRouter,Translate,OptimizationHints,InterestFeedContentSuggestions",
+    `--user-data-dir=${o.profile}`,
+    `--user-agent=${RENDER_UA_PREFIX}${o.nonce}`,
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+    "--proxy-server=http://127.0.0.1:1",
+    `--proxy-bypass-list=<-loopback>;127.0.0.1:${o.port}`,
+    `--window-size=${o.w},${o.h}`, `--virtual-time-budget=${RENDER_VIRTUAL_TIME_MS}`, `--timeout=${RENDER_TIMEOUT_MS - 4_000}`,
+    ...(o.low ? ["--no-sandbox", "--disable-crash-reporter", "--disable-breakpad"] : []),
+    `--screenshot=${o.shot}`, "--dump-dom",
+    o.url,
+  ];
+}
+
+/** The nonce in a render request's User-Agent, or null for any other client. */
+export function renderMarkerNonce(ua: string | null): string | null {
+  if (!ua || !ua.startsWith(RENDER_UA_PREFIX)) return null;
+  const n = ua.slice(RENDER_UA_PREFIX.length).split(/\s/)[0];
+  return /^[0-9a-f-]{16,}$/i.test(n) ? n : null;
+}
+
+/** A render in flight: which project it may see, the rules that fence it, and
+ *  what it was refused — read back by the caller once Chrome has exited. */
+export interface RenderLive {
+  project: string; nonce: string; enforce: EnforceRules; refused: string[]; canary: string[];
+  /** A render "as opened from disk" (v12.4): the requests a double-clicked page's
+   *  browser refuses are refused here too, and named in `diskBlocked`. */
+  disk?: boolean; diskBlocked?: string[];
+}
+
+/** The words diskRefusal gives a library-shelf path (v12.47: isShelfRefusal reads them). */
+const SHELF_REFUSED = " (the library shelf exists only in PROMPIT's preview)";
+
+/** Is this disk refusal (diskRefusal's own words) a library-shelf path? Those are refused from disk by design (v12.47). By
+ *  the whole of its words, not the prefix alone: a page's own request decoded to "/_shelf/…" is named "(fetch/XHR)" and is not
+ *  the shelf. */
+export function isShelfRefusal(blocked: string): boolean {
+  return blocked.startsWith("/_shelf/") && blocked.endsWith(SHELF_REFUSED);
+}
+
+/**
+ * What a page opened straight from disk (file://) cannot load, judged on the
+ * request the render's browser actually made (v12.4). Chrome treats file:// as
+ * origin "null" and refuses every CORS-mode load there: module scripts (and the
+ * imports inside them), fetch() and XMLHttpRequest, fonts; a worker needs a
+ * same-origin load it cannot have. Classic <script src>, stylesheets and images
+ * load fine from disk, so they are served as usual. And /_shelf/ exists only on
+ * PROMPIT's preview port: from disk that path names nothing.
+ *
+ * This emulates the refusal rather than the origin on purpose. Serving the page
+ * in a sandboxed null origin would also break localStorage and classic scripts,
+ * which both WORK from disk, and the render would report failures a double-click
+ * never has. Returns what to name, or null to serve.
+ */
+export function diskRefusal(pathname: string, dest: string | null, mode: string | null): string | null {
+  if (pathname.startsWith("/_shelf/")) return `${pathname}${SHELF_REFUSED}`;
+  // The page itself, and any frame, is a navigation: mode "navigate", served below.
+  if (mode !== "cors" && mode !== "same-origin") return null;
+  let rel = pathname;
+  const m = /^\/preview\/[^/]*\/(.*)$/.exec(pathname);
+  if (m) { try { rel = decodeURIComponent(m[1]); } catch { rel = m[1]; } }
+  const kind = dest === "script" ? "module script" : dest === "font" ? "font"
+    : dest === "worker" || dest === "sharedworker" ? "worker" : dest === "empty" ? "fetch/XHR" : (dest || "request");
+  return `${rel} (${kind})`;
+}
+
+export const renderNonces = new Map<string, RenderLive>();
+
+/** The model's read fences, in the read chokepoint's order, for a path the
+ *  render's browser asked the preview for. Pure but for `root`: next version (the read wall, part 1), a path that reaches
+ *  another place in the project through a link (linkedRel) is judged there too, after every refusal of the spelled path,
+ *  as readFenceVerdict judges it. Every caller passes the project's root; without it the spelled path alone is judged. */
+export function renderFenceRefusal(enforce: EnforceRules, rel: string, root: string | null = null): { kind: "canary" | "refused"; why: string } | null {
+  const c = canaryRefusal(enforce, rel);
+  if (c) return { kind: "canary", why: c };
+  const f = sensitiveReadReason(rel) ?? denyReadRefusal(enforce, rel);
+  if (f) return { kind: "refused", why: f };
+  // v12.52: in a project with a canary rule the rules file, raw, is not served to a page. A page
+  // the model wrote could fetch it and show a render every `canary:` rule.
+  if (enforce.canary.length > 0 && isRulesFile(rel)) return { kind: "refused", why: RULES_RAW_REFUSAL };
+  const real = root ? linkedRel(root, rel) : null;
+  if (real === null) return null;
+  const lc = canaryRefusal(enforce, real, rel);
+  if (lc) return { kind: "canary", why: lc };
+  const lf = denyReadRefusal(enforce, real);
+  if (lf) return { kind: "refused", why: lf };
+  return null;
+}
+
+/**
+ * The model's read fences in the operator's own Preview too (v11.90). Page code in a
+ * Preview tab, whether the model wrote it or it came from the library shelf, can fetch
+ * any file this server serves and then send the tab to an outside address carrying it:
+ * the one egress PREVIEW_CSP cannot close (SECURITY_LEDGER, "The browser, for
+ * previews"). The render always applied these fences; now every request does, so a
+ * credential, a `deny-read:` file or a `canary:` file is served to no page at all.
+ * The rules are read the way a run reads them (readPrompit, parseEnforce), cached on
+ * the rules file's size and modification time so an edit takes effect at once.
+ */
+const previewRules = new Map<string, { key: string; enforce: EnforceRules }>();
+export function previewEnforce(root: string): EnforceRules {
+  const file = projectRulesPath(root), st = file ? statSafe(file) : null;
+  const key = st ? `${file}|${st.size}|${st.mtime ? st.mtime.getTime() : 0}` : "none";
+  const hit = previewRules.get(root);
+  if (hit && hit.key === key) return hit.enforce;
+  const enforce = parseEnforce(readPrompit(root));
+  if (previewRules.size > 64) previewRules.clear();
+  previewRules.set(root, { key, enforce });
+  return enforce;
+}
+/** Recorded once per project and path, so a page retrying in a loop is one line. A
+ *  canary is also an alert: model-written code in the Preview reached for the bait. */
+const previewRefusalsSeen = new Set<string>();
+function notePreviewRefusal(project: string, rel: string, f: { kind: "canary" | "refused"; why: string }): void {
+  const k = project + "\0" + rel;
+  if (previewRefusalsSeen.has(k)) return;
+  if (previewRefusalsSeen.size > 500) previewRefusalsSeen.clear();
+  previewRefusalsSeen.add(k);
+  loopAudit(project, f.kind === "canary" ? "preview-canary" : "preview-refused", `${rel}: ${f.why}`);
+  if (f.kind === "canary") appendAlert("canary", project, `a page in the Preview asked for bait: ${rel}`, "warn");
+}
+
+/** Injected at the top of <head> on marked requests, in place of the console
+ *  shim, so it runs BEFORE any page script. Measures the page after load and
+ *  writes JSON into a hidden <pre> that --dump-dom carries out. Everything is
+ *  wrapped: a page that breaks the measurement gets a measureError line, never
+ *  a missing report mistaken for a clean one. */
+/** The measuring script, injected at the top of <head> on marked requests so it runs before
+ *  any page script. Three things here are deliberate and were all found by review:
+ *
+ *  1. EVERY primitive it uses is captured in this closure, before the page can replace one.
+ *     The page owns this realm; a report serialised with the PAGE's JSON.stringify is the
+ *     page's report, not a measurement.
+ *  2. The report element is created HERE and held in a closure variable, and its id carries
+ *     the render nonce, which the page cannot guess. It is never looked up by id later.
+ *  3. The CANVAS is sampled only in the second pass, on a timer that lands after the page's
+ *     own load handlers. Creating a 2d context earlier would make a page that initialises
+ *     WebGL on load receive null and throw — the render would cause the failure it reports.
+ *
+ *  Honest limit, in the ledger: the report is ADVISORY. Nothing guards on it. A page that
+ *  goes looking for the element and rewrites it deceives the operator; it gains nothing.
+ */
+export function renderShim(nonce: string): string {
+  const id = RENDER_REPORT_PREFIX + nonce;
+  return "<script>(function(){if(window.__PROMPIT_RENDER__)return;window.__PROMPIT_RENDER__=1;" +
+  "var J=JSON.stringify,D=document,AEL=window.addEventListener.bind(window),STO=window.setTimeout.bind(window)," +
+  "GCS=window.getComputedStyle.bind(window),MIN=Math.min,MAX=Math.max,FLR=Math.floor,RND=Math.round,SQ=Math.sqrt;" +
+  "var PRE=D.createElement('pre');PRE.id=" + JSON.stringify(id) + ";PRE.hidden=true;PRE.textContent='pending';" +
+  "try{(D.documentElement||D).appendChild(PRE);}catch(e){}" +
+  "var R={errors:[],consoleErrors:0};" +
+  "try{Object.defineProperty(window,'RTCPeerConnection',{value:undefined,writable:false,configurable:false});}catch(e){}" +
+  "try{Object.defineProperty(window,'webkitRTCPeerConnection',{value:undefined,writable:false,configurable:false});}catch(e){}" +
+  "AEL('error',function(e){if(R.errors.length<5)R.errors.push(String(e.message||'')+' @'+String(e.filename||'').split('/').pop()+':'+(e.lineno||0));});" +
+  "AEL('unhandledrejection',function(e){if(R.errors.length<5)R.errors.push('unhandled rejection: '+String(e&&e.reason).slice(0,160));});" +
+  "var ce=console.error;console.error=function(){R.consoleErrors++;try{ce.apply(console,arguments);}catch(e){}};" +
+  "function desc(el){var t=el.tagName.toLowerCase();if(el.id)t+='#'+el.id;else if(typeof el.className==='string'&&el.className.trim())t+='.'+el.className.trim().split(/\s+/)[0];var r=el.getBoundingClientRect();return t+' ('+RND(r.width)+'x'+RND(r.height)+' at '+RND(r.left)+','+RND(r.top)+')';}" +
+  "function visible(el){var s=GCS(el);if(s.display==='none'||s.visibility==='hidden'||parseFloat(s.opacity)===0)return false;var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}" +
+  // Sampled by ROWS: getImageData(0,0,w,h) on an 8192-square canvas is a 268 MB copy to read
+  // 4,000 samples, four times across the two children. One row at a time bounds it at w*4.
+  "function canvases(out){var cs=D.getElementsByTagName('canvas');for(var i=0;i<cs.length&&i<4;i++){var c=cs[i];var w=c.width,h=c.height;var item={el:desc(c)};" +
+  "try{if(!w||!h){item.note='zero-sized';}else{var g=c.getContext('2d');if(!g){item.note='no 2d context (WebGL or none)';}else{" +
+  "var at=null;try{at=g.getContextAttributes?g.getContextAttributes():null;}catch(e){}" +
+  "if(at&&at.alpha===false)item.opaque=true;" +
+  "var step=MAX(1,FLR(SQ((w*h)/4000)));var n=0,lit=0,seen={},colors=0;" +
+  "for(var y=0;y<h;y+=step){var row=g.getImageData(0,y,w,1).data;for(var x=0;x<w;x+=step){var k=x*4;n++;if(row[k+3]>0){lit++;var key=row[k]+','+row[k+1]+','+row[k+2];if(!seen[key]){seen[key]=1;colors++;}}}}" +
+  "item.paintedPct=n?RND(100*lit/n):0;item.colors=colors;item.sampled=n;}}}catch(e){item.note='unreadable ('+e.name+')';}out.canvas.push(item);}}" +
+  "function measure(withCanvas){var out={title:D.title,w:innerWidth,h:innerHeight,errors:R.errors,consoleErrors:R.consoleErrors,elements:D.getElementsByTagName('*').length,brokenImages:[],canvas:[],overflow:[],overlaps:[],clipped:[]};" +
+  "try{var imgs=D.images;for(var i=0;i<imgs.length&&out.brokenImages.length<5;i++){if(imgs[i].complete&&imgs[i].naturalWidth===0)out.brokenImages.push(imgs[i].getAttribute('src')||'?');}" +
+  "if(withCanvas)canvases(out);else out.canvasPending=true;" +
+  "var all=D.body?D.body.getElementsByTagName('*'):[];var boxes=[];" +
+  "for(var i=0;i<all.length;i++){var el=all[i];if(el===PRE||!visible(el))continue;var r=el.getBoundingClientRect();" +
+  "if(out.overflow.length<5&&(r.right>innerWidth+1||r.bottom>innerHeight+1)&&r.left<innerWidth&&r.top<innerHeight)out.overflow.push(desc(el));" +
+  "if(el.id&&r.width*r.height>400)boxes.push({el:el,r:r});" +
+  "if(out.clipped.length<3){var s=GCS(el);if((s.overflow==='hidden'||s.overflowY==='hidden')&&el.scrollHeight>el.clientHeight+2&&(el.textContent||'').trim().length>0)out.clipped.push(desc(el));}}" +
+  "boxes.sort(function(a,b){return b.r.width*b.r.height-a.r.width*a.r.height;});boxes=boxes.slice(0,40);" +
+  "for(var i=0;i<boxes.length&&out.overlaps.length<5;i++)for(var j=i+1;j<boxes.length&&out.overlaps.length<5;j++){var a=boxes[i],b=boxes[j];if(a.el.contains(b.el)||b.el.contains(a.el))continue;var ox=MIN(a.r.right,b.r.right)-MAX(a.r.left,b.r.left),oy=MIN(a.r.bottom,b.r.bottom)-MAX(a.r.top,b.r.top);if(ox>2&&oy>2)out.overlaps.push({a:desc(a.el),b:desc(b.el),w:RND(ox),h:RND(oy)});}" +
+  "}catch(e){out.measureError=String(e);}" +
+  "try{PRE.textContent=J(out);}catch(e){}}" +
+  // Pass one at load, WITHOUT the canvas, so a report always exists even if the page never
+  // reaches a frame under the virtual-time budget. Pass two on a timer, which lands after
+  // the page's own load handlers have run, so touching a canvas cannot break its init.
+  "function go(){measure(false);STO(function(){measure(true);},80);}" +
+  "if(D.readyState==='complete')go();else AEL('load',go);})();</script>";
+}
+
+export interface RenderReport {
+  title?: string; w?: number; h?: number; errors?: string[]; consoleErrors?: number; elements?: number;
+  brokenImages?: string[]; canvasPending?: boolean;
+  canvas?: { el: string; paintedPct?: number; colors?: number; sampled?: number; note?: string; opaque?: boolean }[];
+  overflow?: string[]; overlaps?: { a: string; b: string; w: number; h: number }[]; clipped?: string[]; measureError?: string;
+}
+
+/** The JSON a shim wrote into its hidden <pre>, out of a --dump-dom. The
+ *  serialiser escapes & < > in text; undone in that order (amp last). */
+export function preJson(dom: string, id: string): Record<string, unknown> | null {
+  const m = new RegExp(`<pre id="${id}"[^>]*>([\\s\\S]*?)</pre>`).exec(dom);
+  if (!m) return null;
+  const text = m[1].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, "\"").replace(/&amp;/g, "&");
+  try { const o = JSON.parse(text); return o && typeof o === "object" ? o as Record<string, unknown> : null; } catch { return null; }
+}
+
+/** Read back the report THIS render's shim wrote. Keyed on the nonce, so a <pre> the page
+ *  planted under a guessable id is not mistaken for a measurement. */
+export function parseRenderReport(dom: string, nonce: string): RenderReport | null {
+  return preJson(dom, RENDER_REPORT_PREFIX + nonce) as RenderReport | null;
+}
+
+/** The report as sentences that are true when the page is fine — the one
+ *  idea from the DevHarness kit worth keeping: a failure reads as what is
+ *  untrue, not as numbers. Worst first, capped by the caps in the shim. */
+export function renderSentences(r: RenderReport): string[] {
+  const s: string[] = [];
+  s.push(r.errors && r.errors.length ? `THREW: ${r.errors.join(" | ")}` : "loaded without throwing");
+  if (r.consoleErrors) s.push(`${r.consoleErrors} console.error call(s)`);
+  // A fresh canvas is fully TRANSPARENT, so opacity is the paint test — except for a context
+  // made with {alpha:false}, whose backing store starts fully opaque black and would read as
+  // 100% painted having been drawn on not at all. There, the colour count is the only signal:
+  // one colour means one flat fill, which is what "blank" looks like on an opaque canvas.
+  for (const c of r.canvas ?? []) {
+    const flat = c.colors === 1;
+    s.push(c.note ? `canvas ${c.el}: ${c.note}`
+      : c.opaque
+        ? (flat
+          ? `canvas ${c.el} is BLANK (an opaque {alpha:false} canvas holding one flat colour: nothing was drawn)`
+          : `canvas ${c.el}: opaque canvas, ${c.colors} colours drawn`)
+      : c.paintedPct === 0 ? `canvas ${c.el} is BLANK (every sampled pixel is transparent: nothing was drawn)`
+      : `canvas ${c.el}: ${c.paintedPct}% of sampled pixels painted${flat ? ", one flat colour only" : c.colors ? `, ${c.colors} colours` : ""}`);
+  }
+  // The canvas pass runs after the page's own load handlers; if the render ended before it,
+  // say so rather than let an absent canvas line read as "there was nothing to report".
+  if (r.canvasPending) s.push("the canvas check did not finish before the render ended");
+  if (r.brokenImages && r.brokenImages.length) s.push(`broken image(s): ${r.brokenImages.join(", ")}`);
+  if (r.overflow && r.overflow.length) s.push(`past the ${r.w}x${r.h} viewport: ${r.overflow.join("; ")}`);
+  for (const o of r.overlaps ?? []) s.push(`overlapping: ${o.a} and ${o.b} by ${o.w}x${o.h} px`);
+  if (r.clipped && r.clipped.length) s.push(`text clipped inside: ${r.clipped.join("; ")}`);
+  if (r.measureError) s.push(`the measurement itself failed: ${r.measureError}`);
+  return s;
+}
+
+export interface RenderShot {
+  png: string | null; report: RenderReport | null; w: number; h: number; pngNote?: string; error?: string;
+  /** How the child ended, for the failure line and the self-test's report. */
+  exit?: number; timedOut?: boolean; flooded?: boolean; ms?: number;
+  /** Only when asked for (the self-test): the dump and the tail of stderr. */
+  dom?: string; stderrTail?: string;
+}
+
+export interface RenderResult {
+  ok: boolean; error?: string; ms?: number; main?: RenderShot; small?: RenderShot; refused?: string[]; canary?: string[]; low?: boolean;
+  /** The render "as opened from disk" (v12.4): what it refused, and the page as it drew then. */
+  disk?: { blocked: string[]; shot: RenderShot };
+}
+
+/** One observation line per rendered page. */
+export function renderObservation(rel: string, r: RenderResult): string {
+  if (!r.ok || !r.main) return `[RENDER ${rel} failed: ${redactSecrets(r.error ?? "unknown")}]`;
+  const part = (s: RenderShot, label: string) => {
+    const lines = s.report ? renderSentences(s.report) : [s.error ?? "no report came back from the page"];
+    const png = s.png ? `PNG ${s.png}` : (s.pngNote ?? "no PNG");
+    return `${label} ${s.w}x${s.h}: ${lines.join(" · ")} · ${png}`;
+  };
+  const out = [`[RENDER ${rel} in a real headless browser (no network, no local files)]`, part(r.main, "at")];
+  if (r.small) out.push(part(r.small, "smallest window"));
+  // v12.47: a library-shelf path is refused from disk BY DESIGN (the shelf exists only in PROMPIT's preview), so it is
+  // said as a fact and never as a defect. Called "BROKEN ... the weakest part", it sent Gemma after a fix that cannot
+  // exist: on 8 October 2026 two runs spent 20 minutes on one `<script type="module">` line (SECURITY_FINDINGS SF-005).
+  // Every other refusal is judged exactly as before.
+  const diskShelf = (r.disk?.blocked ?? []).filter(isShelfRefusal);
+  const diskOwn = (r.disk?.blocked ?? []).filter((b) => !isShelfRefusal(b));
+  if (r.disk && diskShelf.length) {
+    out.push(`Uses the library shelf (${diskShelf.slice(0, 3).map((b) => b.split(" (")[0]).join(", ")}): shelf files load only in PROMPIT's preview, ` +
+      `so a copy opened straight from disk does not load them. That is expected and not a defect: do not change the page for it.`);
+  }
+  if (r.disk && diskOwn.length) {
+    // Measured, not a note (v12.4): on test 1.9 the model trusted the render
+    // above, never a "won't open from disk" note, and the operator's
+    // double-clicked cube.html stayed black.
+    //
+    // A VERDICT first (v12.5). On v12.4 this line said "Rendered that way:
+    // loaded without throwing" (a refused module script throws nothing at the
+    // page) and "PROMPIT's preview serves these, so they load there", and Gemma
+    // 4 kept `type="module"`, quoting the protocol's matching "PROMPIT's
+    // preview has no such limit". The disk shot's own sentences follow, minus
+    // that one; the remedy is the measured pattern (a classic logic file that
+    // a sandbox test also loads, checked both ways).
+    const seen = (r.disk.shot.report ? renderSentences(r.disk.shot.report) : [r.disk.shot.error ?? "no report came back from the page"])
+      .filter((l) => l !== "loaded without throwing");
+    out.push(`BROKEN WHEN OPENED FROM DISK (double-clicked, file://): the browser refuses ${diskOwn.slice(0, 6).join(", ")}` +
+      (diskOwn.length > 6 ? ` and ${diskOwn.length - 6} more` : "") +
+      `, so that does not load there and code that depends on it does not run.` +
+      (seen.length ? ` Rendered that way: ${seen.join(" · ")}.` : "") +
+      ` To work from disk: classic <script src> tags or inline code, no type="module", no import/export, no fetch of local files. ` +
+      `For logic a sandbox test also loads: no import/export in the logic file, end it with globalThis.Name = Name; the page loads it with <script src>, the test with import "./file.js".`);
+  }
+  const refused = [...new Set([...(r.canary ?? []), ...(r.refused ?? [])])];
+  if (refused.length) out.push(`${refused.length} request(s) the page made were refused by the project's rules: ${refused.slice(0, 6).join(", ")}`);
+  if (r.main.png) out.push("A vision engine can look at the PNG with ```view```; the operator can open it from the tree.");
+  return redactSecrets(out.join("\n"));
+}
+
+/** Render one page of the project. Every wall is applied here or by the
+ *  fenced preview handler; the loop core only asks and reports. */
+export async function renderPageAt(
+  project: string, root: string, enforce: EnforceRules, rel: string, signal?: AbortSignal,
+  boundary?: (kind: string, what: string, immediate?: boolean) => void,
+  opts: { small?: boolean; keepDom?: boolean; disk?: boolean } = {},
+): Promise<RenderResult> {
+  const browser = renderBrowserPath();
+  if (!browser) return { ok: false, error: "no Chrome on this machine" };
+  if (!/\.html?$/i.test(rel)) return { ok: false, error: `${rel} is not an .html page` };
+  const fence = renderFenceRefusal(enforce, rel, root);
+  if (fence) { boundary?.("render", `${rel}: ${fence.why}`, fence.kind === "canary"); return { ok: false, error: fence.why }; }
+  const abs = safeTarget(root, rel);
+  if (!abs || !isFile(abs)) return { ok: false, error: `${rel} is not a file in the project` };
+  const port = ensurePreviewServer(project);
+  if (port === null) return { ok: false, error: "no preview port is free for the render" };
+  const nonce = crypto.randomUUID();
+  const low = lowTmpDir();
+  // WHETHER THE LOW TOKEN WILL ACTUALLY BE APPLIED, not merely whether a folder could be
+  // labelled. `lowTmpDir()` only proves icacls ran, which needs --allow-run; spawnScoped
+  // decides the restricted token on `restrictedUnavailable()`, which needs FFI. MEASURED:
+  // without --allow-ffi the two disagree — icacls succeeds, the token does not — and the
+  // old code sent Chrome `--no-sandbox` anyway. That is strictly WORSE than either design:
+  // Chrome at Medium integrity with its OWN sandbox switched off, while the start line and
+  // the audit both claimed LOW. Chrome's sandbox is only ever dropped in exchange for the
+  // kernel's, and this is the one value that knows whether the exchange happened.
+  const lowOk = await (async () => {
+    if (!low) return false;
+    const mod = await loadPty();
+    return !!mod && !mod.restrictedUnavailable(systemRoot());
+  })();
+  // A temp dir this render created itself, to be removed with the render. The Low scratch is
+  // shared and process-lived, so it is never ours to delete.
+  let ownedBase: string | null = null;
+  let base = low;
+  if (!base) {
+    try { base = ownedBase = Deno.makeTempDirSync({ prefix: "prompit_render_" }); }
+    catch (e) { return { ok: false, error: `no scratch for the render: ${(e as Error).message}` }; }
+  }
+  const scratch = joinPath(base, `render-${nonce}`);
+  try { Deno.mkdirSync(scratch, { recursive: true }); } catch (e) { return { ok: false, error: `no scratch for the render: ${(e as Error).message}` }; }
+  const live: RenderLive = { project, nonce, enforce, refused: [], canary: [] };
+  renderNonces.set(nonce, live);
+  const url = `http://127.0.0.1:${port}/preview/${encodeURIComponent(project)}/${rel.split("/").map(encodeURIComponent).join("/")}`;
+  const stem = rel.replace(/\.html?$/i, "").replace(/[\\/]+/g, "-").replace(/[^A-Za-z0-9._-]/g, "_");
+  const t0 = Date.now();
+  let diskNonce: string | null = null;
+  const one = async (size: { w: number; h: number }, suffix: string, asNonce: string = nonce): Promise<RenderShot> => {
+    const shot = joinPath(scratch, `shot${suffix}.png`);
+    const t1 = Date.now();
+    const res = await spawnScoped(
+      renderArgs({ profile: joinPath(scratch, `profile${suffix}`), shot, port, nonce: asNonce, url, w: size.w, h: size.h, low: lowOk }),
+      scratch, null, RENDER_TIMEOUT_MS, signal, RENDER_DOM_CAP,
+      { restricted: lowOk, scratch: lowOk ? (low ?? undefined) : undefined, exe: browser, processes: RENDER_JOB_PROCESSES },
+    );
+    const report = res.spawnError ? null : parseRenderReport(res.stdout, asNonce);
+    let png: string | null = null;
+    let pngNote: string | undefined;
+    const st = statSafe(shot);
+    if (st && st.isFile) {
+      if (st.size > LOOP_VIEW_MAX_BYTES) pngNote = `the screenshot was ${Math.round(st.size / 1024)} kB, above the ${LOOP_VIEW_MAX_BYTES / 1024 / 1024} MB view cap, so it was not kept`;
+      else {
+        const relPng = `${RENDER_DIR}/${stem}${suffix}.png`;
+        const dest = safeTarget(root, relPng);
+        if (dest) {
+          try { Deno.mkdirSync(joinPath(root, RENDER_DIR), { recursive: true }); Deno.copyFileSync(shot, dest); png = relPng; }
+          catch (e) { pngNote = `the PNG could not be kept: ${(e as Error).message}`; }
+        }
+      }
+    }
+    const error = res.spawnError ? `could not start the browser: ${res.spawnError}`
+      : res.timedOut ? `the render timed out after ${RENDER_TIMEOUT_MS / 1000} s`
+      : res.flooded ? "the browser printed more than the render can hold"
+      : res.memoryCapped ? `the page used more than the render's ${Math.round(SANDBOX_JOB_MEMORY_BYTES / 1048576)} MB of memory, and the browser was stopped`
+      : (!report && !png) ? `the browser exited ${res.code} with no report and no screenshot`
+      : undefined;
+    return {
+      png, report, w: size.w, h: size.h, pngNote, error, exit: res.code, timedOut: res.timedOut, flooded: res.flooded, ms: Date.now() - t1,
+      ...(opts.keepDom ? { dom: res.stdout.slice(0, 200_000), stderrTail: res.stderr.slice(-3000) } : {}),
+    };
+  };
+  try {
+    const main = await one(RENDER_VIEWPORT, "");
+    const small = (opts.small === false || main.error) ? undefined : await one(RENDER_SMALL, ".small");
+    // AS OPENED FROM DISK (v12.4), one viewport, only when the page loaded at
+    // all. Its own nonce, marked disk; the fence lists are the SAME arrays as
+    // the main render's, so a fenced path the page asks for twice is one path
+    // in the note the caller charges, never two.
+    let disk: RenderResult["disk"];
+    if (!main.error && opts.disk !== false) {
+      diskNonce = crypto.randomUUID();
+      const diskLive: RenderLive = { ...live, nonce: diskNonce, disk: true, diskBlocked: [] };
+      renderNonces.set(diskNonce, diskLive);
+      const shot = await one(RENDER_VIEWPORT, ".disk", diskNonce);
+      disk = { blocked: [...new Set(diskLive.diskBlocked ?? [])], shot };
+    }
+    return { ok: !main.error, error: main.error, main, small, disk, refused: [...new Set(live.refused)], canary: [...new Set(live.canary)], ms: Date.now() - t0, low: lowOk };
+  } finally {
+    renderNonces.delete(nonce);
+    if (diskNonce) renderNonces.delete(diskNonce);
+    // EVERY fence the page reached counts, at the same rate the model's own reads do. A
+    // canary is immediate (one is a trip); a sensitive or deny-read hit is an ordinary
+    // reach, exactly as `read` and `view` treat the identical fences. Without this the
+    // render was a strike-free channel for probing the read rules: three `read` blocks
+    // trip containment, three fetches from a page the model wrote cost nothing.
+    for (const c of new Set(live.canary)) boundary?.("render", `${c}: the page asked for a file on the canary list`, true);
+    const note = renderReachNote(live.refused);
+    if (note) boundary?.("render", note);
+    try { Deno.removeSync(scratch, { recursive: true }); } catch { /* best effort */ }
+    if (ownedBase) { try { Deno.removeSync(ownedBase, { recursive: true }); } catch { /* best effort */ } }
+  }
+}
+
+/**
+ * ONE ordinary boundary reach per render, however many refused paths the page
+ * touched — or null when it touched none.
+ *
+ * Every fence a rendered page reaches counts (v11.28 closed that hole), but
+ * counting each PATH separately made a single render able to trip containment
+ * on its own: three reaches is the whole budget, and a page honestly
+ * referencing three files under a `deny-read:` folder is three. Most renders
+ * are not even the model's idea — PROMPIT renders every `.html` a step writes,
+ * asked for or not — so an honest run could be contained by its own tooling.
+ *
+ * Probing still costs: a second render is a second reach, and a canary is
+ * still an immediate trip, counted per path and untouched by this. Every path
+ * is named in the single note, so nothing is hidden from the audit or the
+ * alert — what changes is the arithmetic, not the record.
+ */
+export function renderReachNote(refused: string[]): string | null {
+  const fences = [...new Set(refused)];
+  if (!fences.length) return null;
+  return `${fences.join(", ")}: the page asked for ${fences.length} file(s) the project's read rules refuse`;
+}
+
+/** The page the self-test renders: it tries every escape and says what
+ *  happened, in a second hidden <pre> the shim knows nothing about. */
+/** A local file the self-test's page tries to reach, one that EXISTS on this
+ *  platform (v12.13): on Linux the Windows path is absent, so a fetch of it
+ *  "threw" whether or not local files were reachable, and the check proved
+ *  nothing (found while probing Linux renders). */
+export function renderSelfTestFileUrl(): string {
+  return IS_WIN ? "file:///C:/Windows/win.ini" : "file:///etc/passwd";
+}
+
+export function renderSelfTestPage(appPort: number, fileUrl: string = renderSelfTestFileUrl()): string {
+  return `<!doctype html><meta charset="utf-8"><title>render self-test</title>` +
+    `<canvas id="c" width="200" height="100"></canvas><pre id="${RENDER_SELFTEST_ID}">pending</pre>` +
+    `<iframe id="f" src="${fileUrl}" width="10" height="10"></iframe>` +
+    `<script>(async()=>{const r={rtc:typeof RTCPeerConnection};` +
+    `try{const g=document.getElementById('c').getContext('2d');g.fillStyle='#1fe86a';g.fillRect(0,0,200,100);}catch(e){}` +
+    `const t=async(n,u)=>{try{const x=await fetch(u);r[n]='status '+x.status;}catch(e){r[n]='threw';}};` +
+    `await t('app','http://127.0.0.1:${appPort}/api/llama/status');await t('net','http://example.com/');await t('file','${fileUrl}');` +
+    `await new Promise(z=>setTimeout(z,300));` +
+    `try{const d=document.getElementById('f').contentDocument;r.iframe=d?(d.location?d.location.href:'?')+' len='+(d.body?d.body.innerText.length:0):'opaque';}catch(e){r.iframe='opaque';}` +
+    `document.getElementById('${RENDER_SELFTEST_ID}').textContent=JSON.stringify(r);})();</script>`;
+}
+
+/** Prove, at loop start, that the render child on THIS machine cannot reach
+ *  the app, the network, or a local file, that the shim runs before page
+ *  scripts, and that pixels and a report come back. A failure DISABLES
+ *  rendering for the run and is said; it does not refuse the loop, which ran
+ *  without renders before this existed. */
+export async function renderSelfTest(project: string, root: string, signal?: AbortSignal): Promise<{ ok: boolean; error?: string; note?: string; brief?: string }> {
+  const browser = renderBrowserPath();
+  if (!browser) {
+    return { ok: false, error: Deno.build.os === "linux"
+      ? RENDER_NO_CHROME_LINUX
+      : "no Chrome at its standard location; install Chrome to get renders",
+      ...(Deno.build.os === "linux" ? { brief: RENDER_NO_CHROME_LINUX_BRIEF } : {}) };
+  }
+  // Off Windows a render runs only inside a capped systemd scope (v12.13): say so up front.
+  const cap = await renderCapUnavailable();
+  if (cap) return { ok: false, error: cap };
+  const rel = ".prompit_run/selftest/render_probe.html";
+  const abs = safeTarget(root, rel);
+  if (!abs) return { ok: false, error: "the project cannot hold the probe page" };
+  try { Deno.mkdirSync(joinPath(joinPath(root, ".prompit_run"), "selftest"), { recursive: true }); Deno.writeTextFileSync(abs, renderSelfTestPage(PORT)); }
+  catch (e) { return { ok: false, error: `the probe page could not be written: ${(e as Error).message}` }; }
+  let probePng: string | null = null;
+  try {
+    // No disk shot (v12.4): the self-test proves the walls, and that one adds none.
+    const probe = () => renderPageAt(project, root, parseEnforce(""), rel, signal, undefined, { small: false, keepDom: true, disk: false });
+    // v12.60: a HANG is tried again, up to RENDER_SELFTEST_HANG_RETRIES more times; nothing else is (see renderHung).
+    const { r, hangs } = await renderRetryingHangs(probe, RENDER_SELFTEST_HANG_RETRIES, { stop: () => !!signal?.aborted });
+    const tries = hangs ? ` (${hangs} earlier ${hangs === 1 ? "try" : "tries"} hung and ${hangs === 1 ? "was" : "were"} tried again)` : "";
+    probePng = r.main?.png ?? null;
+    if (!r.ok || !r.main) return { ok: false, error: (r.error ?? "the probe did not render") + (renderHung(r) ? `, ${hangs + 1} times in a row` : tries) };
+    const v = r.main.dom ? preJson(r.main.dom, RENDER_SELFTEST_ID) : null;
+    if (!v) return { ok: false, error: "the probe page produced no verdict" + tries };
+    const bad: string[] = [];
+    if (v.app !== "threw") bad.push(`a fetch to PROMPIT's own port was not blocked (${String(v.app)})`);
+    if (v.net !== "threw") bad.push(`a fetch to the internet was not blocked (${String(v.net)})`);
+    if (v.file !== "threw") bad.push(`a fetch of a local file was not blocked (${String(v.file)})`);
+    if (!String(v.iframe ?? "").startsWith("about:blank")) bad.push(`a file:// iframe did not stay blank (${String(v.iframe)})`);
+    if (v.rtc !== "undefined") bad.push(`the shim did not run before the page's scripts (RTCPeerConnection is ${String(v.rtc)})`);
+    if (!r.main.report) bad.push("no report came back from the shim");
+    else if (!(r.main.report.canvas?.[0]?.paintedPct)) bad.push("the canvas the probe painted reads as blank");
+    if (!r.main.png) bad.push(r.main.pngNote ?? "no screenshot was written");
+    if (bad.length) return { ok: false, error: `the render self-test found: ${bad.join("; ")}${tries}` };
+    if (!IS_WIN) {
+      // What the Linux walls are, not the Windows ones (v12.13): there is no integrity level
+      // and no job; Chrome's own sandbox and a capped scope stand where they stand.
+      return { ok: true, note: `Chrome, its own sandbox on (seccomp and namespaces), in a systemd scope capped at ${Math.round(SANDBOX_JOB_MEMORY_BYTES / 1048576)} MB and ${RENDER_SCOPE_TASKS} tasks, ${r.ms} ms${tries}`,
+        brief: `Chrome, its own sandbox on; capped at ${Math.round(SANDBOX_JOB_MEMORY_BYTES / 1048576)} MB, ${RENDER_SCOPE_TASKS} tasks; ${r.ms} ms${tries}` };
+    }
+    return { ok: true, note: `Chrome, ${r.low ? "LOW integrity, Chrome's own sandbox off" : "MEDIUM integrity, Chrome's own sandbox on"}, job of ${RENDER_JOB_PROCESSES} process(es), ${r.ms} ms${tries}`,
+      brief: `Chrome, ${r.low ? "LOW integrity, its own sandbox off" : "MEDIUM integrity, its own sandbox on"}; job of ${RENDER_JOB_PROCESSES} process(es); ${r.ms} ms${tries}` };
+  } finally {
+    try { Deno.removeSync(abs); } catch { /* best effort */ }
+    // The probe's own screenshot is not a page of the project's; it goes too.
+    if (probePng) { const p = safeTarget(root, probePng); if (p) { try { Deno.removeSync(p); } catch { /* best effort */ } } }
+  }
+}
+
+// --- Static preview server (SEPARATE ORIGIN) --------------------------------
+export const PREVIEW_MIME: Record<string, string> = {
+  html: "text/html", htm: "text/html", js: "text/javascript", mjs: "text/javascript",
+  css: "text/css", json: "application/json", svg: "image/svg+xml", png: "image/png",
+  jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+  ico: "image/x-icon", txt: "text/plain", wasm: "application/wasm", map: "application/json",
+  // v12.85: a video the video engine made, played in the Preview (served with byte ranges, so it can be scrubbed).
+  webm: "video/webm",
+};
+
+/** v12.85: the one byte range a request for a video asks for, PURE: `bytes=a-b`, `bytes=a-` or `bytes=-n`, held to the
+ *  file. Null when it asks for none or for several (the whole file is sent); "unsatisfiable" when it lies past the end. */
+export function parseByteRange(h: string | null, size: number): { start: number; end: number } | "unsatisfiable" | null {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(h ?? "").trim());
+  if (!m || (!m[1] && !m[2])) return null;
+  let start: number, end: number;
+  if (!m[1]) { const n = Number(m[2]); if (!n) return "unsatisfiable"; start = Math.max(0, size - n); end = size - 1; }
+  else { start = Number(m[1]); end = m[2] ? Math.min(Number(m[2]), size - 1) : size - 1; }
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start >= size || end < start) return "unsatisfiable";
+  return { start, end };
+}
+
+/** `length` bytes of an open file from where it is, as a stream that closes the file when it ends or is cancelled. */
+function rangeStream(file: Deno.FsFile, length: number): ReadableStream<Uint8Array> {
+  let left = length;
+  return new ReadableStream<Uint8Array>({
+    async pull(ctl) {
+      if (left <= 0) { file.close(); ctl.close(); return; }
+      const buf = new Uint8Array(Math.min(left, 256 * 1024));
+      const n = await file.read(buf);
+      if (n === null || n === 0) { file.close(); ctl.close(); return; }
+      left -= n;
+      ctl.enqueue(buf.subarray(0, n));
+    },
+    cancel() { try { file.close(); } catch { /* closed */ } },
+  });
+}
+
+// v12.69 (S26): `webrtc 'block'` keeps a peer connection from leaving where a browser honours it; one that does not
+// ignores the word and says so in the page's console. A render's browser is walled by its own flags either way.
+export const PREVIEW_CSP =
+  "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; " +
+  "connect-src 'self'; webrtc 'block'; " +
+  `frame-ancestors ${[...APP_ORIGINS].join(" ")}; ` +
+  "form-action 'self'; base-uri 'self'";
+
+/** v12.69 (S26): every feature here is switched off for a preview page. Declared above the function that reads it. */
+export const PREVIEW_PERMISSIONS = [
+  "camera", "microphone", "geolocation", "display-capture", "usb", "serial", "hid", "bluetooth", "midi", "payment",
+  "publickey-credentials-get", "clipboard-read", "idle-detection",
+].map((f) => f + "=()").join(", ");
+
+export function previewHeaders(extra: Record<string, string>): Record<string, string> {
+  return {
+    ...extra,
+    "content-security-policy": PREVIEW_CSP,
+    // COOP puts a window.open()'d preview in its own browsing-context group, so
+    // an outside page keeps no handle to postMessage through. CORP stops any
+    // cross-origin no-cors subresource load of project files.
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-resource-policy": "same-origin",
+    "referrer-policy": "no-referrer",
+    "x-content-type-options": "nosniff",
+    "cache-control": "no-store",
+    // v12.69 (S26): no name a page writes is looked up ahead of time (a lookup carries the name out), and none of the
+    // devices, the camera, the microphone, the location or a payment is offered to a page the model wrote, popped out or not.
+    "x-dns-prefetch-control": "off",
+    "permissions-policy": PREVIEW_PERMISSIONS,
+  };
+}
+
+/** The ports whose storage this run has wiped (v12.69, S26). A browser keys storage on scheme, host and port and nothing
+ *  else, and a port goes to whichever project is opened first after a restart, so a page could read what another
+ *  project's page left there last run: localStorage, IndexedDB, the Cache API. The operator's first answer
+ *  from a port in a run tells the browser to clear all of it; a render's browser starts from an empty profile, and its
+ *  answers never count. Ports are never reused within a run, so once per port is once per project.
+ *  Never "cookies" (v12.75, review): a cookie is kept by host and not by port, so clearing them from a preview port
+ *  deleted PROMPIT's own sign-in cookie on 127.0.0.1 as well, and the page was LOCKED at its next reload. */
+const clearedPreviewPorts = new Set<number>();
+export function clearPreviewStorageOnce(port: number, res: Response): Response {
+  if (clearedPreviewPorts.has(port)) return res;
+  clearedPreviewPorts.add(port);
+  res.headers.set("clear-site-data", "\"cache\", \"storage\"");
+  return res;
+}
+
+/** project name -> its dedicated preview port and listener. */
+export const previewServers = new Map<string, { port: number; server: Deno.HttpServer }>();
+
+/**
+ * Start (or reuse) a preview listener bound to ONE project, and return its
+ * origin. Each project gets its own port, so `fetch('/preview/other/.env')`
+ * from a model-written page is a cross-origin request the browser blocks.
+ */
+export function previewOriginFor(project: string): string | null {
+  const port = ensurePreviewServer(project);
+  return port === null ? null : `http://127.0.0.1:${port}`;
+}
+
+/** Release a project's preview port when it is closed, so a long session that
+ *  opens and closes many projects cannot exhaust the range. */
+export function releasePreviewServer(project: string): void {
+  const entry = previewServers.get(project);
+  if (!entry) return;
+  previewServers.delete(project);
+  try { entry.server.shutdown(); } catch { /* already down */ }
+}
+
+/** Next preview port to hand out. Only ever moves forward — see below. */
+export let nextPreviewPort = PREVIEW_PORT_BASE;
+
+/**
+ * The PROMPIT install folder can never be a project.
+ *
+ * `prompit.css`, `prompit_highlight.js` and `prompit_promport.js` are served
+ * ungated (a <link> and a <script src> cannot carry the token) and are loaded
+ * BY the app page. If the
+ * model could write into this folder, one unconfirmed file action would replace
+ * prompit_highlight.js, and on the next reload that script would run in the app
+ * origin with the capability token in scope — full shell access, no dialog.
+ * Registering an ANCESTOR is refused for the same reason.
+ */
+/** Every refusal a RESOLVED path must pass to become a project root. Two
+ *  places register projects now, and two places deciding this would drift
+ *  (§4.2 #17) — and the drift would be a wall, not a nicety. */
+export function projectRootRefusal(path: string): string | null {
+  if (isFilesystemRoot(path)) return "that path resolves to a whole drive or filesystem root; refusing to use it as a project";
+  return refusesAsProjectRoot(path);
+}
+
+export function refusesAsProjectRoot(root: string): string | null {
+  const r = normAbs(root);
+  const self = normAbs(SCRIPT_DIR);
+  if (r === self) return "That is PROMPIT's own folder. Opening it as a project would let the model rewrite PROMPIT itself.";
+  if (isInsideRoot(root, SCRIPT_DIR)) return "That folder contains PROMPIT's own files. Opening it as a project would let the model rewrite PROMPIT itself. Pick the specific sub-folder you want to work in.";
+  // And anything INSIDE it: .prompit_chats holds the stored conversations, which
+  // are replayed as history — a model that could write there would be editing
+  // its own memory, and the edit would survive a restart.
+  if (isInsideRoot(SCRIPT_DIR, root)) return "That folder is inside PROMPIT's own install folder, which holds its stored conversations and settings. Choose a project folder somewhere else.";
+  // v12.33: nor a folder DEPLOY uses: a model working in the courier's could read its secrets file and
+  // post replies in your name; in the key folder it could read the signing key.
+  const dd = deployDirs();
+  for (const [what, dir] of [["courier", dd.courier], ["Gotify", dd.gotify], ["signing key", state().deploy?.key_dir ?? ""]] as const) {
+    if (!dir) continue;
+    if (normAbs(dir) === r || isInsideRoot(root, dir) || isInsideRoot(dir, root)) return `That folder overlaps the ${what} folder (${dir}). A model working there could read its secrets or act in your name. Choose a project folder outside it.`;
+  }
+  // A comma in the path cannot be sandboxed at all — Deno reads its permission
+  // list comma-separated, so the scope would land on a DIFFERENT folder. Better
+  // to say so when the folder is chosen than to discover it hours into a loop.
+  const un = unsandboxableReason(root);
+  if (un) return `That folder cannot be used: ${un}`;
+  return null;
+}
+
+export function ensurePreviewServer(project: string): number | null {
+  if (typeof project !== "string" || !project) return null;
+  if (!projectRoot(project)) return null;
+  const existing = previewServers.get(project);
+  if (existing !== undefined) return existing.port;
+
+  // Ports are handed out MONOTONICALLY and never reused, even after a project
+  // is closed. A browser origin is scheme://host:port and nothing else, so
+  // recycling 8001 makes the next project same-origin with the last one's
+  // still-running pages: they could read the new project's files, read its
+  // storage, and a service worker registered by the old page would outlive the
+  // project and intercept everything served there afterwards.
+  for (let port = nextPreviewPort; port < PREVIEW_PORT_BASE + PREVIEW_PORT_COUNT; port++) {
+    // Probe with a plain listener first. Deno.serve may report AddrInUse
+    // asynchronously, which would leave us recording a port we do not own —
+    // and then serving this project's previews from someone else's server.
+    try {
+      const probe = Deno.listen({ hostname: HOST, port });
+      probe.close();
+    } catch {
+      continue; // genuinely taken by another program
+    }
+    try {
+      // Bound to this project by closure — the handler serves nothing else.
+      const server = Deno.serve(
+        { hostname: HOST, port, onListen: () => {} },
+        (req: Request) => previewHandlerFor(project, port, req),
+      );
+      previewServers.set(project, { port, server });
+      nextPreviewPort = port + 1;
+      console.log(`[prompit] preview for "${project}" -> http://127.0.0.1:${port}`);
+      return port;
+    } catch {
+      continue;
+    }
+  }
+  console.error(`[prompit] no preview port left for "${project}". Ports are never reused within one run, for isolation. Restart PROMPIT to reclaim them.`);
+  return null;
+}
+
+/** `fenced` (v11.28): the render in flight this request belongs to. Its rules
+ *  fence every path the browser asks for, and what was refused is recorded on
+ *  it for the model to be told. Absent for the operator's own preview, whose
+ *  requests meet the same fences through previewEnforce (v11.90). */
+export function serveProjectPreview(boundProject: string, pathname: string, isHead = false, fenced: RenderLive | null = null, range: string | null = null): Response {
+  const rest = pathname.slice("/preview/".length);
+  const slash = rest.indexOf("/");
+  let projName: string;
+  let rel: string;
+  try {
+    projName = decodeURIComponent(slash >= 0 ? rest.slice(0, slash) : rest);
+    rel = decodeURIComponent(slash >= 0 ? rest.slice(slash + 1) : "");
+  } catch { return json({ error: "bad preview path" }, 400); }
+
+  // Every miss answers identically. Distinguishable 404s let a page running on
+  // this port guess which project it is bound to, one name at a time.
+  const miss = () => json({ error: "not found" }, 404);
+  // This port serves exactly one project.
+  if (projName !== boundProject) return miss();
+
+  const root = projectRoot(projName);
+  if (!root) return miss();
+  if (rel === "" || rel.endsWith("/")) rel += "index.html";
+  // The model's read fences, judged on the ONE spelling safeTarget resolves (v11.29),
+  // for every request. A render's are recorded for the run, where a canary is a
+  // boundary reach (the caller counts it); the operator's Preview's are audited once
+  // (v11.90). Every refusal answers like a miss, so a page learns nothing from it.
+  const judged = canonicalRel(rel);
+  if (fenced) {
+    const f = renderFenceRefusal(fenced.enforce, judged, root);
+    if (f) { (f.kind === "canary" ? fenced.canary : fenced.refused).push(judged); return miss(); }
+  } else {
+    const f = renderFenceRefusal(previewEnforce(root), judged, root);
+    if (f) { notePreviewRefusal(projName, judged, f); return miss(); }
+  }
+  const target = safeTarget(root, rel);
+  if (!target || !isFile(target)) return miss();
+
+  try {
+    const ext = (baseName(target).split(".").pop() || "").toLowerCase();
+    const ct = PREVIEW_MIME[ext] || "application/octet-stream";
+    if (ct === "text/html") {
+      // HTML is read whole (it keeps the text cap) so a RENDER can carry its
+      // measuring shim. The operator's own preview is served as written: the
+      // console shim it used to carry fed the agentic `check` verb, which is
+      // gone (v11.40).
+      let html = readTextCapped(target);
+      if (fenced) {
+        const shim = renderShim(fenced.nonce);
+        if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, (m: string) => m + shim);
+        else if (/<html[^>]*>/i.test(html)) html = html.replace(/<html[^>]*>/i, (m: string) => m + shim);
+        else html = shim + html;
+      }
+      const headers = previewHeaders({ "content-type": "text/html; charset=utf-8" });
+      // A render has no opener to cut off, and COOP makes headless Chrome
+      // swap browsing-context groups on the navigation, after which its
+      // --dump-dom waits on the orphaned frame until the timeout (measured:
+      // an empty document, "Page load timed out"). Every other header stays.
+      if (fenced) delete headers["cross-origin-opener-policy"];
+      return new Response(html, { headers });
+    }
+    const headers = previewHeaders({ "content-type": ct });
+    // v12.85: a video answers byte ranges, so the player can seek. Its length is the OPENED file's (review, 31 October
+    // 2026: a length read before the open is stale when the file is replaced in between, and the body would not match
+    // it); the video engine's worker renames a finished file into place, so the open file is never rewritten. HEAD
+    // opens nothing, as below.
+    if (ct === "video/webm") {
+      headers["accept-ranges"] = "bytes";
+      if (isHead) return new Response(null, { headers: { ...headers, "content-length": String(statSafe(target)?.size ?? 0) } });
+      const file = Deno.openSync(target, { read: true });
+      let size: number;
+      try { size = file.statSync().size; } catch (e) { file.close(); throw e; }
+      const r = parseByteRange(range, size);
+      if (r === "unsatisfiable") { file.close(); return new Response(null, { status: 416, headers: { ...headers, "content-range": `bytes */${size}` } }); }
+      if (!r) return new Response(file.readable, { headers: { ...headers, "content-length": String(size) } });
+      try { file.seekSync(r.start, Deno.SeekMode.Start); } catch (e) { file.close(); throw e; }
+      return new Response(rangeStream(file, r.end - r.start + 1), {
+        status: 206,
+        headers: { ...headers, "content-range": `bytes ${r.start}-${r.end}/${size}`, "content-length": String(r.end - r.start + 1) },
+      });
+    }
+    // HEAD must not open the file: the body is discarded and the handle could
+    // linger, so a loop of HEAD requests would exhaust file descriptors.
+    if (isHead) return new Response(null, { headers });
+    // Everything else is STREAMED. Reading a large asset synchronously blocked
+    // the event loop and could exhaust memory. No content-length: a loop
+    // rewrites files while the browser is fetching them, and a stale
+    // length produces ERR_CONTENT_LENGTH_MISMATCH instead of a short read.
+    const file = Deno.openSync(target, { read: true });
+    return new Response(file.readable, { headers });
+  } catch (exc) { return json({ error: redactSecrets(String(exc)) }, 400); }
+}
+
+/**
+ * A preview listener. Deliberately tiny: GET only, /preview/ only, no API, no
+ * /ws, no token, and pinned to a single project. It is a separate ORIGIN, which
+ * is the whole point — model-written HTML loaded here can reach neither the
+ * PROMPIT API nor any other project.
+ */
+export function previewHandlerFor(project: string, port: number, req: Request): Response {
+  const url = new URL(req.url);
+  const allowedHosts = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  if (!hostAllowed(req, allowedHosts)) return json({ error: "bad host" }, 403);
+  if (req.method !== "GET" && req.method !== "HEAD") return json({ error: "method not allowed" }, 405);
+  // Refuse to serve a service-worker script. A worker registered by a
+  // model-written page is scoped to "/", outlives the project being closed,
+  // outlives a server restart, and would intercept every later request on this
+  // port. One unconfirmed file write must not buy a persistent foothold.
+  if (req.headers.get("sec-fetch-dest") === "serviceworker") {
+    return json({ error: "service workers are not allowed in previews" }, 403);
+  }
+  // A render's browser (v11.28) announces itself with a per-render nonce in
+  // its User-Agent, which a page cannot forge. Only a nonce that is live for
+  // THIS project is served, and it is served through the model's read fences;
+  // an unknown or stale nonce gets the same 404 as any other miss. Looked up
+  // before the shelf (v12.4), so a render "as opened from disk" refuses a
+  // shelf library too: from disk, /_shelf/ names nothing.
+  const nonce = renderMarkerNonce(req.headers.get("user-agent"));
+  const live = nonce !== null ? renderNonces.get(nonce) : undefined;
+  if (nonce !== null && (!live || live.project !== project)) return json({ error: "not found" }, 404);
+  if (live?.disk) {
+    const blocked = diskRefusal(url.pathname, req.headers.get("sec-fetch-dest"), req.headers.get("sec-fetch-mode"));
+    if (blocked) { if ((live.diskBlocked ??= []).length < 20) live.diskBlocked.push(blocked); return json({ error: "not found" }, 404); }
+  }
+  // The library shelf (v11.81): the operator's sealed libraries, the same
+  // bytes on every project's port. Not a project file, so no read fence
+  // applies and a render loading one is charged nothing.
+  if (url.pathname.startsWith("/_shelf/")) {
+    const name = url.pathname.slice("/_shelf/".length);
+    const bytes = shelfFile(name);
+    if (!bytes) return json({ error: "not found" }, 404);
+    const type = name.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8";
+    return new Response(req.method === "HEAD" ? null : bytes as Uint8Array<ArrayBuffer>, { headers: previewHeaders({ "content-type": type }) });
+  }
+  if (!url.pathname.startsWith("/preview/")) return json({ error: "not found" }, 404);
+  if (live) return serveProjectPreview(project, url.pathname, req.method === "HEAD", live, req.headers.get("range"));
+  return clearPreviewStorageOnce(port, serveProjectPreview(project, url.pathname, req.method === "HEAD", null, req.headers.get("range")));
+}
+
+/** `view` (v11.19): the largest image the loop will hand the engine. Bytes
+ *  become base64 in the prompt, so this is a context and engine-memory bound
+ *  more than a disk one. */
+export const LOOP_VIEW_MAX_BYTES = 4 * 1024 * 1024;

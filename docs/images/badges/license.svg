@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="134" height="22" viewBox="0 0 134 22" role="img" aria-label="license: AGPL-3.0">
+<style>.b{fill:none;stroke:#d0d7de}.l{fill:#57606a}.v{fill:#0a6e34;font-weight:600}
+@media (prefers-color-scheme:dark){.b{stroke:#3a434a}.l{fill:#97a1a9}.v{fill:#1fe86a}}
+text{font-family:ui-monospace,"SFMono-Regular","Cascadia Mono",Consolas,"Liberation Mono",monospace;font-size:12px}</style>
+<rect class="b" x="0.5" y="0.5" width="133" height="21" rx="10.5"/>
+<text class="l" x="10" y="15">license</text><text class="v" x="66.5" y="15">AGPL-3.0</text>
+</svg>

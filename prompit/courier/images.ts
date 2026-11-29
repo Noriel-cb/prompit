@@ -1,0 +1,452 @@
+// courier/images.ts
+// Images through the connectors (v12.53; the operator, 12 October 2026: "I want images to be two-way, no other files for
+// now", for Telegram, Discord and email). What every connector asks before an image is taken in or sent out: what the
+// file IS (its first bytes, never its name and never what the sender said it was), how large it may be, what it is called
+// on disk, and how many are taken. No connector knows a second answer to any of these.
+//
+// IN: only with a message from someone who may already give that Prop instructions (a Discord channel's Who may write, the
+// Telegram bot's list, the operator's own mail); a stranger's support question keeps its attachments named and dropped,
+// as before. A file is named <message id>-<n>.<ext> by the courier, never by its sender. The bytes are read up to the cap
+// and no further, whatever size the sender declared.
+//
+// OUT: a Prop's approved request may name one image. PROMPIT froze the bytes the operator looked at in this courier's own
+// folder (outbox-images/<sha256>.<ext>) when they approved it; the courier sends exactly that file, after checking the
+// hash and the type again. It never reads an image out of a project: a model could have changed one since.
+//
+// OUT BY THE OPERATOR'S RULE (v12.54): where they switched it on for a connector (`images_auto`, with `images`), a
+// PENDING request's image goes the way its text already goes. The picture is still never read from the project. PROMPIT
+// froze the bytes and left a TICKET in this courier's folder (outbox-images/by-rule/) that names the request by the hash
+// of its own bytes; the courier sends the frozen file only with such a ticket (ruleImage). A model can write a request;
+// it cannot write here.
+//
+// ONE VIDEO OUT (v12.85): an approved request may name one WebM video instead of an image. It goes only with the
+// operator's approval, never by a rule, and only the bytes PROMPIT froze then (outbox-videos/<sha256>.webm), checked again
+// before each send against what that connector takes. Nothing takes a video in. The section at the end says it all.
+//
+// Pure where it can be; the network and the disk come in as arguments, so the tests run offline.
+
+/** The largest image taken or sent: what a model's `view` takes (PROMPIT's LOOP_VIEW_MAX_BYTES; pinned by a test). */
+export const IMAGE_MAX_BYTES = 4 * 1024 * 1024;
+/** Images taken from one message at most; the rest are named and dropped. */
+export const IMAGES_PER_MESSAGE = 4;
+/** Images a connector takes in a day at most (PROMPIT's CONNECTOR_IMAGES_PER_DAY; pinned by a test). */
+export const IMAGES_PER_DAY = 40;
+/** How long one download may take. */
+export const IMAGE_FETCH_TIMEOUT_MS = 20_000;
+
+export const IMAGE_EXTS = ["png", "jpg", "gif", "webp"] as const;
+export type ImageExt = typeof IMAGE_EXTS[number];
+export const IMAGE_MIME: Record<ImageExt, string> = { png: "image/png", jpg: "image/jpeg", gif: "image/gif", webp: "image/webp" };
+
+/** What a file is, by its first bytes: PNG, JPEG, GIF or WebP, or null. SVG is not here on purpose: it is a document that
+ *  can carry script, and a model reads it as text. */
+export function imageKind(b: Uint8Array): ImageExt | null {
+  if (b.length >= 8 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 && b[4] === 0x0d && b[5] === 0x0a && b[6] === 0x1a && b[7] === 0x0a) return "png";
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "jpg";
+  if (b.length >= 6 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38 && (b[4] === 0x37 || b[4] === 0x39) && b[5] === 0x61) return "gif";
+  if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return "webp";
+  return null;
+}
+
+/** An image's name on disk: the message's own file name without ".json", then -1 to -4, then what it is. */
+export function imageName(stem: string, n: number, ext: ImageExt): string {
+  return `${stem}-${n}.${ext}`;
+}
+
+/** Megabytes to one decimal, for a note a person reads. */
+export function mb(bytes: number): string {
+  return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+}
+
+/** Read a response's body up to `cap` bytes. null when it is longer: the rest is never read, whatever the size the
+ *  sender declared (a declared size is a claim; the count of bytes read is not). */
+export async function readCapped(res: Response, cap: number): Promise<Uint8Array | null> {
+  const declared = Number(res.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > cap) { try { await res.body?.cancel(); } catch { /* already closed */ } return null; }
+  if (!res.body) return new Uint8Array(0);
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.length;
+    if (n > cap) { try { await reader.cancel(); } catch { /* already closed */ } return null; }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out;
+}
+
+export type ImageFetch = (url: string, init: RequestInit) => Promise<Response>;
+
+/** Download one image: at most IMAGE_MAX_BYTES, in IMAGE_FETCH_TIMEOUT_MS, never following a redirect (the address was
+ *  checked; where it points next was not). The reason on failure names no address: Discord's carries a signature and
+ *  Telegram's carries the bot's token. */
+export async function fetchImage(url: string, doFetch: ImageFetch = fetch): Promise<{ bytes: Uint8Array } | { error: string }> {
+  let res: Response;
+  try {
+    res = await doFetch(url, { method: "GET", redirect: "error", signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS) });
+  } catch (e) {
+    return { error: e instanceof Error && e.name === "TimeoutError" ? "it took too long to download" : "it could not be downloaded" };
+  }
+  if (res.status !== 200) { try { await res.body?.cancel(); } catch { /* already closed */ } return { error: `it could not be downloaded (the server answered ${res.status})` }; }
+  let bytes: Uint8Array | null;
+  try { bytes = await readCapped(res, IMAGE_MAX_BYTES); }
+  catch { return { error: "it could not be downloaded" }; }
+  if (!bytes) return { error: `it is larger than ${mb(IMAGE_MAX_BYTES)}` };
+  return { bytes };
+}
+
+/** What becomes of one candidate's bytes: the type it is, or why it is not taken. */
+export function imageVerdict(bytes: Uint8Array): { ext: ImageExt } | { error: string } {
+  if (bytes.length === 0) return { error: "it is empty" };
+  if (bytes.length > IMAGE_MAX_BYTES) return { error: `it is larger than ${mb(IMAGE_MAX_BYTES)}` };
+  const ext = imageKind(bytes);
+  return ext ? { ext } : { error: "it is not a PNG, JPEG, GIF or WebP image" };
+}
+
+/** Write `name` in `dir` only if it is not there yet, through a temp file and a rename. */
+export function writeNewBytes(dir: string, name: string, bytes: Uint8Array): "written" | "exists" | { error: string } {
+  try {
+    Deno.mkdirSync(dir, { recursive: true });
+    try { Deno.lstatSync(`${dir}/${name}`); return "exists"; } catch { /* free */ }
+    const tmp = `${dir}/.${name}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+    Deno.writeFileSync(tmp, bytes);
+    try { Deno.renameSync(tmp, `${dir}/${name}`); }
+    catch (e) { try { Deno.removeSync(tmp); } catch { /* not made */ } throw e; }
+    return "written";
+  } catch (e) { return { error: (e instanceof Error ? e.name : "error").slice(0, 60) }; }
+}
+
+/** One image a message came with, before it is fetched: where its bytes are, and what its sender called it (shown to no
+ *  model: only its place in the message, 1 to n, is). `declared` is the size the sender's side stated, when it did. */
+export interface ImageCandidate { get: () => Promise<{ bytes: Uint8Array } | { error: string }>; declared?: number }
+
+/**
+ * Take a message's images: the first IMAGES_PER_MESSAGE candidates, each fetched, checked and written as
+ * <stem>-<n>.<ext> in `dir`, until the day's count is used up. Returns the names written and one line for each that
+ * was not taken, by its place in the message. Never throws: an image that cannot be taken is a note, and the message
+ * it came with is delivered all the same. `cap` (an issue desk's allowance a ticket) stops it after `cap.max` images, with
+ * its own words; without it a message takes what it always took.
+ */
+export async function takeImages(dir: string, stem: string, candidates: ImageCandidate[], takenToday: number, cap?: { max: number; why: string }): Promise<{ images: string[]; notes: string[]; taken: number }> {
+  const images: string[] = [], notes: string[] = [];
+  let taken = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const n = i + 1;
+    if (n > IMAGES_PER_MESSAGE) { notes.push(`${candidates.length - IMAGES_PER_MESSAGE} more not taken: at most ${IMAGES_PER_MESSAGE} images a message`); break; }
+    if (cap && images.length >= cap.max) { notes.push(`image ${n} and any after it not taken: ${cap.why}`); break; }
+    if (takenToday + taken >= IMAGES_PER_DAY) { notes.push(`image ${n} and any after it not taken: today's limit of ${IMAGES_PER_DAY} images is reached`); break; }
+    const c = candidates[i];
+    if (typeof c.declared === "number" && c.declared > IMAGE_MAX_BYTES) { notes.push(`image ${n} not taken: it is larger than ${mb(IMAGE_MAX_BYTES)}`); continue; }
+    let got: { bytes: Uint8Array } | { error: string };
+    try { got = await c.get(); } catch { got = { error: "it could not be downloaded" }; }
+    if ("error" in got) { notes.push(`image ${n} not taken: ${got.error}`); continue; }
+    const v = imageVerdict(got.bytes);
+    if ("error" in v) { notes.push(`image ${n} not taken: ${v.error}`); continue; }
+    const name = imageName(stem, n, v.ext);
+    const w = writeNewBytes(dir, name, got.bytes);
+    if (w === "written" || w === "exists") { images.push(name); if (w === "written") taken++; }
+    else notes.push(`image ${n} not taken: it could not be written here`);
+  }
+  return { images, notes, taken };
+}
+
+/* ---- Discord ------------------------------------------------------------------------------------------------------- */
+
+/** The one host a Discord attachment is downloaded from (the courier's run line carries it only while Discord images are
+ *  on: PROMPIT's DISCORD_IMAGE_NET_HOST; pinned by a test). */
+export const DISCORD_IMAGE_HOST = "cdn.discordapp.com";
+
+/** A Discord attachment's address as the courier will fetch it, or null: https, exactly Discord's CDN host, its
+ *  attachments path, no port, no user. The address comes from Discord's own answer, in the message's `attachments`;
+ *  a link in the text or in an embed is never fetched. */
+export function discordImageUrl(raw: unknown): string | null {
+  if (typeof raw !== "string" || raw.length > 1000) return null;
+  let u: URL;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.protocol !== "https:" || u.hostname !== DISCORD_IMAGE_HOST || u.port !== "" || u.username !== "" || u.password !== "") return null;
+  if (!u.pathname.startsWith("/attachments/")) return null;
+  return u.href;
+}
+
+/** The types Discord may say an attachment is that are worth downloading on an issue desk (its `content_type`, a claim:
+ *  what the file is, is still decided by its first bytes). */
+export const DISCORD_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/** A Discord message's attachments as candidates: each with a usable address; the others are left to the names list
+ *  the message already carries. `skipNonImages` (an issue desk, where anyone may post): one Discord says is something
+ *  other than the four image types keeps its place but is never downloaded. */
+export function discordCandidates(attachments: unknown, doFetch: ImageFetch = fetch, skipNonImages = false): ImageCandidate[] {
+  const out: ImageCandidate[] = [];
+  for (const x of Array.isArray(attachments) ? attachments : []) {
+    const a = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+    const url = discordImageUrl(a.url);
+    if (!url) continue;
+    const size = Number(a.size);
+    const said = typeof a.content_type === "string" ? a.content_type.split(";")[0].trim().toLowerCase() : "";
+    if (skipNonImages && said && !DISCORD_IMAGE_TYPES.includes(said)) {
+      out.push({ get: () => Promise.resolve({ error: "Discord says it is not a PNG, JPEG, GIF or WebP image" }) });
+      continue;
+    }
+    out.push({ get: () => fetchImage(url, doFetch), ...(Number.isFinite(size) && size >= 0 ? { declared: size } : {}) });
+  }
+  return out;
+}
+
+/* ---- Telegram ------------------------------------------------------------------------------------------------------ */
+
+/** A path Telegram's getFile answered, as it may appear in a download address: its own plain form, nothing that climbs. */
+export const TELEGRAM_FILE_PATH_RE = /^[A-Za-z0-9_][A-Za-z0-9_./-]{0,200}$/;
+
+/** The file a Telegram message carries as an image, or null: the largest size of a photo that is within the cap, or a
+ *  document its sender marked as an image. What it really is is decided by its bytes, after the download. */
+export function telegramImageRef(m: Record<string, unknown>): { file_id: string; declared?: number } | null {
+  const ok = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,200}$/.test(id);
+  if (Array.isArray(m.photo)) {
+    const sizes = m.photo.filter((p): p is Record<string, unknown> => !!p && typeof p === "object" && !Array.isArray(p) && ok((p as Record<string, unknown>).file_id));
+    // Telegram lists a photo's sizes smallest first; the largest that fits is the one taken.
+    for (let i = sizes.length - 1; i >= 0; i--) {
+      const s = Number(sizes[i].file_size);
+      if (!Number.isFinite(s) || s <= IMAGE_MAX_BYTES) return { file_id: sizes[i].file_id as string, ...(Number.isFinite(s) ? { declared: s } : {}) };
+    }
+    return sizes.length ? { file_id: sizes[0].file_id as string, declared: Number(sizes[0].file_size) || undefined } : null;
+  }
+  const d = m.document && typeof m.document === "object" && !Array.isArray(m.document) ? m.document as Record<string, unknown> : null;
+  if (d && ok(d.file_id) && typeof d.mime_type === "string" && /^image\/(png|jpeg|gif|webp)$/i.test(d.mime_type)) {
+    const s = Number(d.file_size);
+    return { file_id: d.file_id, ...(Number.isFinite(s) ? { declared: s } : {}) };
+  }
+  return null;
+}
+
+/* ---- sending -------------------------------------------------------------------------------------------------------- */
+
+/** Where PROMPIT freezes an approved request's image, in the courier's own folder (PROMPIT's OUTBOX_IMAGES_DIR; pinned). */
+export const OUTBOX_IMAGES_DIR = "outbox-images";
+export const IMAGE_SHA_RE = /^[0-9a-f]{64}$/;
+
+export async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const d = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes as BufferSource));
+  return [...d].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+/** The image an approved request names, from this courier's own folder: the file PROMPIT froze at the approval, and
+ *  only if it is still exactly that (its hash) and still an image of the type its name says. The request carries a hash
+ *  and a type, never a path: nothing a model wrote decides which file is read. */
+export async function frozenImage(dir: string, sha: unknown, ext: unknown): Promise<{ bytes: Uint8Array; ext: ImageExt; name: string } | { error: string }> {
+  if (typeof sha !== "string" || !IMAGE_SHA_RE.test(sha) || typeof ext !== "string" || !(IMAGE_EXTS as readonly string[]).includes(ext)) return { error: "the request's image is not named the way PROMPIT names one" };
+  // `dir` is the courier's own folder, with or without its last slash (the passes are handed it both ways).
+  const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_IMAGES_DIR}/${sha}.${ext}`;
+  let bytes: Uint8Array;
+  try {
+    const st = Deno.lstatSync(path);
+    if (!st.isFile || st.isSymlink) return { error: "the image PROMPIT kept for this request is not a plain file" };
+    if (st.size > IMAGE_MAX_BYTES) return { error: `the image is larger than ${mb(IMAGE_MAX_BYTES)}` };
+    bytes = Deno.readFileSync(path);
+  } catch { return { error: "the image PROMPIT kept for this request is not there (approve it again)" }; }
+  if (await sha256Hex(bytes) !== sha) return { error: "the image is not the one that was approved" };
+  if (imageKind(bytes) !== ext) return { error: "the image is not the type its name says" };
+  return { bytes, ext: ext as ImageExt, name: `image.${ext}` };
+}
+
+/** Whether a request, pending or approved, names an image: the path a model wrote (`image`), or what PROMPIT put beside
+ *  it at the approval (`image_sha256`, `image_ext`). A request that names one goes out without the operator only by
+ *  their own rule and with PROMPIT's ticket (ruledImage, v12.54); otherwise never. */
+export function namesImage(o: Record<string, unknown>): boolean {
+  return (o.image !== undefined && o.image !== null && o.image !== "") || "image_sha256" in o || "image_ext" in o;
+}
+
+export type FrozenImage = { bytes: Uint8Array; ext: ImageExt; name: string };
+
+/** The image an approved request carries, loaded from this courier's own folder, or why the request cannot go; null when
+ *  it names none. `on` is the operator's switch for this connector, read again every pass. The courier never deletes a
+ *  frozen image: two requests approved with the very same bytes share one file, so PROMPIT, which knows every request
+ *  still waiting, clears the ones no request names (prompit_images.ts sweepFrozenImages). */
+export async function approvedImage(dir: string, o: Record<string, unknown>, on: boolean, label: string): Promise<null | { img: FrozenImage } | { error: string }> {
+  if (!namesImage(o)) return null;
+  if (!on) return { error: `images are switched off for ${label} (DEPLOY, ${label})` };
+  if (o.image_sha256 === undefined) return { error: "its image was not approved in PROMPIT's OUTBOX" };
+  const f = await frozenImage(dir, o.image_sha256, o.image_ext);
+  return "error" in f ? f : { img: f };
+}
+
+/** One part of a form: text, or a file. v12.85: the file is an image or a video, typed by what it is (fileMime). */
+export function imageForm(fields: Record<string, string>, fileField: string, img: FrozenFile): FormData {
+  const fd = new FormData();
+  for (const [k, v] of Object.entries(fields)) fd.append(k, v);
+  fd.append(fileField, new Blob([img.bytes as BlobPart], { type: fileMime(img) }), img.name);
+  return fd;
+}
+
+/** Base64 in lines of 76, as a mail attachment is written. */
+export function base64Lines(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const b64 = btoa(bin);
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += 76) lines.push(b64.slice(i, i + 76));
+  return lines.join("\r\n");
+}
+
+/** Base64 text to bytes, or null when it is not base64 or would be larger than `cap` (decided from its length, before
+ *  anything is decoded). Line breaks and spaces are allowed, as mail writes them. */
+export function base64Bytes(text: string, cap: number): Uint8Array | null {
+  const clean = text.replace(/[\r\n\t ]+/g, "");
+  if (!clean || clean.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(clean)) return null;
+  if (clean.length / 4 * 3 > cap + 2) return null;
+  let bin: string;
+  try { bin = atob(clean); } catch { return null; }
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.length > cap ? null : out;
+}
+
+/* ---- v12.54: an image that goes by the operator's rule ---------------------------------------------------------------
+ *
+ * PROMPIT's half is prompit_images.ts (writeRuleTicket), which says why. The ticket for one request is
+ *
+ *     <this courier's folder>/outbox-images/by-rule/<ticket name>.json
+ *     { v, project, name, request_sha256, image_sha256, image_ext, image_bytes, at }
+ *
+ * and its name is a hash of the project's name AS THIS COURIER HOLDS IT, the request's file name and the SHA-256 of the
+ * request's bytes. So the courier looks for exactly one file, worked out from what it is about to send, and nothing a
+ * model wrote in the request chooses a picture: the image's hash and type come from the ticket alone. */
+
+/** Where PROMPIT keeps the tickets, under OUTBOX_IMAGES_DIR (PROMPIT's RULE_TICKETS_DIR; pinned by a test). */
+export const RULE_TICKETS_DIR = "by-rule";
+/** A project's name as a ticket holds it (PROMPIT's RULE_PROJECT_MAX; pinned). */
+export const RULE_PROJECT_MAX = 60;
+
+/** The file name of the ticket for one request (PROMPIT's ruleTicketName; the two are held equal by a test). */
+export async function ruleTicketName(project: string, name: string, requestSha: string): Promise<string> {
+  return await sha256Hex(new TextEncoder().encode(`${project.slice(0, RULE_PROJECT_MAX)}\n${name}\n${requestSha}`)) + ".json";
+}
+
+/** The image PROMPIT ticketed for the pending request `name` of `project`, whose bytes are `request`: the frozen file,
+ *  checked as an approved one is (frozenImage). Null when there is no ticket for exactly this request; an error when
+ *  there is one and the picture it names cannot be sent. */
+export async function ruleImage(dir: string, project: string, name: string, request: Uint8Array): Promise<null | { img: FrozenImage; sha256: string } | { error: string }> {
+  const requestSha = await sha256Hex(request);
+  const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_IMAGES_DIR}/${RULE_TICKETS_DIR}/${await ruleTicketName(project, name, requestSha)}`;
+  let t: Record<string, unknown>;
+  try {
+    const st = Deno.lstatSync(path);
+    if (!st.isFile || st.isSymlink || st.size > 4000) return null;
+    const x = JSON.parse(Deno.readTextFileSync(path));
+    if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+    t = x;
+  } catch { return null; }
+  // The ticket says again what its name was made from: one for another project, another file or other bytes is not this one's.
+  if (t.v !== 1 || t.project !== project.slice(0, RULE_PROJECT_MAX) || t.name !== name || t.request_sha256 !== requestSha) return null;
+  const f = await frozenImage(dir, t.image_sha256, t.image_ext);
+  return "error" in f ? f : { img: f, sha256: String(t.image_sha256) };
+}
+
+/** Whether the auto path may take a PENDING request that names an image, and with which picture (v12.54). Only when this
+ *  connector's images are on (`on`), the operator's rule covers them (`byRule`: this courier's own copy of `images_auto`),
+ *  the request names its image by a path and carries none of the fields PROMPIT adds at an approval, and PROMPIT left a
+ *  ticket for exactly these bytes whose picture is still what it froze. Null means what it always meant for an image:
+ *  leave it in the outbox for a person. */
+export async function ruledImage(dir: string, on: boolean, byRule: boolean, project: string, name: string, request: Uint8Array, o: Record<string, unknown>): Promise<{ img: FrozenImage; sha256: string } | null> {
+  if (!on || !byRule) return null;
+  if (typeof o.image !== "string" || !o.image || "image_sha256" in o || "image_ext" in o || "image_bytes" in o) return null;
+  const got = await ruleImage(dir, project, name, request);
+  return got && !("error" in got) ? got : null;
+}
+
+/* ---- v12.85: one video out -------------------------------------------------------------------------------------------
+ *
+ * PROMPIT makes short videos now (WebM, into a project), and the operator asked for them to go out through the same three
+ * connectors, safety first. Out only: nothing here takes a video IN, from anyone. PROMPIT's half is prompit_images.ts
+ * (readOutVideo, freezeVideo), which says why; the walls are the image's, with two more:
+ *
+ *   - A video NEVER goes by a rule. There is no `videos_auto`, and no ticket for a video: a pending request that names one
+ *     is always left in the outbox for a person (every auto path below asks namesVideo first), and only a request the
+ *     operator approved in PROMPIT's OUTBOX carries the fields PROMPIT adds then (`video_sha256`, `video_bytes`).
+ *   - The bytes are the ones PROMPIT froze at that approval, in this courier's own folder (outbox-videos/<sha256>.webm).
+ *     The courier reads that file again before every send and checks it all over: a plain file, within what THIS connector
+ *     takes, its SHA-256 the one its name says, and a WebM by its first bytes. It never opens a project for a video.
+ *
+ * Each connector has its own size: Telegram's bots may send 50 MB, Discord takes 20 MB a file (its free limit since August
+ * 2026), and an email carries 18 MB of video at most, so the whole message, in base64, stays under the 25 MB most mail
+ * providers take. Over it, the request is not sent, and the reason is in its receipt and on the phone, as an image's is.
+ * And at most VIDEOS_PER_DAY a day go through each connector; past it a request is filed as failed with that reason. */
+
+/** The largest video PROMPIT reads for a request: the most any connector takes (PROMPIT's VIDEO_OUT_MAX_BYTES; pinned). */
+export const VIDEO_MAX_BYTES = 50 * 1024 * 1024;
+/** What each connector sends at most (PROMPIT's VIDEO_CAP_BYTES; pinned by a test). Email's 18 MB becomes four thirds of
+ *  that in base64, and its line ends a little more: about 24.6 MB for the whole message, under the 25 MB providers take. */
+export const TELEGRAM_VIDEO_MAX_BYTES = 50 * 1024 * 1024;
+export const DISCORD_VIDEO_MAX_BYTES = 20 * 1024 * 1024;
+export const EMAIL_VIDEO_MAX_BYTES = 18 * 1024 * 1024;
+/** Videos one connector sends in a day at most (PROMPIT's VIDEOS_PER_DAY; pinned by a test). */
+export const VIDEOS_PER_DAY = 10;
+/** Where PROMPIT freezes an approved request's video, in the courier's own folder (PROMPIT's OUTBOX_VIDEOS_DIR; pinned). */
+export const OUTBOX_VIDEOS_DIR = "outbox-videos";
+export const VIDEO_MIME = "video/webm";
+/** How far into a file its WebM header is looked for (PROMPIT's WEBM_HEAD_BYTES; pinned). */
+export const WEBM_HEAD_BYTES = 64;
+
+/** Whether a file is a WebM by its first bytes (PROMPIT's isWebm; the two are held equal by a test): the EBML magic
+ *  1A 45 DF A3, and the DocType "webm" or "matroska" inside the first WEBM_HEAD_BYTES. Matroska counts because a WebM is
+ *  one, and some writers give a .webm file that DocType. Never by its name, and never by what a request says it is. */
+export function isWebm(b: Uint8Array): boolean {
+  if (b.length < 4 || b[0] !== 0x1a || b[1] !== 0x45 || b[2] !== 0xdf || b[3] !== 0xa3) return false;
+  const head = String.fromCharCode(...b.subarray(4, Math.min(b.length, WEBM_HEAD_BYTES)));
+  return head.includes("webm") || head.includes("matroska");
+}
+
+/** A video as it is sent: the frozen bytes, under the courier's own name for them. */
+export type FrozenVideo = { bytes: Uint8Array; ext: "webm"; name: string };
+/** What an upload carries: one image, or one video (v12.85). */
+export type FrozenFile = FrozenImage | FrozenVideo;
+
+/** The type a file is sent as: decided by what the courier checked it to be, never by a request. */
+export function fileMime(f: FrozenFile): string {
+  return f.ext === "webm" ? VIDEO_MIME : IMAGE_MIME[f.ext];
+}
+
+/** Whether a request, pending or approved, names a video: the path a model wrote (`video`), or what PROMPIT put beside it
+ *  at the approval (`video_sha256`, `video_bytes`). A request that names one never goes without the operator's approval. */
+export function namesVideo(o: Record<string, unknown>): boolean {
+  return (o.video !== undefined && o.video !== null && o.video !== "") || "video_sha256" in o || "video_bytes" in o;
+}
+
+/** The video an approved request names, from this courier's own folder: the file PROMPIT froze at the approval, and only
+ *  if it is still exactly that (its hash), still a WebM, and within `cap`, what the connector it goes through takes
+ *  (`label`). The size is read before the bytes are: a file over the cap is never read at all. */
+export async function frozenVideo(dir: string, sha: unknown, cap: number, label: string): Promise<FrozenVideo | { error: string }> {
+  if (typeof sha !== "string" || !IMAGE_SHA_RE.test(sha)) return { error: "the request's video is not named the way PROMPIT names one" };
+  const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_VIDEOS_DIR}/${sha}.webm`;
+  let bytes: Uint8Array;
+  try {
+    const st = Deno.lstatSync(path);
+    if (!st.isFile || st.isSymlink) return { error: "the video PROMPIT kept for this request is not a plain file" };
+    if (st.size === 0) return { error: "the video PROMPIT kept for this request is empty" };
+    if (st.size > cap) return { error: `the video is ${mb(st.size)}; ${label} takes ${mb(cap)} at most` };
+    bytes = Deno.readFileSync(path);
+  } catch { return { error: "the video PROMPIT kept for this request is not there (approve it again)" }; }
+  // Read again just now: the size checked above is the size of what is sent, whatever happened in between.
+  if (bytes.length > cap) return { error: `the video is ${mb(bytes.length)}; ${label} takes ${mb(cap)} at most` };
+  if (await sha256Hex(bytes) !== sha) return { error: "the video is not the one that was approved" };
+  if (!isWebm(bytes)) return { error: "the video is not a WebM file (by its first bytes)" };
+  return { bytes, ext: "webm", name: "video.webm" };
+}
+
+/** The video an approved request carries, loaded from this courier's own folder, or why the request cannot go; null when
+ *  it names none. `on` is the operator's switch for this connector, read again every pass; `cap` what the connector takes;
+ *  `sentToday` the videos it sent today. One request carries an image or a video, never both. Like a frozen image, a
+ *  frozen video is never deleted here: PROMPIT, which knows every request still waiting, clears the ones none names. */
+export async function approvedVideo(dir: string, o: Record<string, unknown>, on: boolean, label: string, cap: number, sentToday: number): Promise<null | { video: FrozenVideo } | { error: string }> {
+  if (!namesVideo(o)) return null;
+  if (namesImage(o)) return { error: "a request carries one image or one video, never both" };
+  if (!on) return { error: `videos are switched off for ${label} (DEPLOY, ${label})` };
+  if (o.video_sha256 === undefined) return { error: "its video was not approved in PROMPIT's OUTBOX" };
+  if (sentToday >= VIDEOS_PER_DAY) return { error: `today's limit of ${VIDEOS_PER_DAY} videos through ${label} is reached, so it was not sent` };
+  const f = await frozenVideo(dir, o.video_sha256, cap, label);
+  return "error" in f ? f : { video: f };
+}
