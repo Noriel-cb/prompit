@@ -37,6 +37,24 @@ Your models, your files, your computer. No account, no telemetry.</p>
 
 Optional local models add images, video, speech, routing and search.
 
+## Cycles and handoffs
+
+A long job does not fit in a local model's context window, so the run is broken into cycles. When the prompt nears the **HANDOFF AT** limit, the model writes a short note: what is done, what is next, what it learned, what is blocked. Then the context is dropped and a fresh cycle starts from your goal, the current file listing and that note. Work carries across; the transcript does not.
+
+<p align="center">
+  <img src="docs/images/handoff.svg" width="100%" alt="Compaction compared with handoff: with compaction a summary grows and the room left for work shrinks; with a handoff each cycle starts from the goal, a short note and the re-read files, so the room for work stays the same while finished work piles up on disk">
+</p>
+
+## How it works
+
+In Pump and Prop, everything the model writes or runs stays inside layered walls, and every action lands in a hash-chained audit log. Three refusals at the boundary stop the run, and the alert can reach your phone.
+
+<p align="center">
+  <img src="docs/images/sandbox-demo.gif" width="100%" alt="The sandbox: the model's code reads, writes, searches and runs inside nested walls; three refused attempts stop the run and an alert reaches a phone">
+</p>
+
+The walls shown are the Windows ones. On Linux, bubblewrap is the wall around Deno's permissions; the Low-integrity token and Job Object are Windows only.
+
 ## Promport
 
 Promport draws your Prompit as a small city. Every building is one of your folders, everything running moves, and every click opens the real panel.
@@ -66,16 +84,6 @@ Pictures and video come from a separate program, set up beside your text model:
 
 Want another engine? [Porting an engine to PROMPIT](prompit/PORTING.md) says what PROMPIT asks of one.
 
-## How it works
-
-In Pump and Prop, everything the model writes or runs stays inside layered walls, and every action lands in a hash-chained audit log. Three refusals at the boundary stop the run, and the alert can reach your phone.
-
-<p align="center">
-  <img src="docs/images/sandbox-demo.gif" width="100%" alt="The sandbox: the model's code reads, writes, searches and runs inside nested walls; three refused attempts stop the run and an alert reaches a phone">
-</p>
-
-The walls shown are the Windows ones. On Linux, bubblewrap is the wall around Deno's permissions; the Low-integrity token and Job Object are Windows only.
-
 ## Privacy and safety
 
 - **Stays on your computer.** No account and no telemetry. Data leaves it only when you choose: Prop's messages to your phone, or an online tool you run in Pipe mode.
@@ -88,35 +96,20 @@ Found a security problem? Please report it privately, as [SECURITY.md](SECURITY.
 
 ## Getting started
 
-### Windows
+| | Windows | <img src="docs/images/platforms/linux.svg" width="16" height="16" alt=""> Linux | <img src="docs/images/platforms/handheld.svg" width="16" height="16" alt=""> Steam Deck |
+|---|---|---|---|
+| **Install** | [Deno](https://docs.deno.com/runtime/getting_started/installation/), [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) | [Deno](https://docs.deno.com/runtime/getting_started/installation/), [llama.cpp](https://github.com/ggml-org/llama.cpp/releases), [bubblewrap](https://github.com/containers/bubblewrap)&nbsp;¹ | Same as Linux |
+| **Download** | The release, then unzip it | The release, then `tar -xzf prompit-linux.tar.gz` | The Linux release |
+| **Start** | Double-click `prompit.bat` | `cd prompit && ./prompit.sh` | Same as Linux, then open Prompit in the browser |
 
-1. Install [Deno](https://docs.deno.com/runtime/getting_started/installation/) and [llama.cpp](https://github.com/ggml-org/llama.cpp/releases).
-2. Download the release and unzip it.
-3. Double-click `prompit.bat`.
+¹ `sudo apt install bubblewrap` on Ubuntu or Debian.
 
-### <img src="docs/images/platforms/linux.svg" width="18" height="18" alt=""> Linux
+**Optional extras**
 
-1. Install [Deno](https://docs.deno.com/runtime/getting_started/installation/), [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) and [bubblewrap](https://github.com/containers/bubblewrap) (`sudo apt install bubblewrap` on Ubuntu or Debian).
-2. Download the release, then run:
+- **Pictures and video** (Windows, Linux): install `sd-cli` from [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp). The [user manual](prompit/PROMPIT_MANUAL.md) lists where Prompit looks for it and which models work.
+- **vLLM engine** (Linux): also install [vLLM](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/).
 
-```sh
-tar -xzf prompit-linux.tar.gz
-cd prompit && ./prompit.sh
-```
-
-To use the vLLM engine, also install [vLLM](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/).
-
-### <img src="docs/images/platforms/handheld.svg" width="18" height="18" alt=""> Steam Deck
-
-Use the Linux release and open Prompit in the browser.
-
-### Pictures and video (optional)
-
-On Windows or Linux, also install `sd-cli` from [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp). The [user manual](prompit/PROMPIT_MANUAL.md) lists where Prompit looks for it and which models work.
-
-### Check your download
-
-Run this in the release folder:
+**Check your download.** Run this in the release folder:
 
 ```sh
 deno run --allow-read prompit_sign.ts verify .
