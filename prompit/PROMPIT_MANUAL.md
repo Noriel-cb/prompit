@@ -207,7 +207,7 @@ build. Nothing here was tried on any other Deck.
 
 Pro-Strata is a second engine for text models: large mixture-of-experts models on small
 machines, with the experts that do not fit in VRAM kept in RAM or on the disk. It is PROMPIT's
-own fork (MIT, not published yet) of [UnbiasedStrata](https://github.com/robertkarl/UnbiasedStrata)
+own fork ([Noriel-cb/Pro-Strata](https://github.com/Noriel-cb/Pro-Strata), MIT) of [UnbiasedStrata](https://github.com/robertkarl/UnbiasedStrata)
 by Robert Karl, which forked [PolyStrata](https://github.com/simplexai-labs/PolyStrata) (VecSzn
 and its contributors) and [Strata](https://github.com/Niko1221/Strata) (Niko1221 and its
 contributors); nearly all of its code is theirs. Until v12.104 this setting was named Unbiased

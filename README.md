@@ -1,8 +1,9 @@
-<p align="center"><img src="docs/images/logo.svg" width="72" height="72" alt="PROMPIT logo"></p>
+<p align="center"><img src="docs/images/logo.svg" width="96" height="96" alt="PROMPIT logo"></p>
 
 <h1 align="center">PROMPIT</h1>
 
-<p align="center">On-device, always-on/wake-on-demand local AI agent.</p>
+<p align="center"><b>On-device, always-on/wake-on-demand local AI agent.</b><br>
+Your models, your files, your computer. No account, no telemetry.</p>
 
 <p align="center">
   <img src="docs/images/badges/license.svg" height="22" alt="license: AGPL-3.0">
@@ -10,11 +11,22 @@
 </p>
 
 <p align="center">
+  <a href="https://prompitai.com/"><b>Website</b></a> ·
+  <a href="https://discord.gg/BJvukGktN"><b>Discord</b></a> ·
+  <a href="#getting-started">Get started</a> ·
+  <a href="prompit/PROMPIT_MANUAL.md">Manual</a> ·
+  <a href="SECURITY.md">Security</a> ·
+  <a href="prompit/PORTING.md">Port an engine</a>
+</p>
+
+<p align="center">
   <img src="docs/images/pep-void.png" width="49%" alt="Pep mode in the Void theme, chatting with a local model about a project">
   <img src="docs/images/pep-neutral.png" width="49%" alt="Pep mode in the Neutral theme">
 </p>
 
-## Modes
+---
+
+## Four modes, one app
 
 | | Mode | What it does |
 |:-:|---|---|
@@ -25,59 +37,67 @@
 
 Optional local models add images, video, speech, routing and search.
 
+## Promport
+
+Promport draws your Prompit as a small city. Every building is one of your folders, everything running moves, and every click opens the real panel.
+
+<p align="center">
+  <img src="docs/images/promport-demo.gif" width="100%" alt="Promport: the city view, then inside a Prop's house as it runs the tests, patches a file and gets them passing">
+</p>
+
+## Engines
+
 <p align="center">
   <img src="docs/images/engine-void.png" width="49%" alt="The engine panel in the Void theme: llama.cpp running a local model, with its memory estimate and settings">
   <img src="docs/images/engine-neutral.png" width="49%" alt="The engine panel in the Neutral theme">
 </p>
 
-## Engines
-
 | Engine | Runs on | Status |
 |---|---|---|
-| llama.cpp | Windows, Linux | Main engine. Stable, widely adopted |
-| vLLM | Linux | Stable. Runs parallel jobs |
-| Pro-Strata | Linux | Early. For running larger MoE models on limited hardware |
+| **[llama.cpp](https://github.com/ggml-org/llama.cpp)** | Windows, Linux | Main engine. Stable, widely adopted |
+| **[vLLM](https://github.com/vllm-project/vllm)** | Linux | Stable. Runs parallel jobs |
+| **[Pro-Strata](https://github.com/Noriel-cb/Pro-Strata)** | Windows, Linux | Early. For running larger MoE models on limited hardware |
+
+Pictures and video come from a separate program, set up beside your text model:
+
+| Program | Runs on | Makes | Status |
+|---|---|---|---|
+| **sd-cli** ([stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp)) | Windows, Linux | Pictures and video, in Pump and Prop | Early. Pictures tried with Qwen-Image; video not yet run through Prompit with a real sd-cli |
+
+Want another engine? [Porting an engine to PROMPIT](prompit/PORTING.md) says what PROMPIT asks of one.
 
 ## How it works
 
-```mermaid
-flowchart LR
-  you(["You"])
-  subgraph pc["Your computer"]
-    direction LR
-    app["Prompit<br/>reachable only from this PC"]
-    model["Local AI models<br/>llama.cpp, vLLM, Pro-Strata"]
-    box["Sandbox<br/>no shell, no network"]
-    files[("Your project files")]
-    app <-->|prompt and reply| model
-    app -->|writes and scripts| box
-    box --> files
-  end
-  phone["Your phone<br/>Discord, Telegram, Slack, email"]
-  you -->|prompt or task| app
-  app -.->|optional Prop updates| phone
-  classDef core fill:#0d2a19,stroke:#1fe86a,color:#e8fff0,stroke-width:2px
-  classDef plain fill:#14181b,stroke:#6b7780,color:#e4e8eb
-  classDef ext fill:#14181b,stroke:#6b7780,color:#e4e8eb,stroke-dasharray:4 3
-  class app core
-  class model,box,files plain
-  class you,phone ext
-  style pc fill:transparent,stroke:#3a434a,color:#97a1a9
-```
+In Pump and Prop, everything the model writes or runs stays inside layered walls, and every action lands in a hash-chained audit log. Three refusals at the boundary stop the run, and the alert can reach your phone.
+
+<p align="center">
+  <img src="docs/images/sandbox-demo.gif" width="100%" alt="The sandbox: the model's code reads, writes, searches and runs inside nested walls; three refused attempts stop the run and an alert reaches a phone">
+</p>
+
+The walls shown are the Windows ones. On Linux, bubblewrap is the wall around Deno's permissions; the Low-integrity token and Job Object are Windows only.
 
 ## Privacy and safety
 
-- Everything runs on your computer, with no account and no telemetry. Data leaves it only when you choose: Prop's messages to your phone, or an online tool you run in Pipe mode.
-- Prompit can only be reached from your own machine, and each launch uses a new key.
-- In Pump and Prop, everything the model writes or runs goes through a layered sandbox. In Pep, every write passes the same path checks and the project's PROMPIT.md fences.
-- Releases are signed, and Prompit checks its own files every time it starts.
-- The server uses no third-party code. The page bundles one library, xterm.js, for the terminal.
+- **Stays on your computer.** No account and no telemetry. Data leaves it only when you choose: Prop's messages to your phone, or an online tool you run in Pipe mode.
+- **Reachable only from your machine.** Each launch uses a new key.
+- **Sandboxed work.** In Pump and Prop, everything the model writes or runs goes through a layered sandbox. In Pep, every write passes the same path checks and the project's PROMPIT.md fences.
+- **Signed releases.** Prompit checks its own files every time it starts.
+- **No third-party server code.** The page bundles one library, xterm.js, for the terminal.
+
+Found a security problem? Please report it privately, as [SECURITY.md](SECURITY.md) explains.
 
 ## Getting started
 
-**Windows.** Install [Deno](https://docs.deno.com/runtime/getting_started/installation/) and [llama.cpp](https://github.com/ggml-org/llama.cpp/releases). Download the release, unzip it and double-click `prompit.bat`.
+### Windows
 
-<img src="docs/images/platforms/linux.svg" width="16" height="16" alt=""> **Linux.** Install [Deno](https://docs.deno.com/runtime/getting_started/installation/), [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) and [bubblewrap](https://github.com/containers/bubblewrap) (`sudo apt install bubblewrap` on Ubuntu or Debian), then run:
+1. Install [Deno](https://docs.deno.com/runtime/getting_started/installation/) and [llama.cpp](https://github.com/ggml-org/llama.cpp/releases).
+2. Download the release and unzip it.
+3. Double-click `prompit.bat`.
+
+### <img src="docs/images/platforms/linux.svg" width="18" height="18" alt=""> Linux
+
+1. Install [Deno](https://docs.deno.com/runtime/getting_started/installation/), [llama.cpp](https://github.com/ggml-org/llama.cpp/releases) and [bubblewrap](https://github.com/containers/bubblewrap) (`sudo apt install bubblewrap` on Ubuntu or Debian).
+2. Download the release, then run:
 
 ```sh
 tar -xzf prompit-linux.tar.gz
@@ -86,18 +106,34 @@ cd prompit && ./prompit.sh
 
 To use the vLLM engine, also install [vLLM](https://docs.vllm.ai/en/latest/getting_started/installation/gpu/).
 
-<img src="docs/images/platforms/handheld.svg" width="16" height="16" alt=""> **Steam Deck.** Use the Linux release and open Prompit in the browser.
+### <img src="docs/images/platforms/handheld.svg" width="18" height="18" alt=""> Steam Deck
 
-To confirm a download is genuine, run `deno run --allow-read prompit_sign.ts verify .` in its folder. It should print OK and the key `d7b6-88d9-6287-b467-443d-d340-679e-6a38`; any other key means someone else signed that copy. The full guide is [the user manual](prompit/PROMPIT_MANUAL.md).
+Use the Linux release and open Prompit in the browser.
+
+### Pictures and video (optional)
+
+On Windows or Linux, also install `sd-cli` from [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp). The [user manual](prompit/PROMPIT_MANUAL.md) lists where Prompit looks for it and which models work.
+
+### Check your download
+
+Run this in the release folder:
+
+```sh
+deno run --allow-read prompit_sign.ts verify .
+```
+
+It should print OK and the key `d7b6-88d9-6287-b467-443d-d340-679e-6a38`. Any other key means someone else signed that copy.
 
 ## Status
 
-Open beta. Windows and Linux supported.
+Windows and Linux supported.
 
 ## Contributing
 
-Bug reports are welcome as issues. Pull requests are not accepted yet.
+Have a PR? Submit it. Attach tests/demos with it. If I like it, I'll merge it, so we can Prompit.
 
 ## License
 
 AGPL-3.0-only. The PROMPIT name and logo are not covered by the license.
+
+<p align="center"><a href="https://prompitai.com/">prompitai.com</a> · <a href="https://discord.gg/BJvukGktN">Discord</a></p>

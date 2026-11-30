@@ -21911,9 +21911,9 @@ the user and their authors.
 - **stable-diffusion.cpp** (MIT, Copyright (c) 2023 leejet) — its `sd-cli` makes
   the pictures (v12.72), run by PROMPIT once per image.
   https://github.com/leejet/stable-diffusion.cpp
-- **Pro-Strata** (MIT) — on Linux, the second text engine PROMPIT can start, from
+- **Pro-Strata** (MIT) — on Windows and Linux, the second text engine PROMPIT can start, from
   paths the operator sets (v12.98; named Pro-Strata since v12.105). PROMPIT's own
-  fork, not published yet, of **UnbiasedStrata** (Robert Karl), **PolyStrata**
+  fork, https://github.com/Noriel-cb/Pro-Strata, of **UnbiasedStrata** (Robert Karl), **PolyStrata**
   (VecSzn and contributors) and **Strata** (Niko1221 and contributors), all MIT,
   with llama.cpp's server code (MIT) in its front end. UnbiasedStrata itself runs
   the same way.
