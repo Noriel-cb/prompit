@@ -5100,7 +5100,7 @@ are unchanged. A Pep answer is drawn in full, as before.
 `## LEARNED`, `## BLOCKED`) is drawn as one folded card, `▾ HANDOFF NOTE 4 done · 5 next · 1 learned`; click it to read
 the note from its top. The `handoff from cycle N` line still follows it. It is known by its shape, so any reply with no
 code block whose first line is one of those four headings folds the same way, a Pep answer included; nothing in it is
-lost. When PROMPIT writes the note itself, its card stands in PROMPIT's red-edged turn in place of that line, with the
+lost. When PROMPIT writes the note itself, its card stands in PROMPIT's turn, PROMPIT in red, in place of that line, with the
 line's words beside the label and PROMPIT's lists inside. Like the line, that card is not saved, so a reloaded chat shows
 neither. Drawing only: what the model wrote, what PROMPIT keeps and what it sends are unchanged.
 
