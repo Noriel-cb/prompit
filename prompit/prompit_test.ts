@@ -81354,6 +81354,7 @@ Deno.test("parse next version: a glued or unclosed patch is taken ONLY over a co
   none("Fix.```patch:a.js\n<<<<\nold\n====\nne", "glued and cut off: nothing");
   none("```patch:a.js:1-2\nconst x = 1;", "unclosed line content: nothing, as before");
   none("Fix.````patch:a.js\n" + INK_HUNK, "four glued backticks: not the measured shape, not taken");
+  none("Fix.````patch:a.js\n" + INK_HUNK + "````\n", "four glued backticks, closed: not taken either");
   none("````patch:a.js\n" + INK_HUNK, "four backticks still need their closer");
   const inFile = parseActions("```file:notes.md\nSee here.```patch:a.js\n" + INK_HUNK + "```\n");
   assertEquals([inFile.files.map((f) => f.rel), inFile.patches.length], [["notes.md"], 0], "a glued opener inside a file block is the file's content");
@@ -81381,6 +81382,7 @@ Deno.test("parse next version: a bare call never writes, runs or reaches: prose,
   };
   none("I'll use read_file to open js/main.js next.", "a mention in a sentence");
   none("Next I will read\nthe loop carefully.", "the word at the end of prose with words after a space");
+  none("read_file js/main.js and then fix the import", "one line: words after the path are prose");
   none("read_file\n\njs/main.js", "a blank line between");
   none("read_file\n../secrets.json", "a .. segment is never looked up");
   none("read\n/etc/passwd", "absolute");
@@ -81423,6 +81425,7 @@ Deno.test("chat next version: the page draws a glued or end-of-reply patch where
   assertEquals(file.map((x) => x.info), ["file:notes.md"], "inside a file block: the file's body");
   // The server and the page agree on every reply above.
   for (const r of [reply, "```patch:a.js\n" + INK_HUNK, "```patch:a.js\n<<<<\nold\n====\nnew", "Use the form ```patch:index.html\nand then explain.\n",
+    "Fix.````patch:a.js\n" + INK_HUNK + "````\n",
     "```patch:a.js\n" + INK_HUNK + "Then the page.```patch:index.html\n" + INK_HUNK]) {
     const ran = parseActions(r).patches.length, drawn = codes(r).filter((x) => /^patch:/.test(x.info ?? "") && x.closed).length;
     assertEquals(drawn, ran, r);
