@@ -41,6 +41,38 @@ function labelledFileInfo(info) {
   return plainPathLine(rel) ? { label: m[1], rel } : null;
 }
 
+/* A quoted-hunk body, the SAME shape the server's parseHunk accepts (v11.73): <<<< / old lines / ==== / new lines / >>>>,
+   four or more of each character, blank lines around it, words after the closer ignored. */
+function quotedHunk(body) {
+  const all = String(body || "").replace(/\r\n/g, "\n").split("\n");
+  let ha = 0, hb = all.length - 1;
+  while (ha < all.length && !all[ha].trim()) ha++;
+  while (hb > ha && !all[hb].trim()) hb--;
+  const rows = all.slice(ha, hb + 1).map((l) => l.trim());
+  const mark = (ch, l) => new RegExp("^" + ch + "{4,}(?:\\s+\\S.*)?$").test(l || "");
+  const mid = rows.findIndex((l, i) => i > 0 && mark("=", l));
+  const close = mid === -1 ? -1 : rows.findIndex((l, i) => i > mid && mark(">", l));
+  return rows.length > 0 && mark("<", rows[0]) && mid !== -1 && close !== -1
+    && rows.slice(1, mid).some((l) => l);          // a find to anchor on, as parseHunk requires
+}
+
+/* Next version: a ```patch: opener GLUED after prose on its line ("...before the module.```patch:index.html"), which the
+   server's parseActions takes only over a quoted hunk, its body running to the first ``` after it (anywhere, as the
+   server's match ends) or to the end. `{ prose, info }`, or null. The same rule, so the card and the disk agree. */
+function gluedPatchAt(lines, i) {
+  const ln = lines[i] == null ? "" : lines[i];
+  const g = ln.includes("```patch:") ? /^(.*[^`\s])[ \t]*```(patch:[^\n`]+)$/.exec(ln) : null;
+  if (!g) return null;
+  // Only up to the next ``` (each glued opener holds one), so many openers cost no more than their lines.
+  const body = [];
+  for (let k = i + 1; k < lines.length; k++) {
+    const at = lines[k].indexOf("```");
+    if (at !== -1) { body.push(lines[k].slice(0, at)); break; }
+    body.push(lines[k]);
+  }
+  return quotedHunk(body.join("\n")) ? { prose: g[1], info: g[2].trim() } : null;
+}
+
 function scanFences(content, finished = false, stray = null) {
   const segs = [];
   const lines = String(content).split("\n");
@@ -127,6 +159,19 @@ function scanFences(content, finished = false, stray = null) {
     const ln = lines[li];
     const m = strays.has(li) ? null : /^\s*(`{3,})([^`\n]*?)\s*$/.exec(ln);
     if (strays.has(li)) continue;                 // a stray fence line: shown as nothing
+    // Next version: a glued ```patch: opener (gluedPatchAt) opens a patch block where the server reads one: its prose
+    // stays prose, and it interrupts an open block as a labelled fence line does. Never inside a file block, which the
+    // server masks before it reads any patch.
+    const glued = m || (cur && cur.isFile) ? null : gluedPatchAt(lines, li);
+    if (glued) {
+      if (cur && finished && cur.info === "") { li = unstray(); continue; }
+      // A patch it interrupts ran on the server up to this line when its body is a whole hunk (its words after >>>> are
+      // ignored), so it is drawn finished; anything else it interrupts never closed.
+      if (cur) { cur.body.push(glued.prose); closeCur(/^patch:/.test(cur.info) && quotedHunk(cur.body.join("\n"))); } else text.push(glued.prose);
+      flushText();
+      cur = { info: glued.info, body: [], len: 3, isFile: false, depth: 0, at: li };
+      continue;
+    }
     if (m) {
       // Length matters ONLY when OPENING a file:/continue: block — the two
       // verbs the SERVER extracts by fence length. Giving any ````js the same
@@ -190,7 +235,12 @@ function scanFences(content, finished = false, stray = null) {
     } else if (cur) cur.body.push(ln);
     else text.push(ln);
   }
-  if (cur) closeCur(false); else flushText();
+  // Next version: a patch block left open at the end of a FINISHED message whose body is a complete quoted hunk is run by
+  // the server (parseActions), so it is drawn as a finished patch, never "cut off". Three backticks only, or glued: a
+  // longer patch fence still needs its closer there.
+  const endsHunk = cur && finished && /^patch:/.test(cur.info) && /(?:^\s*|[^`\s][ \t]*)```patch:/.test(lines[cur.at]) &&
+    quotedHunk(cur.body.join("\n"));
+  if (cur) closeCur(!!endsHunk); else flushText();
   return segs;
 }
 
@@ -930,18 +980,7 @@ function actionPhrase(info, body) {
   };
   // A quoted-hunk body, the SAME shape parseHunk accepts (v11.73); shared by the ranged
   // and the rangeless patch header since v12.5.
-  const hunkBody = () => {
-    const all = String(body || "").replace(/\r\n/g, "\n").split("\n");
-    let ha = 0, hb = all.length - 1;
-    while (ha < all.length && !all[ha].trim()) ha++;
-    while (hb > ha && !all[hb].trim()) hb--;
-    const rows = all.slice(ha, hb + 1).map((l) => l.trim());
-    const mark = (ch, l) => new RegExp("^" + ch + "{4,}(?:\\s+\\S.*)?$").test(l || "");
-    const mid = rows.findIndex((l, i) => i > 0 && mark("=", l));
-    const close = mid === -1 ? -1 : rows.findIndex((l, i) => i > mid && mark(">", l));
-    return rows.length > 0 && mark("<", rows[0]) && mid !== -1 && close !== -1
-      && rows.slice(1, mid).some((l) => l);          // a find to anchor on, as parseHunk requires
-  };
+  const hunkBody = () => quotedHunk(body);
   let m;
   if ((m = /^file:(.+)$/i.exec(s))) return slip(m[1], false) ? notRun(m[1]) : { verb: "wrote", target: m[1].trim(), file: true };
   if ((m = /^continue:(.+)$/i.exec(s))) return slip(m[1], false) ? notRun(m[1]) : { verb: "continued", target: m[1].trim(), file: true };

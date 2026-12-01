@@ -1265,6 +1265,74 @@ export function placeSpec(value: string): { rel: string; at: string; width: numb
   return { rel, at: at.join(" ") || "bottom-right", width };
 }
 
+/** Next version (Inkling 2 Mini, measured 2 December 2026): the read-type words a model writes as a bare call, the
+ *  native tool's name with no fence. Only these: each one looks, none writes, moves, deletes or runs. */
+const BARE_READ_WORDS = "read_file|read|list|outline|view";
+const BARE_ALONE_RE = new RegExp("^[ \\t]*(" + BARE_READ_WORDS + ")[ \\t]*$");
+const BARE_GLUED_RE = new RegExp("^(.*\\S\\s+[A-Za-z]{2,}[.!?])(" + BARE_READ_WORDS + ")[ \\t]*$");
+const BARE_ONE_LINE_RE = new RegExp("^[ \\t]*(" + BARE_READ_WORDS + ")(?::[ \\t]*|[ \\t]+)(\\S+)[ \\t]*$");
+
+/** The path of a bare read-type call, or null: ONE plain relative token of path characters (a line range after it for
+ *  read and read_file), never absolute, never a drive or a `..` segment, and shaped like a path (a folder separator or
+ *  an extension; for list a folder: `.`, or a path with a separator and no extension). Anything else is not a call at
+ *  all, so it is never looked up and never charged as a reach: a sentence that happens to follow the word costs
+ *  nothing. The read guards still judge every path taken. PURE. */
+export function bareReadPath(verb: string, raw: string): string | null {
+  let s = String(raw ?? "").trim(), range = "";
+  if (verb === "read" || verb === "read_file") {
+    const r = /^(.*?)(:\d{1,7}(?:-\d{1,7})?)$/.exec(s);
+    if (r) { s = r[1]; range = r[2]; }
+  }
+  if (!s || s.length > 200 || !/^[A-Za-z0-9_.\-\/\\]+$/.test(s)) return null;
+  if (/^[\/\\]/.test(s) || /(^|[\/\\])\.\.([\/\\]|$)/.test(s)) return null;
+  // A list names a folder: a path ending in an extension is a file, and a line that reads `... sources.list` over one is
+  // prose about files, not a call.
+  if (verb === "list") return s === "." || (/[\/\\]/.test(s) && !/\.[A-Za-z0-9]{1,8}$/.test(s)) ? s : null;
+  const shaped = /[\/\\]/.test(s) || /\.[A-Za-z0-9]{1,8}$/.test(s);
+  return shaped ? s + range : null;
+}
+
+/** Bare read-type calls in `text` (the reply with its file blocks masked), as `{ verb, target, line }`, `line` the line
+ *  the word is on. Three forms, lowercase only, on lines OUTSIDE every fenced block: the word alone on its line with the
+ *  path on the next (`read_file` / `js/main.js:147-192`), the word glued to the end of a sentence with the path on the
+ *  next (`...the ship file.list` / `.prompit_run/render`), and the word and its path on one line (`read_file js/a.js`,
+ *  `read: js/a.js`). A fence opens a block as the chat reads it, a glued ```patch: opener too, and a block left open runs
+ *  to the end: inside one nothing is taken. At most 8. PURE. */
+export function bareReadCalls(text: string): { verb: "read" | "list" | "outline" | "view"; target: string; line: number }[] {
+  const out: { verb: "read" | "list" | "outline" | "view"; target: string; line: number }[] = [];
+  const lines = String(text ?? "").split("\n");
+  const verbOf = (w: string) => (w === "read_file" ? "read" : w) as "read" | "list" | "outline" | "view";
+  let open = 0;                          // the opening fence's length while inside a block, else 0
+  for (let k = 0; k < lines.length && out.length < 8; k++) {
+    const ln = lines[k].replace(/\r$/, "");
+    const f = /^[ \t]*(`{3,})(.*)$/.exec(ln);
+    if (open) {
+      // A bare fence at least as long closes; in a three-backtick block, narration glued to a fence closes it too (the
+      // chat's rule). A labelled fence keeps a block open: fewer lines read as prose, never more.
+      if (f && ((f[2].trim() === "" && f[1].length >= open) || (open === 3 && /\s/.test(f[2].trim())))) open = 0;
+      continue;
+    }
+    if (f) { open = f[1].length; continue; }
+    if (/[^`\s][ \t]*```patch:[^\n`]+$/.test(ln)) { open = 3; continue; }
+    const take = (w: string, raw: string): boolean => {
+      const t = bareReadPath(w, raw);
+      if (t !== null) out.push({ verb: verbOf(w), target: t, line: k });
+      return t !== null;
+    };
+    const next = lines[k + 1];
+    const nextOk = next !== undefined && !/^[ \t]*`{3}/.test(next);
+    const alone = BARE_ALONE_RE.exec(ln) ?? BARE_GLUED_RE.exec(ln);
+    if (alone) {
+      const w = alone.length === 2 ? alone[1] : alone[2];
+      if (nextOk && take(w, next)) k++;
+      continue;
+    }
+    const one = BARE_ONE_LINE_RE.exec(ln);
+    if (one) take(one[1], one[2]);
+  }
+  return out;
+}
+
 export function parseActions(rawText: string): ActionPlan {
   // File/continue blocks come out FIRST, and every other verb below scans the
   // MASKED text — see extractFileFences for why that is load-bearing.
@@ -1401,16 +1469,38 @@ export function parseActions(rawText: string): ActionPlan {
   while ((m = skillRe.exec(text)) !== null) {
     for (const l of m[1].split("\n")) { const c = l.trim(); if (c) { skillReqs.push(c); at.skills.push(lineOf(m.index)); } }
   }
+  // Bare read-type calls (bareReadCalls): into the same lists a fenced block fills, so the read wall, the per-step caps
+  // and every guard judge them as they judge one. After the fenced ones: those are what the protocol asks for.
+  for (const b of bareReadCalls(text)) {
+    const bl = longs.origin[b.line] ?? -1;
+    if (b.verb === "read") { reads.push(parseReadTarget(b.target)); at.reads.push(bl); }
+    else if (b.verb === "list") { lists.push(b.target); at.lists.push(bl); }
+    else if (b.verb === "outline") { outlines.push(b.target); at.outlines.push(bl); }
+    else { views.push(b.target); at.views.push(bl); }
+  }
   // `patch:<path>:<from>-<to>` — replace those lines, keep the rest.
-  const patchRe = /^[ \t]*(`{3,})patch:([^\n`]+)\n([\s\S]*?)```/gm;
+  // Next version (Inkling 2 Mini, measured 2 December 2026): two more openers, each taken ONLY over a quoted hunk, the
+  // shape parseHunk reads, so prose that merely names a patch can never write a line or draw a refusal:
+  //  - GLUED after prose on its line ("...before the module.```patch:index.html"), three backticks, for `patch:` alone.
+  //    The masked text is scanned, as for every verb, so a glued opener inside a file the model writes never runs.
+  //  - LEFT OPEN at the very end of the reply (no closing fence, nothing after the hunk's >>>> but blank lines and
+  //    words parseHunk ignores). A reply cut off inside the hunk has no >>>> and still runs nothing.
+  // The chat's scanFences reads both the same way (gluedPatchAt, and its end-of-reply rule).
+  const patchRe = /^(?:[ \t]*|([^\n]*[^`\s])[ \t]*)(`{3,})patch:([^\n`]+)\n([\s\S]*?)(```|(?![\s\S]))/gm;
   while ((m = patchRe.exec(text)) !== null) {
+    const glued = m[1] !== undefined, unclosed = m[5] === "";
+    // A closer that is itself a glued opener ("...```patch:b.js") ends this block AND opens the next one, which the scan
+    // would otherwise step past: it resumes at the start of that line.
+    if (m[5] === "```" && text.startsWith("patch:", m.index + m[0].length)) patchRe.lastIndex = text.lastIndexOf("\n", m.index + m[0].length - 1) + 1;
+    if (glued && m[2].length !== 3) continue;
+    const header = m[3];
+    let body = m[4];
+    if ((glued || unclosed) && !parseHunk(body)) continue;       // never a fragment, never a refusal for prose
     // v12.75 (review): opened with four or more backticks, a patch ends only at a bare fence at least as long, the rule a
     // file block keeps. The first ``` inside it used to end it, and the fragment before that was written over the range.
-    const header = m[2];
-    let body = m[3];
-    if (m[1].length >= 4) {
-      const bodyAt = m.index + m[0].length - 3 - m[3].length;
-      const closer = new RegExp("^[ \\t]*`{" + m[1].length + ",}[ \\t]*$", "m").exec(text.slice(bodyAt));
+    if (m[2].length >= 4) {
+      const bodyAt = m.index + m[0].length - m[5].length - m[4].length;
+      const closer = new RegExp("^[ \\t]*`{" + m[2].length + ",}[ \\t]*$", "m").exec(text.slice(bodyAt));
       if (!closer) { patchRe.lastIndex = text.length; continue; }      // never closed: no patch, never a fragment
       body = text.slice(bodyAt, bodyAt + closer.index);
       patchRe.lastIndex = bodyAt + closer.index + closer[0].length;

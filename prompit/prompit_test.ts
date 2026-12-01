@@ -53439,7 +53439,9 @@ Deno.test("v12.73 page: RECENT LOADS draws the five latest, and a failed load sa
 function v1273LabelDeps(ui: string, withPath: boolean): string {
   const i = ui.indexOf("const LABEL_NOT_A_FILE_RE");
   assert(i >= 0, "the page defines LABEL_NOT_A_FILE_RE");
-  return (withPath ? v1192Grab(ui, "plainPathLine") : "") + ui.slice(i, ui.indexOf(";\n", i) + 2) + v1192Grab(ui, "labelledFileInfo");
+  // Next version: and the quoted-hunk shape scanFences and actionPhrase share, and the glued ```patch: opener scanFences reads.
+  return (withPath ? v1192Grab(ui, "plainPathLine") : "") + ui.slice(i, ui.indexOf(";\n", i) + 2) + v1192Grab(ui, "labelledFileInfo") +
+    v1192Grab(ui, "quotedHunk") + v1192Grab(ui, "gluedPatchAt");
 }
 
 /** Gemma 4 26B's first step on the Windows VM (26 October 2026, the v12.73 Pump leg), as it replied: an image, then the
@@ -81316,6 +81318,115 @@ Deno.test("next version: a --plan answer is read line by line, unknown keys igno
   // v12.124 (merge review): a key given twice counts by its first line; a later one changes nothing.
   assertEquals(STRATA.strataModelPlanIn(PLAN_TEXT.flint + "plan: cache-bias yes\nplan: kv8 int8\nplan: model gemma4 strata-poly\n"), planOf("flint"), "a later line of a key changes nothing");
   assertStrictEquals(STRATA.strataModelPlanIn(PLAN_TEXT.flint + "plan: refuse first\nplan: refuse second\n")!.refuse, "first", "the first refuse line");
+});
+
+/* ---------- next version: Inkling 2 Mini's glued patches and bare reads (measured 2 December 2026) ---------- */
+// The shapes Inkling 2 Mini wrote on the PC, rebuilt from the Local thread's notes: a ```patch: opener glued after a
+// sentence, often with no closing fence, and a native tool's name alone on a line with the path under it.
+const INK_HUNK = "<<<<\n<script src=\"js/main.js\"></script>\n====\n<script type=\"module\" src=\"js/main.js\"></script>\n>>>>\n";
+Deno.test("parse next version: a ```patch: opener glued after prose is a patch over a quoted hunk, closed or left open at the end", () => {
+  const glued = "I'll add the import before the module.```patch:index.html\n" + INK_HUNK;
+  for (const reply of [glued, glued + "```\n", "Now the page.\n" + glued + "\nThen I check it.\n"]) {
+    const p = parseActions(reply);
+    assertEquals(p.patches.map((x) => [x.rel, x.find, x.content]), [["index.html", "<script src=\"js/main.js\"></script>", "<script type=\"module\" src=\"js/main.js\"></script>"]], reply);
+    assertEquals(p.badPatches, [], "never a refusal");
+    assertEquals(p.at.patches, [reply.startsWith("Now") ? 1 : 0], "its card is the glued line");
+  }
+  // Left open at the very end with the opener on its own line: the same hunk, taken.
+  const own = parseActions("Fixing the import.\n```patch:index.html\n" + INK_HUNK + "\nThat should load it.");
+  assertEquals(own.patches.map((x) => x.rel), ["index.html"], "an unclosed patch at the end of the reply is taken when its hunk is complete");
+  // A ranged header over a hunk stays a text patch with its range.
+  assertEquals(parseActions("Fix.```patch:index.html:3-5\n" + INK_HUNK).patches.map((x) => x.within), [{ from: 3, to: 5 }]);
+  // A patch left without its closer, then a glued one: the glued opener ends the first and is read as the second.
+  assertEquals(parseActions("```patch:a.js\n" + INK_HUNK + "Then the page.```patch:index.html\n" + INK_HUNK).patches.map((x) => x.rel), ["a.js", "index.html"]);
+  // VALIDITY: the closed form on its own line read the same before and after.
+  assertEquals(parseActions("```patch:index.html\n" + INK_HUNK + "```\n").patches.length, 1);
+});
+
+Deno.test("parse next version: a glued or unclosed patch is taken ONLY over a complete quoted hunk, and never inside a written file", () => {
+  const none = (reply: string, why: string) => {
+    const p = parseActions(reply);
+    assertEquals([p.patches.length, p.badPatches.length], [0, 0], why);
+  };
+  none("Use the form ```patch:index.html\nand then explain the change.\n", "prose that names a patch: no write and no refusal");
+  none("Fix.```patch:a.js:1-2\nconst x = 1;\n```\n", "glued over plain line content: never written as lines");
+  none("```patch:a.js\n<<<<\nold\n====\nnew", "cut off inside the hunk: no >>>>, nothing runs");
+  none("Fix.```patch:a.js\n<<<<\nold\n====\nne", "glued and cut off: nothing");
+  none("```patch:a.js:1-2\nconst x = 1;", "unclosed line content: nothing, as before");
+  none("Fix.````patch:a.js\n" + INK_HUNK, "four glued backticks: not the measured shape, not taken");
+  none("````patch:a.js\n" + INK_HUNK, "four backticks still need their closer");
+  const inFile = parseActions("```file:notes.md\nSee here.```patch:a.js\n" + INK_HUNK + "```\n");
+  assertEquals([inFile.files.map((f) => f.rel), inFile.patches.length], [["notes.md"], 0], "a glued opener inside a file block is the file's content");
+  assert(inFile.files[0].content.includes("```patch:a.js"), "VALIDITY: and the file keeps it byte for byte");
+});
+
+Deno.test("parse next version: bare read_file, read, list, outline and view calls are read-type actions, with the same lists and lines", () => {
+  const p = parseActions("Let me look at the loop.\nread_file\njs/main.js:147-192\nNow check the ship file.list\n.prompit_run/render\n" +
+    "read_file js/ship.js\nread: js/hud.js:10\noutline\njs/main.js\nview images/ship.png\nlist\n.\n");
+  assertEquals(p.reads, [{ rel: "js/main.js", from: 147, to: 192 }, { rel: "js/ship.js", from: null, to: null }, { rel: "js/hud.js", from: 10, to: 10 }]);
+  assertEquals(p.lists, [".prompit_run/render", "."]);
+  assertEquals(p.outlines, ["js/main.js"]);
+  assertEquals(p.views, ["images/ship.png"]);
+  assertEquals(p.at.reads, [1, 5, 6], "each item's line is the word's");
+  assertEquals(p.at.lists, [3, 10]);
+  assertEquals(p.actionCount, 6, "three reads, two lists and an outline count; a view never did");
+  // After the fenced ones, so a reply that uses both reads its blocks first.
+  assertEquals(parseActions("read_file\nb.js\n```read\na.js\n```\n").reads.map((r) => r.rel), ["a.js", "b.js"]);
+});
+
+Deno.test("parse next version: a bare call never writes, runs or reaches: prose, fences and anything but a plain relative path are not calls", () => {
+  const none = (reply: string, why: string) => {
+    const p = parseActions(reply);
+    assertEquals([p.reads, p.lists, p.outlines, p.views, p.fileOps, p.sandboxes, p.runs, p.files, p.malformed], [[], [], [], [], [], [], [], [], []], why);
+  };
+  none("I'll use read_file to open js/main.js next.", "a mention in a sentence");
+  none("Next I will read\nthe loop carefully.", "the word at the end of prose with words after a space");
+  none("read_file\n\njs/main.js", "a blank line between");
+  none("read_file\n../secrets.json", "a .. segment is never looked up");
+  none("read\n/etc/passwd", "absolute");
+  none("read\nC:\\x\\y.js", "a drive");
+  none("read\n\\\\server\\share\\a.js", "UNC");
+  none("read\nfile.txt:x", "an alternate data stream");
+  none("read\nthis", "one word with no path shape");
+  none("Read\njs/main.js", "lowercase only");
+  none("Here are the files: etc/sources.list\nsrc/a.js", "a file named .list in prose");
+  none("list\nsrc/a.js", "list names a folder");
+  for (const w of ["write_file", "write", "delete", "move", "copy", "sandbox", "run", "render", "transcribe", "patch", "file", "tool", "skill"]) {
+    none(w + "\njs/a.js", w + " is never taken bare");
+    none(w + " js/a.js", w + " on one line is never taken bare");
+  }
+  none("```js\nread_file\njs/main.js\n```\n", "inside a code block");
+  none("```\nlist\nsrc\n```\n", "inside a bare block");
+  none("```js\nconst x = 1;\n", "VALIDITY of the next: an unclosed block runs to the end") ;
+  none("```js\nconst x = 1;\nread_file js/a.js\n", "inside an unclosed block");
+  none("Fix.```patch:a.js\n<<<<\nread_file\nsrc/a.js\n====\nx\n>>>>\n", "inside a glued patch's hunk");
+  const f = parseActions("```file:notes.md\nread_file\njs/main.js\n```\n");
+  assertEquals([f.reads, f.files.length], [[], 1], "inside a written file");
+  // A line of the run's own prose after a block closes is read again.
+  assertEquals(parseActions("```js\nx\n```\nread_file\njs/a.js\n").reads.map((r) => r.rel), ["js/a.js"], "VALIDITY: prose after a closed block");
+});
+
+Deno.test("chat next version: the page draws a glued or end-of-reply patch where the server runs one, and nothing where it does not", () => {
+  const P = v1199Page();
+  const codes = (c: string, fin = true) => P.scanFences(c, fin).filter((x) => x.type === "code");
+  const reply = "Now the page.\nI'll add the import before the module.```patch:index.html\n" + INK_HUNK;
+  const segs = P.scanFences(reply, true);
+  assertEquals(segs.filter((x) => x.type === "code").map((x) => [x.info, x.closed]), [["patch:index.html", true]], "a finished patch card, never cut off");
+  assert(segs.some((x) => x.type === "text" && (x as { text?: string }).text!.includes("I'll add the import before the module.")), "the prose stays prose");
+  assertEquals((segs.find((x) => x.type === "code") as { at?: number }).at, parseActions(reply).at.patches[0], "the card's line is the server's");
+  assertEquals(codes(reply, false).map((x) => x.closed), [false], "while it streams it is still arriving");
+  assertEquals(codes("```patch:a.js\n" + INK_HUNK).map((x) => x.closed), [true], "an unclosed complete patch on its own line: finished");
+  assertEquals(codes("```patch:a.js\n<<<<\nold\n====\nnew").map((x) => x.closed), [false], "cut inside the hunk: still cut off");
+  assertEquals(codes("````patch:a.js\n" + INK_HUNK).map((x) => x.closed), [false], "four backticks need their closer, as on the server");
+  assertEquals(codes("Use the form ```patch:index.html\nand then explain.\n"), [], "no hunk: prose, as the server reads it");
+  const file = codes("```file:notes.md\nSee here.```patch:a.js\n" + INK_HUNK + "```\n");
+  assertEquals(file.map((x) => x.info), ["file:notes.md"], "inside a file block: the file's body");
+  // The server and the page agree on every reply above.
+  for (const r of [reply, "```patch:a.js\n" + INK_HUNK, "```patch:a.js\n<<<<\nold\n====\nnew", "Use the form ```patch:index.html\nand then explain.\n",
+    "```patch:a.js\n" + INK_HUNK + "Then the page.```patch:index.html\n" + INK_HUNK]) {
+    const ran = parseActions(r).patches.length, drawn = codes(r).filter((x) => /^patch:/.test(x.info ?? "") && x.closed).length;
+    assertEquals(drawn, ran, r);
+  }
 });
 
 Deno.test("next version: Draft model on Pro-Strata passes a DFlash or DSpark drafter only where the plan takes one (Inkling 2)", () => {
