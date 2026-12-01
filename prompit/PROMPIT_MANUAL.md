@@ -1630,6 +1630,11 @@ context, so keeping it there would push real conversation out to make room for
 text nobody sends. It is never sent back to the model either, and the model
 cannot read it: like the audit log, it lives beside PROMPIT, not in your
 project. The file is capped and rolls over, keeping one previous generation.
+A saved Pump or Prop chat reads its reasoning back from this log when it
+loads, for the page alone (never stored, sent to the model or exported), so
+the THINKING card is still there after a reload, one card per reply with a
+heading for each step; Pep replies and runs older than the log's rotated copy
+have none.
 
 **Every Prop task takes a rollback point first, and so does every Pump run (v12.91).** Before a
 Prop starts a task, and before a Pump run touches anything, PROMPIT copies the project — a **ROLLBACK** list appears in
@@ -1900,7 +1905,8 @@ The other five buttons decide which view fills the rest of the desk:
   click it, so a long history stays one row per task. While a task runs it is the first
   row, marked *live*, and fills as the model works: the THINKING card grows, the prose
   arrives, the actions fold into their cards as they land. Collapse it like any row.
-  When the task ends the stored transcript takes its place. An open task reads like the
+  When the task ends the stored transcript takes its place; a task that ends while its row is
+  open stays open with its THINKING card. An open task reads like the
   project chat: the THINKING card, the prose, and the actions folded into their tally
   cards in the order they happened, with the task's trail (what actually landed on
   disk) underneath. The reasoning is never stored in the transcript; it is read on
