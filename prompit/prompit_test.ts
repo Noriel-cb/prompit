@@ -49776,7 +49776,8 @@ function frameOf(theme) {
         return { dl: Math.abs(r.left - th.left), dr: Math.abs(r.right - th.right), gap: k ? r.top - shown[k - 1].getBoundingClientRect().bottom : 0,
           top: s.borderTopWidth, bottom: s.borderBottomWidth, left: s.borderLeftWidth + " " + s.borderLeftStyle, right: s.borderRightWidth,
           colour: [s.borderTopColor, s.borderLeftColor, s.borderRightColor, s.borderBottomColor].every(function (x) { return x === bd; }),
-          fill: s.backgroundColor, radius: [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius].join(" ") };
+          fill: s.backgroundColor, radius: [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius].join(" "),
+          pad: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft] };
       });
     });
   };
@@ -49796,6 +49797,8 @@ function frameOf(theme) {
   r.opened = look(); r.openedLines = lines();
   r.open = [].slice.call($("stream").querySelectorAll(".pgbar")).map(function (b) { return b.getAttribute("aria-expanded"); });
   r.red = getComputedStyle($("stream").querySelector(".turn.sys.err.pg .sysfrom")).color === bad[2];
+  // The notes' titles inside the opened cards, computed: the accent green, as on main.
+  r.keys = [].slice.call($("stream").querySelectorAll(".turn.pg .notebody .notekey")).map(function (n) { return getComputedStyle(n).color === bad[1]; });
   // A chat wider than its 880px column: the turns are centred in it, and the cards still line up.
   $("stream").style.right = "auto"; $("stream").style.width = "1300px";
   th = $("stream").querySelector(".think").getBoundingClientRect();
@@ -49812,8 +49815,8 @@ Deno.test({
     const r = await chatPageRun(PG_HELPERS + PG_FRAME + String.raw`
 async function body() { OUT.void = frameOf(""); OUT.neutral = frameOf("neutral"); }`);
     assertEquals(r.errors, [], "the page ran without an error");
-    type Part = { dl: number; dr: number; gap: number; top: string; bottom: string; left: string; right: string; colour: boolean; fill: string; radius: string };
-    type F = { bad: string[]; bd: string; folded: Part[][]; opened: Part[][]; wide: Part[][]; wideColumn: number; foldedLines: string[]; openedLines: string[]; outside: { i: string; err: boolean; handoff: boolean; border: string; fill: string }[]; count: number; open: string[]; red: boolean };
+    type Part = { dl: number; dr: number; gap: number; top: string; bottom: string; left: string; right: string; colour: boolean; fill: string; radius: string; pad: string[] };
+    type F = { bad: string[]; bd: string; folded: Part[][]; opened: Part[][]; wide: Part[][]; wideColumn: number; foldedLines: string[]; openedLines: string[]; outside: { i: string; err: boolean; handoff: boolean; border: string; fill: string }[]; count: number; open: string[]; red: boolean; keys: boolean[] };
     for (const theme of ["void", "neutral"]) {
       const f = r[theme] as F;
       assertEquals(f.count, 3, theme + ", VALIDITY: a green card, a red card, a green card");
@@ -49825,6 +49828,9 @@ async function body() { OUT.void = frameOf(""); OUT.neutral = frameOf("neutral")
           assert(p.dl <= 1 && p.dr <= 1, label + " part " + k + " lines up with the THINKING card: " + JSON.stringify(p));
           assertEquals([p.left, p.right, p.top, p.bottom, p.colour, p.fill], ["1px solid", "1px", first ? "1px" : "0px", last ? "1px" : "0px", true, "rgba(0, 0, 0, 0)"], label + " part " + k + ": its share of one grey frame, no fill");
           assertEquals(p.radius, (first ? "10px 10px " : "0px 0px ") + (last ? "10px 10px" : "0px 0px"), label + " part " + k + ": the corners");
+          assertEquals([p.pad[1], p.pad[3]], ["13px", "13px"], label + " part " + k + ": the THINKING card's 13px each side");
+          if (first) assertEquals(p.pad[0], "10px", label + " part " + k + ": its 10px at the top");
+          if (last) assertEquals(p.pad[2], "10px", label + " part " + k + ": its 10px at the bottom");
           if (!first) assert(Math.abs(p.gap) < 0.5, label + " part " + k + ": no seam: " + p.gap);
         });
       };
@@ -49836,6 +49842,7 @@ async function body() { OUT.void = frameOf(""); OUT.neutral = frameOf("neutral")
       assertEquals([f.foldedLines, f.openedLines], [[], []], theme + ": no left line of the accent or danger colour anywhere in the chat");
       assertEquals(f.outside.map((o) => [o.i, o.err, o.handoff, o.border, o.fill]), [["-1", false, false, "0px 0px 0px 0px", "rgba(0, 0, 0, 0)"], ["7", true, true, "0px 0px 0px 0px", "rgba(0, 0, 0, 0)"]], theme + ": the top line and the HANDOFF NOTE turn: no frame of their own, no line");
       assert(f.red, theme + ": PROMPIT stays red on a red card");
+      assertEquals(f.keys, [true, true, true], theme + ": the notes' titles stay green in an opened card");
     }
   },
 });
