@@ -79747,7 +79747,7 @@ Deno.test("page v12.101: a Pump or Prop reply draws a block it only showed as a 
   assert(v1192Grab(ui, "appendSysTurn").includes("old.replaceWith(turnEl(t, closedIdx, false).turn);") && !/renderBody\(/.test(v1192Grab(ui, "appendSysTurn")), "the turn a system line closes");
   assert(ui.includes("renderBody(body, live.content || \"\", live.streaming, live.think || \"\", live.parts, live.liveTool, true, live.acts);") &&
     ui.includes("renderBody(body, liveNow.content || \"\", liveNow.streaming, liveNow.think || \"\", liveNow.parts, liveNow.liveTool, true, liveNow.acts);") &&
-    ui.includes("renderBody(body, pair.say || \"(this turn produced no reply)\", false, \"\", pair.parts, undefined, true, pair.acts);") &&
+    ui.includes("renderBody(body, pair.say || \"(this turn produced no reply)\", false, carried, pair.parts, undefined, true, pair.acts);") &&
     ui.includes("if (think) renderBody(body, pair.say || \"(this turn produced no reply)\", false, think, pair.parts, undefined, true, pair.acts);"), "the Prop desk's four");
   assert(/function workView\(\) \{\n {2}const m = \$\("mode"\);\n {2}return !!m && \(m\.value === "loop" \|\| m\.value === "butler"\);\n\}/.test(ui), "work is Pump and Prop");
   assert(ui.includes("renderedTab = activeId; renderedCount = t ? t.messages.length : -1; renderedBase = t ? msgSeq(t, 0) : 0; renderedCut = false;\n  renderedWork = workView();") &&
@@ -80131,8 +80131,9 @@ Deno.test("HANDOFF NOTE: PROMPIT's note is not saved and not sent; when the mode
   // Nothing is saved: the server keeps no system turn, and a chat read back takes only these fields.
   const chats = Deno.readTextFileSync(new URL("./prompit_chats.ts", import.meta.url));
   assert(chats.includes("  role: \"user\" | \"assistant\" | \"note\";\n"), "the saved transcript has no system turn");
-  const back = "t.messages = r.data.messages.map((m) => ({ role: m.role, content: m.content, ts: m.ts, ...(m.role === \"assistant\" && Array.isArray(m.parts) ? { parts: m.parts } : {}), ...(m.role === \"assistant\" && Array.isArray(m.acts) ? { acts: m.acts } : {}) }));";
-  assert(ui.includes(back), "a chat read back: role, content, time, offsets and outcomes only");
+  // Next version: and a reply's reasoning, read back from thinking.log for the page alone (chatWithThinking).
+  const back = "t.messages = r.data.messages.map((m) => ({ role: m.role, content: m.content, ts: m.ts, ...(m.role === \"assistant\" && Array.isArray(m.parts) ? { parts: m.parts } : {}), ...(m.role === \"assistant\" && Array.isArray(m.acts) ? { acts: m.acts } : {}), ...(m.role === \"assistant\" && typeof m.think === \"string\" ? { think: m.think } : {}) }));";
+  assert(ui.includes(back), "a chat read back: role, content, time, offsets, outcomes and the page-only reasoning only");
 });
 
 /* ---- the prompt cache (next version): what kept llama.cpp from reusing the prompt it already holds ---- */
