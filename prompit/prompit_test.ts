@@ -49859,6 +49859,7 @@ async function body() {
   OUT.one = pgView();
   OUT.oneLook = redView(0);
   OUT.danger = getComputedStyle(document.documentElement).getPropertyValue("--danger").trim();
+  OUT.bd = getComputedStyle(document.documentElement).getPropertyValue("--bd").trim();
   OUT.mut = getComputedStyle(document.documentElement).getPropertyValue("--mut").trim();
   redBar(0).click();
   OUT.oneOpen = pgView();
@@ -49907,7 +49908,8 @@ async function body() {
     assert((b1.h as number) < 24, "a slim line: " + b1.h);
     const look = r.oneLook as Record<string, unknown>;
     const rgb = (hex: string) => "rgb(" + [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16)).join(", ") + ")";
-    assertEquals([look.rail, look.sign, look.words, look.focusable, look.title], [rgb(String(r.danger)), rgb(String(r.danger)), look.barColor, true, "Open PROMPIT's alerts"], "red rail and red sign; the words in the line's own colour; in the tab order");
+    // Re-aimed next version (the thin grey frame, option A): no red rail; the line's left edge is the frame's grey (--bd).
+    assertEquals([look.rail, look.sign, look.words, look.focusable, look.title], [rgb(String(r.bd)), rgb(String(r.danger)), look.barColor, true, "Open PROMPIT's alerts"], "the grey frame's edge and red sign; the words in the line's own colour; in the tab order");
     assert(look.words !== look.sign, "VALIDITY: the words are not red");
     // Opened: the alert whole, aria-expanded follows, and its text never became markup.
     assertEquals([oneOpen[1].bodyShown, oneOpen[1].bar!.expanded, r.img, r.pwned], [true, "true", 0, false], "opened: whole; no element from the text");
