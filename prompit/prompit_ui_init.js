@@ -271,6 +271,8 @@ async function init() {
   // The engine Download (next version): what PROVIDER's llama.cpp item says while it is not installed, and, once, a
   // graphics change since the build in use was set.
   engMismatchAtStart().catch(() => {});
+  // Updates step 2: while Check for updates has found a newer full release, the rail's dot and, at every open, one notice.
+  updFoundAtStart().catch(() => {});
   // AUD: MIC KEY (Alt+S unless set), held, records from anywhere in the page; letting go, or leaving the window, stops.
   document.addEventListener("keydown", micKeyListener);
   document.addEventListener("keyup", micKeyUpListener);

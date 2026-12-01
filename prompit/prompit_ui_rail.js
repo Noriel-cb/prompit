@@ -827,6 +827,9 @@ function selectPanel(which) {
  * PROMPIT starts. Nothing here reaches the network. Text off the disk and off the server goes in by textContent only.
  * The picker is the folder picker's listing (GET /api/fs/list) with only folders and .tar.gz files shown. */
 let updState = null, updPicking = false, updDir = "", updParent = null, updEntries = [], updSel = null, updSeq = 0;
+/* Updates step 2, Check for updates (prompit_updaterepo.ts): what the server says about the latest full release on GitHub,
+ * the daily check, and the press under way ("check" or "download"), if any. */
+let updRepo = null, updRepoBusy = "";
 
 async function openUpdates() {
   updPicking = false; updSel = null;
@@ -842,7 +845,7 @@ function updDone() {
 
 async function updRefresh() {
   updEnginesPaint().catch(() => {});
-  const r = await post("/api/update/status", {});
+  const [r] = await Promise.all([post("/api/update/status", {}), updRepoRefresh()]);
   updState = r.ok ? r.data : null;
   updPaint(r.ok ? "" : (r.data.error || "PROMPIT could not say what is installed."));
 }
@@ -853,9 +856,7 @@ function updPaint(err) {
   const sub = $("upd-sub");
   if (err) sub.textContent = err;
   else if (s.desktop || !s.available) sub.textContent = s.why || "";
-  else sub.textContent = "You have PROMPIT " + s.version + ". Pick a release package you downloaded yourself (the .tar.gz). "
-    + "PROMPIT checks that it is signed by this install's key and newer than what you have, asks you once, and applies it "
-    + "the next time PROMPIT starts. Nothing is downloaded.";
+  else sub.textContent = "Checked against this install's key, applied at the next start.";
   // What happened at the last start, then what waits now.
   const st = $("upd-state");
   const lines = [];
@@ -882,7 +883,104 @@ function updPaint(err) {
   $("upd-check").classList.toggle("hidden", !updPicking);
   $("upd-check").disabled = !updSel;
   $("upd-done").textContent = updPicking ? "Back" : "Close";
-  $("upd-hint").textContent = updPicking ? "Click a folder to open it. Click the .tar.gz to choose it." : "";
+  $("upd-hint").textContent = updPicking ? "Click a folder to open it. Click the .tar.gz to choose it."
+    : updRepoBusy === "download" ? "Downloading from GitHub, then checking it…" : updRepoBusy === "check" ? "Asking GitHub…" : "";
+  updRepoPaint(!!err);
+}
+
+/* ------------------------------ Check for updates (updates step 2) ------------------------------
+ * The server's fetch child asks github.com which full release is the latest, and on Download fetches its update package,
+ * which then goes through exactly what Update from a file does. Nothing connects before the operator's Allow; the daily
+ * check is off until ticked, and is a check only. Everything from the server goes in by textContent. */
+async function updRepoRefresh() {
+  const r = await post("/api/update/repo/status", {});
+  updRepo = r.ok ? r.data : null;
+  updDot();
+  return updRepo;
+}
+/** The rail's green dot: only while a newer full release has been found. */
+function updDot() { $("upd-dot").classList.toggle("hidden", !(updRepo && updRepo.found)); }
+
+/** The AVAILABLE cell, the Check for updates button, and the daily check's row. */
+function updRepoPaint(failed) {
+  const g = updRepo;
+  const when = g && g.checked ? new Date(g.checked).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
+  $("upd-avail-v").textContent = !g || !g.checked ? "—" : (g.found ? g.found : "up to date");
+  $("upd-avail-when").textContent = when ? " · " + when : "";
+  const btn = $("upd-repo");
+  btn.classList.toggle("hidden", updPicking || failed || !g);
+  // Drawn wherever Update from a file is; disabled, with the same reason, where it is refused.
+  const can = !!g && !!g.available && !(updState && updState.pending) && !updRepoBusy && !g.busy;
+  btn.disabled = !can;
+  btn.title = g && !g.available ? (g.why || "") : (updState && updState.pending) ? "An update is already waiting for the next start." : "";
+  btn.textContent = updRepoBusy === "download" ? "Downloading…" : updRepoBusy === "check" ? "Checking…"
+    : g && g.found ? "Download " + g.found : "Check for updates";
+  // The daily row sits left of the buttons; it steps aside while a check or download runs, for the hint's words.
+  $("upd-net").classList.toggle("hidden", updPicking || failed || !g || !!updRepoBusy);
+  $("upd-net-line").classList.toggle("hidden", updPicking || failed || !g || !g.available);
+  if (!g) return;
+  const daily = $("upd-daily"), at = $("upd-at");
+  daily.checked = !!g.daily;
+  if (document.activeElement !== at) at.value = g.at || "00:00";
+  daily.disabled = at.disabled = !g.available;
+  $("upd-net-line").textContent = g.available
+    ? "Connects only to " + (g.hosts || []).join(" and ") + ", when you press it or at the daily check. Nothing else is sent."
+    : "";
+}
+
+/** The consent notice, before the first connection. Allow is remembered by the server; Cancel connects to nothing. */
+async function updRepoConsent() {
+  if (updRepo && updRepo.consent) return true;
+  const h = (updRepo && updRepo.hosts) || [];
+  const yes = await prompitConfirm("CHECK FOR UPDATES?", "Checking for updates connects to " + (h[0] || "") + " and GitHub's download host, "
+    + (h[1] || "") + ". GitHub sees this computer's internet address and that PROMPIT asked for its latest release. "
+    + "Nothing else is sent: no files, chats, settings or keys.", "ALLOW", false);
+  if (!yes) return false;
+  const r = await post("/api/update/repo/consent", { allow: true });
+  if (!r.ok) { await prompitAlert(r.data.error || "the allow was not saved", "UPDATES"); return false; }
+  if (updRepo) updRepo.consent = true;
+  return true;
+}
+
+/** Check for updates, or Download vX.Y.Z once one was found. A download ends in the same one question as a picked file. */
+async function updRepoPress() {
+  if (updRepoBusy || !updRepo) return;
+  const found = updRepo.found;
+  if (!found && !await updRepoConsent()) return;
+  updRepoBusy = found ? "download" : "check";
+  updPaint();
+  let r;
+  try { r = found ? await post("/api/update/repo/download", { version: found }) : await post("/api/update/repo/check", {}); }
+  finally { updRepoBusy = ""; }
+  if (found) {
+    if (!r.ok) { await updRefresh(); await prompitAlert("Not taken: " + (r.data.error || "the download was refused") + "\n\nNothing was changed.", "NOT AN UPDATE"); return; }
+    await updRefresh();
+    await updAsk(r.data.staged);
+    return;
+  }
+  await updRefresh();
+  if (!r.ok) await prompitAlert((r.data.error || "could not check") + "\n\nNothing was changed.", "COULD NOT CHECK");
+}
+
+/** The daily check's box or time changed. Turning it on shows the consent notice first; Cancel leaves it off. */
+async function updDailySet() {
+  const on = $("upd-daily").checked, at = $("upd-at").value || "00:00";
+  if (on && !await updRepoConsent()) { $("upd-daily").checked = false; return; }
+  const r = await post("/api/update/repo/daily", { on, at });
+  await updRefresh();
+  if (!r.ok) await prompitAlert(r.data.error || "the daily check was not saved", "UPDATES");
+}
+
+/** At every app open: while a newer full release has been found, the dot and one notice. Got it closes it for this open
+ *  only; both stop once the installed version is that one or newer (the server no longer says it). */
+async function updFoundAtStart() {
+  const g = await updRepoRefresh();
+  if (!g || !g.found) return;
+  await prompitConfirm("UPDATE AVAILABLE", "PROMPIT " + g.found + " is available. Open UPDATES to get it.", "GOT IT", false, true);
+}
+/** The server found a newer release (a press, or the daily check while this page is open): the dot, and the window's row. */
+function updFoundNow() {
+  updRepoRefresh().then(() => { if (!$("upd-modal").classList.contains("hidden")) updPaint(); }).catch(() => {});
 }
 
 async function updPick() {

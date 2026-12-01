@@ -30,6 +30,7 @@ import { deployStatusEndpoint, deployDirsEndpoint, deploySignEndpoint, deployShe
 import { libraryCatalogEndpoint, libraryGetEndpoint } from "./prompit_libcatalog.ts";
 import { enginesStatusEndpoint, enginesDownloadEndpoint, enginesCancelEndpoint, enginesUseEndpoint, enginesRemoveEndpoint, enginesMismatchSeenEndpoint } from "./prompit_engines.ts";
 import { updateConnectNotice, updateStatusEndpoint, updateCheckEndpoint, updateBackEndpoint, updateConfirmEndpoint, updateCancelEndpoint, updateCloseEndpoint } from "./prompit_update.ts";
+import { updateRepoStatusEndpoint, updateRepoConsentEndpoint, updateRepoCheckEndpoint, updateRepoDailyEndpoint, updateRepoDownloadEndpoint } from "./prompit_updaterepo.ts";
 import { meterEndpoint } from "./prompit_meter.ts";
 
 /** Controllers of LOOP runs. A loop outlives the page that started it (§4.5l):
@@ -374,8 +375,16 @@ export function handler(req: Request): Response | Promise<Response> {
     if (pathname === "/api/update/confirm" && method === "POST") return updateConfirmEndpoint(req);
     if (pathname === "/api/update/cancel" && method === "POST") return updateCancelEndpoint();
     if (pathname === "/api/update/close" && method === "POST") return updateCloseEndpoint(req);
-    // Next version: the engine Download for llama.cpp (prompit_engines.ts). The only route that leads outside the machine,
-    // and only through its fetch child, on the operator's press and confirm. Behind the token like every /api route.
+    // Updates step 2, Check for updates (prompit_updaterepo.ts): the only routes that start its fetch child, which alone
+    // reaches github.com and release-assets.githubusercontent.com. This server stays on 127.0.0.1.
+    if (pathname === "/api/update/repo/status" && method === "POST") return updateRepoStatusEndpoint();
+    if (pathname === "/api/update/repo/consent" && method === "POST") return updateRepoConsentEndpoint(req);
+    if (pathname === "/api/update/repo/check" && method === "POST") return updateRepoCheckEndpoint();
+    if (pathname === "/api/update/repo/daily" && method === "POST") return updateRepoDailyEndpoint(req);
+    if (pathname === "/api/update/repo/download" && method === "POST") return updateRepoDownloadEndpoint(req);
+    // Next version: the engine Download for llama.cpp (prompit_engines.ts). A route that leads outside the machine (Check
+    // for updates above is the other), and only through its fetch child, on the operator's press and confirm. Behind the
+    // token like every /api route.
     if (pathname === "/api/engines/status" && method === "POST") return enginesStatusEndpoint();
     if (pathname === "/api/engines/download" && method === "POST") return enginesDownloadEndpoint(req);
     if (pathname === "/api/engines/cancel" && method === "POST") return enginesCancelEndpoint();

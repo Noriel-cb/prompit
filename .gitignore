@@ -101,6 +101,7 @@ _fitcheck.ts
 # short one, so pin the build directory.
 dist/
 prompit-linux.tar.gz
+prompit-*-linux.tar.gz
 prompit.exe
 prompit
 # ...but not the app folder of the same name at the top of the repository (9 November 2026).

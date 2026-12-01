@@ -7031,9 +7031,10 @@ folder as a relative path; given one, its pass-through loop used to run for ever
 ## 9e2. Updating from a file, and going back (next version)
 
 **UPDATES** is the bottom-most button on the left rail (its icon, since 29 November 2026, a circling arrow around an
-arrow up; the engine **Download** keeps the arrow into a tray). It opens a window with the version you have installed and
-**Update from a file…**. Nothing in it reaches the internet: you download the release yourself, and PROMPIT checks the
-file you pick. (Fetching updates for you, with a consent notice first, is a later step.)
+arrow up; the engine **Download** keeps the arrow into a tray). It opens a window with the version you have installed,
+the version available, **Update from a file…** and **Check for updates**. With **Update from a file…** nothing reaches
+the internet: you download the release yourself, and PROMPIT checks the file you pick. **Check for updates** (below)
+asks GitHub for you, and only after you allow it.
 
 **Which file.** The release's `.tar.gz` (the one `prompit_package.ts linux-archive` makes), on Linux **and on Windows**:
 the Windows `.zip` is for a first install only, and PROMPIT does not read zips. The picker lists folders and `.tar.gz`
@@ -7083,6 +7084,33 @@ settings, except ones the newer version added, which return to their defaults if
 **Cancel the update** drops a waiting update before the next start. While one waits, **Update from a file…** is hidden:
 cancel the waiting update first to pick another. The audit records `update-applied`,
 `update-went-back`, `update-rolled-back` and `update-refused`, each with the versions and the key.
+
+**Check for updates.** The button sits beside **Update from a file…**, and the PROMPIT row shows **AVAILABLE**: "—"
+until a check, then the newer version or "up to date", with when it was checked. It may run exactly where Update from a
+file may (step 1 above); anywhere else it is drawn greyed, with the same reason, and nothing connects.
+- **Before the first connection** (your first press, or turning the daily check on) PROMPIT asks once: "Checking for
+  updates connects to github.com and GitHub's download host, release-assets.githubusercontent.com. GitHub sees this
+  computer's internet address and that PROMPIT asked for its latest release. Nothing else is sent: no files, chats,
+  settings or keys." **ALLOW** is remembered; **CANCEL** connects to nothing.
+- **A check** asks one address, PROMPIT's own repository's latest release (`github.com/Noriel-cb/prompit/releases/latest`),
+  and reads only where GitHub points: the release's name. **Only full releases are offered**: GitHub never calls a
+  pre-release or a draft "latest". A refusal or an error says so, with GitHub's answer (a 429 means GitHub is limiting
+  requests: try again later).
+- **When a newer version is found** the button becomes **Download v…**. That press fetches that release's
+  `prompit-<version>-linux.tar.gz` (up to 32 MB) to a folder inside `.prompit_update/`, then checks it exactly as Update
+  from a file checks a package you pick: the same separate unpacking, this install's pinned key, newer than yours, the
+  same one question, applied at the next start, your current version kept. The downloaded file is deleted after the
+  check, whether it passed or not.
+- **Daily at**, left of the buttons (off until you tick it; 12:00 AM unless you change the time). It is a check only and never
+  downloads. If PROMPIT was closed at that time, it checks once at the next start when more than 24 hours have passed
+  since the last check.
+- **While a newer version is found** the UPDATES button on the rail has a green dot, and each time you open PROMPIT a
+  notice says "PROMPIT v… is available. Open UPDATES to get it." **GOT IT** closes it until the next time you open
+  PROMPIT. Both stop once that version, or a newer one, is installed.
+- Only a small separate process connects: it may reach only `github.com:443` and `release-assets.githubusercontent.com:443`
+  and write only the one downloaded file; a check writes nothing. PROMPIT's own server still reaches only this machine.
+  The audit records `update-check` (each check and what it found), `update-download` (each download, its size and the two
+  hosts) and `update-refused`.
 
 **Known limits.**
 - When the version numbers restart at v0.1.0, a v12 install sees v0.1.0 as older and refuses it: that one move needs a
