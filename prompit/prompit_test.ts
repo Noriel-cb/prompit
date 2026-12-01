@@ -79397,6 +79397,95 @@ Deno.test("v12.101: stepClockVerdict gives a reply still arriving the time its a
   assertEquals(clock1301({ chars: 9, firstAt: now - 20 * MIN, lastAt: now }, now, 20 * MIN, 12_543, CEIL1301, 0), { cut: "budget" });
 });
 
+// --- Next version: OUTPUT THAT NEVER ARRIVED (the engine counted tokens PROMPIT never received) ---------------------
+import { lostOutputFigures as lost1302, LOOP_LOST_OUTPUT_MIN_TOKENS as LOST_MIN1302, LOOP_LOST_OUTPUT_TOKENS_PER_CHAR as LOST_PER1302 } from "./prompit_loop.ts";
+
+Deno.test("output never arrived: the threshold fires on a dropped reply and never on normal text in any language", () => {
+  assertEquals(LOST_MIN1302, 200);
+  assertEquals(LOST_PER1302, 8);
+  // The case it is for: 9,000 tokens made, 35 characters streamed.
+  assertEquals(lost1302({ tokens: 9000, chars: 35 }), { tokens: 9000, chars: 35 });
+  assertEquals(lost1302({ tokens: 200, chars: 0 }), { tokens: 200, chars: 0 });
+  // The edge: under one character per 8 tokens fires, one per 8 exactly does not.
+  assertEquals(lost1302({ tokens: 8000, chars: 999 }), { tokens: 8000, chars: 999 });
+  assertEquals(lost1302({ tokens: 8000, chars: 1000 }), null);
+  // Too few tokens to say anything.
+  assertEquals(lost1302({ tokens: 199, chars: 0 }), null);
+  // Normal replies: English or code (~3-4 chars a token), CJK split into bytes (~0.33 a token), emoji (~0.5).
+  assertEquals(lost1302({ tokens: 4000, chars: 14000 }), null);
+  assertEquals(lost1302({ tokens: 3000, chars: 1000 }), null);
+  assertEquals(lost1302({ tokens: 4000, chars: 2000 }), null);
+  // No count from the engine, or nonsense: never said.
+  assertEquals(lost1302(null), null);
+  assertEquals(lost1302(undefined), null);
+  assertEquals(lost1302({ tokens: NaN, chars: 0 }), null);
+  assertEquals(lost1302({ tokens: 9000, chars: -1 }), null);
+});
+
+Deno.test("output never arrived: the engine's own count and what streamed come from the same request (parser and run)", async () => {
+  async function* lines() {
+    yield 'data: {"choices":[{"delta":{"reasoning_content":"Let me write the file."}}]}';
+    yield 'data: {"choices":[{"delta":{"content":"I will write it."}}]}';
+    yield 'data: {"choices":[{"finish_reason":"stop","delta":{}}]}';
+    yield 'data: {"choices":[],"usage":{"prompt_tokens":5000,"completion_tokens":9000,"total_tokens":14000}}';
+    yield "data: [DONE]";
+  }
+  const box = { reason: "" } as any;
+  for await (const _ of parseOpenAI(lines(), box)) { /* drain */ }
+  assertEquals(box.streamedChars, 38, "reasoning and text both counted");
+  assertEquals(box.usage.out, 9000);
+  assertEquals(lost1302({ tokens: box.usage.out, chars: box.streamedChars }), { tokens: 9000, chars: 38 });
+  // The run hands the loop the engine's own count only, never the character estimate, from that same box.
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(run.includes("lastStepOutput: () => finish.usage ? { tokens: finish.usage.out, chars: finish.streamedChars ?? 0 } : null,"), "the run wires the figures from the finish box");
+});
+
+/** A loop whose first step is an empty reply and second says it is done; `figs[i]` is what request i reported. */
+function lostRun1302(figs: ({ tokens: number; chars: number } | null)[], withDep: boolean) {
+  let n = 0;
+  const replies = ["", "Nothing to change.\n[TASK_COMPLETE]"];
+  const h = harness([() => "unused"], {
+    maxItersPerCycle: 3,
+    budget: { maxMs: 60_000, maxCycles: 1, maxTokens: 1_000_000, maxBarrenCycles: 2 },
+    streamModel: async function* () {
+      const d = replies[Math.min(n++, replies.length - 1)];
+      if (d) yield { kind: "text" as const, d };
+    },
+    ...(withDep ? { lastStepOutput: () => figs[n - 1] ?? null } : {}),
+  });
+  return h;
+}
+
+Deno.test("output never arrived: a step line and an audit line, and the run otherwise goes exactly as without them", async () => {
+  const said = lostRun1302([{ tokens: 9000, chars: 35 }], true);
+  const plain = lostRun1302([{ tokens: 9000, chars: 35 }], false);
+  const a = await runLoopCore(said.deps);
+  const b = await runLoopCore(plain.deps);
+  const audit = said.rec.audit.filter((x) => x.startsWith("output-lost"));
+  assertEquals(audit, ["output-lost: cycle 1 step 1: the engine reported 9,000 generated token(s) but only 35 character(s) reached PROMPIT (reasoning, text and tool arguments counted)"], said.rec.audit.join(" | "));
+  const steps = said.rec.steps.filter((x) => x.includes("reached PROMPIT"));
+  assertEquals(steps, ["● the engine reports 9,000 tokens generated for this reply, but only 35 character(s) reached PROMPIT: the engine did not send the rest (usually its chat or tool-call parser dropped them)"], said.rec.steps.join(" | "));
+  // Display and record only: everything else is the same as the run that was never told.
+  assertEquals(said.rec.audit.filter((x) => !x.startsWith("output-lost")), plain.rec.audit);
+  assertEquals(said.rec.steps.filter((x) => !x.includes("reached PROMPIT")), plain.rec.steps);
+  assertEquals(said.rec.writes, plain.rec.writes);
+  assertEquals(said.rec.handoffs, plain.rec.handoffs);
+  assertEquals(a.stopReason, b.stopReason);
+  assertEquals(a.cycles, b.cycles);
+  assertEquals(a.iterations, b.iterations);
+  assert(!plain.rec.audit.some((x) => x.startsWith("output-lost")), "never said without the figures");
+});
+
+Deno.test("output never arrived: not said for a normal step or when the engine reported no count", async () => {
+  for (const figs of [[{ tokens: 900, chars: 3200 }], [{ tokens: 150, chars: 0 }], [null]]) {
+    const h = lostRun1302(figs, true);
+    await runLoopCore(h.deps);
+    assert(h.rec.audit.some((x) => x.startsWith("step-parsed: cycle 1 step 1 ")), "VALIDITY: step 1 was parsed: " + h.rec.audit.join(" | "));
+    assert(!h.rec.audit.some((x) => x.startsWith("output-lost")), JSON.stringify(figs) + ": " + h.rec.audit.join(" | "));
+    assert(!h.rec.steps.some((x) => x.includes("reached PROMPIT")), JSON.stringify(figs) + ": " + h.rec.steps.join(" | "));
+  }
+});
+
 /** A scripted stream that writes a file slowly, a piece every `everyMs`, and the progress hook the run would give. */
 function slowWriter1301(pieces: number, everyMs: number, opts: { stallAfter?: number } = {}) {
   const p = { chars: 0, firstAt: 0, lastAt: 0 };

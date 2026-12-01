@@ -3207,6 +3207,23 @@ When the clock cuts a reply part-way through a file, the chat says
 `● the reply was cut off by the step's clock after 20 min while writing index.html`, and the
 model is told the clock ended it, not that it used up its tokens.
 
+### Output the engine made but never sent
+
+When a step's reply is in, PROMPIT compares the engine's own count of the tokens it
+generated (its final usage report) with the characters that reached PROMPIT: reasoning,
+text and tool-call arguments all counted. When the engine reports 200 tokens or more and
+fewer than one character arrived for every eight of them, the chat says so:
+`● the engine reports 9,000 tokens generated for this reply, but only 35 character(s)
+reached PROMPIT: the engine did not send the rest (usually its chat or tool-call parser
+dropped them)`, and the record has an `output-lost` line with the same two numbers.
+
+This only explains a step that would otherwise look stuck ("0 char(s), 0 action(s)"); it
+changes nothing. The step, its cuts, the empty-step count, an early handoff and every
+budget go exactly as they would have. It is never said when the engine reported no count.
+Normal text runs at three to four characters a token, and even text a tokenizer splits into
+bytes stays above one character for every three tokens, so a normal step in any language
+does not come near it. The fault itself is in the engine and is fixed there.
+
 ### A file that contains fences of its own
 
 A markdown file the model writes (a design doc, a README) often contains ``` fences of its

@@ -1735,6 +1735,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           chars: finish.streamedChars ?? 0, firstAt: finish.firstPieceAt ?? 0, lastAt: finish.lastPieceAt ?? 0,
           ...(finish.timings?.gen?.n ? { tokens: finish.timings.gen.n } : {}),
         }),
+        // Next version: the engine's own count for the request just finished (never an estimate: none when it reported
+        // none) beside what reached PROMPIT, from the same box, for the loop's "output that never arrived" line.
+        lastStepOutput: () => finish.usage ? { tokens: finish.usage.out, chars: finish.streamedChars ?? 0 } : null,
         cutToolCalls: () => finish.callsSoFar ? [...finish.callsSoFar.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => ({ name: c.name, args: c.args })) : [],
         recoverEngine: (attempt) => waitForEngine(attempt, controller.signal, isLocal),
         // A Prop run reports the rest of the queue, so the review pass can
