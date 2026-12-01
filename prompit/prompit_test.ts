@@ -49912,6 +49912,131 @@ async function body() {
   },
 });
 
+/* ---- Next version: PROMPIT's card loses the green bar and sits in a thin grey frame, the THINKING card's (option A) ---- */
+
+Deno.test("PROMPIT's card, frame: no PROMPIT turn draws a line down its left, green or red; its card's turns carry the THINKING card's 1px grey frame, no fill", () => {
+  const css = Deno.readTextFileSync(new URL("./prompit.css", import.meta.url));
+  const bare = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  // Every rule that names one of PROMPIT's turns (a line, a note, a card's turn), wherever it is in the sheet.
+  const mine = [...bare.matchAll(/([^{}]+)\{([^{}]*)\}/g)].filter((m) => m[1].split(",").some((s) => /\.turn\.(sys|notemsg|pg)(?![\w-])/.test(s.trim()) && !/\s/.test(s.trim())));
+  assert(mine.length >= 6, "VALIDITY: PROMPIT's turn rules were found: " + mine.length);
+  for (const m of mine) assert(!/(^|;)\s*border-left(-color|-width|-style)?\s*:/.test(m[2]), "no left line: " + m[1].trim() + "{" + m[2] + "}");
+  assertEquals(cssFor1232(bare, ".turn.sys.err").length, 0, "the red card has no rule of its own for an edge");
+  assertEquals(cssFor1232(bare, ".turn.sys").map((b) => /border/.test(b)), [false], "a line outside a card: no frame of its own");
+  assert(!/border/.test(cssFor1232(bare, ".turn.notemsg").join(";")), "a note sets no edge of its own");
+  // The card's turns: the THINKING card's frame and padding, no fill.
+  assertEquals(decl1243(css, ".think", "border"), "1px solid var(--bd)", "VALIDITY: the THINKING card's frame");
+  assertEquals([decl1243(css, ".turn.pg.pghead", "border"), decl1243(css, ".turn.pg.pgmem", "border"), decl1243(css, ".turn.pg.pghead", "background")], ["1px solid var(--bd)", "1px solid var(--bd)", "none"], "1px --bd, no fill");
+  assertEquals(decl1243(css, ".think", "padding"), "10px 13px", "VALIDITY: the THINKING card's padding");
+  assertEquals([decl1243(css, ".turn.pg.pghead", "padding-top"), decl1243(css, ".turn.pg.pghead.pgshut", "padding-bottom"), decl1243(css, ".turn.pg.pghead", "padding")], ["10px", "10px", "0 13px"], "its padding");
+  assertEquals([decl1243(css, ".turn.pg.pghead", "border-top-left-radius"), decl1243(css, ".turn.pg.pghead.pgshut", "border-bottom-right-radius")], ["10px", "10px"], "its corners");
+  // The colours it does not touch: PROMPIT in red on a red card, its hover, the green titles.
+  assertEquals([decl1243(css, ".turn.sys.err .sysfrom", "color"), decl1243(css, ".turn.sys.err .pgbar:hover .sysfrom", "color"), decl1243(css, ".turn.notemsg .notekey", "color")], ["var(--danger)", "var(--danger-hi)", "var(--accent)"]);
+});
+
+/** The page's chat with a THINKING card, a green card of two notes, a red card, a green card of a line and a note, the line
+ *  at the top and a HANDOFF NOTE PROMPIT wrote, measured in one theme: each card's turns against the THINKING card's edges,
+ *  folded and opened, the frame's parts, and every left line in the chat. */
+const PG_FRAME = String.raw`
+function frameOf(theme) {
+  if (theme) document.documentElement.setAttribute("data-theme", theme); else document.documentElement.removeAttribute("data-theme");
+  var t = setup({ alpha: [{ role: "user", content: "go", ts: 1 }, { role: "assistant", content: "done", think: "one\ntwo", ts: 2 },
+    { role: "note", content: "LOOP METRICS: one", ts: 3 }, { role: "note", content: "SPEED: two", ts: 4 },
+    { role: "system", content: "refused: write to x", err: true, ts: 5 },
+    { role: "system", content: "Pump stopped: done", ts: 6 }, { role: "note", content: "ENGINE: three", ts: 7 },
+    { role: "system", content: "handoff from cycle 2", err: true, handoff: { sum: "1 done", done: ["a"], next: ["b"] }, ts: 8 }], keep: 50 });
+  t.chatTrimmed = true; renderChat();
+  var probe = document.createElement("div"); $("stream").appendChild(probe);
+  var colour = function (v) { probe.style.color = "var(" + v + ")"; return getComputedStyle(probe).color; };
+  var bad = ["--accent-line", "--accent", "--danger", "--accent-hi", "--danger-hi", "--dot-ok"].map(colour);
+  var bd = colour("--bd"); probe.remove();
+  var th = $("stream").querySelector(".think").getBoundingClientRect();
+  var cards = function () {
+    var out = [], cur = null;
+    [].slice.call($("stream").children).forEach(function (n) {
+      if (n.classList.contains("pghead")) { cur = [n]; out.push(cur); } else if (cur && n.classList.contains("pgmem")) cur.push(n); else cur = null;
+    });
+    return out;
+  };
+  var look = function () {
+    return cards().map(function (c) {
+      var shown = c.filter(function (n) { return n.offsetHeight > 0; });
+      return shown.map(function (n, k) {
+        var r = n.getBoundingClientRect(), s = getComputedStyle(n);
+        return { dl: Math.abs(r.left - th.left), dr: Math.abs(r.right - th.right), gap: k ? r.top - shown[k - 1].getBoundingClientRect().bottom : 0,
+          top: s.borderTopWidth, bottom: s.borderBottomWidth, left: s.borderLeftWidth + " " + s.borderLeftStyle, right: s.borderRightWidth,
+          colour: [s.borderTopColor, s.borderLeftColor, s.borderRightColor, s.borderBottomColor].every(function (x) { return x === bd; }),
+          fill: s.backgroundColor, radius: [s.borderTopLeftRadius, s.borderTopRightRadius, s.borderBottomLeftRadius, s.borderBottomRightRadius].join(" "),
+          pad: [s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft] };
+      });
+    });
+  };
+  var lines = function () {
+    var hit = [];
+    [].slice.call($("stream").querySelectorAll("*")).forEach(function (n) {
+      var s = getComputedStyle(n);
+      if (parseFloat(s.borderLeftWidth) > 0 && s.borderLeftStyle !== "none" && s.borderLeftStyle !== "hidden" && bad.indexOf(s.borderLeftColor) >= 0) hit.push(n.className);
+    });
+    return hit;
+  };
+  var outside = [].slice.call($("stream").querySelectorAll(":scope > .turn.sys:not(.pg)")).map(function (n) {
+    var s = getComputedStyle(n); return { i: n.dataset.i, err: n.classList.contains("err"), handoff: !!n.querySelector(".think.handoff"), border: [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth].join(" "), fill: s.backgroundColor };
+  });
+  var r = { bad: bad, bd: bd, folded: look(), foldedLines: lines(), outside: outside, count: cards().length };
+  [].slice.call($("stream").querySelectorAll(".pgbar")).forEach(function (b) { b.click(); });
+  r.opened = look(); r.openedLines = lines();
+  r.open = [].slice.call($("stream").querySelectorAll(".pgbar")).map(function (b) { return b.getAttribute("aria-expanded"); });
+  r.red = getComputedStyle($("stream").querySelector(".turn.sys.err.pg .sysfrom")).color === bad[2];
+  // The notes' titles inside the opened cards, computed: the accent green, as on main.
+  r.keys = [].slice.call($("stream").querySelectorAll(".turn.pg .notebody .notekey")).map(function (n) { return getComputedStyle(n).color === bad[1]; });
+  // A chat wider than its 880px column: the turns are centred in it, and the cards still line up.
+  $("stream").style.right = "auto"; $("stream").style.width = "1300px";
+  th = $("stream").querySelector(".think").getBoundingClientRect();
+  r.wideColumn = th.width; r.wide = look();
+  $("stream").style.right = ""; $("stream").style.width = "";
+  return r;
+}
+`;
+
+Deno.test({
+  name: "PROMPIT's card, frame, REAL (needs Chrome): in both themes each card is one grey box lined up with the THINKING card, folded and opened, red cards too; no left line of the accent or danger colour anywhere in the chat; the top line and a HANDOFF NOTE PROMPIT wrote have no frame of their own",
+  ignore: !renderBrowserPath(),
+  fn: async () => {
+    const r = await chatPageRun(PG_HELPERS + PG_FRAME + String.raw`
+async function body() { OUT.void = frameOf(""); OUT.neutral = frameOf("neutral"); }`);
+    assertEquals(r.errors, [], "the page ran without an error");
+    type Part = { dl: number; dr: number; gap: number; top: string; bottom: string; left: string; right: string; colour: boolean; fill: string; radius: string; pad: string[] };
+    type F = { bad: string[]; bd: string; folded: Part[][]; opened: Part[][]; wide: Part[][]; wideColumn: number; foldedLines: string[]; openedLines: string[]; outside: { i: string; err: boolean; handoff: boolean; border: string; fill: string }[]; count: number; open: string[]; red: boolean; keys: boolean[] };
+    for (const theme of ["void", "neutral"]) {
+      const f = r[theme] as F;
+      assertEquals(f.count, 3, theme + ", VALIDITY: a green card, a red card, a green card");
+      assert(new Set(f.bad).size >= 3 && !f.bad.includes(f.bd), theme + ", VALIDITY: the accent and danger colours differ from the frame's: " + JSON.stringify([f.bad, f.bd]));
+      assertEquals(f.open, ["true", "true", "true"], theme + ", VALIDITY: every card was opened");
+      const box = (parts: Part[], label: string) => {
+        parts.forEach((p, k) => {
+          const first = k === 0, last = k === parts.length - 1;
+          assert(p.dl <= 1 && p.dr <= 1, label + " part " + k + " lines up with the THINKING card: " + JSON.stringify(p));
+          assertEquals([p.left, p.right, p.top, p.bottom, p.colour, p.fill], ["1px solid", "1px", first ? "1px" : "0px", last ? "1px" : "0px", true, "rgba(0, 0, 0, 0)"], label + " part " + k + ": its share of one grey frame, no fill");
+          assertEquals(p.radius, (first ? "10px 10px " : "0px 0px ") + (last ? "10px 10px" : "0px 0px"), label + " part " + k + ": the corners");
+          assertEquals([p.pad[1], p.pad[3]], ["13px", "13px"], label + " part " + k + ": the THINKING card's 13px each side");
+          if (first) assertEquals(p.pad[0], "10px", label + " part " + k + ": its 10px at the top");
+          if (last) assertEquals(p.pad[2], "10px", label + " part " + k + ": its 10px at the bottom");
+          if (!first) assert(Math.abs(p.gap) < 0.5, label + " part " + k + ": no seam: " + p.gap);
+        });
+      };
+      f.folded.forEach((c, n) => { assertEquals(c.length, 1, theme + " folded card " + n + ": its line only"); box(c, theme + " folded card " + n); });
+      assertEquals(f.opened.map((c) => c.length), [2, 1, 2], theme + ", VALIDITY: opened, every message shown");
+      f.opened.forEach((c, n) => box(c, theme + " opened card " + n));
+      assertEquals(f.wideColumn, 880 - 16, theme + ", VALIDITY: in a wide chat the THINKING card is its column's width less the reply's 8px each side");
+      f.wide.forEach((c, n) => box(c, theme + " wide, opened card " + n));
+      assertEquals([f.foldedLines, f.openedLines], [[], []], theme + ": no left line of the accent or danger colour anywhere in the chat");
+      assertEquals(f.outside.map((o) => [o.i, o.err, o.handoff, o.border, o.fill]), [["-1", false, false, "0px 0px 0px 0px", "rgba(0, 0, 0, 0)"], ["7", true, true, "0px 0px 0px 0px", "rgba(0, 0, 0, 0)"]], theme + ": the top line and the HANDOFF NOTE turn: no frame of their own, no line");
+      assert(f.red, theme + ": PROMPIT stays red on a red card");
+      assertEquals(f.keys, [true, true, true], theme + ": the notes' titles stay green in an opened card");
+    }
+  },
+});
+
 /* ---- Next version: PROMPIT's red alerts fold into a slim line of their own, the latest alert and a count (pgSync) ---- */
 
 Deno.test({
@@ -49931,6 +50056,7 @@ async function body() {
   OUT.one = pgView();
   OUT.oneLook = redView(0);
   OUT.danger = getComputedStyle(document.documentElement).getPropertyValue("--danger").trim();
+  OUT.bd = getComputedStyle(document.documentElement).getPropertyValue("--bd").trim();
   OUT.mut = getComputedStyle(document.documentElement).getPropertyValue("--mut").trim();
   redBar(0).click();
   OUT.oneOpen = pgView();
@@ -49979,7 +50105,8 @@ async function body() {
     assert((b1.h as number) < 24, "a slim line: " + b1.h);
     const look = r.oneLook as Record<string, unknown>;
     const rgb = (hex: string) => "rgb(" + [1, 3, 5].map((k) => parseInt(hex.slice(k, k + 2), 16)).join(", ") + ")";
-    assertEquals([look.rail, look.sign, look.words, look.focusable, look.title], [rgb(String(r.danger)), rgb(String(r.danger)), look.barColor, true, "Open PROMPIT's alerts"], "red rail and red sign; the words in the line's own colour; in the tab order");
+    // Re-aimed next version (the thin grey frame, option A): no red rail; the line's left edge is the frame's grey (--bd).
+    assertEquals([look.rail, look.sign, look.words, look.focusable, look.title], [rgb(String(r.bd)), rgb(String(r.danger)), look.barColor, true, "Open PROMPIT's alerts"], "the grey frame's edge and red sign; the words in the line's own colour; in the tab order");
     assert(look.words !== look.sign, "VALIDITY: the words are not red");
     // Opened: the alert whole, aria-expanded follows, and its text never became markup.
     assertEquals([oneOpen[1].bodyShown, oneOpen[1].bar!.expanded, r.img, r.pwned], [true, "true", 0, false], "opened: whole; no element from the text");

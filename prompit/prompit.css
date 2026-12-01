@@ -972,8 +972,8 @@ button svg[data-ic]{pointer-events:none}
    Both run down the left, so the side cannot separate them the way it does for
    your own messages. Three things do it instead:
 
-     - the accent-green rail and label, the only green in the transcript, and
-       used ONLY here;
+     - the PROMPIT label in the accent green, and a thin grey frame round its
+       turns, the THINKING card's (PROMPIT's card, below);
      - italics, which nothing else in a reply uses;
      - a step down in size and to grey, so a long run of them does not compete
        with the answer.
@@ -982,7 +982,7 @@ button svg[data-ic]{pointer-events:none}
    argument that a refused write is important. It IS important, but printing it
    in the model's voice made operators read it AS the model — the opposite of
    the intent. Smaller and unmistakably other beats bigger and ambiguous. */
-.turn.sys{border-left:2px solid var(--accent-line);padding-left:12px;margin:14px auto 16px}
+.turn.sys{padding-left:14px;margin:14px auto 16px}
 .turn.sys .mbody{font-size:12.5px;line-height:1.6;color:var(--mut);font-style:italic}
 /* Code and paths stay upright: italic monospace is markedly harder to read,
    and these are strings the operator may have to match character for
@@ -990,21 +990,30 @@ button svg[data-ic]{pointer-events:none}
 .turn.sys .mbody code,.turn.sys .mbody .inline{font-style:normal}
 .sysfrom{font:600 10.5px/1.4 var(--sans);letter-spacing:.09em;text-transform:uppercase;
   color:var(--accent);margin-bottom:3px}
-/* An error keeps the rail and the label red, and leaves the sentence itself in
-   the ordinary text colour: the whole line used to be --danger, which is the
-   least readable it could be at exactly the moment it matters most. */
-.turn.sys.err{border-left-color:var(--danger)}
+/* An error keeps the label red, and leaves the sentence itself in the ordinary
+   text colour: the whole line used to be --danger, which is the least readable
+   it could be at exactly the moment it matters most. */
 .turn.sys.err .sysfrom{color:var(--danger)}
 /* A continuation of the line above it — same speaker, no second label — so the
    run of them reads as one block rather than five announcements. */
 .turn.sys.cont{margin-top:0;margin-bottom:4px}
-/* Next version: PROMPIT's card (pgSync in prompit_ui_chat.js). Its lines and notes in a row are one card on PROMPIT's
-   rail: no frame and no fill. Folded, ONE slim line at 12px, smaller than a reply: the fold mark, PROMPIT in the accent,
-   the first line in italic cut with an ellipsis, "N notes" at the right; the rest of the card is not drawn. Opened, the
-   same line without the cut text, then every message whole, the rail running unbroken down the card. PROMPIT's errors
-   one after another are a card of their own: the same line on the error's red rail, PROMPIT in red, its LATEST alert's
-   words in the line's grey, "N alerts" at the right (.turn.sys.err above). */
-/* .pg.pgmem, not .pgmem: .turn.notemsg's margin comes later in this sheet and would otherwise break the rail above a note. */
+/* Next version: PROMPIT's card (pgSync in prompit_ui_chat.js). Its lines and notes in a row are one card in a thin grey
+   frame, the THINKING card's (.think): 1px --bd, 10px corners, its 10px 13px padding, no fill, and no line down its left.
+   Folded, ONE slim line at 12px, smaller than a reply: the fold mark, PROMPIT in the accent, the first line in italic cut
+   with an ellipsis, "N notes" at the right; the rest of the card is not drawn. Opened, the same line without the cut
+   text, then every message whole, one frame from the card's line to its last message. Each message keeps its own turn, so
+   the frame is drawn in parts: the first turn its top, every turn its sides, the last one shown its bottom, with no gap
+   between them. PROMPIT's errors one after another are a card of their own: the same frame, PROMPIT in red, its LATEST
+   alert's words in the line's grey, "N alerts" at the right (.turn.sys.err above). A line outside a card (the chat's top
+   line, a HANDOFF NOTE card PROMPIT wrote) has no frame of its own and no line. */
+/* .pg.pghead / .pg.pgmem, not .pg: .turn.notemsg's margin and padding come later in this sheet and would otherwise win.
+   Its edges are the THINKING card's: a reply's .ans keeps 8px each side of the 880px column (.stream>*), so the card is
+   that much narrower, still centred by the auto side margins. */
+.turn.pg.pghead,.turn.pg.pgmem{border:1px solid var(--bd);border-top-width:0;border-bottom-width:0;border-radius:0;
+  background:none;padding:0 13px;width:calc(100% - 16px);max-width:calc(880px - 16px)}
+.turn.pg.pghead{border-top-width:1px;border-top-left-radius:10px;border-top-right-radius:10px;padding-top:10px}
+.turn.pg.pghead.pgshut,.turn.pg.pghead:not(:has(+ .turn.pgmem)),.turn.pg.pgmem:not(:has(+ .turn.pgmem)){border-bottom-width:1px;
+  border-bottom-left-radius:10px;border-bottom-right-radius:10px;padding-bottom:10px}
 .turn.pg.pgmem{margin-top:0;padding-top:6px}
 .turn.pg:not(.pgshut):has(+ .turn.pgmem){margin-bottom:0}
 .turn.pgmem.pgshut,.turn.pghead.pgshut > :not(.pgbar){display:none}
@@ -2309,10 +2318,10 @@ main.guidemode > #guide-view{display:flex}
    the loop metrics and the run figures. Each line's title is accent green, what it says is grey (noteLines).
    `margin: … auto …` is load-bearing: .stream>* centres every turn in the
    880px column with auto side margins, and a shorthand writing 0 there took
-   the note out of the column and across the whole pane. It wears the same
-   accent rule as .turn.sys, because it IS PROMPIT speaking. */
+   the note out of the column and across the whole pane. It sits in PROMPIT's
+   card, in the same thin grey frame as .turn.sys, because it IS PROMPIT speaking. */
 .turn.notemsg{font:12px/1.7 var(--mono);color:var(--mut);
-  margin:14px auto 16px;border-left:2px solid var(--accent-line);padding-left:12px;
+  margin:14px auto 16px;padding-left:14px;
   white-space:pre-wrap;overflow-wrap:anywhere;min-width:0}
 /* Each line's title ("LOOP METRICS:", "Outcome (WATCH):") keeps the green; what it says is grey (noteLines). */
 .turn.notemsg .notekey{color:var(--accent)}

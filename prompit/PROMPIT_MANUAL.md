@@ -5106,14 +5106,14 @@ are unchanged. A Pep answer is drawn in full, as before.
 `## LEARNED`, `## BLOCKED`) is drawn as one folded card, `▾ HANDOFF NOTE 4 done · 5 next · 1 learned`; click it to read
 the note from its top. The `handoff from cycle N` line still follows it. It is known by its shape, so any reply with no
 code block whose first line is one of those four headings folds the same way, a Pep answer included; nothing in it is
-lost. When PROMPIT writes the note itself, its card stands in PROMPIT's red-edged turn in place of that line, with the
+lost. When PROMPIT writes the note itself, its card stands in PROMPIT's turn, PROMPIT in red, in place of that line, with the
 line's words beside the label and PROMPIT's lists inside. Like the line, that card is not saved, so a reloaded chat shows
 neither. Drawing only: what the model wrote, what PROMPIT keeps and what it sends are unchanged.
 
 **PROMPIT's own notes fold into one slim line** (next version). PROMPIT's notices, and the summary and notes it adds when a
-run ends, fold into one line on PROMPIT's green rail when they come one after another: `▸ PROMPIT`, the first of them cut
+run ends, fold into one line in a thin grey frame when they come one after another: `▸ PROMPIT`, the first of them cut
 to fit, and `3 notes` at the right; click the line (or press Enter or Space on it) to read them all in full, and again to
-fold them. Refusals and errors fold the same way into a line of their own on PROMPIT's red rail: `▸ PROMPIT` in red,
+fold them. Refusals and errors fold the same way into a line of their own in the same frame, PROMPIT in red: `▸ PROMPIT`,
 the LATEST of them cut to fit, and `3 alerts` at the right, so an engine that crashes and restarts again and again adds
 to one line instead of a new line each time. A prompt, a reply or a green line ends it, and green and red never share a
 line, so a FAIL in a finish line is a red line between two green ones. The red line always stays in view where the alert
