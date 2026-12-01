@@ -156,6 +156,9 @@ The text engine is asked nothing else: no `/health`, `/slots`, `/tokenize` or `/
   - `delta.tool_calls[]` with `index`, `function.name` and `function.arguments`.
   - `finish_reason`.
 - In the last chunk: `usage` with `prompt_tokens`, `completion_tokens` and `prompt_tokens_details.cached_tokens`.
+- `completion_tokens` is compared with what was streamed. When it is 200 or more and fewer than one character arrived for
+  every eight tokens, the step is reported as output the engine generated but never sent (`output-lost`). Display and
+  record only; nothing else changes.
 - `timings` (`cache_n`, `prompt_n`, `prompt_ms`, `predicted_n`, `predicted_ms`) is optional but feeds the speed
   figures.
 - A chunk carrying `error.message` ends the request with that message.

@@ -233,6 +233,11 @@ export interface LoopDeps {
   /** v12.101: the native calls the request in flight was carrying when the step's clock cut it (name and arguments so
    *  far, in order). The loop maps them as fences are kept after a cut (cutCallsToText). Undefined or empty: none. */
   cutToolCalls?: () => { name: string; args: string }[];
+  /** Next version: for the request just finished, the engine's own count of tokens it generated (its final usage report)
+   *  and the characters that reached PROMPIT (reasoning, text and tool arguments). Null when the engine reported no
+   *  count. Read once a step's reply is in, for a step line and an audit line only (lostOutputFigures). Undefined: never
+   *  said. */
+  lastStepOutput?: () => { tokens: number; chars: number } | null;
   /** Prompt tokens the engine reported for the most recent request. 0 until the
    *  first request has finished. */
   lastPromptTokens: () => number;
