@@ -73,16 +73,22 @@ export const THINK_HEADER_RE = /^=== cycle (\d+) · step (\d+) · (\S+) ===$/;
 export function sliceThinkingLog(text: string, fromMs: number, toMs: number): { steps: { cycle: number; step: number; ts: number; text: string }[]; before: boolean; after: boolean; truncated: boolean } {
   const steps: { cycle: number; step: number; ts: number; text: string }[] = [];
   let before = false, after = false, truncated = false, total = 0;
+  for (const s of thinkingSteps(text)) {
+    if (s.ts < fromMs) before = true;
+    else if (s.ts > toMs) after = true;
+    else if (total + s.text.length > THINK_SLICE_MAX_CHARS) truncated = true;
+    else { total += s.text.length; steps.push(s); }
+  }
+  return { steps, before, after, truncated };
+}
+
+/** Pure: every step of `text` (one or more thinking.log generations, oldest first), in the order written, each body
+ *  trimmed. The one reader of appendThinking's header (sliceThinkingLog, thinkingForChat). */
+export function thinkingSteps(text: string): { cycle: number; step: number; ts: number; text: string }[] {
+  const out: { cycle: number; step: number; ts: number; text: string }[] = [];
   let cur: { cycle: number; step: number; ts: number; lines: string[] } | null = null;
   const flush = () => {
-    if (!cur) return;
-    if (cur.ts < fromMs) before = true;
-    else if (cur.ts > toMs) after = true;
-    else {
-      const body = cur.lines.join("\n").trim();
-      if (total + body.length > THINK_SLICE_MAX_CHARS) truncated = true;
-      else { total += body.length; steps.push({ cycle: cur.cycle, step: cur.step, ts: cur.ts, text: body }); }
-    }
+    if (cur) out.push({ cycle: cur.cycle, step: cur.step, ts: cur.ts, text: cur.lines.join("\n").trim() });
     cur = null;
   };
   for (const line of text.split(/\r?\n/)) {
@@ -96,5 +102,56 @@ export function sliceThinkingLog(text: string, fromMs: number, toMs: number): { 
     if (cur) cur.lines.push(line);
   }
   flush();
-  return { steps, before, after, truncated };
+  return out;
+}
+
+/* ---- a saved chat's reasoning, read back (next version) ------------------
+ * The chat file never holds reasoning (above), so a reload used to take every THINKING card off the page. Pump and Prop
+ * write each step's reasoning here with its time, and each of their user turns is stamped, so a reply's reasoning is the
+ * steps written after the user turn before it and before the next user turn (or now). For the PAGE only: the caller
+ * adds it to the messages it sends to the page, and nothing stores it, sends it to a model, exports it or audits it.
+ * Pep replies are never written here, so they find nothing in their window and get nothing. */
+export const THINK_CHAT_CAP_LINE = "[… the rest of this reply's reasoning is over the display cap]";
+
+/** Pure: the reasoning of each assistant turn of `msgs`, by index, from the thinking.log text `text` (generations
+ *  oldest first). A step is in a reply's window when its header time is at or after the user turn before the reply and
+ *  before the next user turn, or at or before `now` when there is none. A window whose start or end has no stamp is
+ *  left out rather than guessed. Steps are joined as TRANSCRIPTS joins a task's (prompit_ui_propdesk.js). Bounded:
+ *  THINK_SLICE_MAX_CHARS for the whole chat, the newest reply first; the reply the cap cuts ends with
+ *  THINK_CHAT_CAP_LINE, and an older one past the cap gets that line alone. */
+export function thinkingForChat(text: string, msgs: readonly { role: string; ts?: number }[], now: number): Map<number, string> {
+  const out = new Map<number, string>();
+  const stamp = (m: { ts?: number } | undefined) => m && typeof m.ts === "number" && Number.isFinite(m.ts) && m.ts > 0 ? m.ts : null;
+  // Each assistant turn with the user turn before it and after it. Notes sit between and are skipped.
+  const windows: { at: number; from: number; to: number }[] = [];
+  // One reply per window: normalizeTranscript merges a run's replies, so a second one is not expected; the first keeps
+  // the window rather than both showing the same steps.
+  const taken = new Set<number>();
+  let lastUser = -1;
+  for (let i = 0; i < msgs.length; i++) {
+    const m = msgs[i];
+    if (m.role === "user") { lastUser = i; continue; }
+    if (m.role !== "assistant" || lastUser < 0 || taken.has(lastUser)) continue;
+    taken.add(lastUser);
+    let next = -1;
+    for (let j = i + 1; j < msgs.length; j++) if (msgs[j].role === "user") { next = j; break; }
+    const from = stamp(msgs[lastUser]);
+    const to = next < 0 ? now + 1 : stamp(msgs[next]);
+    if (from !== null && to !== null && to > from) windows.push({ at: i, from, to });
+  }
+  if (!windows.length || !text) return out;
+  const steps = thinkingSteps(text).filter((s) => s.text);
+  let left = THINK_SLICE_MAX_CHARS;
+  for (let k = windows.length - 1; k >= 0; k--) {
+    const w = windows[k];
+    const joined = steps.filter((s) => s.ts >= w.from && s.ts < w.to).map((s) => "[cycle " + s.cycle + " · step " + s.step + "]\n" + s.text).join("\n\n");
+    if (!joined) continue;
+    if (joined.length <= left) { out.set(w.at, joined); left -= joined.length; continue; }
+    let cut = joined.slice(0, left);
+    // Never end on half of a surrogate pair.
+    if (cut && /[\uD800-\uDBFF]$/.test(cut)) cut = cut.slice(0, -1);
+    out.set(w.at, (cut ? cut + "\n\n" : "") + THINK_CHAT_CAP_LINE);
+    left = 0;
+  }
+  return out;
 }

@@ -15241,6 +15241,104 @@ Deno.test("butler transcripts: a task's reasoning is sliced out of thinking.log 
   }
 });
 
+Deno.test("thinking after a run (next version): a saved chat reads each Pump or Prop reply's reasoning back from thinking.log for the page alone, by its user turns' times, rotated copy first, capped newest first; never stored, sent, exported or read for an unknown project", async () => {
+  const API = await import("./prompit_api.ts");
+  const TH = await import("./prompit_thinking.ts");
+  const SENT = "SENTINEL-THINK-7f3a";
+  const head = (c: number, st: number, at: number) => `=== cycle ${c} · step ${st} · ${new Date(at).toISOString()} ===`;
+  // The pure reader: windows from the user turns, notes skipped, the reply with no window stamp left out.
+  {
+    const t0 = 1_000_000, t1 = 2_000_000;
+    const log = [head(1, 1, t0 - 5), "before", head(1, 2, t0 + 5), "in one", head(2, 1, t1 + 5), "in two", head(9, 9, 9_000_000), "future"].join("\n");
+    const msgs = [{ role: "user", ts: t0 }, { role: "assistant", ts: t0 + 9 }, { role: "note", ts: t0 + 10 }, { role: "user", ts: t1 }, { role: "assistant", ts: t1 + 9 }, { role: "user" }, { role: "assistant" }];
+    const got = TH.thinkingForChat(log, msgs, 3_000_000);
+    assertEquals([...got.entries()], [[1, "[cycle 1 · step 2]\nin one"]], "the first reply's window only: the second ends at a user turn with no stamp, the third has no start");
+    const tail = TH.thinkingForChat(log, msgs.slice(0, 5), 3_000_000);
+    assertEquals(tail.get(4), "[cycle 2 · step 1]\nin two", "the last window runs to now, and a step stamped after now is not in it");
+    // The cap: the newest reply whole, the next cut with the line, an older one the line alone; nothing past the cap.
+    const big = (ch: string, n: number) => ch.repeat(n);
+    const capLog = [head(1, 1, 110), big("a", 50_000), head(2, 1, 210), big("b", 300_000), head(3, 1, 310), big("c", 300_000)].join("\n");
+    const three = [{ role: "user", ts: 100 }, { role: "assistant", ts: 120 }, { role: "user", ts: 200 }, { role: "assistant", ts: 220 }, { role: "user", ts: 300 }, { role: "assistant", ts: 320 }];
+    const capped = TH.thinkingForChat(capLog, three, 1_000);
+    const newest = "[cycle 3 · step 1]\n" + big("c", 300_000);
+    assertStrictEquals(capped.get(5), newest, "the newest reply whole");
+    const mid = capped.get(3)!;
+    assert(mid.endsWith("\n\n" + TH.THINK_CHAT_CAP_LINE), "the reply the cap cuts ends with the line: " + mid.slice(-80));
+    assertStrictEquals(mid.length - TH.THINK_CHAT_CAP_LINE.length - 2, TH.THINK_SLICE_MAX_CHARS - newest.length, "exactly up to the cap");
+    assertStrictEquals(capped.get(1), TH.THINK_CHAT_CAP_LINE, "an older one past the cap: the line alone");
+  }
+  // Against a real project, the real endpoints and the real chat file.
+  const root = Deno.makeTempDirSync({ prefix: "prompit_thinkchat_" });
+  const project = "zz_thinkchat_" + root.slice(-6).replace(/[^A-Za-z0-9]/g, "");
+  const st = state();
+  st.projects[project] = root;
+  try {
+    const now = Date.now();
+    const t0 = now - 3_600_000, t1 = t0 + 600_000;
+    await saveChat(project, [
+      { role: "user", content: "build it", ts: t0 },
+      { role: "assistant", content: "step one said\n\nstep two said", ts: t0 + 2_000, parts: [0, 15] },
+      { role: "note", content: "LOOP METRICS: one", ts: t0 + 9_000 },
+      { role: "user", content: "a Pep question", ts: t1 },
+      { role: "assistant", content: "a Pep answer", ts: t1 + 1_000 },
+    ]);
+    const dir = loopDirFor(project);
+    Deno.mkdirSync(dir, { recursive: true });
+    const base = joinPath(dir, THINK_LOG_FILE);
+    // The rotated copy holds the older step: read first, so the steps come out in the order they were written.
+    Deno.writeTextFileSync(base + ".1", ["", head(7, 1, t0 - 60_000), "before the turn", head(1, 1, t0 + 500), "first step " + SENT].join("\n") + "\n");
+    Deno.writeTextFileSync(base, ["", head(1, 2, t0 + 1_500), "second step <img src=x onerror=\"window.PWNED=1\"> `tick`", head(4, 4, now + 3_600_000), "stamped after now"].join("\n") + "\n");
+    const file = chatFile(project);
+    const before = Deno.readFileSync(file);
+    const page = await API.getChatEndpoint(new URL("http://127.0.0.1/api/chat?project=" + encodeURIComponent(project))).json();
+    assertEquals(page.messages.map((m: { role: string }) => m.role), ["user", "assistant", "note", "user", "assistant"], "VALIDITY: the whole chat");
+    assertEquals(page.messages.map((m: Record<string, unknown>) => "think" in m), [false, true, false, false, false], "the Pump reply alone has reasoning: not the turns, the note or the Pep reply");
+    assertStrictEquals(page.messages[1].think, "[cycle 1 · step 1]\nfirst step " + SENT + "\n\n[cycle 1 · step 2]\nsecond step <img src=x onerror=\"window.PWNED=1\"> `tick`", "its own steps, in order, each with its heading, as text");
+    assertEquals(page.messages[1].parts, [0, 15], "the reply's offsets still ride along");
+    assertEquals(Deno.readFileSync(file), before, "the chat file is byte for byte as it was");
+    // Never stored, sent, exported: a load, a save of what loads, a request and an export hold none of it.
+    await saveChat(project, loadChat(project));
+    assert(!Deno.readTextFileSync(file).includes(SENT), "a save after the read stores none of it");
+    const built = buildRequest("local", "m", loadChat(project), "sys", 1024, null);
+    assert(!JSON.stringify(built.payload).includes(SENT) && !JSON.stringify(built.payload).includes("first step"), "a request to the model carries none of it");
+    const ex = await (await API.chatExportEndpoint(new Request("http://127.0.0.1/api/chat/export", { method: "POST", body: JSON.stringify({ project }) }))).json();
+    assert(String(ex.markdown).includes("a Pep answer") && !String(ex.markdown).includes(SENT), "the export has none of it");
+    // A saved chat opened from history: the same, and the archive and the chat file stay without it.
+    const a = archiveCurrentChat(project)!;
+    clearChat(project);
+    try {
+      const opened = await (await API.sessionOpenEndpoint(new Request("http://127.0.0.1/api/sessions/open", { method: "POST", body: JSON.stringify({ project, id: a.id }) }))).json();
+      assertEquals(opened.messages.map((m: Record<string, unknown>) => [m.content, "think" in m]).filter((x: unknown[]) => x[0] !== "LOOP METRICS: one"), [["build it", false], ["step one said\n\nstep two said", true], ["a Pep question", false], ["a Pep answer", false]], "an opened chat: the Pump reply's reasoning, nothing else");
+      assertStrictEquals(opened.messages[1].think, page.messages[1].think, "the same text");
+      assert(!Deno.readTextFileSync(file).includes(SENT), "the chat it became stores none of it");
+      for (const e of Deno.readDirSync(file.replace(/\.json$/, ".sessions"))) assert(!Deno.readTextFileSync(joinPath(file.replace(/\.json$/, ".sessions"), e.name)).includes(SENT), "nor a saved chat: " + e.name);
+    } finally { removeSessions(project); }
+    // An unknown project reads no file, even one that is there: the messages come back as they went in.
+    const msgs = loadChat(project);
+    const stranger = "zz_not_registered_" + project;
+    Deno.mkdirSync(loopDirFor(stranger), { recursive: true });
+    try {
+      Deno.writeTextFileSync(joinPath(loopDirFor(stranger), THINK_LOG_FILE), head(1, 1, t0 + 500) + "\nnot yours\n");
+      assertStrictEquals(API.chatWithThinking(project, msgs).length, msgs.length, "VALIDITY: the chat");
+      assertStrictEquals(API.chatWithThinking(stranger, msgs), msgs, "an unknown project: nothing read, nothing added");
+    } finally { try { Deno.removeSync(loopDirFor(stranger), { recursive: true }); } catch { /* best effort */ } }
+    // A log too large to read (past twice its rotation size) gives nothing and no error; with no log at all, the same.
+    Deno.removeSync(base + ".1");
+    Deno.writeTextFileSync(base, head(1, 1, t0 + 500) + "\n" + "z".repeat(THINK_LOG_MAX_BYTES * 2));
+    const tooBig = await API.getChatEndpoint(new URL("http://127.0.0.1/api/chat?project=" + encodeURIComponent(project))).json();
+    assert(tooBig.messages.length > 0 && tooBig.messages.every((m: Record<string, unknown>) => !("think" in m)), "an unreadable log: no reasoning");
+    Deno.removeSync(base);
+    const none = await API.getChatEndpoint(new URL("http://127.0.0.1/api/chat?project=" + encodeURIComponent(project))).json();
+    assert(none.messages.length > 0 && none.messages.every((m: Record<string, unknown>) => !("think" in m)), "no log: no reasoning");
+  } finally {
+    delete st.projects[project];
+    try { clearChat(project); } catch { /* best effort */ }
+    try { Deno.removeSync(chatFile(project)); } catch { /* gone */ }
+    try { Deno.removeSync(loopDirFor(project), { recursive: true }); } catch { /* best effort */ }
+    try { Deno.removeSync(root, { recursive: true }); } catch { /* best effort */ }
+  }
+});
+
 Deno.test("partner: the turn cap is stored, bounds the run, and PROMPIT hands over in the butler's name when it did not (v11.38)", async () => {
   const root = Deno.makeTempDirSync({ prefix: "prompit_turncap_" });
   const project = "zz_turncap_" + root.slice(-6).replace(/[^A-Za-z0-9]/g, "");
@@ -49658,6 +49756,98 @@ async function body() {
     assertEquals([reload[2].bar!.count, reload[2].bar!.sum], ["2 notes", "LOOP METRICS: one"], "its line");
     const nc = r.noteCard as { v: V[]; img: number; pwned: boolean };
     assertEquals([nc.v[1].kind, nc.v[1].bar!.sum, nc.img, nc.pwned], ["head", "RUN CARD: <img src=x onerror=\"window.PWNED2=1\"> words", 0, false], "a note's first line in the card's line: words, no element");
+  },
+});
+
+Deno.test({
+  name: "thinking after a run, REAL (needs Chrome): a chat the page loads or opens draws each Pump reply's read-back reasoning as one folded THINKING card at the top, a heading per step, as text, in both themes; a Pep reply has none; a Prop task that ends with its row open stays open with its card, a folded one stays folded",
+  ignore: !renderBrowserPath(),
+  fn: async () => {
+    const r = await chatPageRun(String.raw`
+var THINK = "[cycle 1 · step 1]\nread the file first\n\n[cycle 1 · step 2]\n<img src=x onerror=\"window.PWNED=1\"> and \u0060a.js\u0060 next";
+var CHAT = [{ role: "user", content: "build it", ts: 1 }, { role: "assistant", content: "step one\n\nstep two", ts: 2, parts: [0, 10], think: THINK },
+  { role: "note", content: "LOOP METRICS: one", ts: 3 }, { role: "user", content: "a Pep question", ts: 4 }, { role: "assistant", content: "a Pep answer", ts: 5 }];
+function settle() { var p = Promise.resolve(); for (var i = 0; i < 30; i++) p = p.then(function () {}); return p; }
+function thinkView() {
+  return [].slice.call($("stream").querySelectorAll(".turn.ai")).map(function (n) {
+    var box = n.querySelector(".think");
+    return box ? { first: box.parentElement.firstElementChild === box && box.parentElement.textContent.indexOf("step one") > 0, cards: n.querySelectorAll(".think").length, folded: box.classList.contains("fold"),
+      sum: box.querySelector(".blocksum").textContent, shown: box.offsetHeight > 0, border: getComputedStyle(box).borderTopColor } : null;
+  });
+}
+function openFirst() {
+  var box = $("stream").querySelector(".turn.ai .think");
+  box.querySelector(".thinktag").click();
+  return { folded: box.classList.contains("fold"), text: box.lastElementChild.textContent, img: $("stream").querySelectorAll("img").length, pwned: !!window.PWNED };
+}
+async function oneTheme(theme) {
+  document.documentElement.dataset.theme = theme;
+  var t = setup();
+  t.messages = [];
+  ANSWERS["/api/chat?project=alpha"] = { ok: true, data: { messages: CHAT, usage: { in: 0, out: 0, think: 0 } } };
+  await loadChat(t);
+  var loaded = { v: thinkView(), opened: openFirst() };
+  ANSWERS["/api/chat/sessions/open"] = { ok: true, data: { messages: CHAT, sessions: [] } };
+  await openChat({ id: "c1" });
+  return { loaded: loaded, history: { v: thinkView(), opened: openFirst() } };
+}
+function propRow() {
+  var row = $("butler-chat").querySelector(".btl-fold:not([data-live])");
+  var box = row && row.querySelector(".think");
+  return row ? { live: $("butler-chat").querySelectorAll(".btl-fold[data-live]").length, open: row.classList.contains("open"), think: box ? box.lastElementChild.textContent : null } : null;
+}
+async function propTask(id, fold, logAnswer) {
+  for (var k in BTL_CHAT_LOADED) delete BTL_CHAT_LOADED[k];
+  for (var j in BTL_CHAT_OPEN) delete BTL_CHAT_OPEN[j];
+  btlEndedThink = null;
+  var ask = { role: "user", content: "task " + id, ts: id * 100, task: { id: id, started: id * 100 } };
+  ANSWERS["/api/chat?project=alpha"] = { ok: true, data: { messages: [ask] } };
+  ANSWERS["/api/butler/thinking?project=alpha&id=" + id] = logAnswer;
+  ev("RUN_STARTED", null, { butler: "alpha" });
+  ev("TOKEN", "live reasoning " + id, { butler: "alpha", kind: "think" });
+  ev("TOKEN", "said " + id, { butler: "alpha", kind: "text" });
+  renderPropChat();
+  if (fold) $("butler-chat").querySelector(".btl-fold[data-live] .btl-foldhd").click();
+  var liveOpen = $("butler-chat").querySelector(".btl-fold[data-live]").classList.contains("open");
+  ANSWERS["/api/chat?project=alpha"] = { ok: true, data: { messages: [ask, { role: "assistant", content: "said " + id, ts: id * 100 + 50, task: ask.task }] } };
+  ev("DONE", {}, { butler: "alpha" });
+  await settle();
+  return { liveOpen: liveOpen, row: propRow() };
+}
+async function body() {
+  OUT.void = await oneTheme("void");
+  OUT.neutral = await oneTheme("neutral");
+  delete document.documentElement.dataset.theme;
+  setup();
+  propCurrent = function () { return { project: "alpha", current: { goal: "the task" } }; };
+  propViewNow = "chat";
+  OUT.propOpen = await propTask(2, false, { ok: true, data: { steps: [{ cycle: 1, step: 1, text: "from the log" }], truncated: false } });
+  OUT.propEarly = await propTask(3, false, { ok: false, status: 404, data: { error: "no such task record" } });
+  OUT.propFolded = await propTask(4, true, { ok: true, data: { steps: [{ cycle: 1, step: 1, text: "from the log" }], truncated: false } });
+}`);
+    assertEquals(r.errors, [], "the page ran without an error");
+    type TV = { first: boolean; cards: number; folded: boolean; sum: string; shown: boolean; border: string } | null;
+    type Op = { folded: boolean; text: string; img: number; pwned: boolean };
+    const borders: string[] = [];
+    for (const theme of ["void", "neutral"]) {
+      const th = r[theme] as Record<string, { v: TV[]; opened: Op }>;
+      for (const how of ["loaded", "history"]) {
+        const { v, opened } = th[how];
+        assertEquals(v.length, 2, `${theme} ${how}: VALIDITY: two replies`);
+        assertEquals(v[1], null, `${theme} ${how}: the Pep reply has no THINKING card`);
+        const c = v[0]!;
+        assertEquals([c.first, c.cards, c.folded, c.sum, c.shown], [true, 1, true, "5 lines", true], `${theme} ${how}: one folded card at the top of the run's reply, its lines counted`);
+        assertEquals([opened.folded, opened.img, opened.pwned], [false, 0, false], `${theme} ${how}: opened, and nothing in it became an element`);
+        assertStrictEquals(opened.text, "[cycle 1 · step 1]\nread the file first\n\n[cycle 1 · step 2]\n<img src=x onerror=\"window.PWNED=1\"> and `a.js` next", `${theme} ${how}: the step headings and text, as text`);
+        borders.push(c.border);
+      }
+    }
+    assert(borders[0] !== borders[2], "VALIDITY: the two themes drew differently: " + borders.join(" | "));
+    type PR = { liveOpen: boolean; row: { live: number; open: boolean; think: string | null } | null };
+    const po = r.propOpen as PR, pe = r.propEarly as PR, pf = r.propFolded as PR;
+    assertEquals([po.liveOpen, po.row], [true, { live: 0, open: true, think: "[cycle 1 · step 1]\nfrom the log" }], "a task ending with its row open: the stored row is open, its THINKING card read from the log");
+    assertEquals([pe.liveOpen, pe.row], [true, { live: 0, open: true, think: "live reasoning 3" }], "before its record is written: the reasoning the live row held stays on screen");
+    assertEquals([pf.liveOpen, pf.row!.live, pf.row!.open], [false, 0, false], "a folded live row gives a folded stored row");
   },
 });
 

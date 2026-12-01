@@ -449,6 +449,11 @@ function btlFillFigures() {
   }
 }
 const BTL_CHAT_LOADED = {};
+/** Next version: when a task ends with its TRANSCRIPTS row open, the stored row that replaces it opens too and fills its
+ *  THINKING card from the log at once (fill), so the card stays on screen. The task record that read is timed by is
+ *  written a moment after the reply is stored, so until the log answers, that row (the newest, its user turn stamped
+ *  `ts`) draws the reasoning the live row held. Page memory only. */
+let btlEndedThink = null;
 /** The run in flight, per Prop project: what has streamed so far. */
 // v12.75 (review g7 H14): keyed by the Prop's project, a folder name off disk. With no prototype, a folder called
 // `__proto__` is a key like another instead of Object.prototype (whose fields a streamed reply was then appended to).
@@ -495,7 +500,12 @@ function renderPropChat() {
   // The live row (v11.38): the run in flight, first, drawn by the same
   // renderer. Dropped once the stored transcript carries the turn.
   const live = b ? BTL_LIVE[b.project] : null;
-  if (live && !live.streaming && pairs.length && pairs[pairs.length - 1].say && pairs[pairs.length - 1].say.length >= (live.content || "").length) delete BTL_LIVE[b.project];
+  if (live && !live.streaming && pairs.length && pairs[pairs.length - 1].say && pairs[pairs.length - 1].say.length >= (live.content || "").length) {
+    delete BTL_LIVE[b.project];
+    // Next version: the stored row opens or folds as the live row was (btlEndedThink).
+    BTL_CHAT_OPEN.p0 = BTL_CHAT_OPEN.live !== false;
+    btlEndedThink = BTL_CHAT_OPEN.p0 && live.think ? { project: b.project, ts: pairs[pairs.length - 1].ts, think: live.think } : null;
+  }
   const liveNow = b ? BTL_LIVE[b.project] : null;
   if (liveNow) {
     const wrap = document.createElement("div");
@@ -563,7 +573,8 @@ function renderPropChat() {
     const body = document.createElement("div");
     body.className = "mbody btl-mbody";
     body.dataset.foldkey = "btl:" + (b ? b.project : "") + "#" + idx;
-    renderBody(body, pair.say || "(this turn produced no reply)", false, "", pair.parts, undefined, true, pair.acts);
+    const carried = idx === 0 && b && btlEndedThink && btlEndedThink.project === b.project && btlEndedThink.ts === pair.ts ? btlEndedThink.think : "";
+    renderBody(body, pair.say || "(this turn produced no reply)", false, carried, pair.parts, undefined, true, pair.acts);
     foldbody.appendChild(body);
     // What it DID, from the task record, under what it said.
     const trail = document.createElement("div");

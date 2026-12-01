@@ -7,6 +7,7 @@
 
 import { chatsHomeRefusal, propWorking, propProviderSave } from "./prompit_run.ts";
 import { joinPath, statSafe, readTextCapped, writeFileAtomic, isFile, IS_WIN } from "./prompit_core.ts";
+import { THINK_LOG_FILE, THINK_LOG_MAX_BYTES, thinkingForChat } from "./prompit_thinking.ts";
 import { loopDirFor, auditHeads, state, projectRoot, appendAlert, ALERTS_FILE, chatKey, SKILLS_DIR, mutateState, sanitizeUiPrefs, sanitizeProjectPrefs, takeImageMigration } from "./prompit_state.ts";
 import { loopAudit, HASH_RE, verifyAuditChain, readAlerts, verifyAlertChain } from "./prompit_record.ts";
 import { json, broadcast } from "./prompit_wire.ts";
@@ -402,7 +403,26 @@ export function getChatEndpoint(url: URL): Response {
   if (!project) return json({ messages: [], usage: { in: 0, out: 0, think: 0 } });
   // Images are never stored, so what comes back is pure text. Next version: without a turn's kept budget figures, which
   // are for the model alone (chatForPage).
-  return json({ messages: chatForPage(loadChat(project)), usage: usageFor(project) });
+  return json({ messages: chatWithThinking(project, chatForPage(loadChat(project))), usage: usageFor(project) });
+}
+
+/** A chat as it goes to the page, each Pump or Prop reply with its reasoning read back from the folder's thinking.log
+ *  (next version, thinkingForChat) as `think`, so a reload keeps the THINKING card. PAGE ONLY: the copies made here are
+ *  what the response carries; the chat file, a saved chat, buildRequest, the export and the audit log never see them.
+ *  The project must be registered and the path is the loop directory's own, never one off the wire. One read of each
+ *  generation, the rotated one first, each capped; a log that is missing, too large or unreadable gives no `think`. */
+export function chatWithThinking(project: string, msgs: ChatMsg[]): (ChatMsg & { think?: string })[] {
+  if (!msgs.length || !Object.hasOwn(state().projects, project)) return msgs;
+  const base = joinPath(loopDirFor(project), THINK_LOG_FILE);
+  let text = "";
+  for (const p of [base + ".1", base]) {
+    if (!isFile(p)) continue;
+    // Twice the rotation size: the live file rotates before a write, so one last step may take it past the size.
+    try { text += readTextCapped(p, THINK_LOG_MAX_BYTES * 2) + "\n"; } catch { /* unreadable or too large: left out */ }
+  }
+  if (!text) return msgs;
+  const think = thinkingForChat(text, msgs, Date.now());
+  return think.size ? msgs.map((m, i) => think.has(i) ? { ...m, think: think.get(i)! } : m) : msgs;
 }
 
 /* ---- saved chats -------------------------------------------------------
@@ -726,7 +746,7 @@ export async function sessionOpenEndpoint(req: Request): Promise<Response> {
     archived: r.archived,
     title: r.opened.title,
     // Next version: as /api/chat sends a chat, without the kept budget figures (chatForPage).
-    messages: chatForPage(r.opened.messages),
+    messages: chatWithThinking(project, chatForPage(r.opened.messages)),
     usage: r.opened.usage,
     sessions: listSessions(project),
   });
