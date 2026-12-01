@@ -45,8 +45,15 @@ let closeHook: (() => void) | null = null;
 /** The server hands in how it closes (its own shutdown, then exit), so this module never imports the server. */
 export function setUpdateCloseHook(f: () => void): void { closeHook = f; }
 
-/** Whether Update from a file may run here, and if not, why (in the operator's words). */
-export function updateAvailability(): { ok: boolean; why: string | null; desktop: boolean } {
+type Availability = { ok: boolean; why: string | null; desktop: boolean };
+let availabilityForTest: (() => Availability) | null = null;
+/** The suite stands in for a release install (the suite runs in a source copy, which is never one). Nothing else calls it. */
+export function setUpdateAvailabilityForTest(f: (() => Availability) | null): void { availabilityForTest = f; }
+
+/** Whether Update from a file may run here, and if not, why (in the operator's words). Check for updates
+ *  (prompit_updaterepo.ts) may run exactly where this one may. */
+export function updateAvailability(): Availability {
+  if (availabilityForTest) return availabilityForTest();
   if (TOKEN_HANDED_IN) return { ok: false, desktop: true, why: "PROMPIT was started by the desktop app. Updates come with a new installer." };
   if (Deno.args.includes("--unsigned")) return { ok: false, desktop: false, why: "PROMPIT was started with --unsigned, so nothing it says about itself can be trusted, and it takes no update." };
   if (installIntegrity.status !== "ok") return { ok: false, desktop: false, why: "This install's own signature check did not pass (or it is not signed), so it takes no update." };

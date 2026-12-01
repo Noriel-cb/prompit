@@ -58,6 +58,7 @@ import {
   OBS_TRUNCATE, SANDBOX_RUN_OUTPUT_CAP, SANDBOX_JOB_MEMORY_BYTES, userProfileDir,
 } from "./prompit_config.ts";
 import { noteUpdateResult, setUpdateCloseHook } from "./prompit_update.ts";
+import { startUpdateDaily } from "./prompit_updaterepo.ts";
 import {
   rememberSecret, redactSecrets, windowsTool, WINDOWS_PROGRAMS,
 } from "./prompit_secrets.ts";
@@ -653,6 +654,10 @@ if (import.meta.main) {
   // (courierUpdateAtStart says when it is not). Once per start; never on a timer.
   Deno.serve({ hostname: HOST, port: PORT, onListen: () => {
     claimStateOwnership(); openInBrowser(appUrl);
+    // Updates step 2: the daily Check for updates, only if the operator turned it on (off by default), once this process
+    // owns the state it marks. A missed one runs once now when more than 24 hours have passed; never a download. It starts
+    // nothing where Update from a file is refused.
+    startUpdateDaily();
     courierUpdateAtStart(signedStart).catch((e) => console.error(`[prompit] the courier's update at start-up failed: ${redactSecrets(String(e)).slice(0, 300)}`));
   } }, handler);
   // EMB: the background re-index, inside this process (no service): every two minutes, only while EMB is set up and no

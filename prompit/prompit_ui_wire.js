@@ -290,6 +290,8 @@ function route(m) {
     return;
   }
   if (m.event === "BUTLER_STATUS") { applyPropStatus(m); return; }
+  // Updates step 2: Check for updates found a newer full release (a press, or the daily check): the rail's dot.
+  if (m.event === "UPDATE_FOUND") { updFoundNow(); return; }
   // v12.64: the check before leaving, as each of its legs moves (drawn only while its window is open).
   if (m.event === "READY_CHECK") { readyRender(m.payload || null, !(m.payload && m.payload.finished)); return; }
   // v12.72: the image being made (anyone's). v12.73: shown under IMAGE in the engine settings; IMAGE_DONE went with

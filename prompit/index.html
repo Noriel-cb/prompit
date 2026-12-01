@@ -1359,10 +1359,10 @@
       </button>
       <span class="grow"></span>
       <!-- UPDATES (next version): the bottom-most item, pinned to the rail's bottom edge by the spacer above. It opens a
-           window, not a panel, so it carries no data-p and is never the rail's "on" item. No dot in this step: nothing
-           checks for updates yet; Update from a file is the operator's own file, and nothing is downloaded. -->
+           window, not a panel, so it carries no data-p and is never the rail's "on" item. Updates step 2: the green dot
+           shows only while Check for updates has found a full release newer than this one (updDot). -->
       <button class="ri" id="rail-updates" title="Updates: update PROMPIT from a release file you downloaded" onclick="openUpdates().catch(oops)">
-        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.6 12a7.6 7.6 0 1 1-2.3-5.4"/><path d="M19.4 3.6v4.1h-4.1"/><path d="M12 15.8V8.6"/><path d="M9.1 11.3 12 8.5l2.9 2.8"/></svg><i>UPDATES</i>
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M19.6 12a7.6 7.6 0 1 1-2.3-5.4"/><path d="M19.4 3.6v4.1h-4.1"/><path d="M12 15.8V8.6"/><path d="M9.1 11.3 12 8.5l2.9 2.8"/></svg><i>UPDATES</i><span class="upd-dot hidden" id="upd-dot"></span>
       </button>
     </nav>
 
@@ -2745,8 +2745,8 @@ script: test/run.js</pre>
     <div class="sheetbody">
       <p class="hint" id="upd-sub" style="margin:0 0 14px"></p>
       <div class="upd-grid">
-        <span class="upd-hd">ITEM</span><span class="upd-hd">INSTALLED</span>
-        <span class="upd-nm">PROMPIT</span><span class="mono" id="upd-installed"></span>
+        <span class="upd-hd">ITEM</span><span class="upd-hd">INSTALLED</span><span class="upd-hd">AVAILABLE</span>
+        <span class="upd-nm">PROMPIT</span><span class="mono" id="upd-installed"></span><span id="upd-avail"><span class="mono" id="upd-avail-v">—</span><span class="hint" id="upd-avail-when"></span></span>
       </div>
       <p class="hint" id="upd-state" style="margin:14px 0 0;white-space:pre-line"></p>
       <!-- Next version: each llama.cpp build PROMPIT downloaded (installed tag, the tag this PROMPIT pins, Use, Remove), and
@@ -2766,8 +2766,18 @@ script: test/run.js</pre>
       <button class="btn hidden" id="upd-cancel" onclick="updCancel().catch(oops)">Cancel the update</button>
       <button class="btn hidden" id="upd-close" onclick="updCloseNow().catch(oops)">Close PROMPIT now</button>
       <button class="btn hidden" id="upd-file" onclick="updPick().catch(oops)">Update from a file…</button>
+      <button class="btn hidden" id="upd-repo" onclick="updRepoPress().catch(oops)">Check for updates</button>
       <button class="btn hidden" id="upd-check" onclick="updCheckFile().catch(oops)" disabled>Check this file</button>
       <button class="btn" id="upd-done" onclick="updDone()">Close</button>
+    </div>
+    <!-- Updates step 2: the daily Check for updates (off by default) and what it connects to, under the buttons. The hosts
+         are the server's words (updRepoPaint), by textContent only. -->
+    <div class="hidden" id="upd-net" style="padding:0 13px 12px">
+      <div style="display:flex;gap:8px;align-items:center">
+        <label class="eimg-on" style="margin:0;align-items:center"><input type="checkbox" id="upd-daily" onchange="updDailySet().catch(oops)"> Check every day at</label>
+        <input id="upd-at" class="inp" type="time" value="00:00" style="width:128px" aria-label="Daily check time" onchange="updDailySet().catch(oops)">
+      </div>
+      <p class="hint" id="upd-net-line" style="margin:8px 0 0"></p>
     </div>
   </div>
 </div>

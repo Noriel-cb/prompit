@@ -683,9 +683,32 @@ export interface State {
    *  set after that day's time, so the first one comes the next day), and when it last went, which starts the next
    *  one's counts. */
   report?: ReportState | null;
+  /** UPDATES' Check for updates (updates step 2): the daily check and what the last check found. Only when set, so an
+   *  install that never checks keeps a state file with no new field in it. Read back by sanitizeUpdateRepo. */
+  update_repo?: UpdateRepoState;
 }
 
 export interface ReportState { at: string; day: string; last: number }
+
+/** Check for updates (updates step 2): the daily check (off by default, at a local "HH:MM", 00:00 by default), when a
+ *  check was last tried and last answered, the newer full release it found ("vN.N[.N]"), and whether the operator
+ *  allowed the connection. */
+export interface UpdateRepoState { daily: boolean; at: string; tried: number; checked: number; found: string | null; consent: boolean }
+/** The stored value read strictly: anything unreadable reads as off, never, none or not allowed. The daily check reads as
+ *  off without the operator's allow, whatever the file says. Pure. */
+export function sanitizeUpdateRepo(raw: unknown): UpdateRepoState {
+  const o = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const ms = (v: unknown) => typeof v === "number" && Number.isSafeInteger(v) && v > 0 ? v : 0;
+  const consent = o.consent === true;
+  return {
+    daily: consent && o.daily === true,
+    at: isReportTime(o.at) ? o.at : "00:00",
+    tried: ms(o.tried),
+    checked: ms(o.checked),
+    found: typeof o.found === "string" && /^v\d{1,6}\.\d{1,6}(?:\.\d{1,6})?$/.test(o.found) ? o.found : null,
+    consent,
+  };
+}
 
 const REPORT_AT_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 /** Whether a string is a report time ("HH:MM", 24-hour). */
@@ -1029,6 +1052,8 @@ export function readStateFromDisk(): State {
         engine_loads: sanitizeEngineLoads(data.engine_loads),
         // v12.64: likewise, or the report's time and day are gone at the next start (and it would go twice that day).
         report: sanitizeReportState(data.report),
+        // Check for updates (updates step 2): named here (§4.2 #16), read strictly, and only when set.
+        ...(data.update_repo !== undefined && data.update_repo !== null ? { update_repo: sanitizeUpdateRepo(data.update_repo) } : {}),
         // v12.72: named here like every other field (§4.2 #16), and only when set, so an install that never makes an image
         // keeps a state file with neither in it. The profile is resolved by name at every use.
         ...(typeof data.sd_binary === "string" && data.sd_binary ? { sd_binary: data.sd_binary.slice(0, 1000) } : {}),
