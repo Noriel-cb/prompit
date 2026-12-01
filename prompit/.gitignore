@@ -94,6 +94,7 @@ _fitcheck.ts
 # short one, so pin the build directory.
 dist/
 prompit-linux.tar.gz
+prompit-*-linux.tar.gz
 prompit.exe
 prompit
 codit.exe

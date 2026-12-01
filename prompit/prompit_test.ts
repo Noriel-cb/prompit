@@ -70100,6 +70100,9 @@ Deno.test("update check: the fetch child's update mode reads its command line st
     assertEquals([UR.updatePackageName(v), UPD_PKG.linuxArchiveName(v)], [URF.updateAssetName(v), URF.updateAssetName(v)], `${v}: the server, the packager and the child name the file alike`);
   }
   assertEquals(URF.UPDATE_MAX_BYTES, UPD_UNPACK.UNPACK_MAX_PACKED, "the download ceiling is the unpacker's package ceiling");
+  // The packager now writes prompit-<N.N.N>-linux.tar.gz beside itself: like prompit-linux.tar.gz before it, a release
+  // package is never committed (the repo layout test keeps the top-level .gitignore's rules the same).
+  assert(Deno.readTextFileSync(new URL("./.gitignore", import.meta.url)).split(/\r?\n/).includes("prompit-*-linux.tar.gz"), "the versioned archive is git-ignored");
   const T = URF.tagFromLocation;
   assertEquals(T("https://github.com/Noriel-cb/prompit/releases/tag/v0.2.0"), "v0.2.0");
   for (const bad of [null, "", "https://github.com/Noriel-cb/prompit/releases/tag/v0.2.0-rc1", "https://github.com/Noriel-cb/prompit/releases/tag/v0.2.0?x=1",
@@ -70151,6 +70154,7 @@ Deno.test("update check: a download takes exactly one 302 to the asset host and 
     assertEquals(await URF.runUpdateDownload("v0.2.0", p, ok.f), body.length);
     assertEquals(ok.seen.map((s) => [s.url, s.redirect]), [["https://github.com/Noriel-cb/prompit/releases/download/v0.2.0/" + name, "manual"], [asset, "manual"]]);
     assertEquals(Deno.readFileSync(p), body);
+    assertEquals(ok.seen.map((s) => s.headers), [[["accept", "application/octet-stream"]], [["accept", "application/octet-stream"]]], "no header that names the operator or the install, on either hop");
     const at32 = urHost({ status: 302, location: asset }, { status: 200, body: big(32) });
     assertEquals(await URF.runUpdateDownload("v0.2.0", mk(out()), at32.f), 32 * 1024 * 1024, "exactly 32 MB is taken");
     const cases: [string, Parameters<typeof urHost>, RegExp, boolean][] = [
@@ -70241,6 +70245,12 @@ Deno.test("update check: no child is started where Update from a file is refused
     assertEquals((await UR.updateRepoCheckEndpoint()).status, 200);
     assertEquals(starts.length, 1);
   });
+  // A release found but no allow (the stored allow is what counts): a download is refused for that, and starts nothing.
+  await urWith({ available: true, repo: { consent: false, found: "v99.0.0", checked: 1 } }, async (starts) => {
+    const r = await UR.updateRepoDownloadEndpoint(urPost("/api/update/repo/download", { version: "v99.0.0" }));
+    assert(r.status === 409 && /not been allowed/.test((await r.json()).error), "a download before the allow is refused for that");
+    assertEquals(starts.length, 0, "no child was started for a download before the allow");
+  });
   function st409(r: Response, what: string) { assertEquals(r.status, 409, what + " refused"); }
 });
 
@@ -70275,6 +70285,18 @@ Deno.test("update check: the daily check is off by default; on, it fires at its 
   assertEquals(S({ daily: true, at: "25:00", tried: -1, checked: 1.5, found: "v1.0.0-rc1", consent: "yes" }), { daily: false, at: "00:00", tried: 0, checked: 0, found: null, consent: false }, "every unreadable value reads as off or none");
   assertEquals(S({ daily: true, consent: false }).daily, false, "the daily check reads as off without the allow");
   assertEquals(S([1, 2]), S(undefined));
+  // Read back at the next start (a fresh read of the file, as a new process does), strictly: the allow, the daily check,
+  // its time and what was found come back, or a missed day could never run at the next start.
+  {
+    const st0 = UR_STATE.state(), keep = st0.update_repo;
+    const want = S({ consent: true, daily: true, at: "07:30", tried: 5, checked: 6, found: "v9.9.9" });
+    try {
+      UR_STATE.mutateState((st) => { st.update_repo = want; });
+      assertEquals(UR_STATE.readStateFromDisk().update_repo, want, "update_repo survives a restart");
+    } finally {
+      UR_STATE.mutateState((st) => { if (keep === undefined) delete st.update_repo; else st.update_repo = keep; });
+    }
+  }
   const day = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m, 0, 0).getTime();
   const on = (o: Partial<ReturnType<typeof S>> = {}) => ({ ...S({ consent: true, daily: true, at: "09:00" }), ...o });
   const D = UR.updateDailyDue;
@@ -70449,6 +70471,83 @@ Deno.test("update check: the UPDATES window's Check for updates, AVAILABLE, the 
   assert(paint.includes("btn.disabled = !can;") && paint.includes('btn.title = g && !g.available ? (g.why || "")'), "greyed with Update from a file's reason where it is refused");
   assert(paint.includes('(g.found ? g.found : "up to date");') && paint.includes('" · " + when') && paint.includes('"Download " + g.found'), "AVAILABLE, with when it was checked, and the button once one is found");
   assert(!/innerHTML/.test(paint + press + consent + daily), "text only");
+});
+
+Deno.test({
+  name: "update check, REAL (needs Chrome): in both themes the UPDATES window draws each state: refused (greyed, with the reason), before a check, the consent notice (Cancel posts nothing), up to date, found (Download and the green dot), and the at-open notice only while one is found",
+  ignore: !renderBrowserPath(),
+  fn: async () => {
+    // The page as shipped, opened from a file; the server's answers are stood in (ANSWERS), every post is recorded. The
+    // body waits on timers, so Chrome is given virtual time to run it before the page is read.
+    const r = await chatPageRun(String.raw`
+async function body() {
+  var wait = function () { return new Promise(function (res) { setTimeout(res, 30); }); };
+  var HOSTS = ["github.com", "release-assets.githubusercontent.com"];
+  var repo = function (o) { return { ok: true, data: Object.assign({ available: true, why: null, version: "v0.1.0", hosts: HOSTS, consent: true, daily: false, at: "00:00", checked: null, found: null, busy: false }, o) }; };
+  var upd = function (o) { return { ok: true, data: Object.assign({ version: "v0.1.0", available: true, why: null, desktop: false, key: "k", previous: null, staged: null, pending: null, last: null, busy: false }, o) }; };
+  var probe = document.createElement("span"); probe.style.background = "var(--accent)"; document.body.appendChild(probe);
+  var asked = function () { return $("ask-modal").classList.contains("hidden") ? null : { title: $("ask-title").textContent, body: $("ask-body").textContent, yes: $("ask-yes").textContent, no: !$("ask-no").classList.contains("hidden") }; };
+  var look = function () {
+    var b = $("upd-repo"), d = $("upd-dot");
+    return { avail: $("upd-avail-v").textContent, when: $("upd-avail-when").textContent, btn: b.classList.contains("hidden") ? null : b.textContent,
+      disabled: b.disabled, title: b.title, net: !$("upd-net").classList.contains("hidden"), daily: $("upd-daily").checked,
+      dailyOff: $("upd-daily").disabled, line: $("upd-net-line").classList.contains("hidden") ? "" : $("upd-net-line").textContent, dot: !d.classList.contains("hidden"),
+      dotGreen: getComputedStyle(d).backgroundColor === getComputedStyle(probe).backgroundColor };
+  };
+  var others = function () { return posts.map(function (p) { return p.path; }).filter(function (p) { return !/\/status$/.test(p); }); };
+  // The page's own start first: every answer is empty, so nothing is found and no notice may show.
+  for (var i = 0; i < 10; i++) await wait();
+  OUT.atLoad = asked();
+  if (OUT.atLoad) { $("ask-yes").click(); return; }
+  var at = Date.UTC(2026, 11, 1, 20, 30);
+  OUT.themes = {};
+  for (var th of ["void", "neutral"]) {
+    applyTheme(th);
+    var S = OUT.themes[th] = {};
+    ANSWERS["/api/update/status"] = upd({ available: false, why: "WHY-REFUSED" });
+    ANSWERS["/api/update/repo/status"] = repo({ available: false, why: "WHY-REFUSED" });
+    await openUpdates(); S.refused = look(); closeUpdates();
+    ANSWERS["/api/update/status"] = upd({});
+    ANSWERS["/api/update/repo/status"] = repo({ consent: false });
+    await openUpdates(); S.before = look();
+    posts.length = 0;
+    $("upd-repo").click(); await wait();
+    S.consent = asked();
+    $("ask-no").click(); await wait();
+    S.afterCancel = others();
+    closeUpdates();
+    ANSWERS["/api/update/repo/status"] = repo({ checked: at });
+    await openUpdates(); S.upToDate = look(); closeUpdates();
+    ANSWERS["/api/update/repo/status"] = repo({ checked: at, found: "v0.2.0", daily: true });
+    await openUpdates(); S.found = look(); closeUpdates();
+    var p1 = updFoundAtStart(); await wait();
+    S.atOpen = asked();
+    if (S.atOpen) $("ask-yes").click();
+    await p1;
+    ANSWERS["/api/update/repo/status"] = repo({ checked: at, found: null });
+    var p2 = updFoundAtStart(); await wait();
+    S.atOpenNone = asked();
+    if (S.atOpenNone) $("ask-yes").click();
+    await p2;
+  }
+}
+`, "", ["--virtual-time-budget=20000"]);
+    assertEquals(r.errors, [], "the page ran");
+    assertEquals(r.atLoad, null, "no notice at the page's own start while nothing is found");
+    const line = "Connects only to github.com and release-assets.githubusercontent.com, when you press it or at the daily check. Nothing else is sent.";
+    for (const th of ["void", "neutral"]) {
+      // deno-lint-ignore no-explicit-any
+      const S = (r.themes as any)[th];
+      assertEquals([S.refused.btn, S.refused.disabled, S.refused.title, S.refused.avail, S.refused.dailyOff, S.refused.line, S.refused.dot], ["Check for updates", true, "WHY-REFUSED", "—", true, "", false], th + ": refused: drawn greyed with Update from a file's reason, nothing found, the daily check greyed");
+      assertEquals([S.before.btn, S.before.disabled, S.before.avail, S.before.when, S.before.net, S.before.daily, S.before.dailyOff, S.before.line, S.before.dot], ["Check for updates", false, "—", "", true, false, false, line, false], th + ": before a check");
+      assertEquals(S.consent && [S.consent.title, S.consent.yes, S.consent.no], ["CHECK FOR UPDATES?", "ALLOW", true], th + ": the first press shows the consent notice, ALLOW and CANCEL");
+      assertEquals(S.afterCancel, [], th + ": Cancel posts nothing");
+      assert(S.upToDate.avail === "up to date" && /^ · \S/.test(S.upToDate.when) && S.upToDate.btn === "Check for updates" && !S.upToDate.dot, th + ": up to date, with when: " + JSON.stringify(S.upToDate));
+      assertEquals([S.found.avail, S.found.btn, S.found.disabled, S.found.dot, S.found.dotGreen, S.found.daily], ["v0.2.0", "Download v0.2.0", false, true, true, true], th + ": found: Download v0.2.0 and the green dot; the daily box as the server says");
+      assertEquals(S.atOpen && [S.atOpen.title, S.atOpen.body, S.atOpen.yes, S.atOpen.no], ["UPDATE AVAILABLE", "PROMPIT v0.2.0 is available. Open UPDATES to get it.", "GOT IT", false], th + ": the at-open notice, one button");
+      assertEquals(S.atOpenNone, null, th + ": no notice while nothing is found");
+    }
+  },
 });
 
 /* ---------- UPDATES, step 3: the engine Download for llama.cpp ----------
