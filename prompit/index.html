@@ -2749,6 +2749,9 @@ script: test/run.js</pre>
         <span class="upd-nm">PROMPIT</span><span class="mono" id="upd-installed"></span><span id="upd-avail"><span class="mono" id="upd-avail-v">—</span><span class="hint" id="upd-avail-when"></span></span>
       </div>
       <p class="hint" id="upd-state" style="margin:14px 0 0;white-space:pre-line"></p>
+      <!-- Updates step 2: what Check for updates connects to, one line. The hosts are the server's words (updRepoPaint),
+           by textContent only. -->
+      <p class="hint hidden" id="upd-net-line" style="margin:10px 0 0"></p>
       <!-- Next version: each llama.cpp build PROMPIT downloaded (installed tag, the tag this PROMPIT pins, Use, Remove), and
            a note when the graphics no longer match the build in use. Filled by updEnginesPaint, by textContent only. -->
       <div class="upd-eng hidden" id="upd-engines"></div>
@@ -2761,6 +2764,11 @@ script: test/run.js</pre>
       <div class="dirlist" id="upd-list"></div>
     </div>
     <div class="sheetfoot">
+      <!-- Updates step 2: the daily Check for updates (off by default), left of the buttons. -->
+      <div class="hidden" id="upd-net" style="display:flex;gap:8px;align-items:center">
+        <label class="eimg-on" style="margin:0;align-items:center"><input type="checkbox" id="upd-daily" onchange="updDailySet().catch(oops)"> Daily at</label>
+        <input id="upd-at" class="inp" type="time" value="00:00" style="width:92px" aria-label="Daily check time" onchange="updDailySet().catch(oops)">
+      </div>
       <span class="hint" id="upd-hint" style="margin-right:auto"></span>
       <button class="btn hidden" id="upd-back" onclick="updBack().catch(oops)">Go back to the previous version</button>
       <button class="btn hidden" id="upd-cancel" onclick="updCancel().catch(oops)">Cancel the update</button>
@@ -2769,15 +2777,6 @@ script: test/run.js</pre>
       <button class="btn hidden" id="upd-repo" onclick="updRepoPress().catch(oops)">Check for updates</button>
       <button class="btn hidden" id="upd-check" onclick="updCheckFile().catch(oops)" disabled>Check this file</button>
       <button class="btn" id="upd-done" onclick="updDone()">Close</button>
-    </div>
-    <!-- Updates step 2: the daily Check for updates (off by default) and what it connects to, under the buttons. The hosts
-         are the server's words (updRepoPaint), by textContent only. -->
-    <div class="hidden" id="upd-net" style="padding:0 13px 12px">
-      <div style="display:flex;gap:8px;align-items:center">
-        <label class="eimg-on" style="margin:0;align-items:center"><input type="checkbox" id="upd-daily" onchange="updDailySet().catch(oops)"> Check every day at</label>
-        <input id="upd-at" class="inp" type="time" value="00:00" style="width:128px" aria-label="Daily check time" onchange="updDailySet().catch(oops)">
-      </div>
-      <p class="hint" id="upd-net-line" style="margin:8px 0 0"></p>
     </div>
   </div>
 </div>

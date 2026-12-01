@@ -70431,7 +70431,7 @@ Deno.test("update check: the UPDATES window's Check for updates, AVAILABLE, the 
   const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
   const win = html.slice(html.indexOf('id="upd-modal"'), html.indexOf('id="edl-modal"'));
   updInOrder(win, "the PROMPIT row's three columns", "ITEM", "INSTALLED", "AVAILABLE", 'id="upd-installed"', 'id="upd-avail-v">—<', 'id="upd-avail-when"');
-  updInOrder(win, "Check for updates beside Update from a file, then the daily check under the buttons", 'id="upd-file"', 'id="upd-repo" onclick="updRepoPress().catch(oops)"', 'id="upd-done"', 'id="upd-daily" onchange="updDailySet().catch(oops)"', 'id="upd-at" class="inp" type="time" value="00:00"', 'id="upd-net-line"');
+  updInOrder(win, "the connection line in the body, then the daily check left of the buttons, Check for updates beside Update from a file", 'id="upd-net-line"', 'class="sheetfoot"', 'id="upd-daily" onchange="updDailySet().catch(oops)"', 'id="upd-at" class="inp" type="time" value="00:00"', 'id="upd-file"', 'id="upd-repo" onclick="updRepoPress().catch(oops)"', 'id="upd-done"');
   assert(/<input type="checkbox" id="upd-daily"(?![^>]*checked)/.test(win), "the daily check is not ticked to start with");
   const ui = pageSource();
   const fn = (name: string) => ui.slice(ui.indexOf(name), ui.indexOf("\n}\n", ui.indexOf(name)));
@@ -70444,9 +70444,10 @@ Deno.test("update check: the UPDATES window's Check for updates, AVAILABLE, the 
   const daily = fn("async function updDailySet(");
   updInOrder(daily, "turning the daily check on asks first", "if (on && !await updRepoConsent())", '$("upd-daily").checked = false; return;', 'post("/api/update/repo/daily"');
   const paint = fn("function updRepoPaint(");
-  assert(paint.includes('"Connects to " + (g.hosts || []).join(" and ") + " when you press it, or at the daily check if you turn it on. Nothing else is sent."'), "the line under the buttons");
+  assert(paint.includes('"Connects only to " + (g.hosts || []).join(" and ") + ", when you press it or at the daily check. Nothing else is sent."'), "the connection line");
+  assert(paint.includes('$("upd-net").classList.toggle("hidden", updPicking || failed || !g || !!updRepoBusy);'), "the daily row steps aside while picking or busy");
   assert(paint.includes("btn.disabled = !can;") && paint.includes('btn.title = g && !g.available ? (g.why || "")'), "greyed with Update from a file's reason where it is refused");
-  assert(paint.includes('(g.found ? g.found : "up to date");') && paint.includes('" · checked " + when') && paint.includes('"Download " + g.found'), "AVAILABLE, with when it was checked, and the button once one is found");
+  assert(paint.includes('(g.found ? g.found : "up to date");') && paint.includes('" · " + when') && paint.includes('"Download " + g.found'), "AVAILABLE, with when it was checked, and the button once one is found");
   assert(!/innerHTML/.test(paint + press + consent + daily), "text only");
 });
 

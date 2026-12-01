@@ -856,9 +856,7 @@ function updPaint(err) {
   const sub = $("upd-sub");
   if (err) sub.textContent = err;
   else if (s.desktop || !s.available) sub.textContent = s.why || "";
-  else sub.textContent = "You have PROMPIT " + s.version + ". Check for updates asks GitHub for the latest full release, or "
-    + "pick a release package you downloaded yourself (the .tar.gz). Either way PROMPIT checks that it is signed by this "
-    + "install's key and newer than what you have, asks you once, and applies it the next time PROMPIT starts.";
+  else sub.textContent = "Checked against this install's key, applied at the next start.";
   // What happened at the last start, then what waits now.
   const st = $("upd-state");
   const lines = [];
@@ -906,9 +904,9 @@ function updDot() { $("upd-dot").classList.toggle("hidden", !(updRepo && updRepo
 /** The AVAILABLE cell, the Check for updates button, and the daily check's row. */
 function updRepoPaint(failed) {
   const g = updRepo;
-  const when = g && g.checked ? new Date(g.checked).toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "";
+  const when = g && g.checked ? new Date(g.checked).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "";
   $("upd-avail-v").textContent = !g || !g.checked ? "—" : (g.found ? g.found : "up to date");
-  $("upd-avail-when").textContent = when ? " · checked " + when : "";
+  $("upd-avail-when").textContent = when ? " · " + when : "";
   const btn = $("upd-repo");
   btn.classList.toggle("hidden", updPicking || failed || !g);
   // Drawn wherever Update from a file is; disabled, with the same reason, where it is refused.
@@ -917,14 +915,16 @@ function updRepoPaint(failed) {
   btn.title = g && !g.available ? (g.why || "") : (updState && updState.pending) ? "An update is already waiting for the next start." : "";
   btn.textContent = updRepoBusy === "download" ? "Downloading…" : updRepoBusy === "check" ? "Checking…"
     : g && g.found ? "Download " + g.found : "Check for updates";
-  $("upd-net").classList.toggle("hidden", updPicking || failed || !g);
+  // The daily row sits left of the buttons; it steps aside while a check or download runs, for the hint's words.
+  $("upd-net").classList.toggle("hidden", updPicking || failed || !g || !!updRepoBusy);
+  $("upd-net-line").classList.toggle("hidden", updPicking || failed || !g || !g.available);
   if (!g) return;
   const daily = $("upd-daily"), at = $("upd-at");
   daily.checked = !!g.daily;
   if (document.activeElement !== at) at.value = g.at || "00:00";
   daily.disabled = at.disabled = !g.available;
   $("upd-net-line").textContent = g.available
-    ? "Connects to " + (g.hosts || []).join(" and ") + " when you press it, or at the daily check if you turn it on. Nothing else is sent."
+    ? "Connects only to " + (g.hosts || []).join(" and ") + ", when you press it or at the daily check. Nothing else is sent."
     : "";
 }
 

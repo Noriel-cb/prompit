@@ -558,6 +558,7 @@ main{flex:1;min-height:0;display:flex;background:var(--bg);padding:0 var(--gap) 
 /* Updates step 2: UPDATES' green dot while Check for updates has found a newer full release (the look approved
    2026-11-25). */
 .ri .upd-dot{position:absolute;top:6px;right:10px;width:7px;height:7px;border-radius:50%;background:var(--accent)}
+#upd-at::-webkit-calendar-picker-indicator{display:none}
 
 .col{min-height:0;display:flex;flex-direction:column;background:var(--bg);min-width:0;
   border:1px solid var(--bd);border-radius:var(--r3)}

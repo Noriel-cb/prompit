@@ -7084,7 +7084,7 @@ file may (step 1 above); anywhere else it is drawn greyed, with the same reason,
   from a file checks a package you pick: the same separate unpacking, this install's pinned key, newer than yours, the
   same one question, applied at the next start, your current version kept. The downloaded file is deleted after the
   check, whether it passed or not.
-- **Check every day at** (off until you tick it; 12:00 AM unless you change the time). It is a check only and never
+- **Daily at**, left of the buttons (off until you tick it; 12:00 AM unless you change the time). It is a check only and never
   downloads. If PROMPIT was closed at that time, it checks once at the next start when more than 24 hours have passed
   since the last check.
 - **While a newer version is found** the UPDATES button on the rail has a green dot, and each time you open PROMPIT a
