@@ -77978,6 +77978,9 @@ Deno.test({
       Deno.writeTextFileSync(`${root}/a.txt`, "hello\n");
       // A missing library folder: without /lib64 the runtime's loader is not in view, and the reader cannot start.
       RW2SB.READER_WRAP_TEST_SEAM.systemDirs = ["/usr"];
+      const wasAlerts = WB_STATE.ALERTS_FILE;
+      const alertsDir = Deno.makeTempDirSync({ prefix: "prompit_rw3_alerts_" });
+      setAlertsFileForTest(joinTestPath(alertsDir, "alerts.jsonl"));   // its own, as audit wave B's tests do
       try {
         const off = await rw1Pump(project, (n) => n === 0 ? "```read\na.txt\n```" : null);
         const line = firstLine(off);
@@ -77987,8 +77990,15 @@ Deno.test({
         const audit = rw1Audit(off.audit, "read-wall");
         assertEquals(audit.length, 1, JSON.stringify(audit));
         assert(audit[0].startsWith("the kernel wrap is off for this run: the reader does not start inside it on this system"), audit[0]);
+        // Audit wave B (M7.5): and it pages, once, at warn.
+        const paged = readAlerts(1000).filter((a) => a.kind === "read-wall-off" && a.project === project);
+        assert(paged.length === 1 && paged[0].severity === "warn" && paged[0].detail.startsWith("the kernel wrap is off for this run: the reader does not start inside it on this system"), "the wrap off pages: " + JSON.stringify(paged));
         assert(rw1ReadBlock(off.lastUser(1), "a.txt").includes("hello"), "reads are served: " + off.lastUser(1));
-      } finally { RW2SB.READER_WRAP_TEST_SEAM.systemDirs = null; }
+      } finally {
+        RW2SB.READER_WRAP_TEST_SEAM.systemDirs = null;
+        setAlertsFileForTest(wasAlerts);
+        try { Deno.removeSync(alertsDir, { recursive: true }); } catch { /* gone */ }
+      }
     });
     await rw3Prove();
   },

@@ -308,7 +308,8 @@ Deno.test("audit wave B (M6.5): an alert log missing or emptied on two passes in
   assert(two.message.message.includes("#7"), two.message.message);
   const three = alertsMissingMessage(two.state, "missing");
   assertEquals(three.message, null, "once, not every pass");
-  assertEquals(alertsMissingMessage(three.state, "unknown").message, null, "a read failure is alertsBlockedMessage's to say");
+  const blocked = alertsMissingMessage(one.state, "unknown");
+  assertEquals([blocked.message, blocked.state.log_missing_count], [null, 1], "a read failure is alertsBlockedMessage's to say, and is not a miss");
   const back = alertsMissingMessage(three.state, "present");
   assertEquals([back.message, back.state.log_missing_said], [null, undefined], "it returned: armed again");
   const again = alertsMissingMessage(alertsMissingMessage(back.state, "missing").state, "missing");
