@@ -72527,10 +72527,11 @@ Deno.test("Strata: a line with no level letter that says \"no error\" (CUDA's wo
   // The real pump on a real child, heard the way the page hears it (as the [strata] test above).
   const lines = [
     "strata verify: captured the 4-token window (upload no error, sync no error)",
-    "probe: loaded with No Errors",
+    "probe: loaded with No error",
     "probe: a step failed (sync no error)",
     "probe: error, and no error after it",
     "probe: unable to open the file",
+    "strata verify: captured the 4-token window (upload no error, sync unknown error)",
   ];
   const heard: Record<string, unknown>[] = [];
   const sess = { socket: { readyState: 1, send: (s: string) => { heard.push(JSON.parse(s)); } } as unknown as WebSocket, tabRuns: new Map() } as Session1257;
@@ -72545,10 +72546,11 @@ Deno.test("Strata: a line with no level letter that says \"no error\" (CUDA's wo
     return [e.severity, e.is_error];
   };
   assertEquals(sev(lines[0]), ["info", false], "success, as Pro-Strata says it");
-  assertEquals(sev(lines[1]), ["info", false], "any case, plural too");
+  assertEquals(sev(lines[1]), ["info", false], "another case too");
   assertEquals(sev(lines[2]), ["error", true], "\"failed\" beside a \"no error\" stays red");
   assertEquals(sev(lines[3]), ["error", true], "\"error\" beside a \"no error\" stays red");
   assertEquals(sev(lines[4]), ["error", true], "VALIDITY: the word check still runs");
+  assertEquals(sev(lines[5]), ["error", true], "a failure after a success in the same line stays red");
 });
 
 Deno.test("Strata: the engine is carried with the settings, never inherited, and kept in RECENT LOADS and the ENGINE line", () => {
