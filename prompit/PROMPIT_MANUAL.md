@@ -1223,6 +1223,24 @@ limits refuse the run, with a message that says which, instead of leaving a file
 list without a word: a project more than 40 folders deep, and generated folders holding more
 than 500,000 files when a rule reaches into them.
 
+**Generated folders are looked through for every script, and `.git` is kept whole (next
+version).** Before, a generated folder (`node_modules/`, `dist/`, `build/`, `env/` and the like)
+was looked into only at its top, or deeper only when a rule of yours reached in. Measured on
+Windows: a script read a file outside the project through a junction in `dist/` or
+`node_modules/`, and read `env/prod/.env`. Now, for every script and type check:
+- a link or junction anywhere in a generated folder that leads **out of the project**, or to
+  nothing, is denied. One that stays inside (pnpm's own) stays readable, unless what it leads
+  to is fenced (a `deny-read:` folder, a credential file, `.git`): then it is denied too;
+- a **credential file** (`.env`, `id_rsa`, `*.pem` and the rest of the list) is denied at any
+  depth in a generated folder;
+- **`.git` is denied whole**, wherever it is. Every config in it can hold a remote's password
+  or token, and the `read` action now refuses any `config` file under `.git/` too (a
+  submodule's `.git/modules/<name>/config`, a worktree's), not only `.git/config`.
+
+The look is by names, and took 0.5 to 0.8 seconds on a `node_modules` of 220,000 entries
+(measured in the cloud). Past 500,000 entries in generated folders no rule reaches into, the
+script is refused with a message that says so; the `read` action keeps the list it has.
+
 **Every spelling Windows accepts is denied** (v11.76). The runtime judges the deny list as
 spelled, and a file inside the project has more than one spelling: the alternate-stream form
 `name::$DATA` opens the same bytes, and so does the 8.3 short name (`SECRET~1.TXT`, or a
@@ -1232,6 +1250,16 @@ combination of long and short names under the project root, and the stream form 
 file spelling; the short names are read from Windows in one call, and a run whose deny
 list cannot be completed that way is refused rather than run half-fenced. Case, trailing
 dots and spaces, `\\?\` prefixes and `.` segments were already refused by the runtime.
+
+**Short names with a letter outside A to Z (next version).** The short names are looked up by
+Windows' command prompt, which read the list in its console's code page. Measured on Windows 11:
+with a double-clicked `prompit.bat` (code page 437) and a project under a folder such as
+`José`, the lookup found nothing, gave the long names back, and no short spelling was denied,
+so `ENV~1` read the `.env` file. The lookup now runs in UTF-8, and each answer must show that
+the file was found. If one was not found and its path has a letter outside A to Z, the script
+is refused with a message naming the path, instead of running with a list that only looked
+complete. Side effect: the lookup sets its console to UTF-8, and in a `prompit.bat` window that
+console is the window's own, so it stays in UTF-8 after the first script run.
 
 **One spelling a file, and no side door through a link (v12.69).** On Windows an 8.3 short
 name (`GIT~1`, `SECRET~1.TXT`: up to six characters, `~` and a number, an extension of up to
@@ -6761,6 +6789,15 @@ and `● render`. When every wall is on, the sandbox line is short, and each par
   refused to the reader by Deno's permissions;
 - *reader in a kernel wrap* (Linux with bubblewrap): the reader sees only this project, so a link
   out of it finds nothing;
+- (next version) model scripts and type checks get a kernel wrap of their own on Linux with
+  bubblewrap: they see only this project (read-only), its `.prompit_run` folder (the one place a
+  script writes), the system's libraries and the time zone, never your home folder, the rest of
+  `/etc` or `/tmp`. It is proven before every loop, like the reader's. When it is off while
+  bubblewrap is there, a line of its own says *scripts' kernel wrap OFF (why)*, the *Read wall off*
+  alert is sent once, and scripts run as before: the whole disk visible read-only, Deno's
+  permissions keeping their reads to the project. A script's temp folder and Deno cache are now
+  its project's own `.prompit_run` on Linux, as on Windows, counted in the 100 MB scratch
+  limit; before, every project's scripts shared one;
 - *second wall on (bubblewrap namespace: read-only outside, no network)* (Linux): files outside
   the project are read-only and there is no network; on Windows the same place says *memory and
   process ceilings on (Job Object)*;
@@ -7118,6 +7155,21 @@ follows it is swallowed into the folder. When the watchdog
 restarts a dead PROMPIT it runs `prompit.bat --no-open`, so a restart opens no browser tab and
 leaves no window waiting for a key. And on Linux `setup-butler-user.sh` accepts the install
 folder as a relative path; given one, its pass-through loop used to run for ever.
+
+**The watchdog names PROMPIT before it acts (next version).** Both watchdogs (`watchdog.ps1`,
+`watchdog.sh`) changed in four ways, and no task or timer needs registering again:
+- a fresh liveness file now ends the run first, so a lock it cannot match no longer writes a
+  line every five minutes while all is well;
+- the process in the lock must also hold the lock's port and, where the system lets it read the
+  command line, be running `prompit_server.ts`. Before, any `deno` started within two minutes of
+  the lock's time had its whole tree killed, the courier included. A check that cannot be made
+  means *not killing*, said in the log;
+- a kill that did not take keeps the lock and starts nothing: *kill did not take; leaving it
+  for a person (the lock is kept and nothing is restarted)*. Before, the lock was deleted and,
+  with restart on, a second PROMPIT was started beside the hung one;
+- with restart on, nothing is started while anyone still holds the lock's port: *not
+  restarting: port N is still held; leaving it for a person*.
+On Linux the age is counted in seconds, so a 5-minute limit fires after 5 minutes, not 6.
 
 ## 9e2. Updating from a file, and going back (next version)
 

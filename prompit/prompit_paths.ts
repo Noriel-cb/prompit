@@ -596,9 +596,11 @@ export function hardLinkWriteRefusal(abs: string, rel: string): string | null {
  * a Terraform state or variables file holds the values Terraform was given; .pypirc, .docker/config.json and
  * .kube/config hold a registry's or a cluster's. .git/config sits in a folder the scripts' deny walk does not enter,
  * so that walk now judges the direct children of every folder it skips (scriptDenyList).
+ * Wave C (audit S1): every config under .git, not only the top one: a submodule's (.git/modules/<sub>/config) and a
+ * worktree's hold a remote the same way. Scripts are kept from .git whole (scriptDenyList).
  */
 export const SENSITIVE_FILE_RE =
-  /(^|\/)(\.env(\..+)?|\.envrc|\.npmrc|\.netrc|_netrc|\.pgpass|\.htpasswd|\.git-credentials|credentials|id_rsa|id_dsa|id_ecdsa|id_ed25519|secrets\.json|prompit_secrets\.json|codit_secrets\.json|courier\.json|\.git\/config|credentials\.json|client_secret[^/]*\.json|\.pypirc|\.docker\/config\.json|\.kube\/config)$|\.(pem|key|p12|pfx|jks|keystore|asc|gpg|kdbx|tfvars|tfvars\.json|tfstate|tfstate\.backup)$/i;
+  /(^|\/)(\.env(\..+)?|\.envrc|\.npmrc|\.netrc|_netrc|\.pgpass|\.htpasswd|\.git-credentials|credentials|id_rsa|id_dsa|id_ecdsa|id_ed25519|secrets\.json|prompit_secrets\.json|codit_secrets\.json|courier\.json|\.git\/(?:[^/]+\/)*config|credentials\.json|client_secret[^/]*\.json|\.pypirc|\.docker\/config\.json|\.kube\/config)$|\.(pem|key|p12|pfx|jks|keystore|asc|gpg|kdbx|tfvars|tfvars\.json|tfstate|tfstate\.backup)$/i;
 
 /** Why PROMPIT will not open this file, or null if it will. */
 export function sensitiveReadReason(rel: string): string | null {

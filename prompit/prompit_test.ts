@@ -78441,6 +78441,331 @@ Deno.test({
 
 /* --- end of the read wall, part 3 --- */
 
+/* --- Wave C (audit 2026-12-02: S1, S5, S2 + S15, M5) ---------------------------------------------------------------------
+ * S1: links and credential files inside generated folders, and .git, kept from a script. S5: the Windows short-name
+ * lookup proves each line was found. S2 + S15: script runs and type checks in a tight wrap of their own on Linux, with the
+ * project's own temp and cache. M5: the watchdogs name PROMPIT by its port and command line, check freshness first, and
+ * never restart beside a process they could not kill. */
+
+/** The list, root-relative and "/"-joined, and whatever else scriptDenyList said. */
+function wcList(root: string, fence?: ScriptReadFence, limits?: { ignored?: number; look?: number }): { rels: string[]; partial?: string } {
+  const got = scriptDenyList(root, fence, limits);
+  assert("deny" in got, "a list, not a refusal: " + JSON.stringify(got));
+  const r = root.replaceAll("\\", "/");
+  return { rels: got.deny.map((d) => d.replaceAll("\\", "/").slice(r.length + 1)).sort(), ...(got.partial ? { partial: got.partial } : {}) };
+}
+
+Deno.test({
+  name: "wave C (S1): a link in a generated folder that leads out of the project, or nowhere, is kept from a script at any depth; one that stays inside is kept only when it leads to something fenced",
+  ignore: Deno.build.os === "windows",   // symlinks need a privilege there; the PC re-runs this with junctions
+  fn: () => {
+    const root = Deno.makeTempDirSync({ prefix: "prompit_wc_s1_" });
+    const outside = Deno.makeTempDirSync({ prefix: "prompit_wc_s1out_" });
+    try {
+      Deno.writeTextFileSync(`${outside}/secret.txt`, "OUT");
+      for (const d of ["dist", "node_modules/.pnpm/a@1/node_modules/a", "node_modules/@w", "build/deep/er", "private", "src"]) Deno.mkdirSync(`${root}/${d}`, { recursive: true });
+      Deno.writeTextFileSync(`${root}/private/p.txt`, "P");
+      Deno.writeTextFileSync(`${root}/node_modules/.pnpm/a@1/node_modules/a/index.js`, "export default 1;");
+      Deno.symlinkSync(outside, `${root}/dist/outdir`);                                   // a folder out, at the top
+      Deno.symlinkSync(`${outside}/secret.txt`, `${root}/build/deep/er/out.txt`);         // a file out, three down
+      Deno.symlinkSync(`${root}/nowhere`, `${root}/dist/dangling`);                       // nowhere
+      Deno.symlinkSync(`${root}/node_modules/.pnpm/a@1/node_modules/a`, `${root}/node_modules/a`);  // pnpm's own: inside
+      Deno.symlinkSync(`${root}/private`, `${root}/node_modules/@w/priv`);                // inside, to a fenced folder
+      Deno.symlinkSync(root, `${root}/node_modules/@w/self`);                             // inside, to the project itself
+      const fence = RULES1275A.scriptFenceFor(RULES1275A.parseEnforce("## PROMPIT-ENFORCE\ndeny-read: private/**\n"));
+      const got = wcList(root, fence).rels;
+      for (const want of ["dist/outdir", "build/deep/er/out.txt", "dist/dangling", "node_modules/@w/priv", "node_modules/@w/self", "private"]) {
+        assert(got.includes(want), `${want} is kept from a script: ` + JSON.stringify(got));
+      }
+      assert(!got.some((d) => d.startsWith("node_modules/a") || d.includes(".pnpm")), "pnpm's own links and files stay readable: " + JSON.stringify(got));
+      // With no rule at all, the links out are still kept (the walk no longer waits for a rule to reach in).
+      const bare = wcList(root).rels;
+      for (const want of ["dist/outdir", "build/deep/er/out.txt", "dist/dangling"]) assert(bare.includes(want), `${want}, with no rule: ` + JSON.stringify(bare));
+      assert(!bare.includes("node_modules/@w/priv"), "VALIDITY: with nothing fenced, a link to an ordinary folder inside stays readable: " + JSON.stringify(bare));
+    } finally { Deno.removeSync(root, { recursive: true }); Deno.removeSync(outside, { recursive: true }); }
+  },
+});
+
+Deno.test("wave C (S1): a credential name below a generated folder is kept from a script at any depth, and .git is kept whole with every config in it", () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_wc_s1c_" });
+  try {
+    for (const d of ["env/prod", "node_modules/pkg/test/fixtures", ".git/modules/sub", ".git/worktrees/w", "sub/.git", "dist/a/b"]) Deno.mkdirSync(`${root}/${d}`, { recursive: true });
+    for (const f of ["env/prod/.env", "node_modules/pkg/test/fixtures/id_rsa", "dist/a/b/server.pem", "dist/a/b/ok.js", ".git/config", ".git/HEAD", ".git/modules/sub/config", ".git/worktrees/w/config", "sub/.git/HEAD", "app.ts"]) {
+      Deno.writeTextFileSync(`${root}/${f}`, "x");
+    }
+    const got = wcList(root).rels;
+    for (const want of ["env/prod/.env", "node_modules/pkg/test/fixtures/id_rsa", "dist/a/b/server.pem", ".git", "sub/.git"]) {
+      assert(got.includes(want), `${want} is kept from a script: ` + JSON.stringify(got));
+    }
+    assert(!got.some((d) => /ok\.js$|app\.ts$|^env$|^dist$|^node_modules$/.test(d)), "and nothing ordinary: " + JSON.stringify(got));
+    // The read verb's own rule: every config under .git, not only the top one.
+    for (const rel of [".git/modules/sub/config", ".git/worktrees/w/config", "sub/.git/modules/a/b/config"]) assert(PATHS1269.sensitiveReadReason(rel), rel + " holds credentials");
+    for (const rel of [".git/HEAD", "x.git/config", ".git/configs", "src/config"]) assertStrictEquals(PATHS1269.sensitiveReadReason(rel), null, rel + " stays readable");
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("wave C (S1): past its own bound the walk of generated folders no rule reaches goes on by direct children only and says the list is partial; where a rule reaches it still refuses", () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_wc_s1b_" });
+  try {
+    for (const d of ["node_modules/a/b", "zz_build"]) Deno.mkdirSync(`${root}/${d}`, { recursive: true });
+    for (let i = 0; i < 6; i++) Deno.writeTextFileSync(`${root}/node_modules/a/b/f${i}.js`, "x");
+    Deno.writeTextFileSync(`${root}/node_modules/a/b/.env`, "K=1");
+    // build is generated too; a credential at its top is judged even after the bound.
+    Deno.mkdirSync(`${root}/build`);
+    Deno.writeTextFileSync(`${root}/build/.env`, "K=1");
+    const capped = wcList(root, undefined, { ignored: 3 });
+    assert(capped.partial && /generated folders .* hold more than 3 files/.test(capped.partial), "partial, and why: " + JSON.stringify(capped));
+    assert(capped.rels.includes("build/.env"), "a generated folder's direct children are judged past the bound: " + JSON.stringify(capped));
+    const whole = wcList(root);
+    assert(!whole.partial && whole.rels.includes("node_modules/a/b/.env") && whole.rels.includes("build/.env"), "VALIDITY: under the bound, whole: " + JSON.stringify(whole));
+    const fence = RULES1275A.scriptFenceFor(RULES1275A.parseEnforce("## PROMPIT-ENFORCE\ndeny-read: **/f1.js\n"));
+    const refused = scriptDenyList(root, fence, { ignored: 3 });
+    assert("refuse" in refused && /generated folders hold more than 3 files/.test(refused.refuse), "a rule that reaches in: refused, as before: " + JSON.stringify(refused));
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("wave C (S1): a script run refuses a deny list that is partial, and a script reading through a link out of the project is stopped", { ignore: Deno.build.os === "windows" }, async () => {
+  const src = Deno.readTextFileSync(new URL("./prompit_sandbox.ts", import.meta.url));
+  assert(/if \(denied\.partial\) return fail\(`the script was not run: \$\{denied\.partial\}`\);/.test(src), "sandboxRun refuses a partial list");
+  const root = Deno.makeTempDirSync({ prefix: "prompit_wc_s1r_" });
+  const outside = Deno.makeTempDirSync({ prefix: "prompit_wc_s1rout_" });
+  try {
+    Deno.writeTextFileSync(`${outside}/secret.txt`, "OUTSIDE-1");
+    Deno.mkdirSync(`${root}/node_modules`);
+    Deno.mkdirSync(`${root}/env/prod`, { recursive: true });
+    Deno.writeTextFileSync(`${root}/env/prod/.env`, "KEY=wc-dummy");
+    Deno.symlinkSync(outside, `${root}/node_modules/jx`);
+    Deno.writeTextFileSync(`${root}/p.ts`, [
+      "const r = (p: string) => { try { return Deno.readTextFileSync(p); } catch (e) { return (e as Error).name; } };",
+      "console.log(JSON.stringify({ out: r(\"node_modules/jx/secret.txt\"), env: r(\"env/prod/.env\") }));",
+    ].join("\n"));
+    const st = await RW2SB.sandboxSelfTest(root);
+    assert(st.ok, JSON.stringify(st));
+    const r = await RW2SB.sandboxRun(root, "p.ts");
+    assert(r.ok, JSON.stringify(r));
+    assertEquals(JSON.parse(r.stdout.trim().split("\n").pop()!), { out: "NotCapable", env: "NotCapable" }, "both refused by Deno's own deny list");
+  } finally { Deno.removeSync(root, { recursive: true }); Deno.removeSync(outside, { recursive: true }); }
+});
+
+Deno.test("wave C (S5): the Windows short-name lookup runs under UTF-8 and each line must say cmd found the path; a path with a letter outside ASCII that it did not find refuses the list", () => {
+  const src = Deno.readTextFileSync(new URL("./prompit_scriptreads.ts", import.meta.url));
+  assert(src.includes('`/d /c chcp 65001>nul & for /f "usebackq delims=" %I in ("${list}") do @echo %~aI?%~sI`'), "the lookup's command line");
+  assertEquals(RW2SR.shortLine("--a--------?C:\\p\\ENV~1"), { found: true, short: "C:\\p\\ENV~1" });
+  assertEquals(RW2SR.shortLine("?C:\\p\\.env"), { found: false, short: "C:\\p\\.env" });
+  assertEquals([RW2SR.shortLine("C:\\p\\.env"), RW2SR.shortLine("--a--------?")], [null, null], "not that shape: no answer");
+  const root = "C:\\Users\\José\\proj";
+  const env = `${root}\\.env`, fenced = `${root}\\Longfolder name`;
+  // Found: the short spellings are added, as before.
+  const ok = RW2SR.spellingsFrom(root, [env, fenced], ["--a--------?C:\\Users\\JOS~1\\proj\\ENV~1", "d----------?C:\\Users\\JOS~1\\proj\\LONGFO~1"]);
+  assert("deny" in ok, JSON.stringify(ok));
+  for (const want of [env, `${root}\\ENV~1`, `${root}\\ENV~1::$DATA`, fenced, `${root}\\LONGFO~1`]) assert(ok.deny.includes(want), want + ": " + JSON.stringify(ok.deny));
+  // Not found (code page 437 garbles the path): cmd hands the long path back with no attributes. That list only looked whole.
+  const garbled = RW2SR.spellingsFrom(root, [env, fenced], [`?${env}`, `?${fenced}`]);
+  assert("refuse" in garbled && /could not be looked up/.test(garbled.refuse) && garbled.refuse.includes("José"), "refused, naming the path: " + JSON.stringify(garbled));
+  // A path all in ASCII reads the same in every code page: not found there is taken as before (a dangling link).
+  const ascii = "C:\\p\\proj";
+  const plain = RW2SR.spellingsFrom(ascii, [`${ascii}\\dead-link`], [`?${ascii}\\dead-link`]);
+  assert("deny" in plain && plain.deny.includes(`${ascii}\\dead-link`), "VALIDITY: " + JSON.stringify(plain));
+  assert("refuse" in RW2SR.spellingsFrom(root, [env], []), "a line short: refused");
+});
+
+Deno.test("wave C (S2): the scripts' wrap binds the system folders, the runtime and the project read-only, one writable folder and /etc/localtime, and never /, the home folder, /etc, /tmp or PROMPIT's folder", () => {
+  const sys: RW2SB.SystemDir[] = [{ path: "/usr", link: null }, { path: "/lib", link: "usr/lib" }];
+  const runtime = "/home/me/.deno/bin/deno", root = "/home/me/my proj", scratch = "/home/me/my proj/.prompit_run";
+  const args = [...RW2SB.sandboxFlags(root, scratch), `${root}/a.ts`];
+  const w = RW2SB.unixScriptWrapArgs(runtime, args, root, scratch, sys, { link: "/usr/share/zoneinfo/Asia/Manila" });
+  assertEquals(w.file, "bwrap");
+  const b = rw3Binds(w.args);
+  const sources = [...b.ro, ...b.rw].map(([src]) => src);
+  for (const never of ["/", "/home", "/home/me", "/etc", "/var", "/tmp", "/root", "/mnt", "/media", CFG1269.SCRIPT_DIR]) assert(!sources.includes(never), "never bound: " + never);
+  assertEquals(b.ro, [["/usr", "/usr"], [runtime, runtime], [root, root]], "read-only: the system folder, the runtime, the project");
+  assertEquals(b.rw, [[scratch, scratch]], "the one writable folder");
+  assert(w.args.indexOf("--bind") > w.args.indexOf(root), "the writable scratch after the read-only project, so it is not covered by it");
+  assertEquals(b.links, [["usr/lib", "/lib"], ["/usr/share/zoneinfo/Asia/Manila", "/etc/localtime"]], "the links as they are, the time zone's too");
+  assertEquals(rw3Binds(RW2SB.unixScriptWrapArgs(runtime, args, root, scratch, sys, { file: "/etc/localtime" }).args).ro.at(-1), ["/etc/localtime", "/etc/localtime"], "a plain /etc/localtime is bound read-only");
+  assertEquals(rw3Binds(RW2SB.unixScriptWrapArgs(runtime, args, root, scratch, sys, null).args).links, [["usr/lib", "/lib"]], "none: nothing");
+  assert(!w.args.includes("--tmpfs"), "no empty /tmp");
+  for (const f of ["--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session"]) assert(w.args.includes(f), f);
+  assertEquals(w.args.slice(w.args.indexOf("--") + 1), [runtime, ...args], "the Deno flags exactly as built");
+  assertEquals(w.args[w.args.indexOf("--chdir") + 1], root, "started in the project");
+});
+
+Deno.test({
+  name: "wave C (S2, S15; Linux with bubblewrap only): the scripts' wrap is proven by itself, a script in it sees only the project and writes only its scratch, and its temp and cache are the project's own",
+  ignore: !RW3_BWRAP,
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const root = Deno.makeTempDirSync({ prefix: "prompit_wc_s2_" });
+    const outside = Deno.makeTempFileSync({ prefix: "prompit_wc_s2out_" });
+    const analysisBefore = () => [...Deno.readDirSync(Deno.env.get("TMPDIR") || "/tmp")].filter((e) => e.name.startsWith(RW2SB.ANALYSIS_TMP_PREFIX)).length;
+    try {
+      Deno.writeTextFileSync(outside, "OUTSIDE");
+      const probeDir = Deno.makeTempDirSync({ prefix: "prompit_wc_s2p_" });
+      try { assertEquals(await RW2SB.scriptWrapProof(probeDir), null, "the wrap holds by itself"); } finally { Deno.removeSync(probeDir, { recursive: true }); }
+      const st = await RW2SB.sandboxSelfTest(root);
+      assert(st.ok && RW2SB.scriptWrapState?.on === true, "the self-test proves it and says so: " + JSON.stringify([st, RW2SB.scriptWrapState]));
+      Deno.writeTextFileSync(`${root}/s.ts`, [
+        "const r = (p: string) => { try { Deno.readTextFileSync(p); return \"READ\"; } catch (e) { return (e as Error).name; } };",
+        "let tmp = \"\"; try { tmp = Deno.makeTempFileSync(); } catch (e) { tmp = (e as Error).name; }",
+        "console.log(JSON.stringify({ own: r(\"s.ts\"), tmp }));",
+      ].join("\n"));
+      const before = analysisBefore();
+      const r = await RW2SB.sandboxRun(root, "s.ts");
+      assert(r.ok, JSON.stringify(r));
+      const v = JSON.parse(r.stdout.trim().split("\n").pop()!);
+      assertEquals(v.own, "READ");
+      assert(typeof v.tmp === "string" && v.tmp.startsWith(`${root}/.prompit_run/`), "a script's temp folder is its project's scratch (S15): " + v.tmp);
+      assert(Deno.statSync(`${root}/.prompit_run/.deno`).isDirectory, "and its Deno cache too");
+      Deno.writeTextFileSync(`${root}/t.ts`, "const n: number = 1;\nconsole.log(n);\n");
+      const tc = await RW2SB.sandboxTypeCheck(root, "t.ts");
+      assert(tc.ok, "a type check runs in it: " + JSON.stringify(tc));
+      assertEquals(analysisBefore(), before, "the analyses' own folders are gone when they end");
+      // The kernel, not Deno: a wrap that binds / lets the same wide-open probe read the temp folder, and the proof says so.
+      RW2SB.SCRIPT_WRAP_TEST_SEAM.extraArgs = ["--ro-bind", "/", "/"];
+      const p2 = Deno.makeTempDirSync({ prefix: "prompit_wc_s2q_" });
+      try {
+        assertEquals(await RW2SB.scriptWrapProof(p2), "a file in the temp folder was read inside it");
+        const off = await RW2SB.sandboxSelfTest(root);
+        const offState = RW2SB.scriptWrapState as { on: boolean; note: string | null; tried?: boolean } | null;
+        assert(off.ok && offState?.on === false && offState.tried === true, "off, with the reason, and the self-test still passes: " + JSON.stringify([off, offState]));
+        const still = await RW2SB.sandboxRun(root, "s.ts");
+        assert(still.ok, "scripts then run in today's wrap: " + JSON.stringify(still));
+      } finally { RW2SB.SCRIPT_WRAP_TEST_SEAM.extraArgs = null; Deno.removeSync(p2, { recursive: true }); }
+    } finally {
+      Deno.removeSync(root, { recursive: true }); Deno.removeSync(outside);
+      await rw3Prove();
+    }
+  },
+});
+
+Deno.test("wave C (S2): a run whose scripts' wrap is off while bubblewrap is there says so on a line of its own and raises one alert", () => {
+  const src = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(/if \(scriptWrapAtStart && !scriptWrapAtStart\.on && scriptWrapAtStart\.tried\) \{/.test(src), "only when tried and off");
+  assert(src.includes('alertReadWallOff(project, "script-wrap", `the scripts\' kernel wrap is off for this run: ${note}`);'), "alerted, once per project per server start");
+  assert(src.includes("● scripts' kernel wrap OFF (${note})"), "said");
+});
+
+/** A dummy PROMPIT (or courier) for the watchdog: a deno running `name` in `dir`, listening on a port of its own.
+ *  `as` starts it as another user (the M5a case). Its pid, port and start instant. */
+async function wcDummy(dir: string, name: string, as?: number): Promise<{ child: Deno.ChildProcess; pid: number; port: number; started: string }> {
+  Deno.writeTextFileSync(`${dir}/${name}`, "const l = Deno.listen({ hostname: \"127.0.0.1\", port: 0 }); console.log(JSON.stringify({ port: (l.addr as Deno.NetAddr).port, t: performance.timeOrigin })); for await (const c of l) c.close();\n");
+  const deno = Deno.execPath();
+  const cache = Deno.makeTempDirSync({ prefix: "prompit_wc_cache_" });
+  Deno.chmodSync(cache, 0o777);
+  const argv = ["run", "--allow-net=127.0.0.1", `${dir}/${name}`];
+  const child = as === undefined
+    ? new Deno.Command(deno, { args: argv, stdout: "piped", stderr: "null", stdin: "null", env: { DENO_DIR: cache } }).spawn()
+    : new Deno.Command("setpriv", { args: [`--reuid=${as}`, `--regid=${as}`, "--clear-groups", deno, ...argv], stdout: "piped", stderr: "null", stdin: "null", env: { DENO_DIR: cache } }).spawn();
+  const reader = child.stdout.getReader();
+  let text = "";
+  while (!text.includes("\n")) { const { value, done } = await reader.read(); if (done) break; text += new TextDecoder().decode(value); }
+  reader.releaseLock();
+  const said = JSON.parse(text.trim());
+  return { child, pid: child.pid, port: said.port, started: new Date(said.t).toISOString() };
+}
+
+/** The Linux watchdog run once against `dir`, with liveness `ageMin` minutes old (null: no file) and `lock` as the
+ *  owner lock (null: none). `noKill` runs it without CAP_KILL (a kill that cannot take). Its printed lines and the lock after. */
+async function wcWatchdog(dir: string, ageMin: number | null, lock: Record<string, unknown> | null, opts: { restart?: boolean; noKill?: boolean } = {}): Promise<{ lines: string; lock: boolean }> {
+  Deno.mkdirSync(`${dir}/.prompit_loop`, { recursive: true });
+  const live = `${dir}/.prompit_loop/liveness`;
+  try { Deno.removeSync(live); } catch { /* */ }
+  if (ageMin !== null) { Deno.writeTextFileSync(live, "x"); const t = new Date(Date.now() - ageMin * 60_000); Deno.utimeSync(live, t, t); }
+  const lockFile = `${dir}/prompit_state.json.owner`;
+  try { Deno.removeSync(lockFile); } catch { /* */ }
+  if (lock) Deno.writeTextFileSync(lockFile, JSON.stringify(lock));
+  const script = new URL("./deploy/watchdog.sh", import.meta.url).pathname;
+  const argv = [script, "--install", dir, ...(opts.restart ? ["--restart"] : [])];
+  const out = opts.noKill
+    ? await new Deno.Command("setpriv", { args: ["--inh-caps=-kill", "--bounding-set=-kill", "sh", ...argv], stdout: "piped", stderr: "piped", stdin: "null" }).output()
+    : await new Deno.Command("sh", { args: argv, stdout: "piped", stderr: "piped", stdin: "null" }).output();
+  return { lines: new TextDecoder().decode(out.stdout) + new TextDecoder().decode(out.stderr), lock: exists(lockFile) };
+}
+
+const WC_LINUX = Deno.build.os === "linux";
+/** Root, with setpriv (the M5a case drops CAP_KILL). `id -u`: Deno.uid() needs a permission the suite does not grant. */
+const WC_ROOT = WC_LINUX && (() => {
+  try { return new TextDecoder().decode(new Deno.Command("id", { args: ["-u"], stdout: "piped", stderr: "null" }).outputSync().stdout).trim() === "0" && new Deno.Command("sh", { args: ["-c", "command -v setpriv"], stdout: "null", stderr: "null" }).outputSync().success; } catch { return false; }
+})();
+
+Deno.test({
+  name: "wave C (M5, Linux watchdog): a fresh liveness file says nothing whatever the lock holds; a deno that is not prompit_server.ts, or does not hold the lock's port, is not killed; the one that does is",
+  ignore: !WC_LINUX,
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const dir = Deno.makeTempDirSync({ prefix: "prompit_wc_m5_" });
+    const kids: Deno.ChildProcess[] = [];
+    try {
+      const server = await wcDummy(dir, "prompit_server.ts"); kids.push(server.child);
+      const courier = await wcDummy(dir, "courier.ts"); kids.push(courier.child);
+      // ps, not /proc: Deno asks for every permission to read /proc/<pid>/stat.
+      const alive = (pid: number) => { const st = new TextDecoder().decode(new Deno.Command("ps", { args: ["-o", "stat=", "-p", String(pid)], stdout: "piped", stderr: "null" }).outputSync().stdout).trim(); return st !== "" && !st.startsWith("Z"); };
+      // M5c: fresh, with a lock that matches nothing: not one line.
+      const fresh = await wcWatchdog(dir, 1, { pid: courier.pid, port: server.port, started: "2000-01-01T00:00:00.000Z" });
+      assertEquals(fresh.lines.trim(), "", "a fresh liveness file says nothing");
+      // M5: minutes are counted in seconds: 5 min 30 s is past a 5-minute limit.
+      const past = await wcWatchdog(dir, 5.5, null);
+      assert(/DEAD: liveness 5 min old/.test(past.lines), "5.5 minutes is stale: " + past.lines);
+      // M5b: the courier (a deno, started at the lock's time) is not this PROMPIT.
+      const notServer = await wcWatchdog(dir, 10, { pid: courier.pid, port: courier.port, started: courier.started });
+      assert(/is a deno that is not running prompit_server\.ts; not killing/.test(notServer.lines) && alive(courier.pid), "the courier is left alone: " + notServer.lines);
+      // M5b: prompit_server.ts, but not on the lock's port.
+      const wrongPort = await wcWatchdog(dir, 10, { pid: server.pid, port: courier.port, started: server.started });
+      assert(/does not hold port \d+, the lock's; not killing/.test(wrongPort.lines) && alive(server.pid), "another port: left alone: " + wrongPort.lines);
+      // M5c: with --restart, a port still held means no second PROMPIT.
+      Deno.writeTextFileSync(`${dir}/prompit.sh`, "exit 0\n");
+      const held = await wcWatchdog(dir, 10, { pid: courier.pid, port: server.port, started: "2000-01-01T00:00:00.000Z" }, { restart: true });
+      assert(/not restarting: port \d+ is still held/.test(held.lines) && !/restarting: /.test(held.lines.replace(/not restarting: /g, "")), "not restarted: " + held.lines);
+      // VALIDITY: the real match is killed, its lock removed.
+      const hung = await wcWatchdog(dir, 10, { pid: server.pid, port: server.port, started: server.started });
+      assert(/HUNG: liveness is 10 min old/.test(hung.lines) && /\tkilled/.test(hung.lines) && !hung.lock, "killed: " + hung.lines);
+      await server.child.status;
+      assert(!alive(server.pid), "gone");
+    } finally {
+      for (const k of kids) { try { k.kill("SIGKILL"); } catch { /* gone */ } try { await k.status; } catch { /* */ } }
+      Deno.removeSync(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "wave C (M5a, Linux watchdog, root only): a kill that does not take keeps the lock and restarts nothing",
+  ignore: !WC_ROOT,
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const dir = Deno.makeTempDirSync({ prefix: "prompit_wc_m5a_" });
+    Deno.chmodSync(dir, 0o755);
+    let server: Awaited<ReturnType<typeof wcDummy>> | null = null;
+    try {
+      Deno.writeTextFileSync(`${dir}/prompit.sh`, "exit 0\n");
+      server = await wcDummy(dir, "prompit_server.ts", 65534);   // another user: a watchdog without CAP_KILL cannot end it
+      const r = await wcWatchdog(dir, 10, { pid: server.pid, port: server.port, started: server.started }, { restart: true, noKill: true });
+      assert(/HUNG: /.test(r.lines), "VALIDITY: named as this PROMPIT: " + r.lines);
+      assert(/kill did not take; leaving it for a person \(the lock is kept and nothing is restarted\)/.test(r.lines), "said: " + r.lines);
+      assert(r.lock, "the lock is kept");
+      assert(!/restarting: /.test(r.lines), "nothing restarted: " + r.lines);
+    } finally {
+      if (server) { try { server.child.kill("SIGKILL"); } catch { /* gone */ } await server.child.status; }
+      Deno.removeSync(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test("wave C (M5, Windows watchdog): freshness first, the port and the command line name PROMPIT, and a kill that did not take keeps the lock and restarts nothing", () => {
+  const ps = Deno.readTextFileSync(new URL("./deploy/watchdog.ps1", import.meta.url));
+  const at = (s: string) => { const i = ps.indexOf(s); assert(i >= 0, "missing: " + s); return i; };
+  assert(at("if ($ageMin -ne $null -and $ageMin -le $StaleMinutes) { exit 0 }") < at("$alive = $false"), "the fresh exit comes before the identity checks");
+  at("Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop");
+  at("elseif ($cmd -and $cmd -notmatch 'prompit_server\\.ts')");
+  at("elseif (-not (Listeners $ownerPort | Where-Object { $_.OwningProcess -eq $ownerPid }))");
+  const kill = at('Note "kill did not take; leaving it for a person (the lock is kept and nothing is restarted)"; exit 0 }');
+  assert(kill < at("Remove-Item $lock -Force") && kill < at('Note ("restarting: {0}" -f $Launcher)'), "a failed kill exits before the lock is removed or the launcher run");
+  assert(at("not restarting: port {0} is still held") < at('Note ("restarting: {0}" -f $Launcher)'), "a held port stops the restart");
+  assert(!/[^\x00-\x7f]/.test(ps), "ASCII only: Windows PowerShell 5.1 reads a file with no BOM in the ANSI code page");
+});
+
+/* --- end of Wave C --- */
+
 /* --- Loop PR 4: Pep keeps its place -----------------------------------------------------------------------------------
  *
  * Three parts, all in what one Pep request SENDS; the saved chat and the page hold every reply whole. (1) An older file

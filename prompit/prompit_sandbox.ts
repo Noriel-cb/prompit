@@ -563,7 +563,11 @@ export async function spawnScoped(
   /** `reader` (next version, the read wall, part 3): this child is a reader, `code` its file and `root` its project. On
    *  Linux it runs in the tight wrap (unixReaderWrapArgs) when the self-test proved that wrap (`force`: the proof itself).
    *  Set only by runReader and readerWrapProof. */
-  opts: { restricted?: boolean; scratch?: string; exe?: string; processes?: number; modelCode?: boolean; reader?: { code: string; root: string; force?: boolean } } = {},
+  /** `wall` (Wave C, audit S2 and S15): this child runs or analyses model code in project `root`. Off Windows its temp,
+   *  home and Deno cache are `scratch` (the project's own, never one folder every project shares), and on Linux it runs
+   *  in the scripts' tight wrap (unixScriptWrapArgs) when the self-test proved that wrap (`force`: the proof itself).
+   *  Set only by sandboxRun, sandboxTypeCheck and scriptWrapProof. */
+  opts: { restricted?: boolean; scratch?: string; exe?: string; processes?: number; modelCode?: boolean; reader?: { code: string; root: string; force?: boolean }; wall?: { root: string; scratch: string; force?: boolean } } = {},
 ): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean; flooded: boolean; spawnError?: string; memoryCapped?: boolean }> {
   // v12.75 (review F3): a run already stopped starts no child. The stop is heard through an "abort" listener, which a
   // signal that has ALREADY fired never calls, so a child spawned after STOP ran on to its wall clock.
@@ -623,11 +627,21 @@ export async function spawnScoped(
         const w = unixReaderWrapArgs(readerRuntime, args, opts.reader.code, opts.reader.root, readerTmp, readerSystemDirs(), cwd);
         file = w.file; argv = [...(READER_WRAP_TEST_SEAM.extraArgs ?? []), ...w.args];
         env = { ...env, DENO_DIR: joinPath(readerTmp, ".deno"), TMPDIR: readerTmp, HOME: readerTmp };
+      } else if (kind === "bwrap" && opts.wall && (opts.wall.force || scriptWrapState?.on)) {
+        // Wave C (audit S2): the project, its scratch and the system's libraries, nothing else; see unixScriptWrapArgs.
+        readerRuntime ??= Deno.realPathSync(Deno.execPath());
+        const w = unixScriptWrapArgs(readerRuntime, args, opts.wall.root, opts.wall.scratch, readerSystemDirs(READER_SYSTEM_DIRS), localTimeLink(), cwd ?? opts.wall.root);
+        file = w.file; argv = [...(SCRIPT_WRAP_TEST_SEAM.extraArgs ?? []), ...w.args];
+        env = { ...env, DENO_DIR: joinPath(opts.wall.scratch, ".deno"), TMPDIR: opts.wall.scratch, HOME: opts.wall.scratch };
       } else if (kind) {
-        const scratch = unixScratchDir();
+        // Wave C (audit S15): a project's child gets that project's scratch, as on Windows; the shared one is for the rest.
+        const scratch = opts.wall?.scratch ?? unixScratchDir();
         const w = unixWrapArgs(kind, file, args, writeRootsFromArgs(args), scratch, cwd);
         file = w.file; argv = w.args;
         env = { ...env, DENO_DIR: joinPath(scratch, ".deno"), TMPDIR: scratch, HOME: scratch };
+      } else if (opts.wall && !IS_WIN && !opts.exe) {
+        // Wave C (audit S15): no wrapper here, and still the project's own temp, home and cache, never the operator's.
+        env = { ...env, DENO_DIR: joinPath(opts.wall.scratch, ".deno"), TMPDIR: opts.wall.scratch, HOME: opts.wall.scratch };
       }
       // A child that executes MODEL code is started inside a capped systemd scope,
       // around the wrapper, when the user's systemd answers; when it does not, as
@@ -936,6 +950,121 @@ export function unixReaderWrapArgs(runtime: string, args: string[], code: string
   a.push("--dev", "/dev", "--proc", "/proc");
   a.push("--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--chdir", cwd, "--", runtime, ...args);
   return { file: "bwrap", args: a };
+}
+
+/* ---- the scripts' tight wrap (Wave C, audit S2; Linux only) -------------------------------------------------------------
+ *
+ * Script runs and type checks ran in today's wrap, `--ro-bind / /`: inside it the whole disk was readable, and only Deno's
+ * flags stood in front of the operator's files (a link in node_modules that leads out of the project was followed: audit
+ * S1). They now get the reader's shape: the system library folders, the runtime by its own path, the project READ-ONLY,
+ * one writable folder (the project's .prompit_run for a run, a fresh temp folder of its own for an analysis), /dev,
+ * /proc, and /etc/localtime so a script's dates keep the local time zone. No home folder, no other /etc, no /tmp, no
+ * PROMPIT folder. Proven by itself before every loop (scriptWrapProof); when it does not hold, scripts run in today's
+ * wrap and the run's first lines say so. The Deno flags stay exactly as built. */
+
+/** TESTS ONLY. `extraArgs` go to bubblewrap first (a wrap that binds /, to see the proof refuse it). A run never sets it. */
+export const SCRIPT_WRAP_TEST_SEAM: { extraArgs: string[] | null } = { extraArgs: null };
+
+/** /etc/localtime as it stands here: a link's target, a plain file (`file`), or null when there is none. */
+export function localTimeLink(path = "/etc/localtime"): { link: string } | { file: string } | null {
+  try {
+    const st = Deno.lstatSync(path);
+    if (st.isSymlink) return { link: Deno.readLinkSync(path) };
+    if (st.isFile) return { file: path };
+  } catch { /* not on this system */ }
+  return null;
+}
+
+/** The bubblewrap argv around a script run or a type check, PURE. `runtime` is the runtime's real path, `root` the
+ *  project (read-only), `scratch` the one writable folder, `system` from readerSystemDirs, `localTime` from
+ *  localTimeLink (the zone files it names are under /usr, which is bound). */
+export function unixScriptWrapArgs(runtime: string, args: string[], root: string, scratch: string, system: SystemDir[], localTime: { link: string } | { file: string } | null, cwd: string = root): { file: string; args: string[] } {
+  const a: string[] = [];
+  for (const d of system) {
+    if (d.link === null) a.push("--ro-bind", d.path, d.path);
+    else a.push("--symlink", d.link, d.path);
+  }
+  // The scratch after the project, so the writable bind is not covered by the read-only one when it lies inside it.
+  a.push("--ro-bind", runtime, runtime, "--ro-bind", root, root, "--bind", scratch, scratch);
+  if (localTime && "link" in localTime) a.push("--symlink", localTime.link, "/etc/localtime");
+  else if (localTime) a.push("--ro-bind", localTime.file, "/etc/localtime");
+  a.push("--dev", "/dev", "--proc", "/proc");
+  a.push("--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--chdir", cwd, "--", runtime, ...args);
+  return { file: "bwrap", args: a };
+}
+
+/** Whether script runs and type checks run in the tight wrap, and if not why: as readerWrapState, set by each
+ *  sandboxSelfTest on Linux. */
+export let scriptWrapState: { on: boolean; note: string | null; tried?: boolean } | null = null;
+
+export const ANALYSIS_TMP_PREFIX = "prompit_analysis_";
+let analysisTmpSwept = false;
+
+/** A fresh, empty folder for one analysis child (`deno info`, `deno check`) off Windows: its Deno cache, temp and home,
+ *  removed when it ends. Never the project's .prompit_run, which a script may write: a cache a script wrote is not one
+ *  the import check may trust. The first call clears stale ones a killed PROMPIT left. */
+export function analysisTmpDir(): string {
+  const base = (() => { try { return Deno.env.get("TMPDIR") || "/tmp"; } catch { return "/tmp"; } })();
+  if (!analysisTmpSwept) { analysisTmpSwept = true; sweepStaleLowTmp(base, null, Date.now(), ANALYSIS_TMP_PREFIX); }
+  return Deno.makeTempDirSync({ dir: base, prefix: ANALYSIS_TMP_PREFIX });
+}
+
+/** Wave C (audit S2, S15): the wall an analysis child (`deno info`, `deno check`) of project `root` runs in, as spawnScoped
+ *  options, and `done` to remove its folder after. Off Windows a fresh folder of its own (analysisTmpDir); on Windows
+ *  nothing changes. */
+export function analysisWall(root: string): { opts: { wall?: { root: string; scratch: string } }; done: () => void } | { error: string } {
+  if (IS_WIN) return { opts: {}, done: () => {} };
+  let scratch: string;
+  try { scratch = analysisTmpDir(); } catch (e) { return { error: `no temp folder for it: ${(e as Error).message}` }; }
+  return { opts: { wall: { root, scratch } }, done: () => { try { Deno.removeSync(scratch, { recursive: true }); } catch { /* best effort */ } } };
+}
+
+/** The probe run inside the scripts' tight wrap with Deno's read and write permissions wide open. It says only whether
+ *  each path could be read or written, never what an outside file holds. */
+const SCRIPT_WRAP_PROBE_SOURCE = [
+  "const r = (p) => { try { const t = Deno.readTextFileSync(p); return p === Deno.args[2] ? \"READ:\" + t : \"READ\"; } catch (e) { return e.name; } };",
+  "const w = (p) => { try { Deno.writeTextFileSync(p, \"w\"); return \"WRITTEN\"; } catch (e) { return e.name; } };",
+  "console.log(JSON.stringify({ temp: r(Deno.args[0]), link: r(Deno.args[1]), inside: r(Deno.args[2]), etc: r(\"/etc/passwd\"), scratch: w(Deno.args[3]), project: w(Deno.args[4]) }));",
+].join("\n");
+
+/** The scripts' tight wrap proven by itself: inside it, with `--allow-read` and `--allow-write` wide open, a marker in the
+ *  temp folder, /etc/passwd and a link in `probeDir` to PROMPIT's own write worker must be not found, a file in `probeDir`
+ *  must be read, its scratch written and the project beside it not. Null when it holds; else why the wrap is off. */
+export async function scriptWrapProof(probeDir: string, signal?: AbortSignal): Promise<string | null> {
+  let marker: string | null = null;
+  const script = joinPath(probeDir, "swrap_probe.js"), link = joinPath(probeDir, "swrap_link.txt"), inside = joinPath(probeDir, "swrap_inside.txt");
+  const scratch = joinPath(probeDir, "swrap_scratch");
+  const scratchFile = joinPath(scratch, "w.txt"), projectFile = joinPath(probeDir, "swrap_written.txt");
+  try {
+    marker = Deno.makeTempFileSync({ prefix: "prompit_swrap_marker_" });
+    Deno.writeTextFileSync(marker, "outside");
+    Deno.writeTextFileSync(inside, "inside");
+    Deno.writeTextFileSync(script, SCRIPT_WRAP_PROBE_SOURCE);
+    Deno.mkdirSync(scratch, { recursive: true });
+    for (const f of [link, scratchFile, projectFile]) { try { Deno.removeSync(f); } catch { /* was not there */ } }
+    Deno.symlinkSync(SANDBOX_WORKER, link);
+    const flags = sandboxFlags(probeDir, scratch).map((f) => f.startsWith("--allow-read=") ? "--allow-read" : f.startsWith("--allow-write=") ? "--allow-write" : f);
+    const res = await spawnScoped([...flags, script, marker, link, inside, scratchFile, projectFile], probeDir, null, SANDBOX_WRITE_TIMEOUT_MS, signal, undefined,
+      { wall: { root: probeDir, scratch, force: true } });
+    const said = (res.stderr.trim() || res.stdout.trim()).slice(0, 200) || "no output";
+    if (res.spawnError) return `a script does not start inside it on this system (${res.spawnError})`;
+    if (res.timedOut) return "its probe did not finish in time";
+    if (res.code !== 0) return `a script does not start inside it on this system (exit ${res.code}: ${said})`;
+    let v: Record<string, unknown>;
+    try { v = JSON.parse(res.stdout.trim().split("\n").pop() ?? ""); } catch { return `its probe gave no readable answer (${said})`; }
+    if (v.inside !== "READ:inside") return `a file inside the project could not be read inside it (${String(v.inside)})`;
+    if (v.scratch !== "WRITTEN") return `the project's scratch folder could not be written inside it (${String(v.scratch)})`;
+    if (v.project === "WRITTEN" || exists(projectFile)) return "the project itself could be written inside it";
+    for (const [key, what] of [["temp", "a file in the temp folder"], ["etc", "/etc/passwd"], ["link", "a link in the project to a file in PROMPIT's own folder"]] as const) {
+      if (v[key] !== "NotFound") return `${what} was ${v[key] === "READ" ? "read" : `not hidden (${String(v[key])})`} inside it`;
+    }
+    return null;
+  } catch (e) {
+    return `its probe could not be set up (${(e as Error).message})`;
+  } finally {
+    for (const f of [marker, script, link, inside, scratchFile, projectFile]) { if (f) { try { Deno.removeSync(f); } catch { /* best effort */ } } }
+    try { Deno.removeSync(scratch, { recursive: true }); } catch { /* best effort */ }
+  }
 }
 
 export const READER_TMP_PREFIX = "prompit_reader_";
@@ -1683,8 +1812,13 @@ export async function sandboxRun(
   // (review of v12.91, Deno 2.9.8): `deno info` started in the root read the root's deno.json while the run of sub/r.ts
   // read sub/deno.json, whose map named a file outside the project; the analysis passed it and the run printed that file.
   const config = scriptConfigFlag(root, fence);
-  const info = await spawnScoped(["info", "--json", ...config, "--no-remote", "--no-npm", "--no-lock", pathToFileUrl(abs)],
-    root, null, SCRIPT_GRAPH_TIMEOUT_MS, signal, SCRIPT_GRAPH_OUTPUT_CAP);
+  const aw = analysisWall(root);
+  if ("error" in aw) return fail(`the script's imports could not be analysed (${aw.error}), so it was not run`);
+  let info;
+  try {
+    info = await spawnScoped(["info", "--json", ...config, "--no-remote", "--no-npm", "--no-lock", pathToFileUrl(abs)],
+      root, null, SCRIPT_GRAPH_TIMEOUT_MS, signal, SCRIPT_GRAPH_OUTPUT_CAP, aw.opts);
+  } finally { aw.done(); }
   if (info.spawnError) return fail(`the script's imports could not be analysed (${info.spawnError}), so it was not run`);
   if (info.timedOut || info.flooded || info.code !== 0) {
     return fail(`the script's imports could not be analysed (${info.timedOut ? "the analysis timed out" : info.flooded ? "its module graph is too large" : `deno info exited ${info.code}`}), so it was not run`);
@@ -1692,11 +1826,13 @@ export async function sandboxRun(
   // LAYER TWO's list is made first (audit S3): when it denies hard-linked files, an import of one is refused here too.
   // Its own refusal still comes after the graph's, so a graph reach is charged as before.
   const denied = scriptDenyList(root, fence);
-  const graph = scriptGraphVerdict(root, abs, info.stdout, fence, "run", "refuse" in denied || denied.multi === true);
+  const graph = scriptGraphVerdict(root, abs, info.stdout, fence, "run", "refuse" in denied || denied.multi === true || !!denied.partial);
   if (graph) return fail(graph.error, graph.reaches);
 
   // LAYER TWO: what it may not read once running.
   if ("refuse" in denied) return fail(`the script was not run: ${denied.refuse}`);
+  // Wave C (audit S1): a list whose generated folders were not walked whole is not passed off as whole.
+  if (denied.partial) return fail(`the script was not run: ${denied.partial}`);
   // Every spelling Windows would accept for each entry (v11.76): the deny
   // list is judged as spelled, and `file::$DATA` and the 8.3 short name are
   // the same bytes under other names.
@@ -1731,7 +1867,7 @@ export async function sandboxRun(
   const low = ensureLowLabel(scratch);
   let res;
   try {
-    res = await spawnScoped([...(opts.tests ? ["test", "--no-check"] : []), ...config, ...sandboxFlags(root, scratch), ...denyFlag, abs], root, null, timeoutMs, quotaCtl.signal, SANDBOX_RUN_OUTPUT_CAP, { restricted: low, scratch, modelCode: true });
+    res = await spawnScoped([...(opts.tests ? ["test", "--no-check"] : []), ...config, ...sandboxFlags(root, scratch), ...denyFlag, abs], root, null, timeoutMs, quotaCtl.signal, SANDBOX_RUN_OUTPUT_CAP, { restricted: low, scratch, modelCode: true, wall: { root, scratch } });
   } finally {
     clearInterval(sampler);
     signal?.removeEventListener("abort", onOuterAbort);
@@ -1900,26 +2036,31 @@ export async function sandboxTypeCheck(root: string, rel: string, signal?: Abort
   const map = typeCheckImportMap(root, fence);
   const flags = ["--no-config", ...(map ? [`--import-map=${map}`] : []), "--no-remote", "--no-npm", "--no-lock"];
   const url = pathToFileUrl(abs);
-  const info = await spawnScoped(["info", "--json", ...flags, url], root, null, SCRIPT_GRAPH_TIMEOUT_MS, signal, SCRIPT_GRAPH_OUTPUT_CAP);
-  if (info.spawnError) return fail(`its imports could not be analysed (${info.spawnError}), so it was not type-checked`);
-  if (info.timedOut || info.flooded || info.code !== 0) {
-    return fail(`its imports could not be analysed (${info.timedOut ? "the analysis timed out" : info.flooded ? "its module graph is too large" : `deno info exited ${info.code}`}), so it was not type-checked`);
-  }
-  // Audit S3: the scripts' deny list says whether hard-linked files are denied (a list that cannot be completed: assume so).
-  const denied = scriptDenyList(root, fence);
-  const graph = scriptGraphVerdict(root, abs, info.stdout, fence, "type-checked", "refuse" in denied || denied.multi === true);
-  if (graph) return fail(graph.error, graph.reaches);
-  const res = await spawnScoped(["check", "--quiet", `--v8-flags=--max-old-space-size=${SANDBOX_MEM_MB}`, ...flags, url], root, null, CODECHECK_TIMEOUT_MS, signal, CODECHECK_OUTPUT_CAP);
-  if (res.spawnError) return fail(`the type check could not start: ${res.spawnError}`);
-  if (res.timedOut) return fail(`the type check was still running after ${Math.round(CODECHECK_TIMEOUT_MS / 1000)}s and was stopped`);
-  if (res.flooded) return fail("the type check printed too much and was stopped");
-  // At the heap limit V8 dies with pages of crash frames (MEASURED: "Fatal JavaScript out of memory", exit 133); said
-  // in one line, so they are never read as a type error.
-  if (res.code !== 0 && looksLikeMemoryCrash(res.stderr)) return fail(`the type check used more than its ${SANDBOX_MEM_MB} MB memory allowance and was stopped`);
-  // The project's own path is shortened to the project-relative one, so the model reads `src/a.ts:3:7`.
-  const rootUrl = pathToFileUrl(root).replace(/\/+$/, "") + "/";
-  const output = noAnsi(res.stderr + (res.stdout ? "\n" + res.stdout : "")).split(rootUrl).join("").trim();
-  return { ok: res.code === 0, output };
+  // Wave C (audit S2, S15): off Windows both children run in a wall of their own (analysisWall).
+  const aw = analysisWall(root);
+  if ("error" in aw) return fail(`its imports could not be analysed (${aw.error}), so it was not type-checked`);
+  try {
+    const info = await spawnScoped(["info", "--json", ...flags, url], root, null, SCRIPT_GRAPH_TIMEOUT_MS, signal, SCRIPT_GRAPH_OUTPUT_CAP, aw.opts);
+    if (info.spawnError) return fail(`its imports could not be analysed (${info.spawnError}), so it was not type-checked`);
+    if (info.timedOut || info.flooded || info.code !== 0) {
+      return fail(`its imports could not be analysed (${info.timedOut ? "the analysis timed out" : info.flooded ? "its module graph is too large" : `deno info exited ${info.code}`}), so it was not type-checked`);
+    }
+    // Audit S3: the scripts' deny list says whether hard-linked files are denied (a list that cannot be completed: assume so).
+    const denied = scriptDenyList(root, fence);
+    const graph = scriptGraphVerdict(root, abs, info.stdout, fence, "type-checked", "refuse" in denied || denied.multi === true || !!denied.partial);
+    if (graph) return fail(graph.error, graph.reaches);
+    const res = await spawnScoped(["check", "--quiet", `--v8-flags=--max-old-space-size=${SANDBOX_MEM_MB}`, ...flags, url], root, null, CODECHECK_TIMEOUT_MS, signal, CODECHECK_OUTPUT_CAP, aw.opts);
+    if (res.spawnError) return fail(`the type check could not start: ${res.spawnError}`);
+    if (res.timedOut) return fail(`the type check was still running after ${Math.round(CODECHECK_TIMEOUT_MS / 1000)}s and was stopped`);
+    if (res.flooded) return fail("the type check printed too much and was stopped");
+    // At the heap limit V8 dies with pages of crash frames (MEASURED: "Fatal JavaScript out of memory", exit 133); said
+    // in one line, so they are never read as a type error.
+    if (res.code !== 0 && looksLikeMemoryCrash(res.stderr)) return fail(`the type check used more than its ${SANDBOX_MEM_MB} MB memory allowance and was stopped`);
+    // The project's own path is shortened to the project-relative one, so the model reads `src/a.ts:3:7`.
+    const rootUrl = pathToFileUrl(root).replace(/\/+$/, "") + "/";
+    const output = noAnsi(res.stderr + (res.stdout ? "\n" + res.stdout : "")).split(rootUrl).join("").trim();
+    return { ok: res.code === 0, output };
+  } finally { aw.done(); }
 }
 
 /** Bytes under `dir`, stopping as soon as `cap` is passed — the answer is only
@@ -2240,6 +2381,16 @@ export async function sandboxSelfTest(
       }
     }
     readerWrapState = wrap;
+    // Wave C (audit S2): the scripts' tight wrap, proven the same way, by itself. Off, scripts run in today's wrap.
+    let swrap: typeof scriptWrapState = null;
+    if (Deno.build.os === "linux") {
+      if (unixWallDetect() !== "bwrap") swrap = { on: false, note: unixWallNote ?? "bubblewrap (bwrap) is not available" };
+      else {
+        const why = await scriptWrapProof(probeDir, signal);
+        swrap = why ? { on: false, note: why, tried: true } : { on: true, note: null, tried: true };
+      }
+    }
+    scriptWrapState = swrap;
     const readerWhy = await readerSelfTest(probeDir, probeFile, escapeTarget, insideTarget, signal, opts.readerFile);
     if (readerWhy) return { ok: false, error: readerWhy };
 

@@ -7,10 +7,13 @@
 #  PROMPIT writes .prompit_loop/liveness every minute while it runs (whether or
 #  not a butler exists). The owner lock prompit_state.json.owner names the pid
 #  holding the app port and the instant that process started.
-#    liveness fresh                               -> nothing
-#    liveness stale AND the lock's process alive  -> HUNG: end its tree, log
+#    liveness fresh                               -> nothing, not even a line
+#    liveness stale AND the lock's process alive  -> HUNG: end its tree, log;
+#                                                    a kill that did not take
+#                                                    keeps the lock and stops
 #    liveness stale AND no such process (or lock) -> DEAD: log; with --restart,
-#                                                    start PROMPIT again
+#                                                    start PROMPIT again, unless
+#                                                    the lock's port is held
 #  Everything it does is appended to .prompit_loop/watchdog.log. It never
 #  writes to alerts.jsonl (that file is hash-chained by PROMPIT and a foreign
 #  line would read as a break); the courier's silence alert is how a kill
@@ -43,16 +46,41 @@ mkdir -p "$LOOP"
 note() { line="$(date -Iseconds)	$1"; printf '%s\n' "$line" >> "$LOG"; printf '%s\n' "$line"; }
 
 now=$(date +%s)
-age=""
-if [ -f "$LIVE" ]; then age=$(( (now - $(stat -c %Y "$LIVE")) / 60 )); fi
+# In SECONDS (Wave C, audit M5): whole minutes rounded down, so a 5-minute limit fired at 6.
+age_s=""
+if [ -f "$LIVE" ]; then age_s=$(( now - $(stat -c %Y "$LIVE") )); fi
+# FRESHNESS FIRST (Wave C, audit M5c): the identity checks below log when something looks wrong, and ran before this
+# exit, so a lock they could not match wrote a line every 5 minutes while all was well.
+if [ -n "$age_s" ] && [ "$age_s" -le $(( STALE * 60 )) ]; then exit 0; fi   # fresh: nothing to say
+age="?"
+if [ -n "$age_s" ]; then age=$(( age_s / 60 )); fi   # whole minutes, for the log only
 
 # The lock is {"pid":123,"port":8000,"started":"2026-...Z"}. Read without jq.
 owner=""
 started=""
+port=""
 if [ -f "$LOCK" ]; then
   owner=$(sed -n 's/.*"pid"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$LOCK" | head -n 1)
   started=$(sed -n 's/.*"started"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$LOCK" | head -n 1)
+  port=$(sed -n 's/.*"port"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$LOCK" | head -n 1)
 fi
+
+# THE PORT (Wave C, audit M5b): the lock names the port PROMPIT holds, and a process that does not hold it is not this
+# PROMPIT. listen_inodes prints the socket inode of every listener on that port (/proc/net/tcp and tcp6, state 0A);
+# holds_port says whether a process has one of them open (its own fds: readable only for our own processes, so for
+# anyone else's it says no, and nothing is killed).
+listen_inodes() {
+  hex=$(printf '%04X' "$1")
+  cat /proc/net/tcp /proc/net/tcp6 2>/dev/null | awk -v p=":$hex" '$4 == "0A" && substr($2, length($2) - 4) == p { print $10 }'
+}
+holds_port() {
+  for ino in $(listen_inodes "$2"); do
+    for fd in /proc/"$1"/fd/*; do
+      if [ "$(readlink "$fd" 2>/dev/null)" = "socket:[$ino]" ]; then return 0; fi
+    done
+  done
+  return 1
+}
 # Never act on ourselves, whatever the lock says: a lock naming this process is
 # a recycled id, and that is not a hung PROMPIT.
 if [ -n "$owner" ] && [ "$owner" = "$$" ]; then note "the owner lock names this watchdog; refusing to act on it"; owner=""; fi
@@ -62,7 +90,9 @@ if [ -n "$owner" ] && [ "$owner" = "$$" ]; then note "the owner lock names this 
 # disaster. The candidate must be deno, and must have started within 120 s of
 # the lock's own "started" (the process's launch instant). /proc/<pid>/stat's
 # field 22 is its start time in clock ticks after boot; /proc/stat's btime is
-# the boot instant.
+# the boot instant. Wave C (audit M5b): and its command line must name
+# prompit_server.ts, and it must hold the lock's port: the courier is a deno
+# too, and a lock naming it got its tree ended.
 alive=0
 if [ -n "$owner" ] && [ -d "/proc/$owner" ]; then
   comm=$(cat "/proc/$owner/comm" 2>/dev/null)
@@ -74,8 +104,12 @@ if [ -n "$owner" ] && [ -d "/proc/$owner" ]; then
     if [ -n "$lock_s" ] && [ -n "$ticks" ] && [ -n "$hz" ] && [ -n "$boot" ]; then
       d=$(( boot + ticks / hz - lock_s ))
       if [ "$d" -lt 0 ]; then d=$(( -d )); fi
-      if [ "$d" -lt 120 ]; then alive=1
-      else note "pid $owner exists but its start time does not match the lock (recycled pid?); not killing"; fi
+      if [ "$d" -ge 120 ]; then note "pid $owner exists but its start time does not match the lock (recycled pid?); not killing"
+      elif ! tr '\0' ' ' < "/proc/$owner/cmdline" 2>/dev/null | grep -q 'prompit_server\.ts'; then
+        note "pid $owner is a deno that is not running prompit_server.ts; not killing"
+      elif [ -z "$port" ]; then note "the owner lock names no port, so pid $owner cannot be matched to it; not killing"
+      elif ! holds_port "$owner" "$port"; then note "pid $owner does not hold port $port, the lock's; not killing"
+      else alive=1; fi
     else
       note "pid $owner exists but its identity could not be verified; not killing"
     fi
@@ -84,13 +118,11 @@ if [ -n "$owner" ] && [ -d "/proc/$owner" ]; then
   fi
 fi
 
-if [ -n "$age" ] && [ "$age" -le "$STALE" ]; then exit 0; fi   # fresh: nothing to say
-
 # Everything PROMPIT started, children first: sandboxed runs, the engine, terminals.
 tree() { for c in $(ps -o pid= --ppid "$1" 2>/dev/null); do tree "$c"; echo "$c"; done; }
 
 if [ "$alive" = 1 ]; then
-  note "HUNG: liveness is ${age:-?} min old, pid $owner alive -> ending its tree"
+  note "HUNG: liveness is $age min old, pid $owner alive -> ending its tree"
   kids=$(tree "$owner")
   # shellcheck disable=SC2086
   kill -TERM $kids "$owner" 2>/dev/null
@@ -98,15 +130,24 @@ if [ "$alive" = 1 ]; then
   # shellcheck disable=SC2086
   kill -KILL $kids "$owner" 2>/dev/null
   sleep 1
-  if [ -d "/proc/$owner" ]; then note "kill did not take; leaving it for a person"; else note "killed"; fi
+  # Wave C (audit M5a): a kill that did not take keeps the lock and starts nothing. Deleting the lock left the hung
+  # PROMPIT unnamed for the next run, and the restart put a second one beside it.
+  # A zombie (state Z, ended and not yet reaped by its parent) is gone.
+  if [ -d "/proc/$owner" ] && [ "$(sed 's/.*) //' "/proc/$owner/stat" 2>/dev/null | cut -d' ' -f1)" != "Z" ]; then
+    note "kill did not take; leaving it for a person (the lock is kept and nothing is restarted)"; exit 0
+  fi
+  note "killed"
   rm -f "$LOCK"
 else
-  if [ -z "$age" ]; then why="no liveness file"; else why="liveness $age min old"; fi
+  if [ -z "$age_s" ]; then why="no liveness file"; else why="liveness $age min old"; fi
   note "DEAD: $why, no live pid"
 fi
 
 if [ "$RESTART" = 1 ]; then
   if [ ! -f "$INSTALL/prompit.sh" ]; then note "cannot restart: no prompit.sh in $INSTALL"; exit 0; fi
+  # Wave C (audit M5c): never a second PROMPIT beside a process that still holds the port (one this watchdog could not
+  # name as PROMPIT, a hung one after a clock step, or anyone's): it would refuse to start anyway.
+  if [ -n "$port" ] && [ -n "$(listen_inodes "$port")" ]; then note "not restarting: port $port is still held; leaving it for a person"; exit 0; fi
   note "restarting: $INSTALL/prompit.sh --no-open"
   # Its own transient unit: this watchdog runs as a oneshot service, and
   # whatever a oneshot starts is ended with it when it exits.
