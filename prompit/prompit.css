@@ -2717,6 +2717,9 @@ pre.code,.think{overflow:hidden}
 /* Next version: a switch, top-aligned to the first line (12.5px at 1.4 is the switch's 18px) so a wrapped label reads beside it. */
 .eimg-on{display:flex;align-items:flex-start;gap:8px;margin:12px 0 8px;font:600 12.5px/1.4 var(--sans);color:var(--txt);cursor:pointer}
 .eimg-on input{margin:0}
+/* AUD's "Read replies aloud" while the setup cannot speak: greyed as .adv .g.disabled is, its hover says why. */
+.eimg-on.disabled{opacity:.45;cursor:default}
+.eimg-on.disabled .cw-switch{cursor:default}
 #eimg-note.ok{color:var(--accent)}
 #eimg-note.bad{color:var(--danger)}
 /* v12.85: VDO, the video model's settings, shown as IMG's are. A file row that is not its family's is hidden by the panel's

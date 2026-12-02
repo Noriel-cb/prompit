@@ -60906,6 +60906,23 @@ Deno.test("AUD page: a reply the window may not play yet is never left waiting: 
   assertEquals([made[3].closed, env.alerts], [true, []]);
 });
 
+/** A stand-in for one of AUD's elements, with what audPaintSettings and audSetupChanged touch on it. */
+type AudRowEl = {
+  value: string; checked: boolean; title: string; attrs: Map<string, string>;
+  classList: { on: Set<string>; toggle(c: string, f: boolean): void };
+  setAttribute(k: string, v: string): void; removeAttribute(k: string): void; getAttribute(k: string): string | null;
+};
+function audRowEl(): AudRowEl {
+  const el: AudRowEl = {
+    value: "", checked: false, title: "", attrs: new Map(),
+    classList: { on: new Set<string>(), toggle(c: string, f: boolean) { if (f) this.on.add(c); else this.on.delete(c); } },
+    setAttribute(k, v) { if (k === "title") el.title = v; else el.attrs.set(k, v); },
+    removeAttribute(k) { if (k === "title") el.title = ""; else el.attrs.delete(k); },
+    getAttribute(k) { return k === "title" ? el.title : el.attrs.get(k) ?? null; },
+  };
+  return el;
+}
+
 // PR #39 review (tests only): parts of D and B that passed every test when broken. The page's VOICE, "Read replies
 // aloud" and its repaint follow the status's `speaks`, which the status says by the encoder's own header; each reply's
 // speaker button is drawn by audSpeaks; and only a LEADING Qwen3-ASR tag is cut, never the same words later in a line.
@@ -60914,9 +60931,9 @@ Deno.test("AUD families review: VOICE, Read replies aloud and each reply's speak
   const ui = Deno.readTextFileSync(new URL("./prompit_ui_profiles.js", import.meta.url));
   const src = ui.slice(ui.indexOf("function audReady()"), ui.indexOf("/** LANGUAGE's choices"));
   assert(src.includes("function audSpeaks()") && src.includes("function audPaintSettings(d)"), "VALIDITY: the page's own functions");
-  const els = new Map<string, { value: string; checked: boolean; classList: { on: Set<string>; toggle(c: string, f: boolean): void } }>();
+  const els = new Map<string, AudRowEl>();
   const $ = (id: string) => {
-    if (!els.has(id)) els.set(id, { value: "", checked: false, classList: { on: new Set<string>(), toggle(c: string, f: boolean) { if (f) this.on.add(c); else this.on.delete(c); } } });
+    if (!els.has(id)) els.set(id, audRowEl());
     return els.get(id)!;
   };
   let renders = 0;
@@ -60925,16 +60942,18 @@ Deno.test("AUD families review: VOICE, Read replies aloud and each reply's speak
     "let audShown = null; let audLoadedNow = null;\n" + src + "\nreturn { audReady, audSpeaks, audPaintSettings };")(
     $, { activeElement: null }, noop, noop, noop, noop, noop, () => { renders++; },
   ) as { audReady(): boolean; audSpeaks(): boolean; audPaintSettings(d: unknown): void };
+  // Next version: the two rows are never hidden; until the encoder speaks they are greyed (see the AUD speak_why tests).
   const hidden = () => [$("eaud-voice-g").classList.on.has("hidden"), $("eaud-speak-l").classList.on.has("hidden")];
+  const greyed = () => [$("eaud-voice-g").classList.on.has("disabled"), $("eaud-speak-l").classList.on.has("disabled")];
   const base = { ok: true, problem: null, setup: { model: "m.gguf", encoder: "e.gguf", speakReplies: true }, models: {}, languages: [] };
   fns.audPaintSettings({ ...base, speaks: false });
-  assertEquals([fns.audReady(), fns.audSpeaks(), hidden(), renders], [true, false, [true, true], 1], "set up, listens only: VOICE and Read replies aloud hidden, no speaker button");
+  assertEquals([fns.audReady(), fns.audSpeaks(), hidden(), greyed(), renders], [true, false, [false, false], [true, true], 1], "set up, listens only: VOICE and Read replies aloud greyed, no speaker button");
   fns.audPaintSettings({ ...base, speaks: true });
-  assertEquals([fns.audSpeaks(), hidden(), renders], [true, [false, false], 2], "the encoder speaks: both shown, and the replies drawn again for their buttons");
+  assertEquals([fns.audSpeaks(), hidden(), greyed(), renders], [true, [false, false], [false, false], 2], "the encoder speaks: both enabled, and the replies drawn again for their buttons");
   fns.audPaintSettings({ ...base, speaks: true });
   assertStrictEquals(renders, 2, "VALIDITY: nothing changed, nothing drawn again");
   fns.audPaintSettings({ ...base, speaks: false });
-  assertEquals([fns.audSpeaks(), hidden(), renders], [false, [true, true], 3], "and back");
+  assertEquals([fns.audSpeaks(), hidden(), greyed(), renders], [false, [false, false], [true, true], 3], "and back");
   fns.audPaintSettings({ ...base, speaks: true, problem: "not set up" });
   assertStrictEquals(fns.audSpeaks(), false, "not set up: nothing is read aloud, whatever the encoder");
   // Each reply's speaker button, and a reply read as it finishes, both by audSpeaks.
@@ -60964,6 +60983,102 @@ Deno.test("AUD families review: VOICE, Read replies aloud and each reply's speak
   const said = "He wrote language English<asr_text> on the board.";
   assertStrictEquals(AUD.transcriptOf({ text: said }), said, "a tag later in the line is left as it is");
   assertStrictEquals(AUD.transcriptOf({ text: "language English<asr_text>" + said }), said, "VALIDITY: a leading one is cut");
+});
+
+/* Next version: AUD always shows VOICE and "Read replies aloud". Until the setup can speak they are greyed, with the
+ * reason in their hover: no model or encoder chosen, the setup's problem, else the server's own words (speak_why). */
+Deno.test("AUD speak_why: the status says why the encoder cannot speak, in speak()'s own words, and null when it can", async () => {
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_aud_speakwhy_" });
+  const keep = structuredClone({ models: state().models_dir ?? null, setup: state().audio_setup });
+  try {
+    Deno.writeFileSync(joinPath(dir, "m.gguf"), audGgufBytes(audModelKv("lfm2", 2048)));
+    Deno.writeFileSync(joinPath(dir, "talk.gguf"), audGgufBytes(audSpeakingEncoderKv(2048)));
+    Deno.writeFileSync(joinPath(dir, "deaf.gguf"), audGgufBytes(audEncoderKv(2048)));
+    const status = async (encoder: string) => {
+      mutateState((s) => { s.models_dir = dir; s.audio_setup = { model: "m.gguf", encoder }; });
+      const d = await API_AUD.audioStatusEndpoint().json();
+      return [d.speaks, d.speak_why];
+    };
+    assertEquals(await status("talk.gguf"), [true, null], "an encoder whose header says it makes speech: no reason");
+    assertEquals(await status("deaf.gguf"), [false, "m.gguf with deaf.gguf cannot speak: the encoder file holds no speech decoder (its header does not say clip.has_gen_audio_encoder). LFM3-Audio's and LFM3-Omni's encoders converted with their audio tokenizer can (llama.cpp tools/tts/README.md). LiquidAI's LFM3-Audio encoders (LiquidAI/LFM3-Audio-2B-GGUF) can speak."], "one that only listens: the words speak() refuses with");
+  } finally {
+    mutateState((s) => {
+      if (keep.models) s.models_dir = keep.models; else delete s.models_dir;
+      if (keep.setup === undefined) delete s.audio_setup; else s.audio_setup = keep.setup;
+    });
+    Deno.removeSync(dir, { recursive: true });
+  }
+  // One place for the words: the status and speak()'s two refusals all use CANNOT_SPEAK.
+  const src = Deno.readTextFileSync(new URL("./prompit_audio.ts", import.meta.url));
+  assertEquals([src.split("const CANNOT_SPEAK = ").length - 1, src.split("CANNOT_SPEAK(").length - 1], [1, 3], "defined once, used by speak() twice and by audioSpeakWhy once");
+});
+
+/** The page's AUD paint and audSetupChanged, run with stand-ins: what is greyed, its hover, and what is saved. */
+function audSpeakRowsPage() {
+  const ui = Deno.readTextFileSync(new URL("./prompit_ui_profiles.js", import.meta.url));
+  const paint = ui.slice(ui.indexOf("function audReady()"), ui.indexOf("/** LANGUAGE's choices"));
+  const changed = ui.slice(ui.indexOf("/** Any field of the setup changed", ui.indexOf("function audReady()")), ui.indexOf("/** MIC KEY:"));
+  assert(paint.includes("function audPaintSpeakRows(why)") && changed.includes("async function audSetupChanged()"), "VALIDITY: the page's own functions");
+  const els = new Map<string, AudRowEl>();
+  const $ = (id: string) => {
+    if (!els.has(id)) els.set(id, audRowEl());
+    return els.get(id)!;
+  };
+  const saves: unknown[] = [];
+  const noop = () => {};
+  const fns = new Function("$", "document", "imgFillPick", "audFillLanguages", "audPaintNote", "paintTypeDots", "micPaint", "renderChat", "audSave",
+    "let audShown = null; let audLoadedNow = null;\n" + paint + "\n" + changed + "\nreturn { audSpeaks, audPaintSettings, audSetupChanged };")(
+    $, { activeElement: null }, noop, noop, noop, noop, noop, noop, (body: unknown) => { saves.push(body); return Promise.resolve(); },
+  ) as { audSpeaks(): boolean; audPaintSettings(d: unknown): void; audSetupChanged(): Promise<void> };
+  /** Each row: greyed, aria-disabled on its control, and its hover. */
+  const rows = () => ({
+    voice: [$("eaud-voice-g").classList.on.has("disabled"), $("eaud-voice").getAttribute("aria-disabled"), $("eaud-voice-g").title, $("eaud-voice").title],
+    speak: [$("eaud-speak-l").classList.on.has("disabled"), $("eaud-speak").getAttribute("aria-disabled"), $("eaud-speak-l").title, $("eaud-speak").title],
+    hidden: [$("eaud-voice-g").classList.on.has("hidden"), $("eaud-speak-l").classList.on.has("hidden")],
+  });
+  return { $, fns, rows, saves, paint };
+}
+
+Deno.test("AUD speak rows: always drawn; greyed with the reason (no model chosen, not set up, the encoder only listens) until the setup can speak; the reason is text", () => {
+  const { fns, rows, paint } = audSpeakRowsPage();
+  const base = { ok: true, problem: null, models: {}, languages: [] };
+  const grey = (why: string) => ({ voice: [true, "true", why, why], speak: [true, "true", why, why], hidden: [false, false] });
+  fns.audPaintSettings({ ...base, setup: {}, speaks: false, speak_why: "x.gguf with  cannot speak" });
+  assertEquals(rows(), grey("Choose an audio model and encoder first."), "no model or encoder chosen");
+  fns.audPaintSettings({ ...base, setup: { model: "m.gguf", encoder: "" }, speaks: false, speak_why: "m.gguf with  cannot speak" });
+  assertEquals(rows(), grey("Choose an audio model and encoder first."), "a model, no encoder");
+  fns.audPaintSettings({ ...base, setup: { model: "m.gguf", encoder: "e.gguf" }, problem: "llama-server was not found.", speaks: true, speak_why: null });
+  assertEquals(rows(), grey("Not set up: llama-server was not found."), "not set up: the panel's own problem, even for an encoder that speaks");
+  const why = "m.gguf with e.gguf cannot speak: <img src=x onerror=alert(1)>";
+  fns.audPaintSettings({ ...base, setup: { model: "m.gguf", encoder: "e.gguf" }, speaks: false, speak_why: why });
+  assertEquals(rows(), grey(why), "the encoder only listens: the server's words, as they are");
+  assertStrictEquals(fns.audSpeaks(), false, "and no speaker button on replies");
+  fns.audPaintSettings({ ...base, setup: { model: "m.gguf", encoder: "e.gguf" }, speaks: true, speak_why: null });
+  assertEquals(rows(), { voice: [false, null, "", "The voice replies are read in"], speak: [false, null, "", ""], hidden: [false, false] }, "it speaks: enabled, as before");
+  assertStrictEquals(fns.audSpeaks(), true);
+  assert(!/innerHTML|insertAdjacentHTML|outerHTML/.test(paint), "the reason is set as text only");
+});
+
+Deno.test("AUD speak rows: a change to a greyed VOICE or Read replies aloud is put back and saves nothing; a saved tick is kept and sent with other changes", async () => {
+  const { $, fns, saves } = audSpeakRowsPage();
+  const deaf = { ok: true, problem: null, models: {}, languages: [], speaks: false, speak_why: "cannot speak", setup: { model: "m.gguf", encoder: "e.gguf", voice: "female", speakReplies: true } };
+  fns.audPaintSettings(deaf);
+  assertEquals([$("eaud-speak").checked, $("eaud-voice").value], [true, "female"], "greyed, still ticked");
+  $("eaud-speak").checked = false;
+  await fns.audSetupChanged();
+  assertEquals([saves.length, $("eaud-speak").checked], [0, true], "the switch pressed: put back, nothing saved");
+  $("eaud-voice").value = "male";
+  await fns.audSetupChanged();
+  assertEquals([saves.length, $("eaud-voice").value], [0, "female"], "VOICE changed: put back, nothing saved");
+  $("eaud-min").value = "7";
+  await fns.audSetupChanged();
+  assertEquals(saves.length, 1, "VALIDITY: another field still saves");
+  const sent = (saves[0] as { setup: { speakReplies: boolean; voice: string; fileMinutes: number } }).setup;
+  assertEquals([sent.speakReplies, sent.voice, sent.fileMinutes], [true, "female", 7], "with the saved tick and voice kept");
+  fns.audPaintSettings({ ...deaf, speaks: true, speak_why: null });
+  $("eaud-speak").checked = false;
+  await fns.audSetupChanged();
+  assertEquals([saves.length, (saves[1] as { setup: { speakReplies: boolean } }).setup.speakReplies], [2, false], "once it speaks, the switch saves as before");
 });
 
 const audExists = (p: string) => { try { Deno.statSync(p); return true; } catch { return false; } };
