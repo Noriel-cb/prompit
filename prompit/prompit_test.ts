@@ -78564,7 +78564,11 @@ Deno.test("wave C (S1): a script run refuses a deny list that is partial, and a 
 
 Deno.test("wave C (S5): the Windows short-name lookup runs under UTF-8 and each line must say cmd found the path; a path with a letter outside ASCII that it did not find refuses the list", () => {
   const src = Deno.readTextFileSync(new URL("./prompit_scriptreads.ts", import.meta.url));
-  assert(src.includes('`/d /c chcp 65001>nul & for /f "usebackq delims=" %I in ("${list}") do @echo %~aI?%~sI`'), "the lookup's command line");
+  // The chcp is its own cmd, before the lookup's (Wave C recheck on Windows 11: inside the same cmd it reached only the
+  // next lookup, so the first one in each server was refused).
+  const chcpAt = src.indexOf('args: ["/d /c chcp 65001>nul"],'), lookAt = src.indexOf('args: [`/d /c for /f "usebackq delims=" %I in ("${list}") do @echo %~aI?%~sI`],');
+  assert(chcpAt > 0 && lookAt > chcpAt, "chcp in a cmd of its own, then the lookup");
+  assert(!src.includes("chcp 65001>nul &"), "not in the lookup's own cmd");
   assertEquals(RW2SR.shortLine("--a--------?C:\\p\\ENV~1"), { found: true, short: "C:\\p\\ENV~1" });
   assertEquals(RW2SR.shortLine("?C:\\p\\.env"), { found: false, short: "C:\\p\\.env" });
   assertEquals([RW2SR.shortLine("C:\\p\\.env"), RW2SR.shortLine("--a--------?")], [null, null], "not that shape: no answer");
@@ -78776,6 +78780,9 @@ Deno.test("wave C (M5, Windows watchdog): freshness first, the port and the comm
   const kill = at('Note "kill did not take; leaving it for a person (the lock is kept and nothing is restarted)"; exit 0 }');
   assert(kill < at("Remove-Item $lock -Force") && kill < at('Note ("restarting: {0}" -f $Launcher)'), "a failed kill exits before the lock is removed or the launcher run");
   assert(at("not restarting: port {0} is still held") < at('Note ("restarting: {0}" -f $Launcher)'), "a held port stops the restart");
+  // MEASURED on Windows PowerShell 5.1 (Wave C recheck): one listener unrolls to a CimInstance with no .Count, so the
+  // count is taken of an array.
+  at("$held = @(Listeners $ownerPort)");
   assert(!/[^\x00-\x7f]/.test(ps), "ASCII only: Windows PowerShell 5.1 reads a file with no BOM in the ANSI code page");
 });
 

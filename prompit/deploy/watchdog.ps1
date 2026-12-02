@@ -115,7 +115,9 @@ if ($Restart -and $Launcher -and (Test-Path $Launcher)) {
   # Wave C (audit M5c): never a second PROMPIT beside a process that still holds the port (one this watchdog could not
   # name as PROMPIT, or anyone's): it would refuse to start anyway.
   if ($ownerPort) {
-    $held = Listeners $ownerPort
+    # @( ): MEASURED on Windows PowerShell 5.1, one listener (PROMPIT binds 127.0.0.1 only) comes back unrolled as a
+    # single CimInstance whose .Count is empty, so a held port read as free.
+    $held = @(Listeners $ownerPort)
     if ($held.Count -gt 0) { Note ("not restarting: port {0} is still held by pid {1}; leaving it for a person" -f $ownerPort, $held[0].OwningProcess); exit 0 }
   }
   Note ("restarting: {0}" -f $Launcher)

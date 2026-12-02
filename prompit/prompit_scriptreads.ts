@@ -510,9 +510,16 @@ export async function denySpellings(root: string, deny: string[], signal?: Abort
     // double-clicked prompit.bat, MEASURED on the operator's PC) a path with a letter outside ASCII did not resolve,
     // `%~sI` handed it back unchanged, and no short spelling was denied. So the lookup runs under UTF-8 (65001), and
     // each line carries the file's attributes before a `?` (never part of a Windows path): empty attributes mean cmd
-    // did not find the path, whatever the code page did, and that is judged below.
+    // did not find the path, whatever the code page did, and that is judged below. The chcp is a cmd of its own, run
+    // first: MEASURED on Windows 11 (Wave C recheck), a cmd reads the list in the code page it STARTED with, so a chcp
+    // inside the same cmd reached only the next lookup and the first one in each server was refused. Its outcome is not
+    // judged: with no console to set it fails, and the proof per line below fails closed.
+    await new Deno.Command(windowsTool(WINDOWS_PROGRAMS.cmd), {
+      args: ["/d /c chcp 65001>nul"],
+      windowsRawArguments: true, stdin: "null", stdout: "null", stderr: "null", signal: ctl.signal,
+    }).output();
     const r = await new Deno.Command(windowsTool(WINDOWS_PROGRAMS.cmd), {
-      args: [`/d /c chcp 65001>nul & for /f "usebackq delims=" %I in ("${list}") do @echo %~aI?%~sI`],
+      args: [`/d /c for /f "usebackq delims=" %I in ("${list}") do @echo %~aI?%~sI`],
       windowsRawArguments: true, stdin: "null", stdout: "piped", stderr: "null", signal: ctl.signal,
     }).output();
     shorts = new TextDecoder().decode(r.stdout).split(/\r?\n/).filter((l) => l !== "");
