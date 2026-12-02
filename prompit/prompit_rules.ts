@@ -237,8 +237,20 @@ export function stripPrompitSection(md: string, name: string): string {
   // own heading test took `#note` for a heading and stopped there, and it skipped a fenced section the parser enforced.
   const lines = String(md ?? "").split(/\r?\n/);
   const drop = new Set<number>();
-  for (const r of sectionRanges(lines, name.trim())) for (let i = r.at; i < r.end; i++) drop.add(i);
+  for (const r of sectionRanges(lines, name.trim())) {
+    // A section headed inside a code fence (an example) ends here where that fence closes: what follows the fence is the
+    // operator's own text, and the model keeps it. The parsers' reading is unchanged.
+    const end = r.fenced ? fenceCloseBefore(lines, r.at, r.end) : r.end;
+    for (let i = r.at; i < end; i++) drop.add(i);
+  }
   return lines.filter((_, i) => !drop.has(i)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** The line of the fence that closes a fenced section's code block, or `end` when there is none before it. */
+function fenceCloseBefore(lines: string[], at: number, end: number): number {
+  const fence = /^\s{0,3}(```|~~~)/;
+  for (let i = at + 1; i < end; i++) if (fence.test(lines[i])) return i;
+  return end;
 }
 
 /**

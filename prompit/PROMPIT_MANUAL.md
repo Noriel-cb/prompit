@@ -4671,6 +4671,7 @@ with an example you can copy. It is the same guide as below, always to hand.
   A section written inside a ```` ``` ```` block has always been enforced; its `canary:` bait and its
   finish line used to stay in the model's copy. A `#note` line inside `## PROMPIT-DONE` no longer cuts
   the section short in that copy either (it is not a heading, as the parser has always read it).
+  Such a section is left out only up to the fence that closes it: your text after the fence stays.
 - `test-timeout:` — seconds a sandbox script or test may run in a **Pump** run (v12.91), when
   60 is too short for your tests: `test-timeout: 180`. Whole seconds, up to 300; a bigger number is
   held to 300. The model cannot change it, because it cannot write `PROMPIT.md`. The memory,

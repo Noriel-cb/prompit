@@ -13745,6 +13745,11 @@ Deno.test("audit S9.3, S9.4: the sections PROMPIT enforces are the sections the 
   const fencedDone = "```\n## PROMPIT-DONE\nexists: secret-target.txt\n```\n";
   assertEquals(WA_RULES.parseDoneChecks(fencedDone).checks.length, 1);
   assert(!WA_RULES.rulesTextForModel(fencedDone).includes("secret-target"), WA_RULES.rulesTextForModel(fencedDone));
+  // An example finish line in a fence: the operator's text after the fence stays in the model's copy.
+  const example = "# P\n\nAn example:\n```md\n## PROMPIT-DONE\nexists: example.txt\n```\n\n## Coding style\nUse tabs.\n";
+  assertEquals(WA_RULES.parseDoneChecks(example).checks, [{ kind: "exists", rel: "example.txt" }], "VALIDITY: the fenced example is enforced, as before");
+  const copy = WA_RULES.rulesTextForModel(example);
+  assert(copy.includes("## Coding style") && copy.includes("Use tabs.") && !copy.includes("exists: example.txt"), "the text after the fence stays: " + copy);
 });
 
 Deno.test("audit S9.5: units are warned, the stricter duplicate wins, and a second section is merged in and warned", () => {
@@ -14358,6 +14363,11 @@ Deno.test("tools: the child gets EXACTLY the allowlist - a real spawn writes whe
     assert(!r.error, "spawned: " + (r.error ?? ""));
     assertEquals(Deno.readTextFileSync(joinPath(outDir, "ok.txt")), 'args={"n":1}', "VALIDITY: the allowed write landed and the arguments arrived on stdin");
     assert(/elsewhere: NotCapable/.test(r.stdout), "the other folder is refused by the OS-level permission: " + r.stdout);
+    // Audit S16.3: the folder is checked at the call too: a file added beside the script after loading is refused there.
+    Deno.writeTextFileSync(joinPath(dir, "helper.ts"), "export {};\n");
+    const added = await runOperatorTool(m, '{"n":3}');
+    assert(added.error && /re-seal this tool/.test(added.error), "a file added beside the script is refused at the call: " + JSON.stringify(added));
+    Deno.removeSync(joinPath(dir, "helper.ts"));
     // v11.50: the seal was checked once when the RUN started, so a script
     // edited while a long loop was going ran unchecked for the rest of it.
     // Re-hashed at every call now: the gap between the check and the use, on
