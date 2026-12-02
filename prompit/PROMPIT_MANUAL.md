@@ -1235,7 +1235,8 @@ Windows: a script read a file outside the project through a junction in `dist/` 
   depth in a generated folder;
 - **`.git` is denied whole**, wherever it is. Every config in it can hold a remote's password
   or token, and the `read` action now refuses any `config` file under `.git/` too (a
-  submodule's `.git/modules/<name>/config`, a worktree's), not only `.git/config`.
+  submodule's `.git/modules/<name>/config`, a worktree's), not only `.git/config`. The `read`
+  action is kept out of `.git` too: it is told the read wall keeps the file back, with no strike.
 
 The look is by names, and took 0.5 to 0.8 seconds on a `node_modules` of 220,000 entries
 (measured in the cloud). Past 500,000 entries in generated folders no rule reaches into, the

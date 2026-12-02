@@ -78487,9 +78487,11 @@ Deno.test({
       Deno.symlinkSync(`${root}/node_modules/.pnpm/a@1/node_modules/a`, `${root}/node_modules/a`);  // pnpm's own: inside
       Deno.symlinkSync(`${root}/private`, `${root}/node_modules/@w/priv`);                // inside, to a fenced folder
       Deno.symlinkSync(root, `${root}/node_modules/@w/self`);                             // inside, to the project itself
+      Deno.mkdirSync(`${root}/private/sub`); Deno.writeTextFileSync(`${root}/private/sub/q.txt`, "Q");
+      Deno.symlinkSync(`${root}/private/sub`, `${root}/node_modules/@w/deep`);           // inside, to a folder inside a fenced one
       const fence = RULES1275A.scriptFenceFor(RULES1275A.parseEnforce("## PROMPIT-ENFORCE\ndeny-read: private/**\n"));
       const got = wcList(root, fence).rels;
-      for (const want of ["dist/outdir", "build/deep/er/out.txt", "dist/dangling", "node_modules/@w/priv", "node_modules/@w/self", "private"]) {
+      for (const want of ["dist/outdir", "build/deep/er/out.txt", "dist/dangling", "node_modules/@w/deep", "node_modules/@w/priv", "node_modules/@w/self", "private"]) {
         assert(got.includes(want), `${want} is kept from a script: ` + JSON.stringify(got));
       }
       assert(!got.some((d) => d.startsWith("node_modules/a") || d.includes(".pnpm")), "pnpm's own links and files stay readable: " + JSON.stringify(got));
@@ -78536,6 +78538,13 @@ Deno.test("wave C (S1): past its own bound the walk of generated folders no rule
     const fence = RULES1275A.scriptFenceFor(RULES1275A.parseEnforce("## PROMPIT-ENFORCE\ndeny-read: **/f1.js\n"));
     const refused = scriptDenyList(root, fence, { ignored: 3 });
     assert("refuse" in refused && /generated folders hold more than 3 files/.test(refused.refuse), "a rule that reaches in: refused, as before: " + JSON.stringify(refused));
+    // More than 40 folders down where no rule reaches: the walk stops there and says so.
+    let deep = `${root}/node_modules`;
+    for (let i = 0; i < 42; i++) deep += "/d";   // one-letter names keep the path well under Windows's 260 characters
+    Deno.mkdirSync(deep, { recursive: true });
+    Deno.writeTextFileSync(`${deep}/.env`, "K=1");
+    const tooDeep = wcList(root);
+    assert(tooDeep.partial && /folders deep/.test(tooDeep.partial), "too deep: partial, and why: " + JSON.stringify(tooDeep.partial));
   } finally { Deno.removeSync(root, { recursive: true }); }
 });
 
@@ -78644,11 +78653,20 @@ Deno.test({
       const p2 = Deno.makeTempDirSync({ prefix: "prompit_wc_s2q_" });
       try {
         assertEquals(await RW2SB.scriptWrapProof(p2), "a file in the temp folder was read inside it");
+        // Each other place the proof looks, shown by itself, is refused for that one.
+        RW2SB.SCRIPT_WRAP_TEST_SEAM.extraArgs = ["--ro-bind", "/etc/passwd", "/etc/passwd"];
+        assertEquals(await RW2SB.scriptWrapProof(p2), "/etc/passwd was read inside it");
+        const own = CFG1269.SANDBOX_WORKER.replace(/\/[^/]+$/, "");
+        RW2SB.SCRIPT_WRAP_TEST_SEAM.extraArgs = ["--ro-bind", own, own];
+        assertEquals(await RW2SB.scriptWrapProof(p2), "a link in the project to a file in PROMPIT's own folder was read inside it");
+        RW2SB.SCRIPT_WRAP_TEST_SEAM.extraArgs = ["--ro-bind", "/", "/"];
         const off = await RW2SB.sandboxSelfTest(root);
         const offState = RW2SB.scriptWrapState as { on: boolean; note: string | null; tried?: boolean } | null;
         assert(off.ok && offState?.on === false && offState.tried === true, "off, with the reason, and the self-test still passes: " + JSON.stringify([off, offState]));
         const still = await RW2SB.sandboxRun(root, "s.ts");
         assert(still.ok, "scripts then run in today's wrap: " + JSON.stringify(still));
+        const sv = JSON.parse(still.stdout.trim().split("\n").pop()!);
+        assert(typeof sv.tmp === "string" && sv.tmp.startsWith(`${root}/.prompit_run/`), "and its temp folder is still the project's own (S15): " + sv.tmp);
       } finally { RW2SB.SCRIPT_WRAP_TEST_SEAM.extraArgs = null; Deno.removeSync(p2, { recursive: true }); }
     } finally {
       Deno.removeSync(root, { recursive: true }); Deno.removeSync(outside);
@@ -78661,7 +78679,12 @@ Deno.test("wave C (S2): a run whose scripts' wrap is off while bubblewrap is the
   const src = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
   assert(/if \(scriptWrapAtStart && !scriptWrapAtStart\.on && scriptWrapAtStart\.tried\) \{/.test(src), "only when tried and off");
   assert(src.includes('alertReadWallOff(project, "script-wrap", `the scripts\' kernel wrap is off for this run: ${note}`);'), "alerted, once per project per server start");
-  assert(src.includes("● scripts' kernel wrap OFF (${note})"), "said");
+  assert(src.includes("emit({ event: \"SHELL_OUTPUT\", payload: `● scripts' kernel wrap OFF (${note})"), "said, on a line of its own");
+  assert(src.includes("loopAudit(project, \"read-wall\", `the scripts' kernel wrap is off for this run: ${note}`);"), "audited");
+  // The import check and the type check run in a wall of their own too (analysisWall), never in the shared scratch.
+  const sb = Deno.readTextFileSync(new URL("./prompit_sandbox.ts", import.meta.url));
+  assertEquals([...sb.matchAll(/SCRIPT_GRAPH_OUTPUT_CAP, aw\.opts\)/g)].length, 2, "both deno info children");
+  assertEquals([...sb.matchAll(/CODECHECK_OUTPUT_CAP, aw\.opts\)/g)].length, 1, "and the deno check child");
 });
 
 /** A dummy PROMPIT (or courier) for the watchdog: a deno running `name` in `dir`, listening on a port of its own.
@@ -78783,6 +78806,7 @@ Deno.test("wave C (M5, Windows watchdog): freshness first, the port and the comm
   // MEASURED on Windows PowerShell 5.1 (Wave C recheck): one listener unrolls to a CimInstance with no .Count, so the
   // count is taken of an array.
   at("$held = @(Listeners $ownerPort)");
+  at("if ($held.Count -gt 0) {");
   assert(!/[^\x00-\x7f]/.test(ps), "ASCII only: Windows PowerShell 5.1 reads a file with no BOM in the ANSI code page");
 });
 
