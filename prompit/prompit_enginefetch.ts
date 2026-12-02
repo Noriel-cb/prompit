@@ -2,10 +2,10 @@
 // The fetch child, in two modes that share nothing but the two hosts and the one redirect rule. Nothing else.
 //
 //   1. The engine Download (updates step 3): fetches ONE pinned llama.cpp archive to ONE `.part` file and checks it.
-//   2. Check for updates (updates step 2): asks PROMPIT's own repository which full release is the latest, or fetches that
-//      release's Linux update package to ONE `.part` file. (A second mode of this child rather than a new file: a release
-//      that adds a file to the install cannot be taken by an older install's Update from a file, whose release names
-//      do not hold it.)
+//   2. Check for updates (updates step 2): asks PROMPIT's own repository which full release is the latest, or fetches ONE
+//      file of that release to ONE `.part` file: the Linux update package, or (the desktop app's updates) SHA256SUMS,
+//      SHA256SUMS.sig or one desktop installer. (A second mode of this child rather than a new file: a release that adds a
+//      file to the install cannot be taken by an older install's Update from a file, whose release names do not hold it.)
 //
 // It is never imported by the server; prompit_engines.ts and prompit_updaterepo.ts start it as its own process, with only
 // what one press needs:
@@ -112,17 +112,23 @@ export async function runEngineFetch(spec: EngineFetchSpec, fetcher: typeof fetc
  * is never "latest"). Its Location must be exactly https://github.com/<repo>/releases/tag/<tag>, the tag a v and two or
  * three numbers. The body is never read.
  *
- * Download: ONE GET of https://github.com/<repo>/releases/download/<tag>/prompit-<tag without v>-linux.tar.gz with
- * redirects off; the answer must be a 302 to the asset host (assetLocation, the engine's own rule); ONE GET there, redirects
- * off, which must answer 200. The body goes to a NEW file (never over another) under UPDATE_MAX_BYTES. There is no hash to
- * pin (the release is not known in advance): the server's check of the release signature under this install's pinned key
- * is the gate, and nothing is installed without it. */
+ * Download: ONE GET of https://github.com/<repo>/releases/download/<tag>/<name> with redirects off; the answer must be a
+ * 302 to the asset host (assetLocation, the engine's own rule); ONE GET there, redirects off, which must answer 200. The
+ * body goes to a NEW file (never over another) under the name's own ceiling. <name> is read from the `.part` the line
+ * names, and must be one of the five fixed names of that tag (updateFetchNames); nothing else is ever asked for. There is
+ * no hash to pin (the release is not known in advance): the server's checks are the gate. The update package is held to
+ * the release signature under this install's pinned key; a desktop installer to SHA256SUMS signed by that same key, and
+ * PROMPIT never runs it (the operator does). */
 
 /** PROMPIT's own repository. Fixed here, in signed code. */
 export const UPDATE_REPO = "Noriel-cb/prompit";
 /** The package ceiling, prompit_unpack.ts's UNPACK_MAX_PACKED (not imported: the child imports nothing of PROMPIT's). The
  *  suite holds the two equal. */
 export const UPDATE_MAX_BYTES = 32 * 1024 * 1024;
+/** SHA256SUMS and SHA256SUMS.sig: a few lines each (v0.1.0's SHA256SUMS is 365 bytes). */
+export const SUMS_MAX_BYTES = 64 * 1024;
+/** A desktop installer (v0.1.0: the setup file 33,521,616 bytes, the .deb 46,207,788). */
+export const INSTALLER_MAX_BYTES = 200 * 1024 * 1024;
 
 const TAG_RE = /^v\d{1,6}\.\d{1,6}(?:\.\d{1,6})?$/;
 /** A release tag in the shape PROMPIT's versions take (parseVersion in prompit_apply.ts): a v and two or three numbers. */
@@ -130,10 +136,32 @@ export function isReleaseTag(s: unknown): s is string { return typeof s === "str
 
 /** The update package's name in a release: prompit_package.ts names the archive it builds the same way. */
 export function updateAssetName(tag: string): string { return `prompit-${tag.slice(1)}-linux.tar.gz`; }
+/** The Windows desktop installer's name in a release (v0.1.0: PROMPIT-0.1.0-setup.exe). */
+export function setupAssetName(tag: string): string { return `PROMPIT-${tag.slice(1)}-setup.exe`; }
+/** The Linux desktop installer's name in a release (v0.1.0: prompit_0.1.0_amd64.deb). */
+export function debAssetName(tag: string): string { return `prompit_${tag.slice(1)}_amd64.deb`; }
+/** Every file of a release this child may fetch, each with its own ceiling. Nothing else is ever asked for. */
+export function updateFetchNames(tag: string): Map<string, number> {
+  return new Map([
+    [updateAssetName(tag), UPDATE_MAX_BYTES],
+    ["SHA256SUMS", SUMS_MAX_BYTES],
+    ["SHA256SUMS.sig", SUMS_MAX_BYTES],
+    [setupAssetName(tag), INSTALLER_MAX_BYTES],
+    [debAssetName(tag), INSTALLER_MAX_BYTES],
+  ]);
+}
+/** The release file a `.part` path is named for, or null unless it is one of the tag's fixed names. */
+export function fetchNameOfPart(tag: string, out: string): string | null {
+  if (!isReleaseTag(tag) || !out.endsWith(".part")) return null;
+  const cut = Math.max(out.lastIndexOf("/"), out.lastIndexOf("\\"));
+  if (cut < 0) return null;
+  const name = out.slice(cut + 1, -".part".length);
+  return updateFetchNames(tag).has(name) ? name : null;
+}
 /** The one address a check asks. */
 export function latestUrl(): string { return `https://${FETCH_HOST}/${UPDATE_REPO}/releases/latest`; }
 /** The one address a download starts from. */
-export function assetUrl(tag: string): string { return `https://${FETCH_HOST}/${UPDATE_REPO}/releases/download/${tag}/${updateAssetName(tag)}`; }
+export function assetUrl(tag: string, name = updateAssetName(tag)): string { return `https://${FETCH_HOST}/${UPDATE_REPO}/releases/download/${tag}/${name}`; }
 
 export type UpdateFetchSpec = { mode: "check" } | { mode: "download"; tag: string; out: string };
 
@@ -142,9 +170,8 @@ export function parseUpdateFetchArgs(args: string[]): UpdateFetchSpec | null {
   if (args.length === 1 && args[0] === "update-check") return { mode: "check" };
   if (args.length !== 3 || args[0] !== "update-download") return null;
   const [, tag, out] = args;
-  // The `.part` is named for the one file this tag's release holds, so the server and the child agree on it.
-  if (!isReleaseTag(tag)) return null;
-  if (!out.endsWith("/" + updateAssetName(tag) + ".part") && !out.endsWith("\\" + updateAssetName(tag) + ".part")) return null;
+  // The `.part` is named for the one file of this tag's release it is fetched for, so the server and the child agree on it.
+  if (!isReleaseTag(tag) || !fetchNameOfPart(tag, out)) return null;
   return { mode: "download", tag, out };
 }
 
@@ -178,8 +205,11 @@ export async function runUpdateCheck(fetcher: typeof fetch = fetch): Promise<str
 
 /** One download to `out` (a new file). Returns the bytes written; throws on everything that is not exactly the two hops. */
 export async function runUpdateDownload(tag: string, out: string, fetcher: typeof fetch = fetch): Promise<number> {
-  const name = updateAssetName(tag);
-  const first = await fetcher(assetUrl(tag), { redirect: "manual", headers: { accept: "application/octet-stream" } });
+  const name = fetchNameOfPart(tag, out);
+  if (!name) throw new Error("the .part is not named for a file this child may fetch");
+  const max = updateFetchNames(tag).get(name)!;
+  const what = name === updateAssetName(tag) ? "an update package" : name.startsWith("SHA256SUMS") ? name : "an installer";
+  const first = await fetcher(assetUrl(tag, name), { redirect: "manual", headers: { accept: "application/octet-stream" } });
   const loc = first.headers.get("location");
   await drop(first);
   if (first.status === 404) throw new Error(`release ${tag} has no file named ${name}`);
@@ -189,7 +219,7 @@ export async function runUpdateDownload(tag: string, out: string, fetcher: typeo
   const res = await fetcher(next, { redirect: "manual", headers: { accept: "application/octet-stream" } });
   if (res.status !== 200) { await drop(res); throw new Error(`${said(ASSET_HOST, res.status)}${res.status >= 300 && res.status < 400 ? " (a second redirect, which is refused)" : ""}`); }
   const cl = res.headers.get("content-length");
-  if (cl !== null && !(/^\d{1,12}$/.test(cl) && Number(cl) <= UPDATE_MAX_BYTES)) { await drop(res); throw new Error(`the download host offered ${cl} bytes, more than an update package may be (${UPDATE_MAX_BYTES})`); }
+  if (cl !== null && !(/^\d{1,12}$/.test(cl) && Number(cl) <= max)) { await drop(res); throw new Error(`the download host offered ${cl} bytes, more than ${what} may be (${max})`); }
   if (!res.body) throw new Error("the download host sent no body");
   const file = await Deno.open(out, { write: true, createNew: true });
   let got = 0;
@@ -199,7 +229,7 @@ export async function runUpdateDownload(tag: string, out: string, fetcher: typeo
       const { value, done } = await r.read();
       if (done) break;
       if (!value || !value.length) continue;
-      if (got + value.length > UPDATE_MAX_BYTES) throw new Error(`the download host sent more than ${UPDATE_MAX_BYTES} bytes, more than an update package may be`);
+      if (got + value.length > max) throw new Error(`the download host sent more than ${max} bytes, more than ${what} may be`);
       let off = 0;
       while (off < value.length) off += await file.write(value.subarray(off));
       got += value.length;

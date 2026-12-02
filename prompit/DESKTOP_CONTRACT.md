@@ -303,7 +303,11 @@ differently, that goes through the PROMPIT side's plan, build, test, merge and r
         under it. Report what was built and measured in this contract.
 - **No remote content, no updater endpoint, no telemetry, no crash reporter** that sends
   anything off the machine (`CLAUDE.md` §0.4). An updater, if ever wanted, is a separate
-  decision for the operator.
+  decision for the operator. **One exception, decided by the operator on 2 December 2026 (v0.1.1):** PROMPIT itself
+  (not the shell) may, on the operator's press after a one-time consent, fetch the release's `SHA256SUMS`,
+  `SHA256SUMS.sig` and this system's installer from the repository's own Releases page, through its fetch child
+  (`github.com:443`, `release-assets.githubusercontent.com:443`). It checks them against the pinned release key and
+  saves the installer in Downloads; the operator runs it. The shell gains no updater.
 - **A page that is gone is loaded again (v12.74). [open, the shell's to build]** The operator has seen the
   window go blank after PROMPIT was minimised for a long while, or after it hung, and stay blank (27 October
   2026). The cause is not pinned: no WebView2 crash report and no application error on the Windows VM, which runs
@@ -397,7 +401,10 @@ the one place to read; each item names the version that set it.
    - `systemd-run` and `systemctl`, for renders, terminals and DEPLOY, and since v12.52 for the
      memory limit of model scripts (without them a run starts and says it has none).
 5. **What PROMPIT never does there:** run sudo (the butler user's setup is a command the
-   operator runs), download a program, or listen beyond 127.0.0.1.
+   operator runs), download a program, or listen beyond 127.0.0.1. **One exception (v0.1.1):** in the desktop app,
+   on the operator's press, PROMPIT downloads the release's `.deb`, checks it against `SHA256SUMS` signed by the pinned
+   release key, and saves it in `~/Downloads`. It never runs it and never runs sudo: the operator closes PROMPIT and
+   runs `sudo apt install ./prompit_<N.N.N>_amd64.deb` from that folder.
 6. **Not verified:**
    - any of it inside an AppImage, `.deb` or Flatpak of the shell;
    - WebKitGTK in place of Chromium: xterm, Promport's canvas, WebAudio and file drop
@@ -5377,8 +5384,20 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
   BUILD_ONLY); no new shipped file, port or permission; no new network destination: Check for updates (#3) is a second
   mode of the engine Download's child `prompit_enginefetch.ts`, same two hosts (`github.com:443`,
   `release-assets.githubusercontent.com:443`). The courier's code changes (`DISCORD_USER_AGENT` 0.1.1).**
-  - **Refused on a desktop-started PROMPIT**, exactly where Update from a file is (`TOKEN_HANDED_IN`): the button is drawn
-    greyed with "Updates come with a new installer", the daily check never runs, and no child is started.
+  - **On a desktop-started PROMPIT (`TOKEN_HANDED_IN`) the desktop app fetches its new installer** (Updates: Desktop app
+    fetches new installers). Update from a file, Go back and the `.tar.gz` download stay refused there: the shell owns
+    the program files. Check for updates, the daily check (off by default, a check only), the dot and Got it work when
+    the install's signature check passed, a release key is pinned and `--unsigned` was not passed (the source-copy check
+    does not apply: the Windows desktop app runs `prompit_server.ts`). **Download installer vX.Y.Z** fetches
+    `SHA256SUMS`, `SHA256SUMS.sig` and `PROMPIT-<N.N.N>-setup.exe` (Windows) or `prompit_<N.N.N>_amd64.deb` (Linux)
+    through the same child and hosts; the `.sig` must verify under the pinned release key (`signing_fingerprint`, not
+    the seal key), the installer's SHA-256 must match its one line, and the version must be newer. Only then is it saved
+    in the operator's Downloads folder (never over another file), and **Show the installer** opens that folder through
+    DEPLOY's existing open (Explorer on Windows, xdg-open on Linux). PROMPIT never starts the installer and never runs
+    sudo. Where the install is refused, the top line gives the reason and the daily row is hidden. No new route, port,
+    permission, state field or shipped file; `POST /api/update/repo/status` gains `installer` and `saved`, and
+    `POST /api/update/status` gains `installer`. Each release now attaches `SHA256SUMS.sig`
+    (`prompit_package.ts sums <folder> [key]`).
   - New routes `POST /api/update/repo/{status,consent,check,daily,download}`, behind the token like every `/api` route.
     New state field `update_repo` (only when set). New socket event `UPDATE_FOUND`.
   - **The Linux archive's default name** (`prompit_package.ts linux-archive` with no output path) is now
@@ -5387,4 +5406,6 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
   - **Page and loop only (#1, #2, #4, #5):** PROMPIT's own chat cards wear a grey frame (#1); a saved Pump or Prop chat
     keeps its THINKING card after the run (#2); a Pump step whose engine reported output that never arrived says so
     (`output-lost`, display and record only, #4); Inkling's glued patch fences and bare read calls are taken (#5).
-  - **For the shell:** nothing to change.
+  - **For the shell:** nothing to change. The desktop side confirms two things on the PC: the setup file updates an
+    existing install in place and keeps the stores beside it; and after `apt install` of a newer `.deb`, the shell's
+    `install_linux.rs` copies the new files to `~/.local/share/PROMPIT` at the next start.

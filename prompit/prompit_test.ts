@@ -70451,6 +70451,418 @@ Deno.test("update check: a downloaded package goes through Update from a file's 
   }
 });
 
+/* ---------- UPDATES: the desktop app fetches its new installer ----------
+ * In the desktop app Update from a file stays refused; Check for updates works, and its Download fetches SHA256SUMS, its
+ * signature and this system's installer, checks all three, and saves the installer in Downloads for the operator to run. */
+Deno.test("desktop updates: the fetch child takes the four new names, each only under its own tag and ceiling; every other rule stays as strict", async () => {
+  const P = URF.parseUpdateFetchArgs;
+  const d = "/i/.prompit_update/installer-1/";
+  for (const n of ["SHA256SUMS", "SHA256SUMS.sig", "PROMPIT-0.2.0-setup.exe", "prompit_0.2.0_amd64.deb", "prompit-0.2.0-linux.tar.gz"]) {
+    assertEquals(P(["update-download", "v0.2.0", d + n + ".part"]), { mode: "download", tag: "v0.2.0", out: d + n + ".part" }, n);
+    assertEquals(P(["update-download", "v0.2.0", "C:\\i\\d\\" + n + ".part"])?.mode, "download", n + " (a Windows path)");
+  }
+  assertEquals([URF.setupAssetName("v0.1.0"), URF.debAssetName("v0.1.0")], ["PROMPIT-0.1.0-setup.exe", "prompit_0.1.0_amd64.deb"], "v0.1.0's real asset names");
+  for (const bad of [
+    ["update-download", "v0.2.0", d + "PROMPIT-0.2.1-setup.exe.part"], ["update-download", "v0.2.0", d + "prompit_0.2.1_amd64.deb.part"],
+    ["update-download", "v0.2.0", d + "prompit-0.2.0-setup.exe.part"], ["update-download", "v0.2.0", d + "PROMPIT-0.2.0-setup.msi.part"],
+    ["update-download", "v0.2.0", d + "prompit_0.2.0_arm64.deb.part"], ["update-download", "v0.2.0", d + "SHA256SUMS"], ["update-download", "v0.2.0", d + "sha256sums.part"],
+    ["update-download", "v0.2.0", d + "SHA256SUMS.asc.part"], ["update-download", "v0.2.0", d + "SHA512SUMS.part"], ["update-download", "v0.2.0", "SHA256SUMS.part"],
+    ["update-download", "v0.2.0", d + "x/../SHA256SUMS.sig.part/"], ["update-download", "v0.2.0-rc1", d + "SHA256SUMS.part"], ["update-download", "0.2.0", d + "SHA256SUMS.part"],
+    ["update-download", "v0.2.0", d + "PROMPIT-0.2.0-setup.exe.part", "extra"], ["update-download", "v0.2.0", d + "prompit-0.2.0-windows.zip.part"],
+  ]) assertEquals(P(bad), null, JSON.stringify(bad));
+  assertEquals([URF.SUMS_MAX_BYTES, URF.INSTALLER_MAX_BYTES], [64 * 1024, 200 * 1024 * 1024], "each name's own ceiling");
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_dkfetch_" }).replaceAll("\\", "/");
+  const asset = "https://release-assets.githubusercontent.com/github-production-release-asset/1/x?sig=s";
+  const body = new TextEncoder().encode("bytes ".repeat(100));
+  const big = (n: number) => () => { let i = 0; return new ReadableStream<Uint8Array>({ pull(c) { if (i++ < n) c.enqueue(new Uint8Array(1024)); else c.close(); } }); };
+  let k = 0;
+  const out = (name: string) => { const p = `${dir}/${k++}/${name}.part`; Deno.mkdirSync(p.slice(0, p.lastIndexOf("/")), { recursive: true }); return p; };
+  const exists = (p: string) => { try { Deno.lstatSync(p); return true; } catch { return false; } };
+  try {
+    for (const name of ["SHA256SUMS", "SHA256SUMS.sig", "PROMPIT-0.2.0-setup.exe", "prompit_0.2.0_amd64.deb"]) {
+      const ok = urHost({ status: 302, location: asset }, { status: 200, body, length: String(body.length) });
+      const p = out(name);
+      assertEquals(await URF.runUpdateDownload("v0.2.0", p, ok.f), body.length, name);
+      assertEquals(ok.seen.map((s) => [s.url, s.redirect]), [["https://github.com/Noriel-cb/prompit/releases/download/v0.2.0/" + name, "manual"], [asset, "manual"]], name + ": the one name, two hops, redirects off");
+      assertEquals(Deno.readFileSync(p), body);
+      const cases: [string, Parameters<typeof urHost>, RegExp][] = [
+        ["missing", [{ status: 404 }], new RegExp(`has no file named ${name.replaceAll(".", "\\.")}`)],
+        ["another host", [{ status: 302, location: "https://evil.example/x" }], /somewhere other than release-assets/],
+        ["a second redirect", [{ status: 302, location: asset }, { status: 302, location: asset }], /a second redirect, which is refused/],
+      ];
+      for (const [what, hops, re] of cases) {
+        const h = urHost(...hops), p2 = out(name);
+        await urRejects(URF.runUpdateDownload("v0.2.0", p2, h.f), re, `${name}, ${what}`);
+        assert(h.seen.length <= 2 && !exists(p2), `${name}, ${what}: never a third request, nothing written`);
+      }
+      const there = out(name);
+      Deno.writeTextFileSync(there, "someone else's");
+      await urRejects(URF.runUpdateDownload("v0.2.0", there, urHost({ status: 302, location: asset }, { status: 200, body }).f), /exists/i, name + ": an existing .part");
+      assertEquals(Deno.readTextFileSync(there), "someone else's", name + ": untouched");
+    }
+    // The sums files' ceiling: 64 KB taken, one byte (or one chunk) more refused, by its length or by what is sent.
+    const s64 = urHost({ status: 302, location: asset }, { status: 200, body: big(64) });
+    assertEquals(await URF.runUpdateDownload("v0.2.0", out("SHA256SUMS"), s64.f), 64 * 1024, "exactly 64 KB is taken");
+    await urRejects(URF.runUpdateDownload("v0.2.0", out("SHA256SUMS.sig"), urHost({ status: 302, location: asset }, { status: 200, body, length: String(64 * 1024 + 1) }).f), /offered 65537 bytes, more than SHA256SUMS\.sig may be/, "a sums length over 64 KB");
+    await urRejects(URF.runUpdateDownload("v0.2.0", out("SHA256SUMS"), urHost({ status: 302, location: asset }, { status: 200, body: big(65) }).f), /sent more than 65536 bytes/, "a sums body over 64 KB");
+    // An installer's: 200 MB by its length (the body is never read past that).
+    for (const name of ["PROMPIT-0.2.0-setup.exe", "prompit_0.2.0_amd64.deb"]) {
+      await urRejects(URF.runUpdateDownload("v0.2.0", out(name), urHost({ status: 302, location: asset }, { status: 200, body, length: String(200 * 1024 * 1024 + 1) }).f), /more than an installer may be \(209715200\)/, name + ": over 200 MB");
+      const at40 = urHost({ status: 302, location: asset }, { status: 200, body: big(40 * 1024) });
+      assertEquals(await URF.runUpdateDownload("v0.2.0", out(name), at40.f), 40 * 1024 * 1024, name + ": 40 MB, more than the package's 32 MB, is taken");
+    }
+    // The package's own ceiling is unchanged.
+    await urRejects(URF.runUpdateDownload("v0.2.0", out("prompit-0.2.0-linux.tar.gz"), urHost({ status: 302, location: asset }, { status: 200, body: big(33 * 1024) }).f), /more than an update package may be/, "the package stays at 32 MB");
+    // A .part named for nothing it may fetch is refused before any request.
+    const none = urHost({ status: 302, location: asset });
+    await urRejects(URF.runUpdateDownload("v0.2.0", out("evil.exe"), none.f), /not named for a file this child may fetch/, "another name");
+    assertEquals(none.seen.length, 0, "no request for it");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+  const src = Deno.readTextFileSync(new URL("./prompit_enginefetch.ts", import.meta.url));
+  assert(!/^import (?!\{ createHash \} from "node:crypto";)/m.test(src), "the child still imports nothing of PROMPIT's");
+});
+
+Deno.test("desktop updates: availability is split: the installer path only with the token, a passed signature check and a pinned key; everywhere else as before", () => {
+  const A = URU.availabilityFrom;
+  const base = { desktop: false, unsigned: false, integrity: "ok", key: true, sourceCopy: false, os: "linux" };
+  // Without the token: exactly the old rule, word for word.
+  assertEquals(A(base), { ok: true, desktop: false, why: null });
+  assertEquals(A({ ...base, unsigned: true }), { ok: false, desktop: false, why: "PROMPIT was started with --unsigned, so nothing it says about itself can be trusted, and it takes no update." });
+  assertEquals(A({ ...base, integrity: "bad" }), { ok: false, desktop: false, why: "This install's own signature check did not pass (or it is not signed), so it takes no update." });
+  assertEquals(A({ ...base, key: false }), { ok: false, desktop: false, why: "This install has no pinned signing key, so no update can be checked against it." });
+  assertEquals(A({ ...base, sourceCopy: true }), { ok: false, desktop: false, why: "This is a source copy (it runs prompit_server.ts). Update it with git; Update from a file is for release installs." });
+  for (const os of ["windows", "linux"]) {
+    const d = { ...base, desktop: true, os };
+    assertEquals(A(d), { ok: false, desktop: true, installer: true, why: "PROMPIT was started by the desktop app. Updates come as a new installer that PROMPIT downloads and checks, and that you run." }, os);
+    assertEquals(A({ ...d, sourceCopy: true }).installer, true, os + ": the source-copy check does not apply (the Windows desktop app runs prompit_server.ts)");
+    for (const [what, x] of [["--unsigned", { unsigned: true }], ["a failed signature check", { integrity: "bad" }], ["no check yet", { integrity: "unchecked" }], ["no pinned key", { key: false }]] as const) {
+      const r = A({ ...d, ...x });
+      assert(!r.ok && r.desktop && r.installer === false && /^PROMPIT was started by the desktop app\. \S/.test(String(r.why)), `${os}, ${what}: refused, with its reason: ${r.why}`);
+    }
+  }
+  assertEquals(A({ ...base, desktop: true, os: "darwin" }), { ok: false, desktop: true, installer: false, why: "PROMPIT was started by the desktop app. Updates come with a new installer." }, "a system no installer is made for");
+  // The real function reads the real inputs: the suite is a source copy without the token, so it is refused as one.
+  const real = URU.updateAvailability();
+  assert(!real.ok && !real.installer && !real.desktop, "the suite's own copy: " + JSON.stringify(real));
+});
+
+/** Run `fn` as a desktop-started PROMPIT (the installer path open, or refused there), with the state, the pinned keys, the
+ *  Downloads folder and the child stood in, and every child start counted; all put back after. */
+async function dkWith(o: { installer: boolean; repo?: Record<string, unknown> | null; pin?: string | null; seal?: string | null; downloads?: string | null; answer?: (args: string[]) => { code: number; out: string; err: string } }, fn: (starts: string[][]) => Promise<void>): Promise<void> {
+  const st = UR_STATE.state();
+  const before = { repo: st.update_repo, pin: st.signing_fingerprint, seal: st.seal_fingerprint };
+  const starts: string[][] = [];
+  URU.setUpdateAvailabilityForTest(() => o.installer ? { ok: false, desktop: true, installer: true, why: URU.DESKTOP_INSTALLER_WHY } : { ok: false, desktop: true, installer: false, why: "a stand-in desktop refusal" });
+  UR.setUpdateRunnerForTest((args) => { starts.push(args); return Promise.resolve(o.answer ? o.answer(args) : { code: 0, out: JSON.stringify({ ok: true, tag: "v99.0.0" }), err: "" }); });
+  UR.setDownloadsDirForTest(o.downloads ?? null);
+  if (o.repo === null) delete st.update_repo; else if (o.repo) st.update_repo = UR_STATE.sanitizeUpdateRepo(o.repo);
+  if (o.pin !== undefined) st.signing_fingerprint = o.pin;
+  if (o.seal !== undefined) st.seal_fingerprint = o.seal;
+  try { await fn(starts); }
+  finally {
+    await urSettled().catch(() => {});
+    URU.setUpdateAvailabilityForTest(null);
+    UR.setUpdateRunnerForTest(null);
+    UR.setDownloadsDirForTest(null);
+    if (before.repo === undefined) delete st.update_repo; else st.update_repo = before.repo;
+    st.signing_fingerprint = before.pin;
+    if (before.seal === undefined) delete st.seal_fingerprint; else st.seal_fingerprint = before.seal;
+    UR_STATE.persistState(st);
+  }
+}
+
+Deno.test("desktop updates: Update from a file, Go back and the package stay refused there; no child starts before the allow or with the daily check off; the daily check never downloads", async () => {
+  const day = (h: number, m = 0) => new Date(2026, 11, 2, h, m, 0, 0).getTime();
+  const runs: string[][] = [];
+  const countRun = (_cmd: string, args: string[]) => { runs.push(args); return Promise.resolve({ code: 0, out: "{}", err: "" }); };
+  // The installer path open: Update from a file and Go back are refused with the desktop app's line, and start nothing.
+  await dkWith({ installer: true, repo: { consent: true, found: "v99.0.0", checked: 1 } }, async (starts) => {
+    const f = await URU.updateCheckEndpoint(urPost("/api/update/check", { path: "/x/prompit-99.0.0-linux.tar.gz" }), countRun as never);
+    assert(f.status === 409 && (await f.json()).error === URU.DESKTOP_INSTALLER_WHY, "Update from a file: refused");
+    const b = await URU.updateBackEndpoint();
+    assertEquals(b.status, 409, "Go back: refused");
+    assertEquals(runs.length, 0, "the unpacker was never started");
+    const s = await (await URU.updateStatusEndpoint()).json();
+    assertEquals([s.available, s.desktop, s.installer, s.why], [false, true, true, URU.DESKTOP_INSTALLER_WHY], "the window's top line");
+    const g = await (await UR.updateRepoStatusEndpoint()).json();
+    assertEquals([g.available, g.installer, g.found, g.saved], [true, true, "v99.0.0", null], "Check for updates and the dot work; nothing saved yet");
+    assertEquals((await UR.updateRepoCheckEndpoint()).status, 200, "a press checks");
+    assertEquals(starts.length, 1);
+    assert(starts.every((a) => a.includes("update-check")), "a check");
+  });
+  // Refused on the desktop app (no key, a failed check, --unsigned): nothing runs, nothing is found, same reason.
+  await dkWith({ installer: false, repo: { consent: true, daily: true, at: "09:00", tried: 1, found: "v99.0.0" } }, async (starts) => {
+    const c = await UR.updateRepoCheckEndpoint();
+    assert(c.status === 409 && (await c.json()).error === "a stand-in desktop refusal", "refused with the top line's reason");
+    assertEquals((await UR.updateRepoDownloadEndpoint(urPost("/api/update/repo/download", { version: "v99.0.0" }))).status, 409);
+    assertEquals([UR.updateAtStart(day(8)), UR.updateDailyTick(day(9, 1))], [false, false]);
+    const g = await (await UR.updateRepoStatusEndpoint()).json();
+    assertEquals([g.available, g.installer, g.why, g.found], [false, false, "a stand-in desktop refusal", null]);
+    assertEquals(starts.length, 0, "no child");
+  });
+  // Before the allow: nothing connects; allowed with the daily check off: nothing starts on its own.
+  await dkWith({ installer: true, repo: null }, async (starts) => {
+    const c = await UR.updateRepoCheckEndpoint();
+    assert(c.status === 409 && (await c.json()).needs_consent === true, "the check asks for the allow");
+    assertEquals((await UR.updateRepoDownloadEndpoint(urPost("/api/update/repo/download", { version: "v99.0.0" }))).status, 409);
+    assertEquals((await UR.updateRepoConsentEndpoint(urPost("/api/update/repo/consent", { allow: true }))).status, 200);
+    UR.updateAtStart(day(0));
+    for (let h = 0; h < 24; h++) assertEquals(UR.updateDailyTick(day(h, 30)), false);
+    assertEquals(starts.length, 0, "nothing started before the allow, or with the daily check off");
+  });
+  // The daily check on: a missed day runs once at start, and it is a check, never a download.
+  await dkWith({ installer: true, repo: { consent: true, daily: true, at: "09:00", tried: 0 } }, async (starts) => {
+    assertEquals(UR.updateAtStart(Date.now()), true);
+    await urSettled();
+    assert(starts.length === 1 && starts[0].includes("update-check") && !starts[0].includes("update-download") && !starts[0].some((x) => x.startsWith("--allow-write")), "a check only");
+  });
+});
+
+Deno.test("desktop updates: the installer is offered only under a SHA256SUMS signed by the pinned release key, at its signed hash, newer; saved in Downloads, never over another file; the work folder goes each time", async () => {
+  const { SCRIPT_DIR, PROMPIT_VERSION: V } = await import("./prompit_config.ts");
+  const upd = joinPath(SCRIPT_DIR, ".prompit_update");
+  const hadUpd = (() => { try { Deno.lstatSync(upd); return true; } catch { return false; } })();
+  assert(!hadUpd, "VALIDITY: no .prompit_update in this folder already (never written over)");
+  const root = Deno.makeTempDirSync({ prefix: "prompit_dkdl_" }).replaceAll("\\", "/");
+  const parts = V.slice(1).split(".").map(Number);
+  const newer = `v${parts[0]}.${parts[1]}.${(parts[2] ?? 0) + 1}`;
+  const os = Deno.build.os === "windows" ? "windows" : "linux";
+  const name = UR.desktopInstallerName(newer, os);
+  assertEquals([UR.desktopInstallerName("v0.1.0", "windows"), UR.desktopInstallerName("v0.1.0", "linux")], [URF.setupAssetName("v0.1.0"), URF.debAssetName("v0.1.0")], "the server and the child name the installers alike");
+  assertEquals([UR.SUMS_NAME, UR.SUMS_SIG_NAME], [UPD_PKG.SUMS_NAME, UPD_PKG.SUMS_SIG_NAME], "and the sums, as the sums command writes them");
+  const installer = new TextEncoder().encode("an installer, for the suite only\n".repeat(50));
+  try {
+    for (const d of ["k", "k2", "rel", "dl"]) Deno.mkdirSync(`${root}/${d}`);
+    const k = await UPD_SIGN.keygen(`${root}/k`);
+    const k2 = await UPD_SIGN.keygen(`${root}/k2`);
+    Deno.writeFileSync(`${root}/rel/${name}`, installer);
+    Deno.writeFileSync(`${root}/rel/${URF.updateAssetName(newer)}`, new TextEncoder().encode("the package\n"));
+    /** A release's three files: its SHA256SUMS (the sums command's own, or `text`), sealed by `key`, then `edit`ed. */
+    const release = async (key: string, text?: string, edit?: string, bytes = installer) => {
+      if (text === undefined) await UPD_PKG.writeSums(`${root}/rel`, key);
+      else { Deno.writeTextFileSync(`${root}/rel/SHA256SUMS`, text); await UPD_SIGN.seal(`${root}/rel/SHA256SUMS`, key); }
+      if (edit !== undefined) Deno.writeTextFileSync(`${root}/rel/SHA256SUMS`, edit);
+      return new Map<string, Uint8Array>([["SHA256SUMS", Deno.readFileSync(`${root}/rel/SHA256SUMS`)], ["SHA256SUMS.sig", Deno.readFileSync(`${root}/rel/SHA256SUMS.sig`)], [name, bytes]]);
+    };
+    const kp = `${root}/k/prompit_signing.key`, k2p = `${root}/k2/prompit_signing.key`;
+    const good = await release(kp);
+    const goodText = new TextDecoder().decode(good.get("SHA256SUMS")!);
+    assert(goodText.includes(`  ${name}\n`) && goodText.split("\n").length === 3, "VALIDITY: the sums command listed both files: " + goodText);
+    const hash = goodText.split("\n").find((l) => l.endsWith("  " + name))!.slice(0, 64);
+    /** The stand-in child: writes the named file of the release to the one .part its line names, or says it is missing. */
+    const child = (files: Map<string, Uint8Array>, asked: string[]) => (args: string[]) => {
+      const part = args[args.length - 1].replaceAll("\\", "/");
+      const f = part.slice(part.lastIndexOf("/") + 1, -".part".length);
+      asked.push(f);
+      const b = files.get(f);
+      if (!b) return { code: 1, out: JSON.stringify({ ok: false, error: `release ${newer} has no file named ${f}` }), err: "" };
+      Deno.writeFileSync(args[args.length - 1], b, { createNew: true });
+      return { code: 0, out: JSON.stringify({ ok: true, bytes: b.length }), err: "" };
+    };
+    const dl = `${root}/dl`, target = `${dl}/${name}`;
+    const leftovers = () => { try { return [...Deno.readDirSync(upd)].map((e) => e.name).filter((x) => /^(installer|download)-/.test(x)); } catch { return []; } };
+    const press = async (files: Map<string, Uint8Array>, more: { seal?: string | null; found?: string } = {}) => {
+      const asked: string[] = [];
+      let out: { status: number; body: Record<string, unknown>; asked: string[]; starts: string[][] } | null = null;
+      await dkWith({ installer: true, pin: k.fingerprint, seal: more.seal, downloads: dl, repo: { consent: true, found: more.found ?? newer, checked: 1 }, answer: child(files, asked) }, async (starts) => {
+        const r = await UR.updateRepoDownloadEndpoint(urPost("/api/update/repo/download", { version: newer }));
+        out = { status: r.status, body: await r.json(), asked, starts };
+        assertEquals(leftovers(), [], "the work folder is gone");
+      });
+      return out!;
+    };
+    // A pass: the installer is saved in Downloads, byte for byte, and the window is told where.
+    const p = await press(good);
+    assert(p.status === 200 && (p.body.installer as Record<string, unknown>)?.name === name, "a pass: " + JSON.stringify(p.body));
+    assertEquals(p.body.installer, { version: newer, name, folder: dl, os }, "what the window shows");
+    assertEquals(p.asked, ["SHA256SUMS", "SHA256SUMS.sig", name], "the sums, then the installer; never the package");
+    assert(p.starts.every((a) => a.includes("update-download") && a.some((x) => x.startsWith("--allow-write=")) && !a.some((x) => x.includes("linux.tar.gz"))), "only the download line, never the package");
+    assertEquals(Deno.readFileSync(target), installer, "saved in Downloads");
+    // Pressed again: the same file is already there, so it is used as it is.
+    const again = await press(good);
+    assertEquals(again.status, 200, "an installer already there with the signed hash is used: " + JSON.stringify(again.body));
+    assertEquals(Deno.readFileSync(target), installer);
+    // Another file of that name: refused, named, and left as it is.
+    Deno.writeTextFileSync(target, "the operator's own file\n");
+    const other = await press(good);
+    assert(other.status === 409 && String(other.body.error).includes(target) && /is not this installer\. It was left as it is/.test(String(other.body.error)), "refused and named: " + JSON.stringify(other.body));
+    assertEquals(Deno.readTextFileSync(target), "the operator's own file\n", "never written over");
+    Deno.removeSync(target);
+    // Each refusal: nothing in Downloads, the work folder gone.
+    const line = `${hash}  ${name}\n`;
+    const cases: [string, () => Promise<Map<string, Uint8Array>>, RegExp, { seal?: string }?][] = [
+      ["another key", () => release(k2p), /signed by another key/],
+      ["the seal key, where it differs from the release key", () => release(k2p), /signed by another key .* not this install's release key/, { seal: k2.fingerprint }],
+      ["SHA256SUMS changed after it was signed", () => release(kp, undefined, goodText.replace(/^[0-9a-f]/, (c) => c === "0" ? "1" : "0")), /does not pass its signature check.*changed since it was sealed/],
+      ["no SHA256SUMS.sig", async () => { const m = await release(kp); m.delete("SHA256SUMS.sig"); return m; }, /has no file named SHA256SUMS\.sig/],
+      ["no SHA256SUMS", async () => { const m = await release(kp); m.delete("SHA256SUMS"); return m; }, /has no file named SHA256SUMS\b/],
+      ["no installer in the release", async () => { const m = await release(kp); m.delete(name); return m; }, new RegExp(`has no file named ${name.replaceAll(".", "\\.")}`)],
+      ["a malformed line", () => release(kp, line + `${hash.toUpperCase()}  other.bin\n`), /line 2 of SHA256SUMS is not/],
+      ["a binary-mode line", () => release(kp, `${hash} *${name}\n`), /line 1 of SHA256SUMS is not/],
+      ["no final newline", () => release(kp, line.trimEnd()), /does not end with a newline/],
+      ["Windows line ends", () => release(kp, line.replace("\n", "\r\n")), /line 1 of SHA256SUMS is not/],
+      ["the installer listed twice", () => release(kp, line + line), /more than once/],
+      ["the installer not listed", () => release(kp, `${hash}  other.bin\n`), new RegExp(`lists no ${name.replaceAll(".", "\\.")}`)],
+      ["a wrong installer hash", () => release(kp, undefined, undefined, new TextEncoder().encode("another installer\n")), /does not match its line in the signed SHA256SUMS/],
+    ];
+    for (const [what, make, re, more] of cases) {
+      const r = await press(await make(), more ?? {});
+      assert(r.status >= 400 && re.test(String(r.body.error)), `${what}: refused for the right reason: ${r.status} ${JSON.stringify(r.body)}`);
+      assertEquals([...Deno.readDirSync(dl)].map((e) => e.name), [], `${what}: nothing in Downloads`);
+      if (what === "another key" || what.startsWith("SHA256SUMS changed") || what === "a malformed line") assertEquals(r.asked, ["SHA256SUMS", "SHA256SUMS.sig"], `${what}: the installer is never fetched`);
+    }
+    // The same or an older release is never fetched at all (the found release must be newer than this one).
+    for (const f of [V, `v${parts[0]}.${parts[1]}`]) {
+      const r = await press(good, { found: f });
+      assert(r.status === 409 && r.starts.length === 0, `${f}: refused before any child: ${JSON.stringify(r.body)}`);
+    }
+    assertEquals([...Deno.readDirSync(dl)].map((e) => e.name), []);
+    // The window: after a pass, Show the installer (status says what was saved, while it is the one found).
+    await press(good);
+    await dkWith({ installer: true, pin: k.fingerprint, downloads: dl, repo: { consent: true, found: newer, checked: 1 } }, async () => {
+      const g = await (await UR.updateRepoStatusEndpoint()).json();
+      assertEquals(g.saved, { version: newer, name, folder: dl, os }, "the saved installer");
+    });
+    // Audit lines: the sums check, the download, the save, and each refusal.
+    const audit = auditLines1270("_install").map((l) => l.kind + "\t" + l.detail).join("\n");
+    for (const re of [/update-sums\t.*SHA256SUMS is signed by this install's release key/, /update-sums\t.*refused: SHA256SUMS of .* is signed by another key/, new RegExp(`update-download\t.*installer: ${name.replaceAll(".", "\\.")}, \\d+ bytes from github\\.com and release-assets\\.githubusercontent\\.com`), /update-saved\t.*saved /, /update-saved\t.*was already there and matches/, /update-refused\t.*installer download: /]) assert(re.test(audit), "audited: " + re);
+  } finally {
+    if (!hadUpd) try { Deno.removeSync(upd, { recursive: true }); } catch { /* not made */ }
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+Deno.test("desktop updates: the sums command writes SHA256SUMS in sha256sum's format, sorted, and seals it with the key; a folder, a link, an odd name or a key is refused", async () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_sums_" }).replaceAll("\\", "/");
+  try {
+    for (const d of ["k", "k2", "rel"]) Deno.mkdirSync(`${root}/${d}`);
+    const k = await UPD_SIGN.keygen(`${root}/k`), k2 = await UPD_SIGN.keygen(`${root}/k2`);
+    Deno.writeTextFileSync(`${root}/rel/a.txt`, "alpha\n");
+    Deno.writeTextFileSync(`${root}/rel/B-file_1.bin`, "beta\n");
+    Deno.writeTextFileSync(`${root}/rel/zz.deb`, "zeta\n");
+    Deno.writeTextFileSync(`${root}/rel/SHA256SUMS`, "an old one, replaced\n");
+    Deno.writeTextFileSync(`${root}/rel/SHA256SUMS.sig`, "an old one, replaced\n");
+    const r = await UPD_PKG.writeSums(`${root}/rel`, `${root}/k/prompit_signing.key`);
+    assertEquals(Deno.readTextFileSync(`${root}/rel/SHA256SUMS`),
+      "f2c82decdd7181cf98945929a62598db7e6b477e11f6e0eb0ae97020eff151ad  B-file_1.bin\n" +
+      "b6a98d9ce9a2d9149288fa3df42d377c3e42737afdcdaf714e33c0a100b51060  a.txt\n" +
+      "2088d0c4b41022d90f663fa8d8156cb525241b55d30ecdf922c38f94f7efda4c  zz.deb\n", "sha256sum's format: two spaces, sorted, each line newline-ended; the two sums files left out");
+    assertEquals([r.files, r.fingerprint], [3, k.fingerprint], "it says the key");
+    assertEquals((await UPD_SIGN.verifySeal(`${root}/rel/SHA256SUMS`, k.fingerprint)).status, "ok", "its .sig is the key's");
+    assertEquals((await UPD_SIGN.verifySeal(`${root}/rel/SHA256SUMS`, k2.fingerprint)).status, "broken", "and no other key's");
+    if (Deno.build.os === "linux") {
+      const c = new Deno.Command("sha256sum", { args: ["-c", "SHA256SUMS"], cwd: `${root}/rel`, stdout: "piped", stderr: "piped" }).outputSync();
+      assert(c.success, "sha256sum -c reads it: " + new TextDecoder().decode(c.stdout) + new TextDecoder().decode(c.stderr));
+    }
+    const refused: [string, () => void, RegExp][] = [
+      ["a subfolder", () => Deno.mkdirSync(`${root}/rel/sub`), /sub is not a plain file/],
+      ["a link", () => Deno.symlinkSync(`${root}/rel/a.txt`, `${root}/rel/link.txt`), /link\.txt is not a plain file/],
+      ["a name with a space", () => Deno.writeTextFileSync(`${root}/rel/two words.txt`, "x"), /"two words\.txt": a release file's name may hold only/],
+      ["a key", () => Deno.writeTextFileSync(`${root}/rel/prompit_signing.key`, "{}"), /looks like a key/],
+    ];
+    for (const [what, add, re] of refused) {
+      const before = Deno.readTextFileSync(`${root}/rel/SHA256SUMS`);
+      add();
+      await urRejects(UPD_PKG.writeSums(`${root}/rel`, `${root}/k/prompit_signing.key`), re, what);
+      assertEquals(Deno.readTextFileSync(`${root}/rel/SHA256SUMS`), before, `${what}: SHA256SUMS is left as it was`);
+      for (const n of ["sub", "link.txt", "two words.txt", "prompit_signing.key"]) try { Deno.removeSync(`${root}/rel/${n}`); } catch { /* not this one */ }
+    }
+    Deno.mkdirSync(`${root}/empty`);
+    await urRejects(UPD_PKG.writeSums(`${root}/empty`, `${root}/k/prompit_signing.key`), /holds no release files/, "an empty folder");
+  } finally { Deno.removeSync(root, { recursive: true }); }
+  const pkg = Deno.readTextFileSync(new URL("./prompit_package.ts", import.meta.url));
+  assert(pkg.includes('if (Deno.args[0] === "sums") {') && pkg.includes('Deno.args[2] ?? HERE + KEY_NAME'), "the command, its key beside this file by default");
+});
+
+Deno.test("desktop updates: the UPDATES window's desktop path: Download installer, Show the installer through DEPLOY's own open, the one line, the daily row hidden where refused; text only (SOURCE PIN)", () => {
+  const ui = pageSource();
+  const fn = (name: string) => ui.slice(ui.indexOf(name), ui.indexOf("\n}\n", ui.indexOf(name)));
+  const paint = fn("function updRepoPaint(");
+  assert(paint.includes('g && g.found && g.installer ? (g.saved ? "Show the installer" : "Download installer " + g.found)'), "the button's two desktop words");
+  assert(paint.includes('if (g && !g.available) $("upd-net").classList.add("hidden");'), "the daily row is hidden where updates are refused");
+  const press = fn("async function updRepoPress(");
+  updInOrder(press, "Show the installer opens Downloads, and connects nowhere", "if (found && updRepo.saved) {", 'post("/api/deploy/open", { what: "downloads" })', "return;", "if (!found && !await updRepoConsent()) return;");
+  updInOrder(press, "a desktop download asks no Update from a file question", "if (r.data.installer) return;", "await updAsk(r.data.staged);");
+  const up = fn("function updPaint(");
+  assert(up.includes('"Close PROMPIT, then run " + sv.name + " from Downloads."') && up.includes('"Close PROMPIT, then run in " + sv.folder + ": sudo apt install ./" + sv.name'), "the one line, Windows and Linux");
+  assert(!/innerHTML/.test(paint + press + up), "text only");
+  const deploy = Deno.readTextFileSync(new URL("./prompit_deploy.ts", import.meta.url));
+  assert(deploy.includes('downloads: await userProfileDir().then((p) => p ? joinPath(p, "Downloads") : null),'), "DEPLOY's open has the Downloads folder the server saves to");
+  const srv = Deno.readTextFileSync(new URL("./prompit_updaterepo.ts", import.meta.url));
+  assert(!/Deno\.Command|\.spawn\(|sudo"|"apt|xdg-open|rundll32|explorer/.test(srv.replace(/new Deno\.Command\(Deno\.execPath\(\)/, "")), "the server's module starts nothing but the fetch child: never the installer, never sudo");
+});
+
+Deno.test({
+  name: "desktop updates, REAL (needs Chrome): in both themes the desktop UPDATES window draws before a check, an installer found, after a pass (Windows and Linux lines), a refusal, and a refused install's hidden daily row",
+  ignore: !renderBrowserPath(),
+  fn: async () => {
+    const r = await chatPageRun(String.raw`
+async function body() {
+  var wait = function () { return new Promise(function (res) { setTimeout(res, 30); }); };
+  var HOSTS = ["github.com", "release-assets.githubusercontent.com"];
+  var WHY = "PROMPIT was started by the desktop app. Updates come as a new installer that PROMPIT downloads and checks, and that you run.";
+  var repo = function (o) { return { ok: true, data: Object.assign({ available: true, installer: true, why: WHY, version: "v0.1.1", hosts: HOSTS, consent: true, daily: false, at: "00:00", checked: null, found: null, busy: false, saved: null }, o) }; };
+  var upd = function (o) { return { ok: true, data: Object.assign({ version: "v0.1.1", available: false, why: WHY, desktop: true, installer: true, key: "k", previous: null, staged: null, pending: null, last: null, busy: false }, o) }; };
+  var asked = function () { return $("ask-modal").classList.contains("hidden") ? null : { title: $("ask-title").textContent, body: $("ask-body").textContent }; };
+  var look = function () {
+    var b = $("upd-repo");
+    return { sub: $("upd-sub").textContent, avail: $("upd-avail-v").textContent, btn: b.classList.contains("hidden") ? null : b.textContent, disabled: b.disabled,
+      net: !$("upd-net").classList.contains("hidden"), file: !$("upd-file").classList.contains("hidden"), back: !$("upd-back").classList.contains("hidden"),
+      state: $("upd-state").classList.contains("hidden") ? "" : $("upd-state").textContent, dot: !$("upd-dot").classList.contains("hidden") };
+  };
+  for (var i = 0; i < 10; i++) await wait();
+  if (asked()) $("ask-yes").click();
+  var at = Date.UTC(2026, 11, 2, 12, 30);
+  OUT.themes = {};
+  for (var th of ["void", "neutral"]) {
+    applyTheme(th);
+    var S = OUT.themes[th] = {};
+    ANSWERS["/api/update/status"] = upd({});
+    ANSWERS["/api/update/repo/status"] = repo({});
+    await openUpdates(); S.before = look(); closeUpdates();
+    ANSWERS["/api/update/repo/status"] = repo({ checked: at, found: "v0.1.2" });
+    await openUpdates(); S.found = look();
+    // A refusal: the server's reason in the alert, and the window as it was.
+    ANSWERS["/api/update/repo/download"] = { ok: false, data: { error: "v0.1.2: SHA256SUMS of v0.1.2 is signed by another key (aaaa), not this install's release key (bbbb)" } };
+    posts.length = 0;
+    $("upd-repo").click(); await wait(); await wait();
+    S.refusal = asked();
+    if (S.refusal) $("ask-yes").click();
+    await wait();
+    S.afterRefusal = look();
+    closeUpdates();
+    ANSWERS["/api/update/repo/status"] = repo({ checked: at, found: "v0.1.2", saved: { version: "v0.1.2", name: "PROMPIT-0.1.2-setup.exe", folder: "C:\\Users\\me\\Downloads", os: "windows" } });
+    await openUpdates(); S.savedWin = look();
+    posts.length = 0;
+    $("upd-repo").click(); await wait();
+    S.showPosts = posts.map(function (p) { return [p.path, String(p.body)]; });
+    closeUpdates();
+    ANSWERS["/api/update/repo/status"] = repo({ checked: at, found: "v0.1.2", saved: { version: "v0.1.2", name: "prompit_0.1.2_amd64.deb", folder: "/home/me/Downloads", os: "linux" } });
+    await openUpdates(); S.savedLinux = look(); closeUpdates();
+    var NO = "PROMPIT was started by the desktop app. This install has no pinned signing key, so no update can be checked against it.";
+    ANSWERS["/api/update/status"] = upd({ installer: false, why: NO });
+    ANSWERS["/api/update/repo/status"] = repo({ available: false, installer: false, why: NO });
+    await openUpdates(); S.refused = look(); closeUpdates();
+  }
+}
+`, "", ["--virtual-time-budget=20000"]);
+    assertEquals(r.errors, [], "the page ran");
+    const WHY = "PROMPIT was started by the desktop app. Updates come as a new installer that PROMPIT downloads and checks, and that you run.";
+    for (const th of ["void", "neutral"]) {
+      // deno-lint-ignore no-explicit-any
+      const S = (r.themes as any)[th];
+      assertEquals([S.before.sub, S.before.btn, S.before.disabled, S.before.net, S.before.file, S.before.back, S.before.state, S.before.dot], [WHY, "Check for updates", false, true, false, false, "", false], th + ": before a check: the top line, Check for updates, the daily row; no Update from a file or Go back");
+      assertEquals([S.found.avail, S.found.btn, S.found.disabled, S.found.dot, S.found.file], ["v0.1.2", "Download installer v0.1.2", false, true, false], th + ": an installer found");
+      assert(S.refusal && S.refusal.title === "NOT AN UPDATE" && S.refusal.body.includes("signed by another key") && S.refusal.body.includes("Nothing was changed."), th + ": the refusal says why: " + JSON.stringify(S.refusal));
+      assertEquals([S.afterRefusal.btn, S.afterRefusal.state], ["Download installer v0.1.2", ""], th + ": nothing saved after a refusal");
+      assertEquals([S.savedWin.btn, S.savedWin.state], ["Show the installer", "Close PROMPIT, then run PROMPIT-0.1.2-setup.exe from Downloads."], th + ": after a pass, Windows");
+      assertEquals(S.showPosts, [["/api/deploy/open", '{"what":"downloads"}']], th + ": Show the installer opens Downloads, and posts nothing else");
+      assertEquals([S.savedLinux.btn, S.savedLinux.state], ["Show the installer", "Close PROMPIT, then run in /home/me/Downloads: sudo apt install ./prompit_0.1.2_amd64.deb"], th + ": after a pass, Linux");
+      assertEquals([S.refused.sub, S.refused.btn, S.refused.disabled, S.refused.net, S.refused.file], ["PROMPIT was started by the desktop app. This install has no pinned signing key, so no update can be checked against it.", "Check for updates", true, false, false], th + ": refused: the reason on the top line, the daily row hidden");
+    }
+  },
+});
+
 Deno.test("update check: the UPDATES window's Check for updates, AVAILABLE, the consent notice and the daily check (SOURCE PIN)", () => {
   const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
   const win = html.slice(html.indexOf('id="upd-modal"'), html.indexOf('id="edl-modal"'));
