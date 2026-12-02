@@ -28,7 +28,7 @@ import { sdBinary, sdSearchNote, sdBinaryRefusal, imageStatus, listImageModels, 
 import { imageDraft, imageSetupProblem, imageProfileForModels, PICTURES, videoDraft, videoSetupProblem, videoEncoderWarning, videoProfileForModels, VIDEOS } from "./prompit_profiles.ts";
 import { sanitizeVideoDraft, listVideoModels, videoFiles, VIDEO_FAMILIES, VIDEO_STEPS, VIDEO_CFG, VIDEO_PER_TASK, VIDEO_MINUTES } from "./prompit_videogen.ts";
 import { embedDraft, embedSetupProblem, embedForModels, embedStatus, listEmbedFiles, embedFilesWithoutPooling, modelFacts, embedFileKind, sanitizeEmbedDraft, embedFolderRefusal, indexFacts, indexProject, indexMemory, indexFolder, dropIndex, searchByMeaning, rememberTranscript, resumeEmbedBackground, stopEmbedEngine, EMBED_PORT, EMBED_CTX, EMBED_THREADS, EMBED_IDLE_MINUTES, EMBED_FOLDERS_MAX, MEANING_K, type IndexResult } from "./prompit_embed.ts";
-import { audioDraft, audioSetupProblem, audioForModels, audioStatus, listAudioFiles, audioModelPath, audioFileKind, sanitizeAudioDraft, transcribe, transcribeFile, audioFormatOfName, AUDIO_FILE_MINUTES, AUDIO_MIC_MINUTES, AUDIO_CTX, AUDIO_THREADS, AUDIO_INSTRUCTION_DEFAULT, AUDIO_MAX_BYTES, audioClock, AUDIO_LANGUAGES, AUDIO_IDLE_MINUTES, AUDIO_VOICES, AUDIO_SPEAK_CHARS, MIC_KEY_DEFAULT, micKeyRefusal, audioLoaded, audioPortInUse, audioSetupSaved, speak, audioCanSpeak, audioSpeakWhy } from "./prompit_audio.ts";
+import { audioDraft, audioSetupProblem, audioForModels, audioStatus, listAudioFiles, audioModelPath, audioFileKind, sanitizeAudioDraft, transcribe, transcribeFile, audioFormatOfName, AUDIO_FILE_MINUTES, AUDIO_MIC_MINUTES, AUDIO_CTX, AUDIO_THREADS, AUDIO_INSTRUCTION_DEFAULT, AUDIO_MAX_BYTES, audioClock, AUDIO_LANGUAGES, AUDIO_IDLE_MINUTES, AUDIO_VOICES, AUDIO_SPEAK_CHARS, MIC_KEY_DEFAULT, micKeyRefusal, audioLoaded, audioPortInUse, audioSetupSaved, speak, audioCanSpeak, audioSpeakWhy, audioSpeechForModels, speakFile, speechSourceOfName, AUDIO_SPEECH_CHARS, AUDIO_SPEECH_MAX_BYTES } from "./prompit_audio.ts";
 import { decisionSetup, decisionSetupProblem, decisionModelPath, listDecisionModels, routeOptionCount, decisionStatus, sanitizeDecisionSetup, saveDecisionSetup, startDecision, stopDecision, DECISION_NGL, DECISION_IDLE, DECISION_THRESHOLD } from "./prompit_decision.ts";
 
 /** The rollback endpoints, all four (v11.50). A folder that is now the chats
@@ -1145,6 +1145,12 @@ export function audioStatusEndpoint(): Response {
     // Why it cannot, in the server's own words (null when it can): the page's greyed rows show it.
     speak_why: audioSpeakWhy(),
     models_may: !!audioForModels(),
+    // "Pump and Prop may make speech": ticked only when stored as true (off until then), and whether a run is offered
+    // the speak tool now (ticked, set up, and the encoder can speak).
+    speech_on: state().speech_on === true,
+    speech_may: !!audioSpeechForModels(),
+    speech_chars: AUDIO_SPEECH_CHARS,
+    speech_max_mb: AUDIO_SPEECH_MAX_BYTES / 1048576,
     models: { model: pick("model"), encoder: pick("encoder") },
     port: audioPortInUse(),
     instruction_default: AUDIO_INSTRUCTION_DEFAULT,
@@ -1164,7 +1170,7 @@ export function audioStatusEndpoint(): Response {
  *  change is audited, and the moment Pump and Prop may transcribe is an alert, as for pictures. */
 export async function audioSettingsEndpoint(req: Request): Promise<Response> {
   const body = await audioBody(req);
-  const setSetup = "setup" in body, setOn = "on" in body;
+  const setSetup = "setup" in body, setOn = "on" in body, setSpeech = "speech" in body;
   const was = audioDraft();
   const next = setSetup ? sanitizeAudioDraft(body.setup) : was;
   if (setSetup) {
@@ -1187,6 +1193,8 @@ export async function audioSettingsEndpoint(req: Request): Promise<Response> {
   mutateState((s) => {
     if (setSetup) s.audio_setup = next;
     if (setOn) { if (body.on === false) s.audio_off = true; else delete s.audio_off; }
+    // OFF until ticked: kept only as true, so anything but `speech: true` is off.
+    if (setSpeech) { if (body.speech === true) s.speech_on = true; else delete s.speech_on; }
   });
   const after = !!audioForModels();
   if (setSetup) audioSetupSaved(next);
@@ -1196,6 +1204,7 @@ export async function audioSettingsEndpoint(req: Request): Promise<Response> {
     if (changed.length) said.push(`AUD setup: ${changed.join(", ")}`);
   }
   if (setOn) said.push(body.on === false ? "Pump and Prop may not transcribe (unticked)" : "Pump and Prop may transcribe once the audio model is set up (ticked)");
+  if (setSpeech) said.push(body.speech === true ? "Pump and Prop may make speech files once the audio model can speak (ticked)" : "Pump and Prop may not make speech files (unticked)");
   if (said.length) loopAudit("_profiles", "audio-settings", said.join("; "));
   if (!before && after) appendAlert("audio-tool", "_profiles", `Pump and Prop may now transcribe audio files with ${next.model} (engine settings, AUD)`, "info");
   else if (before && !after) loopAudit("_profiles", "audio-settings", `Pump and Prop transcribe nothing now: ${audioSetupProblem() ?? "unticked"}`);
@@ -1236,6 +1245,26 @@ export async function audioTranscribeEndpoint(req: Request): Promise<Response> {
   // Step 6: and it joins the project's memory, for a later run's recall, unless a read fence covers it (v12.88).
   rememberPageTranscript(project, root, r);
   return json({ ok: true, rel: r.rel, out: r.out, chars: r.chars, seconds: r.seconds });
+}
+
+/** SPEAK on an open .txt or .md in a project: the operator's own ask, so a speech file already there is written over only
+ *  when they said so (`overwrite`), and the project's PROMPIT.md fences, which are a model's, are not asked, as for
+ *  TRANSCRIBE. The path guards and the sandboxed writer are. One line in the project's record for the speech file or the
+ *  refusal: never the words. */
+export async function audioSpeakFileEndpoint(req: Request): Promise<Response> {
+  const body = await audioBody(req);
+  const project = typeof body.project === "string" ? body.project : "";
+  const root = projectRoot(project);
+  if (!root) return json({ error: "no such project" }, 404);
+  const rel = typeof body.rel === "string" ? body.rel : "";
+  if (!speechSourceOfName(rel)) return json({ error: `${rel.slice(0, 120) || "(no name)"} is not a text file name: a .txt or .md file is spoken` }, 400);
+  const r = await speakFile(root, rel, audioDraft(), "the page", { refuse: () => null, signal: req.signal, overwrite: body.overwrite === true });
+  if (!r.ok) {
+    loopAudit(project, "speech-refused", `${r.rel}: ${r.error} (the page)`);
+    return json({ error: r.error, exists: /is already there/.test(r.error) }, 400);
+  }
+  loopAudit(project, "speech", `${r.rel} -> ${r.out}: ${r.chars} characters, ${r.pieces} piece(s), ${Math.round(r.seconds)} s, ${r.bytes} bytes (the page)`);
+  return json({ ok: true, rel: r.rel, out: r.out, chars: r.chars, pieces: r.pieces, seconds: r.seconds, bytes: r.bytes });
 }
 
 /** The most a recording sent from the composer may be: AUDIO_MIC_MINUTES of the 16 kHz mono WAV the page makes is 9.6 MB. */

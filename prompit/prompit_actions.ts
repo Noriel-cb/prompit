@@ -69,6 +69,8 @@ export const LOOP_TOOLS: unknown[] = [
   { type: "function", function: { name: "make_video", description: "Make one video from a prompt (no < or >) and write it at path (.webm). Size and length (seconds) from the VIDEOS list in the opening; it takes many minutes. Optional, when the VIDEOS note offers them: start and end, PNG frames in the project.", parameters: { type: "object", properties: { path: { type: "string" }, prompt: { type: "string" }, size: { type: "string" }, seconds: { type: "number" }, start: { type: "string" }, end: { type: "string" } }, required: ["path", "prompt"] } } },
   // AUD: offered only when the operator lets models transcribe (the run filters it out otherwise).
   { type: "function", function: { name: "transcribe", description: "Transcribe one audio file (.wav .mp3 .flac) in the project; the transcript is written beside it as <name>.transcript.txt and shown to you.", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } },
+  // AUD: offered only when the operator ticked "Pump and Prop may make speech" and the audio model can speak.
+  { type: "function", function: { name: "speak", description: "Read one text file (.txt .md) in the project aloud with the audio model; the speech is written beside it as <name>.wav.", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } },
   // EMB: offered only when the operator lets models search by meaning (the run filters it out otherwise).
   { type: "function", function: { name: "meaning", description: "Find the passages in the project (and the operator's extra folders) closest in MEANING to a question, even when the words differ; returns path:lines, a score and the passage. Use search for an exact text.", parameters: { type: "object", properties: { question: { type: "string" }, count: { type: "integer" } }, required: ["question"] } } },
   { type: "function", function: { name: "task_complete", description: "Declare the task finished and verified. PROMPIT runs the finish line itself.", parameters: { type: "object", properties: {} } } },
@@ -76,11 +78,12 @@ export const LOOP_TOOLS: unknown[] = [
 
 /** v12.72: the tools a run is offered. make_image only where the operator lets models make images (v12.73: IMAGE in the engine settings), so
  *  a run without it is offered exactly the tools v12.71 offered. AUD: transcribe likewise, only where models may transcribe.
- *  EMB: and meaning, only where models may search by meaning. v12.85: and make_video, only where models may make videos. */
-export function loopToolsFor(images: boolean, audio = false, meaning = false, videos = false): unknown[] {
+ *  EMB: and meaning, only where models may search by meaning. v12.85: and make_video, only where models may make videos.
+ *  AUD: and speak, only where the operator ticked "Pump and Prop may make speech" and the audio model can speak. */
+export function loopToolsFor(images: boolean, audio = false, meaning = false, videos = false, speech = false): unknown[] {
   return LOOP_TOOLS.filter((t) => {
     const name = (t as { function?: { name?: string } }).function?.name;
-    return (images || name !== "make_image") && (audio || name !== "transcribe") && (meaning || name !== "meaning") && (videos || name !== "make_video");
+    return (images || name !== "make_image") && (audio || name !== "transcribe") && (meaning || name !== "meaning") && (videos || name !== "make_video") && (speech || name !== "speak");
   });
 }
 
@@ -124,7 +127,7 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
     case "patch_lines": { const p = path("path"), from = int("from"), to = int("to"), c = str("content"); if (!p || from === null || to === null || c === null) return { error: "patch_lines needs path, from, to, content" }; if (fenceUnsafe(c)) return { error: "patch_lines: the content contains a code fence, which this form cannot carry — send it as a file: block, or as patch_text" }; const f = fenceFor(c); return { text: `${f}patch:${p}:${from}-${to}\n${c}\n${f}` }; }
     case "patch_text": { const p = path("path"), find = str("find"), rep = str("replace"); if (!p || !find || rep === null) return { error: "patch_text needs path, find, replace" }; if (fenceUnsafe(find + rep)) return { error: "patch_text: the find or replace text contains a code fence, which this form cannot carry — send the whole file as a file: block" }; const f = fenceFor(find + rep); return { text: `${f}patch:${p}\n${HUNK_OPEN}\n${find}\n${HUNK_MID}\n${rep}\n${HUNK_CLOSE}\n${f}` }; }
     case "read_file": { const p = path("path"); if (!p) return { error: "read_file needs path" }; const from = int("from"), to = int("to"); return { text: `${f3}read\n${p}${from !== null && to !== null ? `:${from}-${to}` : ""}\n${f3}` }; }
-    case "outline": case "sandbox": case "view": case "delete": case "transcribe": { const p = path("path"); if (!p) return { error: `${name} needs path` }; return { text: `${f3}${name}\n${p}\n${f3}` }; }
+    case "outline": case "sandbox": case "view": case "delete": case "transcribe": case "speak": { const p = path("path"); if (!p) return { error: `${name} needs path` }; return { text: `${f3}${name}\n${p}\n${f3}` }; }
     case "list": { const p = path("path") ?? "."; return { text: `${f3}list\n${p}\n${f3}` }; }
     case "search": { const t = str("text"); if (!t || !t.trim()) return { error: "search needs text" }; if (fenceUnsafe(t)) return { error: "search: the text contains a code fence, which this form cannot carry" }; const f = fenceFor(t); return { text: `${f}search\n${t}\n${f}` }; }
     case "meaning": { const t = str("question"); if (!t || !t.trim()) return { error: "meaning needs a question" }; if (fenceUnsafe(t)) return { error: "meaning: the question contains a code fence, which this form cannot carry" }; const k = int("count"); const f = fenceFor(t); return { text: `${f}meaning${k !== null && k > 0 ? `:${k}` : ""}\n${t}\n${f}` }; }
@@ -834,6 +837,9 @@ export interface ActionPlan {
   /** `transcribe` (AUD): audio files to transcribe, one path per line, as `view` takes them. Parsed in every mode so the
    *  count is honest; transcribed only where the operator lets models transcribe, one per step. */
   transcribes: string[];
+  /** `speak` (AUD): text files to speak into a WAV beside them, one path per line, as `transcribe` takes them. Parsed in
+   *  every mode so the count is honest; spoken only where the operator lets models make speech, one per step. */
+  speaks: string[];
   /** `tool` (v11.22): operator-registered tools by name, with arguments. */
   tools: { name: string; args: string }[];
   /** `skill` requests: the name of a saved instruction block to load. Parsed
@@ -884,7 +890,7 @@ export interface ActionPlan {
 
 /** Next version: the lists of an ActionPlan that hold items, each with its block lines (ActionPlan.at). */
 export type PlanAtKind = "files" | "continues" | "labelledFiles" | "patches" | "badPatches" | "searches" | "meanings" | "runs" |
-  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "transcribes" | "tools" |
+  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "transcribes" | "speaks" | "tools" |
   "skills" | "lists" | "fileOps" | "badFileOps" | "sandboxes" | "rejectedRuns";
 export type PlanAt = Record<PlanAtKind, number[]>;
 
@@ -1046,7 +1052,7 @@ export function nextLineFileAt(lines: string[], i: number): string | null {
 /** The words PROMPIT's verbs are read by (v12.73). Each verb's regex matches its word as the START of a fence's label
  *  (```runner is read as run), so none of them is ever a language label. A test reads the verb regexes in this file and
  *  fails on a word missing here. */
-export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "meaning"];
+export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
 /** v12.74: tags that OPEN a line outside every fence and are named after a PROMPIT verb (`<render index.html>`,
  *  `<read a.js>`): an action in a form PROMPIT does not read, so nothing ran from it. Gemma 4 26B wrote `<render
  *  index.html>` after each page of a Pump run on the Windows VM (27 October 2026) and a made-up result under it, as if
@@ -1353,7 +1359,7 @@ export function parseActions(rawText: string): ActionPlan {
   const at: PlanAt = {
     files: [...longs.fileAt], continues: [...longs.continueAt], labelledFiles: [...longs.labelledAt], patches: [], badPatches: [],
     searches: [], meanings: [], runs: [], reads: [], checks: [], outlines: [], views: [], renders: [], images: [], badImages: [],
-    videos: [], badVideos: [], transcribes: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
+    videos: [], badVideos: [], transcribes: [], speaks: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
   };
   const lineStarts: number[] = [0];
   for (let k = 0; k < text.length; k++) if (text.charCodeAt(k) === 10) lineStarts.push(k + 1);
@@ -1424,6 +1430,13 @@ export function parseActions(rawText: string): ActionPlan {
   const transcribeRe = /^[ \t]*`{3,}transcribe[^`\n]*\n([\s\S]*?)```/gm;
   while ((m = transcribeRe.exec(text)) !== null) {
     for (const l of m[1].split("\n")) { const c = l.trim(); if (c) { transcribes.push(c); at.transcribes.push(lineOf(m.index)); } }
+  }
+  // `speak` (AUD) — one text path per line, parsed like transcribe; the loop core takes the first and tells the model
+  // about the rest.
+  const speaks: string[] = [];
+  const speakRe = /^[ \t]*`{3,}speak[^`\n]*\n([\s\S]*?)```/gm;
+  while ((m = speakRe.exec(text)) !== null) {
+    for (const l of m[1].split("\n")) { const c = l.trim(); if (c) { speaks.push(c); at.speaks.push(lineOf(m.index)); } }
   }
   // `tool` — the first line is the name, the rest the arguments (v11.22).
   const toolReqs: { name: string; args: string }[] = [];
@@ -1626,7 +1639,7 @@ export function parseActions(rawText: string): ActionPlan {
   // that case is impossible by construction rather than by luck.
   const looseActions: string[] = [];
   const written = [...longs.files, ...longs.continues, ...longs.labelled].map((f) => f.content).join("\n\u0000\n");
-  const LOOSE_VERB_RE = /^(read|search|sandbox|view|render|list|outline|skill|delete|move|copy|run|check|tool|transcribe|meaning)$/i;
+  const LOOSE_VERB_RE = /^(read|search|sandbox|view|render|list|outline|skill|delete|move|copy|run|check|tool|transcribe|speak|meaning)$/i;
   // A fence walk, not a regex: a regex pairing "bare fence ... bare fence" reads a labelled
   // block's CLOSER as the next opener and misses the bare block after it, which is the common
   // shape (a real action, then a lost one). Measured before this walk replaced it. The walk
@@ -1725,16 +1738,17 @@ export function parseActions(rawText: string): ActionPlan {
   sift(renders, at.renders, (x) => slip("render", x, false));
   sift(images, at.images, (x) => slip("image", x.rel, false));
   sift(transcribes, at.transcribes, (x) => slip("transcribe", x, false));
+  sift(speaks, at.speaks, (x) => slip("speak", x, false));
   sift(lists, at.lists, (x) => slip("list", x, false));
   sift(sandboxes, at.sandboxes, (x) => slip("sandbox", x, false));
   sift(fileOps, at.fileOps, (x) => slip(x.kind, x.from, false) && (x.to ? slip(x.kind, x.to, false) : true));
   const actionCount = files.length + continues.length + patches.length + badPatches.length + searches.length +
     runs.length + reads.length + outlines.length + skillReqs.length + checks.length + sandboxes.length +
     rejectedRuns.length + lists.length + fileOps.length + badFileOps.length + renders.length + images.length + badImages.length +
-    videos.length + badVideos.length + labelledFiles.length + transcribes.length + meanings.length;
+    videos.length + badVideos.length + labelledFiles.length + transcribes.length + speaks.length + meanings.length;
   return {
     files, patches, badPatches, badPatchKinds, looseActions, malformed, searches, meanings, runs, reads, outlines, views, tools: toolReqs, skills: skillReqs, checks, sandboxes,
-    renders, images, badImages, videos, badVideos, transcribes, lists, fileOps, badFileOps,
+    renders, images, badImages, videos, badVideos, transcribes, speaks, lists, fileOps, badFileOps,
     truncatedFile, truncatedBody, continues, taskComplete, actionCount, rejectedRuns, mappedRuns,
     nextLinePaths: longs.nextLine, labelledFiles, at, truncatedAt: longs.truncatedAt,
   };

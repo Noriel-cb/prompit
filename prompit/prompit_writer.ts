@@ -29,7 +29,8 @@ type Req =
   | { op: "write"; root: string; files: WriteFile[]; maxBytes?: number }
   | { op: "fileop"; root: string; kind: "move" | "copy" | "delete"; from: string; to?: string; replace?: boolean }
   // v12.85: `kind` "png" copies in a picture PROMPIT laid placed images on (the compose request's), as a video is copied.
-  | { op: "media"; root: string; rel: string; src: string; maxBytes?: number; part?: string; kind?: "webm" | "png" }
+  // AUD: `kind` "wav" copies in a speech file PROMPIT joined from the audio model's pieces, as a video is copied.
+  | { op: "media"; root: string; rel: string; src: string; maxBytes?: number; part?: string; kind?: "webm" | "png" | "wav" }
   // v12.85 (references and placing): pictures from the project decoded and written again into the job's folder, and
   // the placed copies laid over sd-cli's picture there. See "PNG, read and written here" below.
   | { op: "refs"; root: string; dir: string; items: { rel: string; out: string }[] }
@@ -452,6 +453,15 @@ function readHead(path: string, n: number): Uint8Array | null {
   } catch { return null; } finally { try { f?.close(); } catch { /* closed */ } }
 }
 
+/** The largest speech file the worker writes, whatever the caller asks: PROMPIT's AUDIO_SPEECH_MAX_BYTES (pinned by a test). */
+const SPEECH_MAX_BYTES = 200 * 1024 * 1024;
+
+/** AUD: whether the first bytes are a RIFF WAVE file: the worker's own copy of prompit_audio.ts isWav (it imports nothing,
+ *  to run inside the sandbox). */
+function wavHead(b: Uint8Array): boolean {
+  return b.length >= 12 && String.fromCharCode(...b.subarray(0, 4)) === "RIFF" && String.fromCharCode(...b.subarray(8, 12)) === "WAVE";
+}
+
 /** v12.85: whether the first bytes are a PNG's signature. */
 function pngHead(b: Uint8Array): boolean {
   const SIG = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -463,25 +473,27 @@ function doMedia(req: Extract<Req, { op: "media" }>): WriteResult {
   // v12.85: a picture with placed images (`kind` "png", from the compose request) is copied in the same way, under its
   // own cap and its own header check; a video is as it was.
   const png = req.kind === "png";
-  const limit = png ? PLACED_MAX_BYTES : MEDIA_MAX_BYTES;
+  // AUD: a speech file (`kind` "wav") likewise, under its own cap and the RIFF WAVE check.
+  const wav = req.kind === "wav";
+  const limit = png ? PLACED_MAX_BYTES : wav ? SPEECH_MAX_BYTES : MEDIA_MAX_BYTES;
   const cap = req.maxBytes && req.maxBytes > 0 ? Math.min(req.maxBytes, limit) : limit;
-  const head1 = png ? pngHead : webmHead;
-  const what = png ? "picture" : "video";
+  const head1 = png ? pngHead : wav ? wavHead : webmHead;
+  const what = png ? "picture" : wav ? "speech file" : "video";
   if (!rootIsSandboxable(req.root)) return { rel, ok: false, error: "the project path contains a comma, which cannot be sandboxed" };
-  if (png ? !/\.png$/i.test(rel) : !/\.webm$/i.test(rel)) return { rel, ok: false, error: png ? "only a picture PROMPIT laid images on (.png) is written this way" : "only a video (.webm) is written this way" };
+  if (png ? !/\.png$/i.test(rel) : wav ? !/\.wav$/i.test(rel) : !/\.webm$/i.test(rel)) return { rel, ok: false, error: png ? "only a picture PROMPIT laid images on (.png) is written this way" : wav ? "only a speech file (.wav) is written this way" : "only a video (.webm) is written this way" };
   const abs = resolveInside(req.root, rel);
   if (!abs) return { rel, ok: false, error: pathRefusalReason(req.root, rel), boundary: true };
   if (!realInside(req.root, abs)) return { rel, ok: false, error: "path resolves outside the project root (symlink?)", boundary: true };
   // The source is the video job's own file: an absolute path OUTSIDE the project, a plain file and not a link.
   const src = String(req.src ?? "");
   if (!src || !(src.startsWith("/") || /^[A-Za-z]:[\\/]/.test(src))) return { rel, ok: false, error: `the ${what}'s source is not a full path` };
-  if (realInside(req.root, src)) return { rel, ok: false, error: `the ${what}'s source is inside the project; only a file PROMPIT's ${png ? "image" : "video"} job made is copied in` };
+  if (realInside(req.root, src)) return { rel, ok: false, error: `the ${what}'s source is inside the project; only a file PROMPIT's ${png ? "image" : wav ? "speech" : "video"} job made is copied in` };
   let st: Deno.FileInfo;
   try { st = Deno.lstatSync(src); } catch { return { rel, ok: false, error: `the ${what}'s source file is not there` }; }
   if (!st.isFile || st.isSymlink) return { rel, ok: false, error: `the ${what}'s source is not a plain file` };
   if (st.size <= 0 || st.size > cap) return { rel, ok: false, error: `file is ${st.size} bytes, over the ${cap} byte limit` };
   const head = readHead(src, 64);
-  if (!head || !head1(head)) return { rel, ok: false, error: png ? "the bytes are not a PNG picture, which the name says they are" : "the bytes are not a WebM video, which the name says they are" };
+  if (!head || !head1(head)) return { rel, ok: false, error: png ? "the bytes are not a PNG picture, which the name says they are" : wav ? "the bytes are not a WAV file, which the name says they are" : "the bytes are not a WebM video, which the name says they are" };
   // The copy's own name is the server's choice when it gives one (8 hex), so the server can take a copy cut short by a
   // stop or the timeout away again: this process is killed then, and cleans up nothing.
   const token = /^[0-9a-f]{8}$/.test(String(req.part ?? "")) ? String(req.part) : crypto.randomUUID().slice(0, 8);

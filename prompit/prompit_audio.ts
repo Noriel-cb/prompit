@@ -24,12 +24,12 @@
  * and untrusted: it is text, set as text by the page, and written only by the sandboxed worker. */
 
 import { joinPath, isFile, isDir, statSafe } from "./prompit_core.ts";
-import { SANDBOX_MAX_FILE_BYTES, AUDIO_PORT, AUDIO_FALLBACK_PORT, HOST } from "./prompit_config.ts";
+import { SANDBOX_MAX_FILE_BYTES, AUDIO_PORT, AUDIO_FALLBACK_PORT, HOST, SCRIPT_DIR } from "./prompit_config.ts";
 import { state, type AudioOpts } from "./prompit_state.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 import { isInsideRoot, writeRefusedReason, rulesFileRefusal, safeTarget, pathRefusalReason, sensitiveReadReason } from "./prompit_paths.ts";
 import { modelsDir, llamaBinary, llamaSearchNote, llama, probeLlamaFlags } from "./prompit_engine.ts";
-import { sandboxWrite } from "./prompit_sandbox.ts";
+import { sandboxWrite, sandboxPlaceMedia } from "./prompit_sandbox.ts";
 import { broadcast } from "./prompit_wire.ts";
 import { ggufInfoCached, isAudioEncoder, isVoiceEncoder, isVisionEncoder, isMtpHead, isImageModel, isEmbeddingModel, AUDIO_LIVE_ONLY_ENCODERS } from "./prompit_gguf.ts";
 import { startSecondaryEngine, secondaryPortRefusal, type Secondary } from "./prompit_secondary.ts";
@@ -299,6 +299,15 @@ export function audioForModels(): AudioOpts | null {
   if (state().audio_off === true) return null;
   const d = audioDraft();
   return audioSetupProblem(d) ? null : d;
+}
+
+/** The setup Pump and Prop runs are offered the speak tool with, or null. OFF until the operator ticks "Pump and Prop may
+ *  make speech" (stored as `speech_on: true` only; absent or anything else is off), and then only while the setup is
+ *  complete and its encoder can speak. Read at each run's start. */
+export function audioSpeechForModels(): AudioOpts | null {
+  if (state().speech_on !== true) return null;
+  const d = audioDraft();
+  return audioSetupProblem(d) || !audioCanSpeak(d) ? null : d;
 }
 
 /* ---- what an audio file is ---- */
@@ -637,6 +646,9 @@ export interface AudioJob {
   seconds: number;
   stage: "loading" | "listening" | "speaking";
   controller: AbortController;
+  /** A speech file's progress: the piece being spoken now (from 1) and how many there are. Absent for anything else. */
+  piece?: number;
+  pieces?: number;
 }
 
 export let audioJob: AudioJob | null = null;
@@ -645,7 +657,7 @@ let audioQueue: Promise<void> = Promise.resolve();
 /** What AUD in the engine settings and the status frame show. */
 export function audioStatus(): Record<string, unknown> | null {
   const j = audioJob;
-  return j ? { who: j.who, what: j.what, started: j.started, seconds: j.seconds, stage: j.stage } : null;
+  return j ? { who: j.who, what: j.what, started: j.started, seconds: j.seconds, stage: j.stage, ...(j.pieces ? { piece: j.piece ?? 0, pieces: j.pieces } : {}) } : null;
 }
 
 function broadcastAudio(): void { broadcast({ event: "AUDIO_STATUS", payload: audioStatus(), loaded: audioLoaded() }); }
@@ -789,10 +801,16 @@ export const AUDIO_SPEAK_MS = 3 * 60_000;
 /** The words to speak, cleaned: a string only, every control character and run of space one space, trimmed; null when
  *  empty or over AUDIO_SPEAK_CHARS (refused, not cut: the page sends pieces). PURE. */
 export function speakText(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  // deno-lint-ignore no-control-regex
-  const s = raw.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
+  const s = speakClean(raw);
   return s && s.length <= AUDIO_SPEAK_CHARS ? s : null;
+}
+
+/** speakText's rules without its length: a string only, every control character and run of space one space, trimmed;
+ *  "" for anything else. Speech files clean a whole text file with it before it is split into pieces. PURE. */
+export function speakClean(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  // deno-lint-ignore no-control-regex
+  return raw.replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
 /** The one request body speech is asked with, PURE: the words, the voice, the language unless "auto" (the model's own
@@ -860,31 +878,40 @@ export async function speak(o: AudioOpts, raw: unknown, deps: AudioDeps): Promis
   const t0 = Date.now();
   return await inTurn(o, { model: m.abs, encoder: e.abs }, { who: "the page", what: "a reply read aloud", seconds: 0 }, "the speech", deps, async (eng, signal, job) => {
     job.stage = "speaking"; broadcastAudio();
-    let r: Response;
-    try {
-      r = await fetch(eng.base + "/tts", {
-        method: "POST", body: JSON.stringify(speakRequestBody(o, text)),
-        headers: { ...eng.headers(), "content-type": "application/json" },
-        signal: AbortSignal.any([signal, AbortSignal.timeout(AUDIO_SPEAK_MS)]),
-      });
-    } catch (err) {
-      if (signal.aborted) return fail("stopped while the reply was being read aloud");
-      return fail(`the audio model did not answer: ${redactSecrets(err instanceof Error ? err.message : String(err))}`);
-    }
-    const bytes = await readBytesCapped(r, AUDIO_SPEAK_MAX_BYTES);
-    if (bytes === null) return fail(signal.aborted ? "stopped while the reply was being read aloud" : `the spoken audio was over ${AUDIO_SPEAK_MAX_BYTES / 1048576} MB, so it was not read`);
-    if (!r.ok) {
-      const said = new TextDecoder().decode(bytes.subarray(0, 4096));
-      let msg = "";
-      try { msg = String((JSON.parse(said) as { error?: { message?: unknown } })?.error?.message ?? ""); } catch { msg = said; }
-      // llama-server's own words when the encoder file holds no speech decoder (server-context.cpp, b11977).
-      if (/does not support audio generation/i.test(msg)) return fail(CANNOT_SPEAK(o));
-      if (r.status === 404) return fail("this llama-server has no /tts, so it cannot read aloud; llama.cpp b11945 or newer can");
-      return fail(`the audio model refused to speak (HTTP ${r.status}): ${redactSecrets(msg).slice(0, 300) || "no reason given"}`);
-    }
-    if (!isWav(bytes)) return fail("the audio model's answer was not a WAV file");
-    return { ok: true, wav: bytes, ms: Date.now() - t0 };
+    const r = await ttsPiece(eng, o, text, signal, "the reply was being read aloud");
+    return r.ok ? { ok: true, wav: r.wav, ms: Date.now() - t0 } : r;
   }, fail);
+}
+
+/** One piece of speech from the loaded audio model's /tts: the request speakRequestBody builds, its answer capped at
+ *  AUDIO_SPEAK_MAX_BYTES and AUDIO_SPEAK_MS, and a WAV by its own first bytes, or why not. `doing` names what a stop
+ *  stopped ("stopped while <doing>"). Read aloud and speech files both ask through here. */
+async function ttsPiece(eng: Secondary, o: AudioOpts, text: string, signal: AbortSignal, doing: string): Promise<{ ok: true; wav: Uint8Array<ArrayBuffer> } | { ok: false; error: string }> {
+  const fail = (error: string) => ({ ok: false as const, error });
+  let r: Response;
+  try {
+    r = await fetch(eng.base + "/tts", {
+      method: "POST", body: JSON.stringify(speakRequestBody(o, text)),
+      headers: { ...eng.headers(), "content-type": "application/json" },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(AUDIO_SPEAK_MS)]),
+    });
+  } catch (err) {
+    if (signal.aborted) return fail(`stopped while ${doing}`);
+    return fail(`the audio model did not answer: ${redactSecrets(err instanceof Error ? err.message : String(err))}`);
+  }
+  const bytes = await readBytesCapped(r, AUDIO_SPEAK_MAX_BYTES);
+  if (bytes === null) return fail(signal.aborted ? `stopped while ${doing}` : `the spoken audio was over ${AUDIO_SPEAK_MAX_BYTES / 1048576} MB, so it was not read`);
+  if (!r.ok) {
+    const said = new TextDecoder().decode(bytes.subarray(0, 4096));
+    let msg = "";
+    try { msg = String((JSON.parse(said) as { error?: { message?: unknown } })?.error?.message ?? ""); } catch { msg = said; }
+    // llama-server's own words when the encoder file holds no speech decoder (server-context.cpp, b11977).
+    if (/does not support audio generation/i.test(msg)) return fail(CANNOT_SPEAK(o));
+    if (r.status === 404) return fail("this llama-server has no /tts, so it cannot read aloud; llama.cpp b11945 or newer can");
+    return fail(`the audio model refused to speak (HTTP ${r.status}): ${redactSecrets(msg).slice(0, 300) || "no reason given"}`);
+  }
+  if (!isWav(bytes)) return fail("the audio model's answer was not a WAV file");
+  return { ok: true, wav: bytes };
 }
 
 /* ---- a file's transcript ---- */
@@ -951,4 +978,275 @@ export async function transcribeFile(root: string, rel: string, o: AudioOpts, wh
   const w = written[0];
   if (!w || !w.ok) return { ok: false, rel: name, error: w?.error ?? "the sandboxed writer did not write the transcript", ...(w?.boundary ? { boundary: true } : {}) };
   return { ok: true, rel: name, out, chars: t.text.length, seconds: t.seconds, ms: t.ms, text: t.text };
+}
+
+/* ---- a speech file: a text file spoken into a WAV beside it ----
+ * The operator's SPEAK on an open .txt or .md, and Pump's and Prop's speak tool (only once the operator ticked "Pump and
+ * Prop may make speech"). The text is read through safeTarget under the caller's read refusals and the sensitive-file
+ * list, cleaned as a reply read aloud is (speakClean), cut into pieces at sentence ends, and each piece spoken by the
+ * local audio model's /tts, one at a time in AUD's queue. The pieces must be WAVs of one format; their sound is joined
+ * into ONE WAV in a folder of PROMPIT's own outside every project, and the sandboxed worker copies it in beside the text
+ * under a name of its own and renames it into place (sandboxPlaceMedia), so a stop or a failure leaves no partial .wav.
+ * The words go to the local model only and are never logged. */
+
+/** The longest text a speech file is made from, in characters after cleaning. */
+export const AUDIO_SPEECH_CHARS = 12_000;
+/** What is read of the text file at most, before cleaning: whitespace and markup aside, far over AUDIO_SPEECH_CHARS. */
+export const AUDIO_SPEECH_FILE_BYTES = 256 * 1024;
+/** The largest speech file written, joined. Its length is held to AUDIO_FILE_MINUTES.max as well. */
+export const AUDIO_SPEECH_MAX_BYTES = 200 * 1024 * 1024;
+/** The folder a speech file is joined in before the worker copies it in: beside PROMPIT, never in a project, emptied as
+ *  each one ends (covered by .gitignore's .prompit_* rule). */
+export const SPEECH_SCRATCH_DIR = joinPath(SCRIPT_DIR, ".prompit_speech");
+
+/** The names a speech file is made from, by their extension. PURE. */
+export function speechSourceOfName(rel: string): boolean {
+  return /\.(txt|md)$/i.test(String(rel ?? ""));
+}
+
+/** Where a text file's speech is written: beside it, its extension replaced, "notes/script.md" -> "notes/script.wav". PURE. */
+export function speechRel(rel: string): string {
+  return String(rel ?? "").replace(/\.(txt|md)$/i, "") + ".wav";
+}
+
+/** Cleaned text (speakClean's) in pieces of at most `max` characters, cut at sentence ends (a mark, then a space): as many
+ *  whole sentences in a piece as fit. A sentence over `max` is cut at its last space within it, or at `max` when it has
+ *  none (never inside a surrogate pair). Never an empty piece; joined with one space, pieces cut at spaces are the text
+ *  again. The page's sayPieces splits the same way. PURE. */
+export function speechPieces(text: string, max = AUDIO_SPEAK_CHARS): string[] {
+  const out: string[] = [];
+  let cur = "";
+  const push = () => { if (cur) out.push(cur); cur = ""; };
+  const bits = String(text ?? "").split(/([.!?\u2026\u3002\uff01\uff1f])\s+/);
+  for (let i = 0; i < bits.length; i += 2) {
+    let part = (bits[i] + (bits[i + 1] ?? "")).trim();
+    while (part.length > max) {
+      let cut = part.lastIndexOf(" ", max);
+      let skip = 1;
+      if (cut <= 0) {
+        cut = max; skip = 0;
+        const c = part.charCodeAt(cut - 1);
+        if (c >= 0xd800 && c <= 0xdbff) cut--;
+      }
+      push();
+      out.push(part.slice(0, cut));
+      part = part.slice(cut + skip).trim();
+    }
+    if (!part) continue;
+    if (cur && cur.length + 1 + part.length > max) push();
+    cur = cur ? cur + " " + part : part;
+  }
+  push();
+  return out;
+}
+
+/** A WAV's format chunk and sound, by its own chunks: the format's body as written (16 bytes or more), its tag,
+ *  channels, rate and bits, the bytes one frame takes (wavFrameBytes), and where the sound is. Null when it is not a WAV
+ *  PROMPIT can join: no fmt or data chunk, a frame of no whole number of bytes, a rate out of range. Bounded to 64
+ *  chunks. A data size the stream did not know (0xFFFFFFFF, or past the end) is what is there. PURE. */
+export function wavParts(b: Uint8Array): { fmt: Uint8Array; tag: number; channels: number; rate: number; bits: number; frame: number; data: Uint8Array } | null {
+  if (!isWav(b)) return null;
+  const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const ascii = (at: number) => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3]);
+  let off = 12;
+  let fmt: Uint8Array | null = null;
+  for (let i = 0; i < 64 && off + 8 <= b.length; i++) {
+    const id = ascii(off), size = dv.getUint32(off + 4, true), body = off + 8;
+    if (id === "fmt ") {
+      if (size < 16 || body + size > b.length) return null;
+      fmt = b.slice(body, body + size);
+    } else if (id === "data") {
+      if (!fmt) return null;
+      const f = new DataView(fmt.buffer, fmt.byteOffset, fmt.byteLength);
+      const tag = f.getUint16(0, true), channels = f.getUint16(2, true), rate = f.getUint32(4, true), bits = f.getUint16(14, true);
+      const frame = wavFrameBytes(tag, channels, bits);
+      if (!Number.isInteger(frame) || frame < 1 || !(rate >= 1 && rate <= 384000)) return null;
+      const len = size === 0xffffffff || body + size > b.length ? b.length - body : size;
+      return { fmt, tag, channels, rate, bits, frame, data: b.subarray(body, body + len - (len % frame)) };
+    }
+    off = body + size + (size & 1);
+  }
+  return null;
+}
+
+/** A WAV header for one fmt chunk (as written) and `dataBytes` of sound: RIFF, WAVE, fmt, data, each size right and an
+ *  odd fmt padded. The sound follows it, and a pad byte after an odd length. PURE. */
+export function wavHeader(fmt: Uint8Array, dataBytes: number): Uint8Array<ArrayBuffer> {
+  const fpad = fmt.length & 1;
+  const head = new Uint8Array(12 + 8 + fmt.length + fpad + 8);
+  const dv = new DataView(head.buffer);
+  const put = (at: number, s: string) => { for (let i = 0; i < 4; i++) head[at + i] = s.charCodeAt(i); };
+  put(0, "RIFF");
+  dv.setUint32(4, 4 + 8 + fmt.length + fpad + 8 + dataBytes + (dataBytes & 1), true);
+  put(8, "WAVE");
+  put(12, "fmt ");
+  dv.setUint32(16, fmt.length, true);
+  head.set(fmt, 20);
+  const d = 20 + fmt.length + fpad;
+  put(d, "data");
+  dv.setUint32(d + 4, dataBytes, true);
+  return head;
+}
+
+/** Pieces of speech joined into one WAV as they come: each must be a WAV (wavParts) of the first one's format (tag,
+ *  channels, rate, bits), and the whole is held to `maxBytes` and `maxSeconds`. Each piece's sound goes to `sink`; the
+ *  header for what was added is `header()`. `add` says why a piece is refused, or null. Speech files and their tests
+ *  join through this one. */
+export class WavJoiner {
+  private first: NonNullable<ReturnType<typeof wavParts>> | null = null;
+  dataBytes = 0;
+  constructor(private sink: (data: Uint8Array) => void, private maxBytes = AUDIO_SPEECH_MAX_BYTES, private maxSeconds = AUDIO_FILE_MINUTES.max * 60) {}
+  get seconds(): number { return this.first ? this.dataBytes / (this.first.rate * this.first.frame) : 0; }
+  get fmt(): Uint8Array | null { return this.first ? this.first.fmt : null; }
+  add(piece: Uint8Array): string | null {
+    const p = wavParts(piece);
+    if (!p) return "a piece of the speech was not a WAV PROMPIT can join (no format or sound chunk, or a format of no whole bytes per frame)";
+    const f = this.first;
+    if (f && (p.tag !== f.tag || p.channels !== f.channels || p.rate !== f.rate || p.bits !== f.bits)) {
+      return `a piece of the speech came back in another format (${p.channels} channel(s), ${p.rate} Hz, ${p.bits} bits, format ${p.tag}; the first was ${f.channels}, ${f.rate} Hz, ${f.bits} bits, format ${f.tag}), so they cannot be joined`;
+    }
+    const first = f ?? p;
+    const bytes = this.dataBytes + p.data.length;
+    const total = wavHeader(first.fmt, bytes).length + bytes + (bytes & 1);
+    if (total > this.maxBytes) return `the speech would be over ${(this.maxBytes / 1048576).toFixed(0)} MB, the most a speech file may be: split the text into parts`;
+    if (bytes / (first.rate * first.frame) > this.maxSeconds + 0.5) return `the speech would be over ${Math.round(this.maxSeconds / 60)} minutes, the most a speech file may be: split the text into parts`;
+    this.first = first;
+    this.dataBytes = bytes;
+    this.sink(p.data);
+    return null;
+  }
+  header(): Uint8Array<ArrayBuffer> | null { return this.first ? wavHeader(this.first.fmt, this.dataBytes) : null; }
+}
+
+/** WAV pieces joined into one WAV in memory, or why not: WavJoiner's rules. PURE. */
+export function joinWavs(pieces: Uint8Array[], maxBytes = AUDIO_SPEECH_MAX_BYTES, maxSeconds = AUDIO_FILE_MINUTES.max * 60): { ok: true; wav: Uint8Array<ArrayBuffer>; seconds: number } | { ok: false; error: string } {
+  const parts: Uint8Array[] = [];
+  const j = new WavJoiner((d) => parts.push(d), maxBytes, maxSeconds);
+  for (const p of pieces) { const why = j.add(p); if (why) return { ok: false, error: why }; }
+  const head = j.header();
+  if (!head) return { ok: false, error: "no speech was made" };
+  const wav = new Uint8Array(head.length + j.dataBytes + (j.dataBytes & 1));
+  wav.set(head, 0);
+  let off = head.length;
+  for (const d of parts) { wav.set(d, off); off += d.length; }
+  return { ok: true, wav, seconds: j.seconds };
+}
+
+/** What a caller hands speakFile. */
+export interface SpeakFileDeps extends AudioDeps {
+  /** The mode's own refusals for writing `rel`, counted the way that mode counts them; `bytes` 0 before the speech
+   *  exists, its size after. Null: it may be written. */
+  refuse: (rel: string, bytes: number) => string | null;
+  /** The mode's own refusals for reading the text (a run's fences and canaries), or null. */
+  readRefuse?: (rel: string) => string | null;
+  /** Write over a speech file already there: the page's ask, never a model's. */
+  overwrite?: boolean;
+  /** The folder the speech is joined in: SPEECH_SCRATCH_DIR, or the tests' own. */
+  scratch?: string;
+}
+
+/** `boundary` on a failure: a path guard refused it, and the caller charges it to containment as a write's would be. */
+export type FileSpeech =
+  | { ok: true; rel: string; out: string; chars: number; pieces: number; seconds: number; bytes: number; ms: number }
+  | { ok: false; rel: string; error: string; boundary?: boolean };
+
+/**
+ * Speak a text file in a project into a WAV beside it ("script.md" -> "script.wav"). Every speech file comes through
+ * here: the page's SPEAK and the speak tool. The same guards as transcribeFile: the caller's read refusals, the
+ * sensitive-file list and safeTarget for the text; the caller's write refusals before and after, the path guards and the
+ * sandboxed worker for the WAV. A WAV already there is not written over unless the page asked.
+ */
+export async function speakFile(root: string, rel: string, o: AudioOpts, who: string, deps: SpeakFileDeps): Promise<FileSpeech> {
+  const name = String(rel ?? "").trim();
+  const fail = (error: string, boundary = false): FileSpeech => ({ ok: false, rel: name, error, ...(boundary ? { boundary: true } : {}) });
+  if (!speechSourceOfName(name)) return fail(`${name || "(no name)"} is not a text file name: a .txt or .md file is spoken`);
+  {
+    const own = deps.readRefuse?.(name);
+    if (own) return fail(own);
+    const why = sensitiveReadReason(name);
+    if (why) return fail(why, true);
+  }
+  const abs = safeTarget(root, name);
+  if (!abs) return fail(pathRefusalReason(root, name), true);
+  const st = statSafe(abs);
+  if (!st || !st.isFile) return fail(`${name} is not in the project`);
+  if (st.size > AUDIO_SPEECH_FILE_BYTES) return fail(`${name} is ${Math.ceil(st.size / 1024)} KB; a speech file is made from at most ${AUDIO_SPEECH_CHARS.toLocaleString("en-US")} characters: split the text into parts`);
+  const out = speechRel(name);
+  {
+    const why = writeRefusedReason(out) ?? rulesFileRefusal(out) ?? (safeTarget(root, out) ? null : pathRefusalReason(root, out));
+    if (why) return fail(why, true);
+  }
+  const early = deps.refuse(out, 0);
+  if (early) return fail(early);
+  const there = () => !!statSafe(safeTarget(root, out) ?? "");
+  if (!deps.overwrite && there()) return fail(`${out} is already there: delete it to make it again`);
+  let raw: string;
+  try {
+    const bytes = Deno.readFileSync(abs);
+    if (bytes.length > AUDIO_SPEECH_FILE_BYTES) return fail(`${name} grew past ${AUDIO_SPEECH_FILE_BYTES / 1024} KB while it was read: split the text into parts`);
+    if (bytes.includes(0)) return fail(`${name} is not a text file: it holds a NUL byte`);
+    raw = new TextDecoder().decode(bytes);
+  } catch (e) { return fail(`${name} could not be read: ${redactSecrets(String(e))}`); }
+  const text = speakClean(raw);
+  if (!text) return fail(`${name} holds no words to speak`);
+  if (text.length > AUDIO_SPEECH_CHARS) return fail(`${name} is ${text.length.toLocaleString("en-US")} characters; a speech file is made from at most ${AUDIO_SPEECH_CHARS.toLocaleString("en-US")}: split the text into parts`);
+  const problem = audioSetupProblem(o);
+  if (problem) return fail(`the audio model is not set up: ${problem}`);
+  const cannot = audioSpeakWhy(o);
+  if (cannot) return fail(cannot);
+  const m = audioModelPath(o.model), e = audioModelPath(o.encoder);
+  if ("error" in m) return fail(m.error);
+  if ("error" in e) return fail(e.error);
+  const pieces = speechPieces(text);
+  const scratch = deps.scratch ?? SPEECH_SCRATCH_DIR;
+  if (scratch.includes(",")) return fail("PROMPIT's folder has a comma in its path, which cannot be put on the sandbox's list; move PROMPIT to a path without one");
+  const t0 = Date.now();
+  const dir = joinPath(scratch, `job-${t0}-${crypto.randomUUID().slice(0, 8)}`);
+  const wavPath = joinPath(dir, "out.wav");
+  let file: Deno.FsFile | null = null;
+  try {
+    Deno.mkdirSync(dir, { recursive: true });
+    file = Deno.openSync(wavPath, { write: true, createNew: true });
+    const f = file;
+    const joiner = new WavJoiner((d) => { let off = 0; while (off < d.length) off += f.writeSync(d.subarray(off)); });
+    const made = await inTurn(o, { model: m.abs, encoder: e.abs }, { who, what: name, seconds: 0 }, "the speech", deps, async (eng, signal, job): Promise<string | null> => {
+      deps.say?.(`● speaking ${name} (${text.length} characters, ${pieces.length} piece${pieces.length === 1 ? "" : "s"}) with ${o.model}${o.cpu ? " on the CPU" : ""}`);
+      job.stage = "speaking"; job.pieces = pieces.length;
+      for (let i = 0; i < pieces.length; i++) {
+        if (signal.aborted) return "stopped while the text was being spoken";
+        job.piece = i + 1; broadcastAudio();
+        const r = await ttsPiece(eng, o, pieces[i], signal, "the text was being spoken");
+        if (!r.ok) return pieces.length > 1 ? `piece ${i + 1} of ${pieces.length}: ${r.error}` : r.error;
+        if (i === 0) {
+          // The header goes first, at its full length (its sizes are set at the end): the format is known only now.
+          const p = wavParts(r.wav);
+          if (p) { const h = wavHeader(p.fmt, 0); let off = 0; while (off < h.length) off += f.writeSync(h.subarray(off)); }
+        }
+        const why = joiner.add(r.wav);
+        if (why) return why;
+      }
+      return null;
+    }, (error) => error);
+    if (made !== null) return fail(made);
+    const head = joiner.header();
+    if (!head) return fail("no speech was made");
+    if (joiner.dataBytes & 1) file.writeSync(new Uint8Array(1));
+    file.seekSync(0, Deno.SeekMode.Start);
+    { let off = 0; while (off < head.length) off += file.writeSync(head.subarray(off)); }
+    file.close(); file = null;
+    const size = statSafe(wavPath)?.size ?? 0;
+    const late = deps.refuse(out, size);
+    if (late) return fail(late);
+    // A model never writes over: one made meanwhile is refused here too.
+    if (!deps.overwrite && there()) return fail(`${out} is already there: delete it to make it again`);
+    if (deps.signal.aborted) return fail("stopped before the speech was written");
+    const w = await sandboxPlaceMedia(root, out, wavPath, AUDIO_SPEECH_MAX_BYTES, deps.signal, "wav");
+    if (!w.ok) return { ok: false, rel: name, error: w.error ?? "the sandboxed writer did not write the speech", ...(w.boundary ? { boundary: true } : {}) };
+    return { ok: true, rel: name, out, chars: text.length, pieces: pieces.length, seconds: joiner.seconds, bytes: w.bytes ?? size, ms: Date.now() - t0 };
+  } catch (err) {
+    return fail(redactSecrets(err instanceof Error ? err.message : String(err)));
+  } finally {
+    try { file?.close(); } catch { /* closed */ }
+    try { Deno.removeSync(dir, { recursive: true }); } catch { /* never made, or gone */ }
+  }
 }

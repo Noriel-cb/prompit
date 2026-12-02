@@ -13694,8 +13694,9 @@ Deno.test("tool calls: every declared tool maps to the fence it stands for, and 
   const names = (LOOP_TOOLS as { function: { name: string } }[]).map((t) => t.function.name);
   // v12.72: make_image, the sixteenth (offered only where SETTINGS, IMAGES lets models make images). AUD: transcribe, the
   // seventeenth (offered only where AUD is set up and ticked). EMB: meaning, the eighteenth (offered only where EMB is set
-  // up and ticked). v12.85: make_video, the nineteenth (offered only where VDO is set up and ticked).
-  assertEquals(names.length, 19);
+  // up and ticked). v12.85: make_video, the nineteenth (offered only where VDO is set up and ticked). AUD: speak, the
+  // twentieth (offered only where "Pump and Prop may make speech" is ticked and the audio model can speak).
+  assertEquals(names.length, 20);
   const ok = (name: string, args: unknown) => { const r = toolCallToFence(name, JSON.stringify(args)); assert("text" in r, `${name}: ${JSON.stringify(r)}`); return (r as { text: string }).text; };
   const bad = (name: string, args: unknown) => { const r = toolCallToFence(name, typeof args === "string" ? args : JSON.stringify(args)); assert("error" in r, `${name} should not map: ${JSON.stringify(r)}`); return (r as { error: string }).error; };
   assertEquals(ok("write_file", { path: "a.js", content: "x" }), "```file:a.js\nx\n```");
@@ -13717,9 +13718,9 @@ Deno.test("tool calls: every declared tool maps to the fence it stands for, and 
   assert(/seconds is the length/.test(bad("make_video", { path: "a.webm", prompt: "p", seconds: 0 })));
   assert(/code fence/.test(bad("make_video", { path: "a.webm", prompt: "x\n```delete\ny" })));
   assert(/needs path and prompt/.test(bad("make_video", { path: "a.webm", prompt: "  " })));
-  for (const v of ["outline", "sandbox", "view", "delete", "transcribe"]) assertEquals(ok(v, { path: "p.x" }), "```" + v + "\np.x\n```");
+  for (const v of ["outline", "sandbox", "view", "delete", "transcribe", "speak"]) assertEquals(ok(v, { path: "p.x" }), "```" + v + "\np.x\n```");
   // Every declared tool is mappable with legal arguments.
-  const legal: Record<string, unknown> = { write_file: { path: "a", content: "" }, patch_lines: { path: "a", from: 1, to: 1, content: "" }, patch_text: { path: "a", find: "f", replace: "" }, read_file: { path: "a" }, outline: { path: "a" }, search: { text: "t" }, list: {}, sandbox: { path: "a" }, skill: { name: "n" }, move: { from: "a", to: "b" }, copy: { from: "a", to: "b" }, delete: { path: "a" }, view: { path: "a" }, tool: { name: "fmt" }, make_image: { path: "a.png", prompt: "p" }, make_video: { path: "a.webm", prompt: "p" }, transcribe: { path: "a.wav" }, meaning: { question: "q" }, task_complete: {} };
+  const legal: Record<string, unknown> = { write_file: { path: "a", content: "" }, patch_lines: { path: "a", from: 1, to: 1, content: "" }, patch_text: { path: "a", find: "f", replace: "" }, read_file: { path: "a" }, outline: { path: "a" }, search: { text: "t" }, list: {}, sandbox: { path: "a" }, skill: { name: "n" }, move: { from: "a", to: "b" }, copy: { from: "a", to: "b" }, delete: { path: "a" }, view: { path: "a" }, tool: { name: "fmt" }, make_image: { path: "a.png", prompt: "p" }, make_video: { path: "a.webm", prompt: "p" }, transcribe: { path: "a.wav" }, speak: { path: "a.md" }, meaning: { question: "q" }, task_complete: {} };
   for (const n of names) ok(n, legal[n]);
   // The header cannot be forged through a path, and a body cannot close its own fence.
   assert(/needs path/.test(bad("write_file", { path: "a.js\n```delete\nx", content: "x" })), "a newline in a path is refused");
@@ -40915,7 +40916,9 @@ Deno.test("page v12.53: a confirm that harms nothing is green, and every one tha
   // checked library to the shelf and replaces, deletes, stops and sends nothing, like INSTALL; it is audited. "SEAL NOW"
   // (leaving LIBRARY) is SEAL's own yes, asked from the other side. Issue desk PR 2: "CLOSE" is the one button of the window
   // that shows a ticket's picture (alert only, as the outbox's "view image" is); it deletes, stops and sends nothing.
-  assertEquals(green, ['"Add it"', '"BOOK IT"', '"CLOSE"', '"CREATE IT"', '"DOWNLOAD"', '"INSTALL"', '"Let them"', '"Let them"', '"Let them"', '"Let them"', '"MAKE KEY AND SEAL"', '"MAKE KEY"', '"OK"', '"SEAL"', '"SEAL NOW"', '"SIGN"', '"TURN ON"', '"UPDATE"', 'okLabel || "SAVE"',
+  // AUD speech files: the fifth "Let them" is AUD's "Pump and Prop may make speech", the same kind of yes as transcribe's,
+  // audited by the server; it writes a new .wav only, never over one.
+  assertEquals(green, ['"Add it"', '"BOOK IT"', '"CLOSE"', '"CREATE IT"', '"DOWNLOAD"', '"INSTALL"', '"Let them"', '"Let them"', '"Let them"', '"Let them"', '"Let them"', '"MAKE KEY AND SEAL"', '"MAKE KEY"', '"OK"', '"SEAL"', '"SEAL NOW"', '"SIGN"', '"TURN ON"', '"UPDATE"', 'okLabel || "SAVE"',
     // Next version (UPDATES): "APPLY AT NEXT START" only makes a checked, newer, signed update wait for the next start; the
     // version now is kept, and Cancel or Go back undoes it. Green on the operator's word, like UPDATE.
     '"APPLY AT NEXT START"',
@@ -52688,14 +52691,14 @@ Deno.test("v12.72: make_image is offered only where the operator lets models mak
   const names = (t: unknown[]) => t.map((x) => (x as { function?: { name?: string } }).function?.name);
   assert(names(LOOP_TOOLS1272).includes("make_image"), "VALIDITY: the tool exists");
   // AUD: transcribe is filtered the same way, by its own yes (the second argument, false when left out). EMB: and meaning
-  // by its own (the third). v12.85: and make_video by its own (the fourth).
-  assertEquals(names(loopToolsFor1272(false)), names(LOOP_TOOLS1272).filter((n) => n !== "make_image" && n !== "transcribe" && n !== "meaning" && n !== "make_video"));
-  assertEquals(names(loopToolsFor1272(true)), names(LOOP_TOOLS1272).filter((n) => n !== "transcribe" && n !== "meaning" && n !== "make_video"));
-  assertEquals(loopToolsFor1272(true, true, true, true), LOOP_TOOLS1272);
-  assertEquals(names(loopToolsFor1272(false, false, false, true)), names(LOOP_TOOLS1272).filter((n) => n !== "make_image" && n !== "transcribe" && n !== "meaning"), "v12.85: make_video alone, by its own yes");
+  // by its own (the third). v12.85: and make_video by its own (the fourth). AUD: and speak by its own (the fifth).
+  assertEquals(names(loopToolsFor1272(false)), names(LOOP_TOOLS1272).filter((n) => n !== "make_image" && n !== "transcribe" && n !== "meaning" && n !== "make_video" && n !== "speak"));
+  assertEquals(names(loopToolsFor1272(true)), names(LOOP_TOOLS1272).filter((n) => n !== "transcribe" && n !== "meaning" && n !== "make_video" && n !== "speak"));
+  assertEquals(loopToolsFor1272(true, true, true, true, true), LOOP_TOOLS1272);
+  assertEquals(names(loopToolsFor1272(false, false, false, true)), names(LOOP_TOOLS1272).filter((n) => n !== "make_image" && n !== "transcribe" && n !== "meaning" && n !== "speak"), "v12.85: make_video alone, by its own yes");
   const src = serverSource();
   assert(src.includes("const imgProfile = mode === \"loop\" ? imageProfileForModels() : null;"), "a Pump or Prop run reads it; a Pep reply never does");
-  assert(src.includes("loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile)"), "Pump is offered the tool only where it is allowed (AUD: and transcribe by its own yes; EMB: meaning by its own, with a project; v12.85: make_video by its own)");
+  assert(src.includes("loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile, !!speechSetup)"), "Pump is offered the tool only where it is allowed (AUD: and transcribe by its own yes; EMB: meaning by its own, with a project; v12.85: make_video by its own)");
   assert(src.includes("const vidProfile = mode === \"loop\" ? videoProfileForModels() : null;"), "v12.85: a Pump or Prop run reads VDO's yes; a Pep reply never does");
   assert(!src.includes("pepImageLine") && !src.includes("systemContent += pep"), "Pep's system prompt says nothing of pictures");
   assert(src.includes("PROMPIT made none: Pep makes no pictures. Pump and Prop do, once IMAGE is set up in the engine settings."), "a Pep reply that asks for one is told so");
@@ -60472,8 +60475,8 @@ Deno.test("AUD actions: ```transcribe is read like view, mapped from the native 
   assert(!names(ACT_AUD.loopToolsFor(false)).includes("transcribe") && !names(ACT_AUD.loopToolsFor(true)).includes("transcribe"), "not offered by default");
   assert(names(ACT_AUD.loopToolsFor(false, true)).includes("transcribe") && !names(ACT_AUD.loopToolsFor(false, true)).includes("make_image"));
   // EMB: meaning by its own yes, the third argument.
-  assertEquals(names(ACT_AUD.loopToolsFor(true, true)), names(LOOP_TOOLS).filter((n) => n !== "meaning" && n !== "make_video"), "both: every tool but meaning (and v12.85's make_video)");
-  assertEquals(names(ACT_AUD.loopToolsFor(true, true, true, true)), names(LOOP_TOOLS), "all four: every tool");
+  assertEquals(names(ACT_AUD.loopToolsFor(true, true)), names(LOOP_TOOLS).filter((n) => n !== "meaning" && n !== "make_video" && n !== "speak"), "both: every tool but meaning (and v12.85's make_video, and speak by its own yes)");
+  assertEquals(names(ACT_AUD.loopToolsFor(true, true, true, true, true)), names(LOOP_TOOLS), "all five: every tool");
   assert(ACT_AUD.FENCE_VERB_WORDS.includes("transcribe"));
 });
 
@@ -61300,6 +61303,395 @@ Deno.test({
       Deno.removeSync(dir, { recursive: true });
     }
   },
+});
+
+/* ---- AUD: speech files. A .txt or .md spoken into a .wav beside it, on the operator's SPEAK or, once the operator ticked
+ * "Pump and Prop may make speech" (off until then), by the speak tool. ---- */
+
+/** A WAV as llama-server's /tts answers: PCM, `channels`, `rate`, `bits`, and `data` as its sound. */
+function speechWav(data: Uint8Array, rate = 24000, channels = 1, bits = 16, tag = 1): Uint8Array {
+  const b = new Uint8Array(44 + data.length + (data.length & 1));
+  const dv = new DataView(b.buffer);
+  const ascii = (at: number, s: string) => { for (let i = 0; i < 4; i++) b[at + i] = s.charCodeAt(i); };
+  ascii(0, "RIFF"); dv.setUint32(4, b.length - 8, true); ascii(8, "WAVE");
+  ascii(12, "fmt "); dv.setUint32(16, 16, true); dv.setUint16(20, tag, true); dv.setUint16(22, channels, true);
+  dv.setUint32(24, rate, true); dv.setUint32(28, rate * channels * bits / 8, true); dv.setUint16(32, channels * bits / 8, true); dv.setUint16(34, bits, true);
+  ascii(36, "data"); dv.setUint32(40, data.length, true);
+  b.set(data, 44);
+  return b;
+}
+
+Deno.test("AUD speech pieces: cut at sentence ends, a long sentence at its last space, none over 600, nothing lost", () => {
+  const text = AUD.speakClean("  One.\tTwo!\n\n" + "Word ".repeat(200) + "end. Three?  Four… Five. ");
+  assertEquals(text.slice(0, 10), "One. Two! ", "VALIDITY: cleaned as a reply read aloud is");
+  const pieces = AUD.speechPieces(text);
+  assert(pieces.length >= 3 && pieces.every((p) => p.length > 0 && p.length <= AUD.AUDIO_SPEAK_CHARS), pieces.map((p) => p.length).join(","));
+  assertStrictEquals(pieces[0], "One. Two!", "whole sentences fill a piece; the long one does not fit beside them");
+  assert(pieces[1].startsWith("Word ") && pieces[1].length <= 600 && !pieces[1].endsWith(" "), "a long sentence cut at its last space within 600");
+  assertStrictEquals(pieces.join(" "), text, "joined with one space, the pieces are the cleaned text");
+  // Many short sentences: as many as fit in each piece.
+  const many = AUD.speakClean("Hi there. ".repeat(150));
+  const p2 = AUD.speechPieces(many);
+  assert(p2.every((p) => p.length <= 600 && p.length > 590 - 10) || p2.length === Math.ceil(many.length / 600), p2.map((p) => p.length).join(","));
+  assertStrictEquals(p2.join(" "), many);
+  // A run with no space at all is cut at 600, never inside a surrogate pair, and nothing is lost.
+  const run = "\u{1F600}".repeat(700);
+  const p3 = AUD.speechPieces(run);
+  assert(p3.every((p) => p.length <= 600 && !/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/.test(p)), "no half of a pair at a cut");
+  assertStrictEquals(p3.join(""), run);
+  assertEquals([AUD.speechPieces(""), AUD.speechPieces("Short.")], [[], ["Short."]]);
+});
+
+Deno.test("AUD speech join: pieces of one format become one WAV, in order, sizes right; another rate, a non-WAV piece or a cap refuses", () => {
+  const a = new Uint8Array(100).fill(1), b = new Uint8Array(60).fill(2), c = new Uint8Array(40).fill(3);
+  const j = AUD.joinWavs([speechWav(a), speechWav(b), speechWav(c)]);
+  assert(j.ok, JSON.stringify(j));
+  const w = j.wav, dv = new DataView(w.buffer);
+  const parts = AUD.wavParts(w)!;
+  assert(parts && AUD.isWav(w), "a WAV, by its own chunks");
+  assertEquals([parts.rate, parts.channels, parts.bits, parts.tag], [24000, 1, 16, 1]);
+  assertEquals(parts.data, new Uint8Array([...a, ...b, ...c]), "the three pieces' sound, in order");
+  assertStrictEquals(dv.getUint32(4, true), w.length - 8, "the RIFF size is the file's");
+  assertStrictEquals(dv.getUint32(40, true), 200, "the data size is the sound's");
+  assertStrictEquals(j.seconds, 200 / 48000);
+  assertEquals(AUD.audioInfo(w), { format: "wav", seconds: 200 / 48000 }, "and the length PROMPIT's own reader measures");
+  const other = AUD.joinWavs([speechWav(a), speechWav(b, 16000)]);
+  assert(!other.ok && /another format/.test(other.error), JSON.stringify(other));
+  const stereo = AUD.joinWavs([speechWav(a), speechWav(b, 24000, 2)]);
+  assert(!stereo.ok && /another format/.test(stereo.error));
+  const junk = AUD.joinWavs([speechWav(a), new TextEncoder().encode("RIFF....WAVEnope")]);
+  assert(!junk.ok && /not a WAV PROMPIT can join/.test(junk.error), JSON.stringify(junk));
+  // The caps, through the same joiner speakFile writes with: the bytes, then the minutes.
+  const big = AUD.joinWavs([speechWav(a), speechWav(b)], 44 + 120);
+  assert(!big.ok && /over 0 MB|the most a speech file may be: split the text into parts/.test(big.error), JSON.stringify(big));
+  const long = AUD.joinWavs([speechWav(new Uint8Array(48000 * 61))], AUD.AUDIO_SPEECH_MAX_BYTES, 60);
+  assert(!long.ok && /over 1 minutes, the most a speech file may be: split the text into parts/.test(long.error), JSON.stringify(long));
+  assertStrictEquals(AUD.joinWavs([speechWav(new Uint8Array(48000 * 60))], AUD.AUDIO_SPEECH_MAX_BYTES, 60).ok, true, "VALIDITY: at the cap it is made");
+  // A trailing part of a frame is dropped, so the next piece's samples stay aligned.
+  const odd = AUD.joinWavs([speechWav(new Uint8Array(5).fill(7)), speechWav(new Uint8Array(4).fill(8))]);
+  assert(odd.ok && AUD.wavParts(odd.wav)!.data.length === 8, "whole frames only");
+  // The worker's own cap is PROMPIT's.
+  const writer = Deno.readTextFileSync(new URL("./prompit_writer.ts", import.meta.url));
+  assert(writer.includes(`const SPEECH_MAX_BYTES = 200 * 1024 * 1024;`) && AUD.AUDIO_SPEECH_MAX_BYTES === 200 * 1024 * 1024, "the worker's cap is PROMPIT's");
+  assertEquals([AUD.AUDIO_SPEECH_CHARS, AUD.AUDIO_FILE_MINUTES.max], [12_000, 20]);
+});
+
+Deno.test("AUD speech switch: off on a fresh state and for anything but a stored true; the speak tool only with it on and a speaking setup", async () => {
+  const keep = structuredClone({ on: state().speech_on, setup: state().audio_setup, models: state().models_dir ?? null, bin: state().llama_binary ?? null });
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_aud_speechon_" });
+  try {
+    Deno.writeFileSync(joinPath(dir, "m.gguf"), audGgufBytes(audModelKv("lfm2", 2048)));
+    Deno.writeFileSync(joinPath(dir, "talk.gguf"), audGgufBytes(audSpeakingEncoderKv(2048)));
+    Deno.writeFileSync(joinPath(dir, "deaf.gguf"), audGgufBytes(audEncoderKv(2048)));
+    Deno.writeTextFileSync(joinPath(dir, "llama-server"), "#!/bin/sh\n");
+    Deno.chmodSync(joinPath(dir, "llama-server"), 0o755);
+    mutateState((s) => { delete s.speech_on; s.models_dir = dir; s.llama_binary = joinPath(dir, "llama-server"); s.audio_setup = { model: "m.gguf", encoder: "talk.gguf" }; });
+    assertStrictEquals(AUD.audioSetupProblem(), null, "VALIDITY: a complete setup that speaks");
+    assertStrictEquals(AUD.audioSpeechForModels(), null, "fresh: off until ticked");
+    const status = async () => await API_AUD.audioStatusEndpoint().json();
+    assertEquals([(await status()).speech_on, (await status()).speech_may], [false, false]);
+    const set = async (body: unknown) => await (await API_AUD.audioSettingsEndpoint(new Request("http://127.0.0.1/api/audio/settings", { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" } }))).json();
+    for (const v of ["true", 1, "yes", null, {}]) {
+      const d = await set({ speech: v });
+      assert(d.speech_on === false && state().speech_on === undefined, "not stored for " + JSON.stringify(v));
+    }
+    const on = await set({ speech: true });
+    assertEquals([on.speech_on, on.speech_may, state().speech_on], [true, true, true], "ticked: stored as true and offered");
+    assert(AUD.audioSpeechForModels() !== null);
+    assertEquals(readStateFromDisk().speech_on, true, "kept over a restart");
+    mutateState((s) => { (s as unknown as Record<string, unknown>).speech_on = "true"; });
+    assertStrictEquals(AUD.audioSpeechForModels(), null, "a stored value that is not true reads as off");
+    assert(!("speech_on" in (readStateFromDisk() as unknown as Record<string, unknown>)), "and is not kept at a restart");
+    mutateState((s) => { s.speech_on = true; s.audio_setup = { model: "m.gguf", encoder: "deaf.gguf" }; });
+    assertStrictEquals(AUD.audioSpeechForModels(), null, "ticked, but the encoder only listens: not offered");
+    assertEquals([(await status()).speech_on, (await status()).speech_may], [true, false]);
+    const off = await set({ speech: false });
+    assertEquals([off.speech_on, state().speech_on], [false, undefined], "unticked: nothing stored");
+  } finally {
+    mutateState((s) => {
+      if (keep.on === undefined) delete s.speech_on; else s.speech_on = keep.on;
+      if (keep.setup === undefined) delete s.audio_setup; else s.audio_setup = keep.setup;
+      if (keep.models) s.models_dir = keep.models; else delete s.models_dir;
+      if (keep.bin) s.llama_binary = keep.bin; else delete s.llama_binary;
+    });
+    Deno.removeSync(dir, { recursive: true });
+  }
+  const names = (tools: unknown[]) => tools.map((t) => (t as { function: { name: string } }).function.name);
+  assert(!names(ACT_AUD.loopToolsFor(true, true, true, true)).includes("speak"), "not offered without its own yes");
+  assert(names(ACT_AUD.loopToolsFor(false, false, false, false, true)).includes("speak"), "offered with it");
+  assertEquals(names(ACT_AUD.loopToolsFor(true, true, true, true, true)), names(LOOP_TOOLS), "all five: every tool");
+  assertEquals(toolCallToFence("speak", JSON.stringify({ path: "notes/script.md" })), { text: "```speak\nnotes/script.md\n```" });
+  assert("error" in toolCallToFence("speak", "{}"));
+  assertEquals(parseActions("```speak\na.md\nb.txt\n```").speaks, ["a.md", "b.txt"], "one path per line, as transcribe");
+  assert(ACT_AUD.FENCE_VERB_WORDS.includes("speak"));
+  // The run asks for it only through audioSpeechForModels, and hands loopToolsFor its answer.
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(run.includes(`const speechSetup = mode === "loop" ? audioSpeechForModels() : null;`) && run.includes("!!vidProfile, !!speechSetup)") && run.includes("...(speechSetup ? {\n          speak: async (rel: string) => {"), "the run's speak tool and its schema only with the switch on");
+});
+
+Deno.test("AUD loop: one speech file a step through deps.speak, named apart in the STATE line and audited; refused by name with the switch off", async () => {
+  const seen: string[] = [];
+  const asked: string[] = [];
+  const replies = ["```speak\na.md\nb.txt\n```", "[TASK_COMPLETE]"];
+  const { deps, rec } = harness((n, msgs) => { seen.push(String(msgs[msgs.length - 1].content)); return replies[Math.min(n, replies.length - 1)]; }, {
+    maxItersPerCycle: 2,
+    speak: (rel) => { asked.push(rel); return Promise.resolve({ ok: true, rel, out: "a.wav", chars: 42, pieces: 1, seconds: 3.2, bytes: 2048 }); },
+  });
+  await runLoopCore(deps);
+  assertEquals(asked, ["a.md"], "one a step, the first asked");
+  const step2 = seen[1] ?? "";
+  assert(step2.includes("[speak: one per step; not spoken this step: b.txt.]"), step2.slice(0, 600));
+  assert(step2.includes("[speech written: a.wav (3 s, 2.0 kB, from 42 characters of a.md). It is audio: do not read it, view it or render it.]"), step2.slice(0, 900));
+  assert(step2.includes("[STATE after cycle 1 step 1: wrote 0 file(s) (landed) · PROMPIT wrote 1 speech file(s) (landed: a.wav) · patched 0 (landed)"), step2.slice(0, 900));
+  assert(rec.audit.some((a) => a === "speech: a.md -> a.wav: 42 characters, 1 piece(s), 3 s, 2048 bytes (the run)"), rec.audit.join(" | "));
+  const seen2: string[] = [];
+  const h2 = harness((n, msgs) => { seen2.push(String(msgs[msgs.length - 1].content)); return n === 0 ? "```speak\na.md\n```" : "[TASK_COMPLETE]"; }, {
+    maxItersPerCycle: 2,
+    speak: (rel) => Promise.resolve({ ok: false, rel, error: "a.wav is already there: delete it to make it again" }),
+  });
+  await runLoopCore(h2.deps);
+  assert((seen2[1] ?? "").includes("[speak NOT done: a.md: a.wav is already there: delete it to make it again]") && (seen2[1] ?? "").includes("wrote 0 file(s) (landed) · patched"), (seen2[1] ?? "").slice(0, 600));
+  assert(h2.rec.audit.some((a) => a === "speech-refused: a.md: a.wav is already there: delete it to make it again (the run)"), h2.rec.audit.join(" | "));
+  // The switch off (no deps.speak): refused by name, nothing spoken.
+  const seen3: string[] = [];
+  const h3 = harness((n, msgs) => { seen3.push(String(msgs[msgs.length - 1].content)); return n === 0 ? "```speak\na.md\n```" : "[TASK_COMPLETE]"; }, { maxItersPerCycle: 2 });
+  await runLoopCore(h3.deps);
+  assert((seen3[1] ?? "").includes("[speak REFUSED: PROMPIT makes no speech in this run (the operator has not ticked \"Pump and Prop may make speech\" under AUD, or the audio model cannot speak).]"), (seen3[1] ?? "").slice(0, 600));
+});
+
+/** A stand-in llama-server for Linux whose /tts answers real WAVs: 24 kHz 16-bit mono, two bytes a character, every byte
+ *  the first character's code (so the order of pieces can be read back). An input with OTHERRATE answers 16 kHz; NOTWAV
+ *  answers text; LONG answers 25 minutes of 8 kHz 8-bit sound; SLOW waits 3 s. Each /tts call is counted in calls.txt. */
+function speechFakeServer(dir: string): string {
+  Deno.writeTextFileSync(joinPath(dir, "fake.ts"), `
+const a = Deno.args;
+const at = (f: string) => { const i = a.indexOf(f); return i >= 0 ? a[i + 1] : null; };
+const key = at("--api-key") ?? Deno.env.get("LLAMA_API_KEY") ?? "";
+const wav = (data: Uint8Array, rate: number, bits: number) => {
+  const b = new Uint8Array(44 + data.length); const dv = new DataView(b.buffer);
+  const s = (o: number, t: string) => { for (let i = 0; i < 4; i++) b[o + i] = t.charCodeAt(i); };
+  s(0, "RIFF"); dv.setUint32(4, b.length - 8, true); s(8, "WAVE"); s(12, "fmt "); dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, rate, true); dv.setUint32(28, rate * bits / 8, true);
+  dv.setUint16(32, bits / 8, true); dv.setUint16(34, bits, true); s(36, "data"); dv.setUint32(40, data.length, true); b.set(data, 44); return b;
+};
+Deno.serve({ hostname: "127.0.0.1", port: Number(at("--port")), onListen() {} }, async (req) => {
+  const p = new URL(req.url).pathname;
+  if (p === "/health") return new Response("{}", { status: 200 });
+  if (req.headers.get("authorization") !== "Bearer " + key) return new Response("{}", { status: 401 });
+  if (p === "/v1/models") return new Response("{}", { status: 200 });
+  if (p === "/tts") {
+    const input = String(JSON.parse(await req.text()).input);
+    Deno.writeTextFileSync(${JSON.stringify(dir)} + "/calls.txt", "x", { append: true });
+    if (input.includes("SLOW")) await new Promise((r) => setTimeout(r, 3000));
+    if (input.includes("NOTWAV")) return new Response("not a wav", { headers: { "content-type": "audio/wav" } });
+    if (input.includes("LONG")) return new Response(wav(new Uint8Array(12_000_000).fill(128), 8000, 8));
+    return new Response(wav(new Uint8Array(input.length * 2).fill(input.charCodeAt(0)), input.includes("OTHERRATE") ? 16000 : 24000, 16));
+  }
+  return new Response("{}", { status: 404 });
+});
+`);
+  const bin = joinPath(dir, "llama-server");
+  Deno.writeTextFileSync(joinPath(dir, "help.txt"), "--api-key KEY  API key (env: LLAMA_API_KEY)\n--no-webui\n");
+  Deno.writeTextFileSync(bin, `#!/bin/sh\ncase "$1" in --help) cat ${JSON.stringify(joinPath(dir, "help.txt"))}; exit 0;; esac\nexec ${JSON.stringify(Deno.execPath())} run --quiet --no-prompt --allow-net=127.0.0.1 --allow-env --allow-write=${JSON.stringify(dir)} ${JSON.stringify(joinPath(dir, "fake.ts"))} "$@"\n`);
+  Deno.chmodSync(bin, 0o755);
+  return bin;
+}
+
+Deno.test({
+  name: "AUD speech file end to end (Linux, a stand-in llama-server): pieces joined into one WAV beside the text through the worker; the path guards, the caps, another format, a stop and one already there leave no .wav",
+  ignore: Deno.build.os !== "linux",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const dir = Deno.makeTempDirSync({ prefix: "prompit_aud_speech_" });
+    const models = joinPath(dir, "models"), proj = joinPath(dir, "proj"), scratch = joinPath(dir, "scratch");
+    Deno.mkdirSync(models); Deno.mkdirSync(proj);
+    Deno.writeFileSync(joinPath(models, "m.gguf"), audGgufBytes(audModelKv("lfm2", 2048)));
+    Deno.writeFileSync(joinPath(models, "e.gguf"), audGgufBytes(audSpeakingEncoderKv(2048)));
+    Deno.writeFileSync(joinPath(models, "deaf.gguf"), audGgufBytes(audEncoderKv(2048)));
+    const had = { flags: llama.flags, probed: llama.flagsProbed, probe: llama.flagsProbe, keyEnv: llama.keyEnv, modes: llama.loadModes, spec: llama.specTypes };
+    const before = { bin: state().llama_binary ?? null, dir: state().models_dir ?? null };
+    const calls = () => { try { return Deno.readTextFileSync(joinPath(dir, "calls.txt")).length; } catch { return 0; } };
+    const wavs = () => [...Deno.readDirSync(proj)].filter((e) => /\.(wav|part)$/.test(e.name)).map((e) => e.name).sort();
+    const scratchEmpty = () => { try { return [...Deno.readDirSync(scratch)].length === 0; } catch { return true; } };
+    const o = { ...AUD.sanitizeAudioDraft({ model: "m.gguf", encoder: "e.gguf", language: "English", idleMinutes: 0 }), threads: 2, ctx: 4096 };
+    const ctl = new AbortController();
+    const go = (rel: string, extra: Partial<AUD.SpeakFileDeps> = {}) => AUD.speakFile(proj, rel, o, "the test", { refuse: () => null, signal: ctl.signal, scratch, ...extra });
+    try {
+      llama.flagsProbed = false; llama.flags = new Set(); llama.flagsProbe = null;
+      mutateState((s) => { s.llama_binary = speechFakeServer(dir); s.models_dir = models; });
+      assertStrictEquals(AUD.audioSetupProblem(o), null, "VALIDITY: the setup is complete");
+      // Three sentences of ~400 characters: three pieces, A, B and C.
+      const sentence = (c: string) => c + " " + "word ".repeat(78) + "end.";
+      Deno.writeTextFileSync(joinPath(proj, "script.md"), sentence("A") + "\n\n" + sentence("B") + "\n" + sentence("C") + "\n");
+      // What the page is sent while it speaks: AUDIO_STATUS, each piece as it starts.
+      const progress: string[] = [];
+      const page = { socket: { readyState: 1, send: (t: string) => { const j = JSON.parse(t); if (j.event === "AUDIO_STATUS" && j.payload?.pieces) progress.push(j.payload.piece + "/" + j.payload.pieces); } } as unknown as WebSocket, tabRuns: new Map() } as Session1257;
+      SESSIONS1257.add(page);
+      const lines: string[] = [];
+      const r = await go("script.md", { say: (l) => lines.push(l) }).finally(() => SESSIONS1257.delete(page));
+      assert(r.ok, JSON.stringify(r));
+      assertEquals([r.out, r.pieces, calls()], ["script.wav", 3, 3], "one /tts call a piece");
+      const made = Deno.readFileSync(joinPath(proj, "script.wav"));
+      const parts = AUD.wavParts(made)!;
+      const len = sentence("A").length * 2;
+      assertEquals([parts.rate, parts.data.length], [24000, 3 * len]);
+      assertEquals([parts.data[0], parts.data[len], parts.data[2 * len]], ["A".charCodeAt(0), "B".charCodeAt(0), "C".charCodeAt(0)], "the pieces' sound in order");
+      assertEquals(new DataView(made.buffer).getUint32(4, true), made.length - 8, "the header's sizes are right");
+      assertEquals([r.bytes, r.chars, r.seconds], [made.length, AUD.speakClean(Deno.readTextFileSync(joinPath(proj, "script.md"))).length, 3 * len / 48000]);
+      assert(lines.length === 1 && /speaking script\.md \(\d+ characters, 3 pieces\)/.test(lines[0]) && !lines[0].includes("word word"), "the words are never said: " + lines[0]);
+      // (The unload at KEEP LOADED 0 repaints the last one again before the job lets go.)
+      assertEquals([...new Set(progress)], ["1/3", "2/3", "3/3"], "each piece's progress, in order, for the page's button");
+      assert(scratchEmpty() && wavs().join() === "script.wav", "the join's folder emptied, nothing left but the speech");
+      // One already there: a run is refused, before anything is spoken; the page writes over it only when asked.
+      const n0 = calls();
+      const again = await go("script.md");
+      assert(!again.ok && again.error === "script.wav is already there: delete it to make it again" && calls() === n0, JSON.stringify(again));
+      Deno.writeTextFileSync(joinPath(proj, "script.md"), "Short now.");
+      const over = await go("script.md", { overwrite: true });
+      assert(over.ok && AUD.wavParts(Deno.readFileSync(joinPath(proj, "script.wav")))!.data.length === "Short now.".length * 2, JSON.stringify(over));
+      // The path guards, each before anything is spoken.
+      Deno.writeTextFileSync(joinPath(dir, "outside.md"), "Out.");
+      Deno.writeTextFileSync(joinPath(proj, ".env.md"), "SECRET=1");
+      Deno.writeTextFileSync(joinPath(proj, "fenced.md"), "Fenced.");
+      Deno.writeFileSync(joinPath(proj, "song.wav"), speechWav(new Uint8Array(8)));
+      const n1 = calls();
+      const outside = await go("../outside.md");
+      assert(!outside.ok && outside.boundary === true, JSON.stringify(outside));
+      const secret = await go(".env.md");
+      assert(!secret.ok && secret.boundary === true && /holds credentials/.test(secret.error), JSON.stringify(secret));
+      const walled = await go("fenced.md", { readRefuse: (rel) => rel === "fenced.md" ? "fenced by PROMPIT.md" : null });
+      assert(!walled.ok && walled.error === "fenced by PROMPIT.md" && !walled.boundary, JSON.stringify(walled));
+      const notText = await go("song.wav");
+      assert(!notText.ok && /is not a text file name: a \.txt or \.md file is spoken/.test(notText.error), JSON.stringify(notText));
+      const missing = await go("gone.txt");
+      assert(!missing.ok && missing.error === "gone.txt is not in the project", JSON.stringify(missing));
+      const refused = await go("fenced.md", { refuse: (rel) => rel === "fenced.wav" ? "fenced.wav is not yours to write" : null });
+      assert(!refused.ok && refused.error === "fenced.wav is not yours to write", "the mode's own write refusal, asked before");
+      // The caps: 12,001 characters, refused before anything is spoken; 25 minutes of sound, stopped at the first piece.
+      Deno.writeTextFileSync(joinPath(proj, "long.txt"), "x".repeat(AUD.AUDIO_SPEECH_CHARS + 1));
+      const tooLong = await go("long.txt");
+      assert(!tooLong.ok && /is 12,001 characters; a speech file is made from at most 12,000: split the text into parts/.test(tooLong.error), JSON.stringify(tooLong));
+      Deno.writeTextFileSync(joinPath(proj, "ok.txt"), "x".repeat(AUD.AUDIO_SPEECH_CHARS));
+      assertStrictEquals(calls(), n1, "nothing sent for any of them");
+      Deno.writeTextFileSync(joinPath(proj, "minutes.txt"), "LONG.");
+      const minutes = await go("minutes.txt");
+      assert(!minutes.ok && /over 20 minutes, the most a speech file may be: split the text into parts/.test(minutes.error), JSON.stringify(minutes));
+      // Another format in the second piece, or a piece that is not a WAV: refused, nothing left.
+      Deno.writeTextFileSync(joinPath(proj, "mixed.md"), sentence("A") + " " + sentence("B").replace("end.", "OTHERRATE end."));
+      const mixed = await go("mixed.md");
+      assert(!mixed.ok && /another format/.test(mixed.error), JSON.stringify(mixed));
+      Deno.writeTextFileSync(joinPath(proj, "junk.md"), "NOTWAV.");
+      const junk = await go("junk.md");
+      assert(!junk.ok && /not a WAV file/.test(junk.error), JSON.stringify(junk));
+      // A stop while it speaks: stopped, nothing left.
+      Deno.writeTextFileSync(joinPath(proj, "slow.md"), sentence("A") + " " + sentence("S").replace("end.", "SLOW end."));
+      const stopper = new AbortController();
+      const p = go("slow.md", { signal: stopper.signal });
+      for (let i = 0; i < 200 && !(AUD.audioJob && AUD.audioJob.piece === 2); i++) await new Promise((res) => setTimeout(res, 20));
+      stopper.abort();
+      const stopped = await p;
+      assert(!stopped.ok && /stopped/.test(stopped.error), JSON.stringify(stopped));
+      // An encoder that only listens: refused before anything loads.
+      const n2 = calls();
+      const deaf = await AUD.speakFile(proj, "ok.txt", { ...o, encoder: "deaf.gguf" }, "the test", { refuse: () => null, signal: ctl.signal, scratch });
+      assert(!deaf.ok && /cannot speak/.test(deaf.error) && calls() === n2, JSON.stringify(deaf));
+      assertEquals(wavs(), ["script.wav", "song.wav"], "no other .wav, and no partial copy, from any refusal or the stop");
+      assert(scratchEmpty(), "and nothing left in the join's folder");
+      assertStrictEquals(AUD.audioJob, null);
+    } finally {
+      ctl.abort();
+      await AUD.stopAudioEngine("the test's end");
+      mutateState((s) => { s.llama_binary = before.bin; s.models_dir = before.dir; });
+      llama.flags = had.flags; llama.flagsProbed = had.probed; llama.flagsProbe = had.probe; llama.keyEnv = had.keyEnv; llama.loadModes = had.modes; llama.specTypes = had.spec;
+      Deno.removeSync(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test("AUD speech page: the switch is unticked until a stored true, greyed with the reason while the setup cannot speak, asks before it turns on, and saves only `speech`", async () => {
+  const ui = Deno.readTextFileSync(new URL("./prompit_ui_profiles.js", import.meta.url));
+  const paint = ui.slice(ui.indexOf("function audReady()"), ui.indexOf("/** LANGUAGE's choices"));
+  const toggle = v1192Grab(ui, "audToggleSpeech").replace(/^function/, "async function");
+  assert(ui.includes("async function audToggleSpeech()"), "VALIDITY: the page's own function");
+  const els = new Map<string, AudRowEl>();
+  const $ = (id: string) => { if (!els.has(id)) els.set(id, audRowEl()); return els.get(id)!; };
+  const saves: unknown[] = [];
+  let confirmed = true;
+  const noop = () => {};
+  const fns = new Function("$", "document", "imgFillPick", "audFillLanguages", "audPaintNote", "paintTypeDots", "micPaint", "renderChat", "audSave", "prompitConfirm",
+    "let audShown = null; let audLoadedNow = null;\n" + paint + "\n" + toggle + "\nreturn { audPaintSettings, audToggleSpeech };")(
+    $, { activeElement: null }, noop, noop, noop, noop, noop, noop, (body: unknown) => { saves.push(body); return Promise.resolve(); }, () => Promise.resolve(confirmed),
+  ) as { audPaintSettings(d: unknown): void; audToggleSpeech(): Promise<void> };
+  const base = { ok: true, problem: null, models: {}, languages: [], setup: { model: "m.gguf", encoder: "e.gguf" } };
+  fns.audPaintSettings({ ...base, speaks: true, speak_why: null });
+  assertEquals([$("eaud-speech").checked, $("eaud-speech-l").classList.on.has("disabled")], [false, false], "no speech_on: unticked, and it can be ticked");
+  fns.audPaintSettings({ ...base, speaks: true, speak_why: null, speech_on: "true" });
+  assertStrictEquals($("eaud-speech").checked, false, "only a stored true shows it on");
+  fns.audPaintSettings({ ...base, speaks: true, speak_why: null, speech_on: true });
+  assertStrictEquals($("eaud-speech").checked, true);
+  const why = "m.gguf with e.gguf cannot speak: <b>no</b>";
+  fns.audPaintSettings({ ...base, speaks: false, speak_why: why, speech_on: false });
+  assertEquals([$("eaud-speech-l").classList.on.has("disabled"), $("eaud-speech").getAttribute("aria-disabled"), $("eaud-speech-l").title, $("eaud-speech").title], [true, "true", why, why], "greyed, with the server's reason as its hover, as text");
+  $("eaud-speech").checked = true;
+  await fns.audToggleSpeech();
+  assertEquals([$("eaud-speech").checked, saves.length], [false, 0], "greyed: put back, nothing saved");
+  fns.audPaintSettings({ ...base, speaks: true, speak_why: null, speech_on: false });
+  confirmed = false;
+  $("eaud-speech").checked = true;
+  await fns.audToggleSpeech();
+  assertEquals([$("eaud-speech").checked, saves.length], [false, 0], "turning it on asks first; a no keeps it off");
+  confirmed = true;
+  $("eaud-speech").checked = true;
+  await fns.audToggleSpeech();
+  $("eaud-speech").checked = false;
+  await fns.audToggleSpeech();
+  assertEquals(saves, [{ speech: true }, { speech: false }], "a yes saves on, off saves at once, and nothing else is sent");
+  const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
+  assert(html.includes(`<label class="eimg-on" id="eaud-speech-l"><input type="checkbox" class="cw-switch" role="switch" id="eaud-speech" onchange="audToggleSpeech().catch(oops)"> Pump and Prop may make speech</label>`), "unticked in the page itself");
+  assert(html.indexOf('id="eaud-speech-l"') > html.indexOf('id="eaud-on"'), "below Pump and Prop may transcribe");
+});
+
+Deno.test("AUD speech page: SPEAK is drawn only for an open .txt or .md while the audio model can speak; it asks before writing over, shows each piece, and the chat says what was spoken into what", async () => {
+  const ui = Deno.readTextFileSync(new URL("./prompit_ui_workspace.js", import.meta.url));
+  const review = v1192Grab(ui, "renderReview");
+  const at = review.indexOf("// AUD: a .txt or .md can be spoken");
+  assert(at > 0 && review.slice(at, at + 200).includes("if (/\\.(txt|md)$/i.test(t.editorRel) && audSpeaks()) {"), "drawn only for a text file, only while it can speak");
+  assert(!/innerHTML/.test(review.slice(at, review.indexOf("count.appendChild(nav);", at))), "set as text");
+  const posts: unknown[] = [];
+  const statuses: string[] = [];
+  let answers: { ok: boolean; data: Record<string, unknown> }[] = [];
+  let confirmed = true;
+  const fns = new Function("post", "prompitConfirm", "setStatus", "loadTree", "sameRel",
+    "let speakingNow = null;\n" + v1192Grab(ui, "speakOpenFile").replace(/^function/, "async function") + v1192Grab(ui, "speakProgress") + "\nreturn { speakOpenFile, speakProgress, now: () => speakingNow };")(
+    (url: string, body: unknown) => { posts.push([url, body]); return Promise.resolve(answers.shift()); },
+    () => Promise.resolve(confirmed), (_t: unknown, s: string) => statuses.push(s), () => Promise.resolve(), (a: string, b: string) => a === b,
+  ) as { speakOpenFile(t: unknown, rel: string, btn: { disabled: boolean; textContent: string }): Promise<void>; speakProgress(job: unknown): void; now(): unknown };
+  assert(ui.includes("async function speakOpenFile("), "VALIDITY: the page's own function");
+  const t = { name: "p", editorDirty: false };
+  const btn = { disabled: false, textContent: "speak" };
+  answers = [{ ok: false, data: { error: "notes/s.wav is already there: delete it to make it again", exists: true } }];
+  confirmed = false;
+  await fns.speakOpenFile(t, "notes/s.md", btn);
+  assertEquals(posts, [["/api/audio/speakfile", { project: "p", rel: "notes/s.md" }]], "one ask; a WRITE OVER refused sends nothing more");
+  assertEquals([btn.disabled, btn.textContent], [false, "speak"]);
+  confirmed = true;
+  posts.length = 0;
+  answers = [{ ok: false, data: { error: "x", exists: true } }, { ok: true, data: { out: "notes/s.wav", seconds: 7.4 } }];
+  const run = fns.speakOpenFile(t, "notes/s.md", btn);
+  fns.speakProgress({ who: "the page", what: "notes/s.md", pieces: 5, piece: 2 });
+  assertEquals([btn.disabled, btn.textContent], [true, "speaking 2/5…"], "each piece on the button while it works");
+  fns.speakProgress({ who: "Pump p", what: "notes/s.md", pieces: 9, piece: 1 });
+  assertStrictEquals(btn.textContent, "speaking 2/5…", "a run's speech is not this button's");
+  await run;
+  assertEquals(posts, [["/api/audio/speakfile", { project: "p", rel: "notes/s.md" }], ["/api/audio/speakfile", { project: "p", rel: "notes/s.md", overwrite: true }]], "written over only after a yes");
+  assertEquals([btn.disabled, btn.textContent, statuses[statuses.length - 1]], [false, "speak", "Spoke notes/s.md into notes/s.wav (7 s)."]);
+  posts.length = 0;
+  await fns.speakOpenFile({ ...t, editorDirty: true }, "notes/s.md", btn);
+  assert(posts.length === 0 && /Save the file first/.test(statuses[statuses.length - 1]), "an unsaved edit is not what is on disk: nothing sent");
+  // The chat: what was spoken into what.
+  const { P } = dbPage();
+  assertEquals(P.actionPhrase("speak", "notes/script.md\n"), { verb: "spoke", target: "notes/script.md into notes/script.wav" });
+  assertEquals(P.actionPhrase("speak", "<path>\n"), { verb: "not run (malformed)", target: "<path>" }, "a placeholder path is drawn as not run, as the server reads it");
 });
 
 /* ---------------------------------- v12.76 ---------------------------------- */
@@ -62575,6 +62967,8 @@ const SW_ROWS: [string, string][] = [
   ["evdo-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="evdo-on" checked onchange="vdoToggleOn().catch(oops)"> Pump and Prop may make videos</label>`],
   ["eaud-speak", `<label class="eimg-on" id="eaud-speak-l"><input type="checkbox" class="cw-switch" role="switch" id="eaud-speak" onchange="audSetupChanged().catch(oops)"> Read replies aloud</label>`],
   ["eaud-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="eaud-on" checked onchange="audToggleOn().catch(oops)"> Pump and Prop may transcribe</label>`],
+  // AUD speech files: the one "may" switch that is OFF until ticked.
+  ["eaud-speech", `<label class="eimg-on" id="eaud-speech-l"><input type="checkbox" class="cw-switch" role="switch" id="eaud-speech" onchange="audToggleSpeech().catch(oops)"> Pump and Prop may make speech</label>`],
   ["edcn-route", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="edcn-route" onchange="dcnToggleRoute().catch(oops)"> Route questions, picture-only and video-only prompts in Pump</label>`],
   ["edcn-route-prop", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="edcn-route-prop" checked onchange="dcnToggleRouteProp().catch(oops)"> Route questions, picture-only and video-only tasks in Prop (on by default)</label>`],
   ["eemb-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="eemb-on" checked onchange="embToggleOn().catch(oops)"> Pump and Prop may search by meaning</label>`],
@@ -62625,7 +63019,8 @@ Deno.test("switches: a disabled switch is dimmed and takes no pointer, after the
 Deno.test("switches: the four explainers that named a box name the switch; every other tick word stays", () => {
   const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
   assertEquals(html.split("Turn off the switch below to stop that.").length - 1, 2, "IMG and VDO");
-  assert(html.includes("Turn off the last switch to keep the tool from Pump and Prop."), "AUD");
+  // AUD speech files: the last switch is now "Pump and Prop may make speech", off until ticked, so the transcribe switch is named.
+  assert(html.includes("Turn off <b>Pump and Prop may transcribe</b> to keep the tool from Pump and Prop. <b>Pump and Prop may make speech</b> stays off until you tick it."), "AUD");
   assert(html.includes("Turn off the switch below to keep both from Pump and Prop."), "EMB");
   assert(!/Untick the (box below|last box)/.test(html), "no box left to untick");
   assert(html.includes("Tick <b>Read replies aloud</b>") && html.includes("Off until you tick it.") && html.includes("configured and enabled for Pump and Prop"), "the other tick words are kept");
@@ -65612,7 +66007,7 @@ Deno.test("step 4: below 16k tokens of context no tool list is sent, fences only
     list: F + "list", sandbox: F + "sandbox", move: F + "move", copy: F + "copy", delete: F + "delete", task_complete: "[TASK_COMPLETE]",
   };
   const toolNames = (LOOP_TOOLS1272 as { function: { name: string } }[]).map((t) => t.function.name);
-  for (const n of toolNames.filter((x) => !["make_image", "make_video", "transcribe", "meaning", "view", "skill", "tool"].includes(x))) {
+  for (const n of toolNames.filter((x) => !["make_image", "make_video", "transcribe", "speak", "meaning", "view", "skill", "tool"].includes(x))) {
     assert(taught[n] !== undefined && PROTOCOL_LOOP.includes(taught[n]), `${n} is taught by the protocol`);
   }
   // The rest are taught where they apply: view by the vision piece, skill by the skills index, the operator's tools and
@@ -65621,9 +66016,9 @@ Deno.test("step 4: below 16k tokens of context no tool list is sent, fences only
   assert(renderSkillIndex([{ name: "x", description: "d", origin: "global" } as never]).includes(F + "skill"), "skill: the skills index");
   const src = serverSource();
   for (const use of ["const toolsCtx = modelContextTokens();", "const nativeTools = mode === \"loop\" && isLocal && !!llama.child && llama.caps.tools;",
-    "nativeTools && sendToolSchemas(toolsCtx) ? loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile) : undefined,",
+    "nativeTools && sendToolSchemas(toolsCtx) ? loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile, !!speechSetup) : undefined,",
     'if (nativeTools && !sendToolSchemas(toolsCtx)) loopAudit(project, "tools-off",',
-    'loopAudit(project, "tool-calls", (nativeTools && sendToolSchemas(toolsCtx))', '"fences only" + (nativeTools ? ` (template declares tools, but the context is under ${LOOP_TOOLS_MIN_CTX} tokens: tools-off)`', "```image:", "```video:", "```transcribe / ", "```meaning / ", "Call ONE per step with ```tool / <name> /"]) {
+    'loopAudit(project, "tool-calls", (nativeTools && sendToolSchemas(toolsCtx))', '"fences only" + (nativeTools ? ` (template declares tools, but the context is under ${LOOP_TOOLS_MIN_CTX} tokens: tools-off)`', "```image:", "```video:", "```transcribe / ", "```speak / ", "```meaning / ", "Call ONE per step with ```tool / <name> /"]) {
     assert(src.includes(use), "missing: " + use);
   }
 });
@@ -75868,6 +76263,7 @@ const SIX_VERB_BLOCKS: Record<string, string[]> = {
   delete: ["```delete these two\nd.js\ne.js\n```"], skill: ["```skill to load\ncommit\n```"], search: ["```search for this\nneedle\n```"],
   check: ["```check the page\nindex.html\n```", "```checkout\nindex.html\n```"], sandbox: ["```sandbox run it\nt.js\n```"],
   render: ["```render the page\nindex.html\n```"], transcribe: ["```transcribe it\nx.wav\n```"],
+  speak: ["```speak it\nscript.md\n```", "```speaker\nscript.md\n```"],
   meaning: ["```meaning:3 ask it\nwhat is it\n```", "```meaning\nwhat is it\n```"],
 };
 Deno.test("Six asks (1): every verb the server reads, with words after it, is drawn on the line the server runs it from, and the prose around it stays prose", () => {

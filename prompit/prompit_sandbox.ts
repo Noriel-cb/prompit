@@ -1384,7 +1384,7 @@ export function sameFileBytes(a: string, b: string): number | null {
  * safeTarget (which follows links), and a credential file that is there already. A folder or project path with a comma
  * cannot be put on a permission list, so it is refused rather than widened.
  */
-export async function sandboxPlaceMedia(root: string, rel: string, src: string, maxBytes: number, signal?: AbortSignal, kind: "webm" | "png" = "webm"): Promise<SandboxWriteResult> {
+export async function sandboxPlaceMedia(root: string, rel: string, src: string, maxBytes: number, signal?: AbortSignal, kind: "webm" | "png" | "wav" = "webm"): Promise<SandboxWriteResult> {
   const unsandboxable = unsandboxableReason(root);
   if (unsandboxable) return { rel, ok: false, error: unsandboxable };
   const why = writeRefusedReason(rel) ?? rulesFileRefusal(rel);
@@ -1395,12 +1395,13 @@ export async function sandboxPlaceMedia(root: string, rel: string, src: string, 
   if (credential) return { rel, ok: false, error: credential };
   const cut = Math.max(src.lastIndexOf("/"), src.lastIndexOf("\\"));
   const srcDir = cut > 0 ? src.slice(0, cut) : "";
-  if (!srcDir || srcDir.includes(",")) return { rel, ok: false, error: `the ${kind === "png" ? "image" : "video"} job's folder has a comma in its path, which cannot be put on the sandbox's list; move PROMPIT to a path without one` };
+  if (!srcDir || srcDir.includes(",")) return { rel, ok: false, error: `the ${kind === "png" ? "image" : kind === "wav" ? "speech" : "video"} job's folder has a comma in its path, which cannot be put on the sandbox's list; move PROMPIT to a path without one` };
   // The partial copy's name is chosen here, so a copy cut short (a stop, the timeout: the worker is killed and cleans
   // nothing) is taken away again rather than left in the project for the model and git to see (review, 31 October 2026).
   const token = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
   // v12.85: `kind` "png" is a picture the worker laid placed images on (sandboxCompose); a video's request is as it was.
-  const payload = JSON.stringify({ op: "media", root, rel, src, maxBytes, part: token, ...(kind === "png" ? { kind } : {}) });
+  // AUD: `kind` "wav" is a speech file PROMPIT joined (prompit_audio.ts speakFile), under the worker's own cap and check.
+  const payload = JSON.stringify({ op: "media", root, rel, src, maxBytes, part: token, ...(kind !== "webm" ? { kind } : {}) });
   const res = await spawnScoped([...sandboxFlags(`${root},${srcDir}`, root), SANDBOX_WORKER], root, payload, SANDBOX_MEDIA_TIMEOUT_MS, signal, SANDBOX_REPLY_CAP);
   const dropPart = () => {
     const p = safeTarget(root, `${rel}.prompit-${token}.part`);
@@ -1416,14 +1417,16 @@ export async function sandboxPlaceMedia(root: string, rel: string, src: string, 
     return bytes !== null ? { rel, ok: true, bytes } : { rel, ok: false, error };
   };
   if (res.spawnError) return { rel, ok: false, error: `the sandbox worker could not start (${res.spawnError})` };
-  if (res.timedOut) return cutShort("the sandbox worker timed out copying the video in");
+  // AUD: a speech file is said as one; a video and a picture as before.
+  const what = kind === "wav" ? "speech file" : "video";
+  if (res.timedOut) return cutShort(`the sandbox worker timed out copying the ${what} in`);
   if (res.flooded) return cutShort("the sandbox worker produced an impossible amount of output");
-  if (res.code !== 0) return cutShort(signal?.aborted ? "stopped while the video was being copied in" : `the sandbox worker exited ${res.code}: ${res.stderr.trim().slice(0, 300) || "(no output)"}`);
+  if (res.code !== 0) return cutShort(signal?.aborted ? `stopped while the ${what} was being copied in` : `the sandbox worker exited ${res.code}: ${res.stderr.trim().slice(0, 300) || "(no output)"}`);
   try {
     const parsed = JSON.parse(res.stdout) as { results?: SandboxWriteResult[]; error?: string };
     // Not a silent fallback to an unscoped copy: a video that cannot be written safely is not written.
     if (Array.isArray(parsed.results) && parsed.results.length === 1 && parsed.results[0]?.rel === rel) return parsed.results[0];
-    return { rel, ok: false, error: parsed.error ?? "the sandbox worker returned no result for the video" };
+    return { rel, ok: false, error: parsed.error ?? `the sandbox worker returned no result for the ${what}` };
   } catch {
     return { rel, ok: false, error: `unreadable reply from the sandbox worker: ${res.stdout.slice(0, 200)}` };
   }

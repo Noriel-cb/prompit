@@ -5418,6 +5418,42 @@ async function transcribeOpenFile(t, rel, btn) {
   }
 }
 
+/** AUD: the SPEAK being made from the page now (the file and its button), or null: AUDIO_STATUS shows its progress on
+ *  the button, and a button drawn again while it works is drawn busy. */
+let speakingNow = null;
+
+/** AUD: SPEAK on an open .txt or .md. The server speaks the file as it is on disk into a .wav beside it; one already
+ *  there is written over only once the operator says so. STOP ALL stops it. */
+async function speakOpenFile(t, rel, btn) {
+  if (btn.disabled || speakingNow) return;
+  if (t.editorDirty) { setStatus(t, "⚠ Save the file first: SPEAK reads it as it is on disk.", true); return; }
+  btn.disabled = true;
+  btn.textContent = "speaking…";
+  speakingNow = { rel, btn };
+  try {
+    let r = await post("/api/audio/speakfile", { project: t.name, rel });
+    if (!r.ok && r.data && r.data.exists) {
+      const out = rel.replace(/\.(txt|md)$/i, "") + ".wav";
+      if (!await prompitConfirm("SPEECH ALREADY THERE", "Write over “" + out + "” with new speech of “" + rel + "”?", "WRITE OVER")) return;
+      r = await post("/api/audio/speakfile", { project: t.name, rel, overwrite: true });
+    }
+    if (!r.ok) { setStatus(t, "⚠ " + ((r.data && r.data.error) || "the speech was not made"), true); return; }
+    setStatus(t, "Spoke " + rel + " into " + r.data.out + " (" + Math.round(Number(r.data.seconds) || 0) + " s).", false);
+    await loadTree(t).catch(() => {});
+  } finally {
+    const b = speakingNow ? speakingNow.btn : btn;
+    speakingNow = null;
+    b.disabled = false;
+    b.textContent = "speak";
+  }
+}
+/** AUDIO_STATUS: the piece the page's SPEAK is on, as "speaking 3/12…" on its button. */
+function speakProgress(job) {
+  const s = speakingNow;
+  if (!s || !job || job.who !== "the page" || job.what !== s.rel || !(Number(job.pieces) > 0)) return;
+  s.btn.textContent = "speaking " + (Number(job.piece) || 0) + "/" + Number(job.pieces) + "…";
+}
+
 /** v12.74: a binary answer from /api/workspace/file, as the editor keeps it, or null for text. */
 function binaryInfo(d) {
   if (!d || d.binary !== true) return null;
@@ -5504,6 +5540,17 @@ function renderReview() {
     sw.textContent = viewing ? "edit" : "view";
     sw.onclick = () => { t.editorMode = viewing ? "edit" : "view"; renderReview(); };
     nav.appendChild(sw);
+    // AUD: a .txt or .md can be spoken into a .wav beside it, only while the audio model can speak (no dead button).
+    if (/\.(txt|md)$/i.test(t.editorRel) && audSpeaks()) {
+      const sp = document.createElement("button");
+      const busy = !!(speakingNow && sameRel(speakingNow.rel, t.editorRel));
+      sp.textContent = busy ? speakingNow.btn.textContent : "speak";
+      sp.disabled = busy;
+      if (busy) speakingNow.btn = sp;
+      sp.title = "Read it aloud with the audio model and write the speech beside it, as " + t.editorRel.replace(/\.(txt|md)$/i, "") + ".wav";
+      sp.onclick = () => speakOpenFile(t, t.editorRel, sp).catch(oops);
+      nav.appendChild(sp);
+    }
     count.appendChild(nav);
     if (viewing) {
       // Read view: the SAME gutter + raw-highlight pair a proposal gets, so a
