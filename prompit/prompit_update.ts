@@ -4,8 +4,9 @@
 // NEXT START (prompit_apply.ts). The running install is never touched here.
 //
 // The order of the checks (each failure refuses, says why, writes one audit line, and keeps nothing):
-//   1. Available at all: not started by an app (the desktop build updates with its installer), not --unsigned, its own
-//      signature check passed and a key is pinned, and not a source copy (one that runs prompit_server.ts).
+//   1. Available at all: not started by an app (the desktop build updates with its installer, prompit_updaterepo.ts), not
+//      --unsigned, its own signature check passed and a key is pinned, and not a source copy (one that runs
+//      prompit_server.ts).
 //   2. The package is unpacked by a separate child (prompit_unpack.ts) that may read only that file and write only the
 //      staging folder, and that refuses anything a release never holds.
 //   3. The staged release passes the signature check, under THIS install's pinned key (a new key is never taken here),
@@ -45,21 +46,48 @@ let closeHook: (() => void) | null = null;
 /** The server hands in how it closes (its own shutdown, then exit), so this module never imports the server. */
 export function setUpdateCloseHook(f: () => void): void { closeHook = f; }
 
-type Availability = { ok: boolean; why: string | null; desktop: boolean };
+/** `ok`: Update from a file, Go back and the update package's download may run. `installer` (the desktop app only, where
+ *  `ok` is always false): Check for updates may run, and its download is the desktop installer (prompit_updaterepo.ts). */
+type Availability = { ok: boolean; why: string | null; desktop: boolean; installer?: boolean };
 let availabilityForTest: (() => Availability) | null = null;
 /** The suite stands in for a release install (the suite runs in a source copy, which is never one). Nothing else calls it. */
 export function setUpdateAvailabilityForTest(f: (() => Availability) | null): void { availabilityForTest = f; }
 
-/** Whether Update from a file may run here, and if not, why (in the operator's words). Check for updates
- *  (prompit_updaterepo.ts) may run exactly where this one may. */
+/** The desktop app's top line where its updates may run. */
+export const DESKTOP_INSTALLER_WHY = "PROMPIT was started by the desktop app. Updates come as a new installer that PROMPIT downloads and checks, and that you run.";
+
+/** What updateAvailability reads, as plain values. */
+export interface AvailabilityInputs { desktop: boolean; unsigned: boolean; integrity: string; key: boolean; sourceCopy: boolean; os: string }
+
+/** The rule itself, pure. Outside the desktop app it is exactly as before. In the desktop app (the launch token handed in)
+ *  the shell owns the program files, so Update from a file, Go back and the package download stay refused; the desktop
+ *  installer path is open when the install's signature check passed, a key is pinned and --unsigned was not passed. The
+ *  source-copy check does not apply there: the Windows desktop app runs prompit_server.ts, and its installer replaces the
+ *  whole install, not files. Windows and Linux only (the two installers a release carries). */
+export function availabilityFrom(i: AvailabilityInputs): Availability {
+  if (i.desktop) {
+    const why = (s: string) => ({ ok: false, desktop: true, installer: false, why: "PROMPIT was started by the desktop app. " + s });
+    if (i.unsigned) return why("It was started with --unsigned, so nothing it says about itself can be trusted, and it takes no update.");
+    if (i.integrity !== "ok") return why("This install's own signature check did not pass (or it is not signed), so it takes no update.");
+    if (!i.key) return why("This install has no pinned signing key, so no update can be checked against it.");
+    if (i.os !== "windows" && i.os !== "linux") return why("Updates come with a new installer.");
+    return { ok: false, desktop: true, installer: true, why: DESKTOP_INSTALLER_WHY };
+  }
+  if (i.unsigned) return { ok: false, desktop: false, why: "PROMPIT was started with --unsigned, so nothing it says about itself can be trusted, and it takes no update." };
+  if (i.integrity !== "ok") return { ok: false, desktop: false, why: "This install's own signature check did not pass (or it is not signed), so it takes no update." };
+  if (!i.key) return { ok: false, desktop: false, why: "This install has no pinned signing key, so no update can be checked against it." };
+  if (i.sourceCopy) return { ok: false, desktop: false, why: "This is a source copy (it runs prompit_server.ts). Update it with git; Update from a file is for release installs." };
+  return { ok: true, desktop: false, why: null };
+}
+
+/** Whether Update from a file may run here (`ok`), whether the desktop installer path may (`installer`), and if neither,
+ *  why (in the operator's words). Check for updates (prompit_updaterepo.ts) may run where either may. */
 export function updateAvailability(): Availability {
   if (availabilityForTest) return availabilityForTest();
-  if (TOKEN_HANDED_IN) return { ok: false, desktop: true, why: "PROMPIT was started by the desktop app. Updates come with a new installer." };
-  if (Deno.args.includes("--unsigned")) return { ok: false, desktop: false, why: "PROMPIT was started with --unsigned, so nothing it says about itself can be trusted, and it takes no update." };
-  if (installIntegrity.status !== "ok") return { ok: false, desktop: false, why: "This install's own signature check did not pass (or it is not signed), so it takes no update." };
-  if (!state().signing_fingerprint) return { ok: false, desktop: false, why: "This install has no pinned signing key, so no update can be checked against it." };
-  if (lstatSafe(joinPath(SCRIPT_DIR, "prompit_server.ts"))) return { ok: false, desktop: false, why: "This is a source copy (it runs prompit_server.ts). Update it with git; Update from a file is for release installs." };
-  return { ok: true, desktop: false, why: null };
+  return availabilityFrom({
+    desktop: TOKEN_HANDED_IN, unsigned: Deno.args.includes("--unsigned"), integrity: installIntegrity.status !== "ok" ? "failed" : "ok",
+    key: !!state().signing_fingerprint, sourceCopy: !!lstatSafe(joinPath(SCRIPT_DIR, "prompit_server.ts")), os: Deno.build.os,
+  });
 }
 
 async function paths() {
@@ -143,7 +171,7 @@ export async function updateStatusEndpoint(): Promise<Response> {
   let waiting: { kind: string; version: string } | null = null;
   try { const p = a.readPending(Deno.readTextFileSync(pending)); if (p) waiting = { kind: p.kind, version: p.version }; } catch { /* none */ }
   return json({
-    version: PROMPIT_VERSION, available: av.ok, why: av.why, desktop: av.desktop,
+    version: PROMPIT_VERSION, available: av.ok, why: av.why, desktop: av.desktop, installer: !!av.installer,
     key: state().signing_fingerprint ?? null,
     previous: av.ok ? await previousVersion() : null,
     staged, pending: waiting, last: lastResult, busy,

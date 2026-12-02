@@ -869,6 +869,10 @@ function updPaint(err) {
   }
   if (s.pending) lines.push((s.pending.kind === "back" ? "Going back to PROMPIT " : "PROMPIT ") + s.pending.version
     + " is ready. It is applied the next time PROMPIT starts: close PROMPIT, then start it again.");
+  // The desktop app: the checked installer is in Downloads, and the operator runs it (PROMPIT never does).
+  const sv = updRepo && updRepo.saved;
+  if (sv) lines.push(sv.os === "windows" ? "Close PROMPIT, then run " + sv.name + " from Downloads."
+    : "Close PROMPIT, then run in " + sv.folder + ": sudo apt install ./" + sv.name);
   st.textContent = lines.join("\n");
   st.classList.toggle("err", bad);
   st.classList.toggle("hidden", !lines.length);
@@ -914,9 +918,12 @@ function updRepoPaint(failed) {
   btn.disabled = !can;
   btn.title = g && !g.available ? (g.why || "") : (updState && updState.pending) ? "An update is already waiting for the next start." : "";
   btn.textContent = updRepoBusy === "download" ? "Downloading…" : updRepoBusy === "check" ? "Checking…"
+    : g && g.found && g.installer ? (g.saved ? "Show the installer" : "Download installer " + g.found)
     : g && g.found ? "Download " + g.found : "Check for updates";
   // The daily row sits left of the buttons; it steps aside while a check or download runs, for the hint's words.
   $("upd-net").classList.toggle("hidden", updPicking || failed || !g || !!updRepoBusy);
+  // Where updates are refused the daily row is hidden: the top line already says why.
+  if (g && !g.available) $("upd-net").classList.add("hidden");
   $("upd-net-line").classList.toggle("hidden", updPicking || failed || !g || !g.available);
   if (!g) return;
   const daily = $("upd-daily"), at = $("upd-at");
@@ -942,10 +949,16 @@ async function updRepoConsent() {
   return true;
 }
 
-/** Check for updates, or Download vX.Y.Z once one was found. A download ends in the same one question as a picked file. */
+/** Check for updates, or Download vX.Y.Z once one was found. A download ends in the same one question as a picked file.
+ *  In the desktop app: Download installer vX.Y.Z, then Show the installer, which opens Downloads (DEPLOY's own open). */
 async function updRepoPress() {
   if (updRepoBusy || !updRepo) return;
   const found = updRepo.found;
+  if (found && updRepo.saved) {
+    const o = await post("/api/deploy/open", { what: "downloads" });
+    if (!o.ok) await prompitAlert(o.data.error || "Downloads could not be opened", "UPDATES");
+    return;
+  }
   if (!found && !await updRepoConsent()) return;
   updRepoBusy = found ? "download" : "check";
   updPaint();
@@ -955,6 +968,7 @@ async function updRepoPress() {
   if (found) {
     if (!r.ok) { await updRefresh(); await prompitAlert("Not taken: " + (r.data.error || "the download was refused") + "\n\nNothing was changed.", "NOT AN UPDATE"); return; }
     await updRefresh();
+    if (r.data.installer) return;
     await updAsk(r.data.staged);
     return;
   }

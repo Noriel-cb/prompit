@@ -7057,7 +7057,7 @@ changes nothing:**
 1. That this PROMPIT may update itself at all. Not when it was started with `--unsigned`, not when its own signature
    check did not pass or it has no pinned key, and not in a **source copy** (a folder that runs `prompit_server.ts`,
    such as a git clone): update that with git. To try Update from a file, use a release install. In the **desktop
-   app** the window shows the version and says updates come with a new installer.
+   app** Update from a file and Go back are hidden: it updates with a new installer (**The desktop app** below).
 2. That the file is a release package and nothing else. A separate small process unpacks it, and it may read only that
    file and write only a staging folder (`.prompit_update/` inside the install). It refuses links, hard links,
    devices, absolute paths, `..`, any name that is not a file a PROMPIT release ships, a name twice (or twice
@@ -7124,6 +7124,35 @@ file may (step 1 above); anywhere else it is drawn greyed, with the same reason,
   The audit records `update-check` (each check and what it found), `update-download` (each download, its size and the two
   hosts) and `update-refused`.
 
+**The desktop app.** The window's top line says updates come as a new installer that PROMPIT downloads and checks, and
+that you run. **Check for updates**, the daily check, the green dot and the notice work as above, with the same consent
+notice and the same two hosts. They need what step 1 needs (signed, its own check passed, a key pinned, not
+`--unsigned`); where any is missing the top line says why and the daily row is hidden.
+- **When a newer version is found** the button becomes **Download installer v…**. That press fetches three files of that
+  release into a folder inside `.prompit_update/`: `SHA256SUMS`, `SHA256SUMS.sig`, and this computer's installer,
+  `PROMPIT-<version>-setup.exe` on Windows or `prompit_<version>_amd64.deb` on Linux (up to 200 MB).
+- **It is offered only when all of these pass:** `SHA256SUMS.sig` is a signature by **this install's pinned release key**
+  (the key that signs PROMPIT's files, not the sealing key); every line of `SHA256SUMS` is `<64 lowercase hex>  <name>`
+  and the installer is listed exactly once; the installer's SHA-256 matches its line; and the version is newer than
+  yours. Any failure says which, writes an `update-refused` line, and saves nothing. A file the release does not have
+  is named.
+- **Then it is saved in your Downloads folder** and the button becomes **Show the installer**, which opens that folder.
+  A file of that name already there is never written over: if it is this same installer it is used, otherwise the
+  download is refused and the window names the file. The work folder is deleted whether it passed or not.
+- **You run it. PROMPIT never starts the installer and never runs sudo.** The window says how: on Windows "Close
+  PROMPIT, then run PROMPIT-<version>-setup.exe from Downloads."; on Linux "Close PROMPIT, then run in <your Downloads
+  folder>: sudo apt install ./prompit_<version>_amd64.deb".
+- The audit records `update-sums` (each check of `SHA256SUMS`), `update-download` (the installer's name, size and the two
+  hosts), `update-saved` (each save to Downloads) and `update-refused`.
+- A desktop app older than the version that brings this has to be updated by hand once.
+
+**Making a release's sums.** Put every file the release attaches in one folder (only plain files with names of letters,
+digits, `.`, `_` and `-`; no subfolders, links or `.key` files), then run
+`deno run --allow-read --allow-write prompit_package.ts sums <that folder> [key-path]`. It writes `SHA256SUMS` (in
+`sha256sum`'s format, so `sha256sum -c SHA256SUMS` checks it) and `SHA256SUMS.sig`, signed with the release key
+(`prompit_signing.key` beside `prompit_package.ts` unless you name another), and prints the key's fingerprint. Attach
+both files to the release. Without `SHA256SUMS.sig` the desktop app refuses that release's installer.
+
 **Known limits.**
 - When the version numbers restart at v0.1.0, a v12 install sees v0.1.0 as older and refuses it: that one move needs a
   fresh install.
@@ -7131,6 +7160,8 @@ file may (step 1 above); anywhere else it is drawn greyed, with the same reason,
   that then starts the launcher again from its top, because cmd reads a `.bat` as it runs it. This has not been run on
   Windows, and Windows file locking during the swap has not been tried. Neither has a real signed release built and
   signed on the operator's PC, or the desktop app.
+- **The desktop app's installer updates are not verified in the desktop app** (Windows or Linux), nor running either
+  installer after the download, Windows SmartScreen, or the Linux apt step.
 
 ## 9e3. Downloading llama.cpp (next version)
 

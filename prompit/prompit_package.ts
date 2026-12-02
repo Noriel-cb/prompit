@@ -12,6 +12,13 @@
  * With no out.tar.gz the archive is prompit-<N.N.N>-linux.tar.gz beside this file, from the release's own signed
  * prompit_version.txt: the one name UPDATES' Check for updates downloads from a release (linuxArchiveName).
  *
+ * The release's sums (the desktop app's updates): once every file the release attaches is in one folder,
+ *
+ *   deno run --allow-read --allow-write prompit_package.ts sums <release-folder> [key-path]
+ *
+ * writes SHA256SUMS (sha256sum's format, so `sha256sum -c SHA256SUMS` checks it) and SHA256SUMS.sig, signed with the
+ * release key (prompit_sign.ts's own seal). Attach both. The key defaults to prompit_signing.key beside this file.
+ *
  * An allowlist, never a denylist. A denylist ships the next file you add, and
  * the files that must not ship are the operator's conversations, their project
  * paths, and CLAUDE.md — 6,900 lines describing every weakness ever found in
@@ -24,7 +31,7 @@
  *     section is incomplete until someone assembles the upstream notices
  */
 
-import { verify, MANIFEST_NAME } from "./prompit_sign.ts";
+import { verify, MANIFEST_NAME, seal, sha256File, KEY_NAME, SEAL_SUFFIX } from "./prompit_sign.ts";
 
 // v12.75 (review): decoded, so a folder whose path has a space (or a %) is the folder itself, not "John%20Smith".
 const HERE = decodeURIComponent(new URL("./", import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, "$1");
@@ -399,8 +406,54 @@ async function main() {
   console.log("    here, where it is read once by the person who can act on it.)");
 }
 
+/** The sums file a release carries, and its signature beside it (prompit_sign.ts seal: `<file>.sig`). */
+export const SUMS_NAME = "SHA256SUMS";
+export const SUMS_SIG_NAME = SUMS_NAME + SEAL_SUFFIX;
+/** A name SHA256SUMS may list: letters, digits, `.`, `_` and `-` only, so a line is never a path and never two lines. */
+export const SUMS_FILE_RE = /^[A-Za-z0-9._-]{1,200}$/;
+
+/** SHA256SUMS's text for `dir`, in sha256sum's format: `<64 lowercase hex>  <name>` per line, sorted by name, each line
+ *  ending in a newline. Every entry of the folder must be a plain file (no folder, no link) with a plain name; the two
+ *  sums files themselves are left out. A key file is refused: it must never be listed or attached. */
+export async function sumsText(dir: string): Promise<string> {
+  const root = dir.replace(/[\\/]+$/, "");
+  const names: string[] = [];
+  for (const e of Deno.readDirSync(root)) {
+    if (e.name === SUMS_NAME || e.name === SUMS_SIG_NAME) continue;
+    if (!SUMS_FILE_RE.test(e.name) || e.name === "." || e.name === "..") throw new Error(`${JSON.stringify(e.name)}: a release file's name may hold only letters, digits, ".", "_" and "-"`);
+    if (/\.key$/i.test(e.name)) throw new Error(`${e.name} looks like a key, which is never listed or attached: move it out of the folder`);
+    const st = Deno.lstatSync(root + "/" + e.name);
+    if (st.isSymlink || !st.isFile) throw new Error(`${e.name} is not a plain file (a folder or a link is refused)`);
+    names.push(e.name);
+  }
+  if (!names.length) throw new Error(`${root} holds no release files`);
+  names.sort();
+  let text = "";
+  for (const n of names) text += `${await sha256File(root + "/" + n)}  ${n}\n`;
+  return text;
+}
+
+/** Write `dir`/SHA256SUMS and seal it with `keyPath` (writes SHA256SUMS.sig). Returns the key's fingerprint. */
+export async function writeSums(dir: string, keyPath: string): Promise<{ sumsPath: string; sigPath: string; files: number; fingerprint: string }> {
+  const text = await sumsText(dir);
+  const sumsPath = dir.replace(/[\\/]+$/, "") + "/" + SUMS_NAME;
+  await Deno.writeTextFile(sumsPath, text);
+  const r = await seal(sumsPath, keyPath);
+  return { sumsPath, sigPath: r.sealPath, files: text.split("\n").length - 1, fingerprint: r.fingerprint };
+}
+
 if (import.meta.main) {
-  if (Deno.args[0] === "linux-archive") {
+  if (Deno.args[0] === "sums") {
+    const dir = Deno.args[1];
+    if (!dir) { console.error("usage: prompit_package.ts sums <release-folder> [key-path]"); Deno.exit(2); }
+    try {
+      const r = await writeSums(dir, Deno.args[2] ?? HERE + KEY_NAME);
+      console.log(`wrote ${r.sumsPath} (${r.files} files) and ${r.sigPath}, key ${r.fingerprint}. Attach both to the release.`);
+    } catch (e) {
+      console.error("REFUSING TO WRITE THE SUMS: " + (e instanceof Error ? e.message : String(e)));
+      Deno.exit(1);
+    }
+  } else if (Deno.args[0] === "linux-archive") {
     const dist = Deno.args[1] ?? OUT;
     let outFile = Deno.args[2];
     if (!outFile) {
