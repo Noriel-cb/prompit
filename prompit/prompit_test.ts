@@ -72523,6 +72523,34 @@ Deno.test("Strata: the shell marks its lines [strata], and a crash or a silence 
   for (const w of ["] ${engineProgramWord(o)} exited (code", '"", `${engineProgramWord(o)} exited (code', "llama.lastError = `${engineProgramWord(o)} crashed", 'payload: `${engineProgramWord(llama.opts)} has not answered on port', 'pumpLlamaLog(child, strata ? "strata" : vllm ? "vllm" : undefined);']) assert(eng.includes(w), w);
 });
 
+Deno.test("Strata: a line with no level letter that says \"no error\" (CUDA's word for success) is not red; a real error word still is", async () => {
+  // The real pump on a real child, heard the way the page hears it (as the [strata] test above).
+  const lines = [
+    "strata verify: captured the 4-token window (upload no error, sync no error)",
+    "probe: loaded with No Errors",
+    "probe: a step failed (sync no error)",
+    "probe: error, and no error after it",
+    "probe: unable to open the file",
+  ];
+  const heard: Record<string, unknown>[] = [];
+  const sess = { socket: { readyState: 1, send: (s: string) => { heard.push(JSON.parse(s)); } } as unknown as WebSocket, tabRuns: new Map() } as Session1257;
+  SESSIONS1257.add(sess);
+  try {
+    const child = new Deno.Command(Deno.execPath(), { args: ["eval", `for (const l of ${JSON.stringify(lines)}) console.error(l)`], stdin: "null", stdout: "piped", stderr: "piped" }).spawn();
+    await STRATA.pumpLlamaLog(child, "strata");
+  } finally { SESSIONS1257.delete(sess); }
+  const sev = (l: string) => {
+    const e = heard.find((h) => h.event === "LLAMA_LOG" && h.payload === l);
+    assert(e, "VALIDITY: the line was heard: " + l);
+    return [e.severity, e.is_error];
+  };
+  assertEquals(sev(lines[0]), ["info", false], "success, as Pro-Strata says it");
+  assertEquals(sev(lines[1]), ["info", false], "any case, plural too");
+  assertEquals(sev(lines[2]), ["error", true], "\"failed\" beside a \"no error\" stays red");
+  assertEquals(sev(lines[3]), ["error", true], "\"error\" beside a \"no error\" stays red");
+  assertEquals(sev(lines[4]), ["error", true], "VALIDITY: the word check still runs");
+});
+
 Deno.test("Strata: the engine is carried with the settings, never inherited, and kept in RECENT LOADS and the ENGINE line", () => {
   const was = STRATA.llama.opts;
   try {

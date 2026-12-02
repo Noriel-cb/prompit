@@ -244,6 +244,9 @@ lists it greyed out and says why.
   own empty engine folder, so a file it writes by a bare name lands there.
 - **In the shell pane its lines are marked `[strata]`.** Its front end prints a line when an answer
   starts and one when it ends. It does not print llama.cpp's progress and timing lines.
+  A line of its own that says `no error`, CUDA's and HIP's words for a step that worked (as in
+  `strata verify: captured the 4-token window (upload no error, sync no error)`), is not shown in
+  red. A line that also says error, failed, fatal, cannot or unable to still is.
 - **Its speed, from its own figures (v12.100).** PROMPIT asks Strata for its timings with every
   piece of a reply (`timings_per_token`), and shows them two ways. While a reply streams, the
   counter strip shows `GEN 9.4 tok/s`, generation so far; when the reply ends it shows that
