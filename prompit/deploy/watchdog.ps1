@@ -38,8 +38,9 @@ if (-not (Test-Path $loop)) { New-Item -ItemType Directory -Force $loop | Out-Nu
 $ageMin = $null
 if (Test-Path $live) { $ageMin = ((Get-Date) - (Get-Item $live).LastWriteTime).TotalMinutes }
 # FRESHNESS FIRST (Wave C, audit M5c): the identity checks below log when something looks wrong, and ran before this
-# exit, so a lock they could not match wrote a line on every run while all was well.
-if ($ageMin -ne $null -and $ageMin -le $StaleMinutes) { exit 0 }   # fresh: nothing to say
+# exit, so a lock they could not match wrote a line on every run while all was well. A future timestamp (clock stepped
+# back, or a file touched ahead of now) is not fresh: allow 1 min of skew only.
+if ($ageMin -ne $null -and $ageMin -ge -1 -and $ageMin -le $StaleMinutes) { exit 0 }   # fresh: nothing to say
 # NOT $pid: that is a read-only automatic variable holding THIS process id.
 # Assigning to it fails with VariableNotWritable (a non-terminating error the
 # try/catch below never sees), $pid stays the watchdog own pid, $alive is then

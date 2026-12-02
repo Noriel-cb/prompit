@@ -50,8 +50,9 @@ now=$(date +%s)
 age_s=""
 if [ -f "$LIVE" ]; then age_s=$(( now - $(stat -c %Y "$LIVE") )); fi
 # FRESHNESS FIRST (Wave C, audit M5c): the identity checks below log when something looks wrong, and ran before this
-# exit, so a lock they could not match wrote a line every 5 minutes while all was well.
-if [ -n "$age_s" ] && [ "$age_s" -le $(( STALE * 60 )) ]; then exit 0; fi   # fresh: nothing to say
+# exit, so a lock they could not match wrote a line every 5 minutes while all was well. A future timestamp (clock
+# stepped back, or a file touched ahead of now) is not fresh: allow 60 s of skew only.
+if [ -n "$age_s" ] && [ "$age_s" -ge -60 ] && [ "$age_s" -le $(( STALE * 60 )) ]; then exit 0; fi   # fresh: nothing to say
 age="?"
 if [ -n "$age_s" ]; then age=$(( age_s / 60 )); fi   # whole minutes, for the log only
 

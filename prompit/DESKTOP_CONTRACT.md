@@ -5409,3 +5409,13 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
   - **For the shell:** nothing to change. The desktop side confirms two things on the PC: the setup file updates an
     existing install in place and keeps the stores beside it; and after `apt install` of a newer `.deb`, the shell's
     `install_linux.rs` copies the new files to `~/.local/share/PROMPIT` at the next start.
+- **v0.1.11: PRs #9-#14 and the review's fixes. No new route for the shell to handle, no new port, permission, shipped
+  file or network destination. The courier's code changes (`DISCORD_USER_AGENT` 0.1.11, and its own changes in
+  `courier/courier.ts`).**
+  - New token-gated route `POST /api/audio/speakfile` (AUD: a SPEAK button on an open .txt or .md file, and a speak
+    tool for Pump and Prop behind its own tick, off by default), behind the token like every `/api` route.
+  - Sandbox and record hardening (audit waves A to C): generated folders walked for links and credential names, `.git`
+    kept from scripts, Windows short names under a non-ASCII path, a tool's other files sealed, the alert chain checks;
+    both watchdogs (`deploy/watchdog.ps1`, `deploy/watchdog.sh`) check the lock's port and command line and never
+    restart beside a held port.
+  - **For the shell:** nothing to change.

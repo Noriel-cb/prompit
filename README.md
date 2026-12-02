@@ -115,7 +115,7 @@ Found a security problem? Please report it privately, as [SECURITY.md](SECURITY.
 deno run --allow-read prompit_sign.ts verify .
 ```
 
-It should print OK and the key `d7b6-88d9-6287-b467-443d-d340-679e-6a38`. Any other key means someone else signed that copy.
+It should print OK and the key `d7b6-88d9-6287-b467-443d-d340-679e-6a38`, the PROMPIT release key. If it shows a different key, the copy is not an official release; download it again from the Releases page.
 
 ## Status
 

@@ -13863,10 +13863,13 @@ Deno.test("audit S9.1: a fence glob that starts with / names the project root; a
 
 Deno.test("audit S9.3, S9.4: the sections PROMPIT enforces are the sections the model's copy leaves out", () => {
   const fenced = "Intro.\n\n```\n## PROMPIT-ENFORCE\ncanary: bait.txt\n```\n\n## After\nText.\n";
-  assertEquals(WA_RULES.parseEnforce(fenced).canary, ["bait.txt"], "VALIDITY: the fenced section is enforced");
-  assert(!WA_RULES.rulesTextForModel(fenced).includes("bait.txt"), "the prompt's copy: " + WA_RULES.rulesTextForModel(fenced));
+  const fencedEnf = WA_RULES.parseEnforce(fenced);
+  assertEquals(fencedEnf.canary, ["bait.txt"], "VALIDITY: the fenced section is enforced");
+  assertEquals(fencedEnf.unknown, [], "prose after the closing fence is not parsed as ENFORCE rules");
+  const fencedModel = WA_RULES.rulesTextForModel(fenced);
+  assert(!fencedModel.includes("bait.txt") && !fencedModel.includes("## PROMPIT-ENFORCE"), "the prompt's copy drops the emptied fenced heading too: " + fencedModel);
   assert(!WA_RULES.modelViewOf("PROMPIT.md", fenced).includes("bait.txt"), "the read verb's view");
-  assert(WA_RULES.rulesTextForModel(fenced).includes("Text."), "the rest stays");
+  assert(fencedModel.includes("## After") && fencedModel.includes("Text."), "the rest stays");
   // S9.4: `#note` is not a heading to the parser, so it does not end the stripped section either.
   const done = "# P\n\n## PROMPIT-DONE\n#note\nexists: a.txt\n\n## Tail\nz\n";
   assertEquals(WA_RULES.parseDoneChecks(done).checks, [{ kind: "exists", rel: "a.txt" }], "VALIDITY: enforced");
@@ -13877,9 +13880,11 @@ Deno.test("audit S9.3, S9.4: the sections PROMPIT enforces are the sections the 
   const fencedDone = "```\n## PROMPIT-DONE\nexists: secret-target.txt\n```\n";
   assertEquals(WA_RULES.parseDoneChecks(fencedDone).checks.length, 1);
   assert(!WA_RULES.rulesTextForModel(fencedDone).includes("secret-target"), WA_RULES.rulesTextForModel(fencedDone));
-  // An example finish line in a fence: the operator's text after the fence stays in the model's copy.
+  // An example finish line in a fence: the operator's text after the fence stays in the model's copy and is not parsed as DONE rules.
   const example = "# P\n\nAn example:\n```md\n## PROMPIT-DONE\nexists: example.txt\n```\n\n## Coding style\nUse tabs.\n";
-  assertEquals(WA_RULES.parseDoneChecks(example).checks, [{ kind: "exists", rel: "example.txt" }], "VALIDITY: the fenced example is enforced, as before");
+  const exDone = WA_RULES.parseDoneChecks(example);
+  assertEquals(exDone.checks, [{ kind: "exists", rel: "example.txt" }], "VALIDITY: the fenced example is enforced, as before");
+  assertEquals(exDone.unknown, [], "prose after the closing fence is not parsed as DONE rules");
   const copy = WA_RULES.rulesTextForModel(example);
   assert(copy.includes("## Coding style") && copy.includes("Use tabs.") && !copy.includes("exists: example.txt"), "the text after the fence stays: " + copy);
 });
@@ -79196,6 +79201,9 @@ Deno.test({
       // M5: minutes are counted in seconds: 5 min 30 s is past a 5-minute limit.
       const past = await wcWatchdog(dir, 5.5, null);
       assert(/DEAD: liveness 5 min old/.test(past.lines), "5.5 minutes is stale: " + past.lines);
+      // M5: a future liveness mtime does not blind the watchdog.
+      const future = await wcWatchdog(dir, -10, null);
+      assert(/DEAD: liveness -10 min old/.test(future.lines), "future mtime is not fresh: " + future.lines);
       // M5b: the courier (a deno, started at the lock's time) is not this PROMPIT.
       const notServer = await wcWatchdog(dir, 10, { pid: courier.pid, port: courier.port, started: courier.started });
       assert(/is a deno that is not running prompit_server\.ts; not killing/.test(notServer.lines) && alive(courier.pid), "the courier is left alone: " + notServer.lines);
@@ -79244,7 +79252,9 @@ Deno.test({
 Deno.test("wave C (M5, Windows watchdog): freshness first, the port and the command line name PROMPIT, and a kill that did not take keeps the lock and restarts nothing", () => {
   const ps = Deno.readTextFileSync(new URL("./deploy/watchdog.ps1", import.meta.url));
   const at = (s: string) => { const i = ps.indexOf(s); assert(i >= 0, "missing: " + s); return i; };
-  assert(at("if ($ageMin -ne $null -and $ageMin -le $StaleMinutes) { exit 0 }") < at("$alive = $false"), "the fresh exit comes before the identity checks");
+  assert(at("if ($ageMin -ne $null -and $ageMin -ge -1 -and $ageMin -le $StaleMinutes) { exit 0 }") < at("$alive = $false"), "the fresh exit (with future-mtime guard) comes before the identity checks");
+  const sh = Deno.readTextFileSync(new URL("./deploy/watchdog.sh", import.meta.url));
+  assert(sh.includes('if [ -n "$age_s" ] && [ "$age_s" -ge -60 ] && [ "$age_s" -le $(( STALE * 60 )) ]; then exit 0; fi'), "Linux watchdog guards future mtime too");
   at("Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction Stop");
   at("elseif ($cmd -and $cmd -notmatch 'prompit_server\\.ts')");
   at("elseif (-not (Listeners $ownerPort | Where-Object { $_.OwningProcess -eq $ownerPid }))");

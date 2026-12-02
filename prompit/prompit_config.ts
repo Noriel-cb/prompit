@@ -11,7 +11,7 @@ import { envGranted } from "./prompit_secrets.ts";
 // --- Configuration ----------------------------------------------------------
 /** The version this code is (v12.22), shown in SETTINGS. Bumped with every version, in the same
  *  edit as CLAUDE.md's version line: a test holds the two equal. */
-export const PROMPIT_VERSION = "v0.1.1";
+export const PROMPIT_VERSION = "v0.1.11";
 
 export const HOST = "127.0.0.1";
 

@@ -47,7 +47,6 @@ export const ENGINE_MAX_NAME = 100;
 export type EngineOs = "windows" | "linux";
 /** NVIDIA (CUDA), general graphics (Vulkan: AMD, Intel and NVIDIA cards), no graphics card. */
 export type EngineBuildType = "nvidia" | "vulkan" | "cpu";
-export const ENGINE_BUILD_TYPES: readonly EngineBuildType[] = ["nvidia", "vulkan", "cpu"];
 /** The words the operator reads for each type. */
 export const ENGINE_TYPE_WORDS: Record<EngineBuildType, string> = {
   nvidia: "NVIDIA", vulkan: "general graphics (AMD, Intel, NVIDIA)", cpu: "no graphics card",
@@ -425,7 +424,6 @@ export function engineArchiveUrl(b: EngineBuild, a: EngineArchive): string {
 export function engineBuildFolder(b: EngineBuild): string { return `${b.tag}-${b.type}`; }
 export function engineBuildBytes(b: EngineBuild): number { return b.archives.reduce((n, a) => n + a.size, 0); }
 export function engineBuildUnpacked(b: EngineBuild): number { return b.archives.reduce((n, a) => n + a.files.reduce((m, f) => m + f.size, 0), 0); }
-export function engineBuild(id: unknown): EngineBuild | null { return ENGINE_CATALOG.find((b) => b.id === id) ?? null; }
 
 /** Every way an entry could be unfit, as sentences; empty when the catalog is sound. The suite holds it to empty. */
 export function engineCatalogProblems(cat: readonly EngineBuild[] = ENGINE_CATALOG): string[] {

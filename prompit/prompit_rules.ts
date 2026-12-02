@@ -198,14 +198,23 @@ function sectionRanges(lines: string[], name: string): SectionRange[] {
   let inFence = false;
   for (let i = 0; i < lines.length; i++) {
     if (fence.test(lines[i])) { inFence = !inFence; continue; }
-    if (head.test(lines[i])) out.push({ at: i, end: sectionEnd(lines, i), fenced: inFence });
+    if (head.test(lines[i])) out.push({ at: i, end: sectionEnd(lines, i, inFence), fenced: inFence });
   }
   return out;
 }
 
-function sectionEnd(lines: string[], at: number): number {
+function sectionEnd(lines: string[], at: number, fenced: boolean): number {
   const anyHead = /^\s{0,3}#{1,6}\s/;
   const fence = /^\s{0,3}(```|~~~)/;
+  if (fenced) {
+    // A heading inside a code fence ends at that fence's close (or the next heading inside the same block), never
+    // swallowing prose or real headings after the code block.
+    let i = at + 1;
+    for (; i < lines.length; i++) {
+      if (fence.test(lines[i]) || anyHead.test(lines[i])) break;
+    }
+    return i;
+  }
   let inFence = false;
   let i = at + 1;
   for (; i < lines.length; i++) {
@@ -238,19 +247,9 @@ export function stripPrompitSection(md: string, name: string): string {
   const lines = String(md ?? "").split(/\r?\n/);
   const drop = new Set<number>();
   for (const r of sectionRanges(lines, name.trim())) {
-    // A section headed inside a code fence (an example) ends here where that fence closes: what follows the fence is the
-    // operator's own text, and the model keeps it. The parsers' reading is unchanged.
-    const end = r.fenced ? fenceCloseBefore(lines, r.at, r.end) : r.end;
-    for (let i = r.at; i < end; i++) drop.add(i);
+    for (let i = r.at; i < r.end; i++) drop.add(i);
   }
   return lines.filter((_, i) => !drop.has(i)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
-}
-
-/** The line of the fence that closes a fenced section's code block, or `end` when there is none before it. */
-function fenceCloseBefore(lines: string[], at: number, end: number): number {
-  const fence = /^\s{0,3}(```|~~~)/;
-  for (let i = at + 1; i < end; i++) if (fence.test(lines[i])) return i;
-  return end;
 }
 
 /**
