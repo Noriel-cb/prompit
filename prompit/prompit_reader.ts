@@ -48,7 +48,7 @@ type Failure = { ok: false; error: string; missing?: true; notFile?: true; tooLa
 
 /** The server's SENSITIVE_FILE_RE (prompit_paths.ts), this file's own copy: a test pins the two equal. */
 const SENSITIVE_FILE_RE =
-  /(^|\/)(\.env(\..+)?|\.envrc|\.npmrc|\.netrc|_netrc|\.pgpass|\.htpasswd|\.git-credentials|credentials|id_rsa|id_dsa|id_ecdsa|id_ed25519|secrets\.json|prompit_secrets\.json|codit_secrets\.json|courier\.json|\.git\/config|credentials\.json|client_secret[^/]*\.json|\.pypirc|\.docker\/config\.json|\.kube\/config)$|\.(pem|key|p12|pfx|jks|keystore|asc|gpg|kdbx|tfvars|tfvars\.json|tfstate|tfstate\.backup)$/i;
+  /(^|\/)(\.env(\..+)?|\.envrc|\.npmrc|\.netrc|_netrc|\.pgpass|\.htpasswd|\.git-credentials|credentials|id_rsa|id_dsa|id_ecdsa|id_ed25519|secrets\.json|prompit_secrets\.json|codit_secrets\.json|courier\.json|\.git\/(?:[^/]+\/)*config|credentials\.json|client_secret[^/]*\.json|\.pypirc|\.docker\/config\.json|\.kube\/config)$|\.(pem|key|p12|pfx|jks|keystore|asc|gpg|kdbx|tfvars|tfvars\.json|tfstate|tfstate\.backup)$/i;
 
 const READER_IS_WIN = Deno.build.os === "windows";
 

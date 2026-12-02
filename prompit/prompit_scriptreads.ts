@@ -7,7 +7,7 @@
 
 import { IS_WIN, joinPath, lstatSafe, normAbs } from "./prompit_core.ts";
 import { IGNORE_DIRS, LOOP_DIR } from "./prompit_config.ts";
-import { isInsideRoot, safeTarget, sensitiveReadReason } from "./prompit_paths.ts";
+import { isInsideRoot, safeTarget, SENSITIVE_FILE_RE, sensitiveReadReason } from "./prompit_paths.ts";
 import { redactSecrets, windowsTool, WINDOWS_PROGRAMS } from "./prompit_secrets.ts";
 
 /* ------------------------- why this file exists -----------------------------
@@ -244,18 +244,21 @@ const PROBE = "\u0001prompit\u0001";
  *  - A path holding a comma cannot be written into the list, so its nearest
  *    comma-free ancestor inside the project is denied instead; when that
  *    would be the project itself, the run is refused.
- *  - Generated folders (IGNORE_DIRS) are not walked: they hold a hundred
- *    thousand files and no operator's secrets. A whole-folder rule naming one
- *    still denies it. Said in the manual rather than implied away. Their
- *    DIRECT children are still judged (v12.69, S23): .git/config is a
- *    credential name, and .git is one of them. Below them, a project's own
- *    `deny-read:` and `canary:` rules are (v12.75, F7), wherever a rule can
- *    reach.
+ *  - Generated folders (IGNORE_DIRS) are walked by names, under their own
+ *    bound (Wave C, audit S1; before it only their direct children were
+ *    judged, v12.69 S23, and deeper only where a project rule reached, v12.75
+ *    F7). In them a credential name is denied at any depth, the project's own
+ *    `deny-read:` and `canary:` rules wherever one can reach, and a link
+ *    whose real path leaves the project (or leads nowhere) is denied; a link
+ *    that stays inside (pnpm's) is denied only when what it leads to is on
+ *    the list. A whole-folder rule naming one still denies it.
+ *  - `.git` is denied whole, wherever it is: every config in it can hold a
+ *    remote's token.
  *
  * Past any bound (entries, depth, the list's length) the answer is a REFUSAL:
  * a list that cannot be proven complete is not passed off as one.
  */
-export function scriptDenyList(root: string, fence?: ScriptReadFence, limits?: { ignored?: number; look?: number }): { deny: string[]; multi?: true } | { refuse: string } {
+export function scriptDenyList(root: string, fence?: ScriptReadFence, limits?: { ignored?: number; look?: number }): { deny: string[]; multi?: true; partial?: string } | { refuse: string } {
   const deny = new Set<string>();
   const multi: string[] = [];
   let deniedMulti = false;
@@ -311,49 +314,90 @@ export function scriptDenyList(root: string, fence?: ScriptReadFence, limits?: {
     deny.add(p);
   };
 
-  // v12.69 (S23): a folder that is not walked still has its direct children judged, one directory read each and never
-  // counted against the walk's bound (node_modules may list thousands): a credential BY NAME is denied there too. Links
-  // there stay as they were (pnpm's node_modules is made of them, and denying each would overflow the list).
-  const skippedChildren = (dir: string, relDir: string): void => {
+  // Wave C (audit S1): a link is another spelling of whatever it points at, and Deno judges the spelling. Inside a
+  // generated folder a link is not denied by default (pnpm's node_modules is made of them, and denying each would
+  // overflow the list), so it is judged by where it REALLY leads: out of the project, or nowhere (dangling or
+  // unreadable), it is denied; inside, it is kept for the check after the walk, which denies it when what it leads to
+  // is on the list (a fenced file, a folder fenced whole, .git) or holds something on it.
+  let realRoot: string | null = null;
+  try { realRoot = normAbs(Deno.realPathSync(root)); } catch { realRoot = null; }
+  const insideLinks: { abs: string; target: string }[] = [];
+  const judgeLink = (abs: string, rel: string): void => {
+    if (refused(rel)) { add(abs); return; }
+    let real: string;
+    try { real = normAbs(Deno.realPathSync(abs)); } catch { add(abs); return; }
+    if (!realRoot || !isInsideRoot(realRoot, real)) { add(abs); return; }
+    insideLinks.push({ abs, target: real.slice(realRoot.length).replace(/^\/+/, "") });
+  };
+
+  // .git is denied to a script WHOLE (Wave C, audit S1): .git/config is a credential, and so is every other config in
+  // it (.git/modules/<sub>/config, .git/worktrees/<w>/config), and nothing a check needs lives there. Its direct
+  // children are still judged by name as v12.69 did (the credentials among them listed too, and their hard links
+  // counted: a .git/config with a second name elsewhere in the project turns that rule on).
+  const gitWhole = (abs: string, relDir: string): void => {
+    add(abs);
     let entries: Deno.DirEntry[];
-    try { entries = [...Deno.readDirSync(dir)]; } catch { return; }
+    try { entries = [...Deno.readDirSync(abs)]; } catch { return; }
     for (const e of entries) {
       if (out.refuse) return;
-      const abs = joinPath(dir, e.name);
-      const st = lstatSafe(abs);
-      if (!st || st.isDirectory) continue;
-      if (refused(`${relDir}/${e.name}`)) { add(abs); if (multiplyLinked(st)) deniedMulti = true; }
+      if (e.isDirectory && !e.isSymlink) continue;
+      const child = joinPath(abs, e.name);
+      if (refused(`${relDir}/${e.name}`)) { add(child); if (multiplyLinked(lstatSafe(child))) deniedMulti = true; }
     }
   };
 
-  // v12.75 (review F7): a generated folder a project rule can reach into is walked too, judged by those rules alone (the
-  // built-in names stay at its direct children, above): `deny-read: **/secret.txt` held for the read verb in dist/ and
-  // node_modules/ and not for a script. Names only, one directory read each and an lstat per folder (MEASURED: 50,000
-  // files in ~50 ms), under its own bound; past the bound, or 40 folders down, the run is refused.
+  // Generated folders (node_modules, dist, env, build…) are walked by NAMES (one directory read each, an lstat per
+  // folder and per file the rules refuse; MEASURED in v12.75: 50,000 files in ~50 ms) under their own bound. Wave C
+  // (audit S1): walked always, not only when a PROMPIT.md rule reaches in, because the built-in credential names
+  // (env/prod/.env) and links that lead out live there too. v12.69 judged only a generated folder's direct children by
+  // name, and v12.75 went deeper only for the project's own rules. Files with more than one hard link are not collected
+  // here (pnpm builds node_modules out of them).
+  //  - Where a project rule reaches, past the bound or 40 folders down the list is REFUSED, as in v12.75.
+  //  - Elsewhere the walk has a bound of its own; past it, or 40 folders down, the walk goes on by direct children only
+  //    (every generated folder's direct children are still judged, as v12.69 did) and the list is marked `partial`: a
+  //    script run refuses it, and the reader, which ran with less before, keeps what was found.
   let seenIgnored = 0;
+  let seenBuiltin = 0;
+  let partial: string | null = null;
   const ignoredMax = limits?.ignored ?? SCRIPT_DENY_MAX_IGNORED;
-  const fencedBelow = (dir: string, relDir: string, depth: number): void => {
-    if (out.refuse || !fence || (fence.under && !fence.under(relDir))) return;
+  const generatedWalk = (dir: string, relDir: string, depth: number): void => {
+    if (out.refuse) return;
+    // The project's own rules are asked only where one could match (fence.under).
+    const reach = !!fence && (!fence.under || fence.under(relDir));
     if (depth > SCRIPT_DENY_MAX_DEPTH) {
-      out.refuse ??= `the project is more than ${SCRIPT_DENY_MAX_DEPTH} folders deep (${relDir}), so PROMPIT cannot list every file a script must be kept from`;
+      if (reach) out.refuse ??= `the project is more than ${SCRIPT_DENY_MAX_DEPTH} folders deep (${relDir}), so PROMPIT cannot list every file a script must be kept from`;
+      else partial ??= `a generated folder is more than ${SCRIPT_DENY_MAX_DEPTH} folders deep (${relDir}), so PROMPIT cannot list every credential file and link in it a script must be kept from`;
       return;
     }
     let entries: Deno.DirEntry[];
     try { entries = [...Deno.readDirSync(dir)]; } catch { return; }
+    // The built-in names everywhere, by SENSITIVE_FILE_RE itself: `rel` is built from directory entries, so it is
+    // already the canonical form sensitiveReadReason makes first (MEASURED: 418 ms against 40 ms over 220,000 names),
+    // and the trash's own rule is the name test below (a trash folder above was denied whole and not entered).
+    const judged = (rel: string, name: string) => reach ? refused(rel) : (SENSITIVE_FILE_RE.test(rel) || name.toLowerCase() === ".prompit_trash");
     for (const e of entries) {
       if (out.refuse) return;
-      if (++seenIgnored > ignoredMax) {
-        out.refuse = `the project's generated folders hold more than ${ignoredMax} files and a rule in PROMPIT.md reaches into them, so PROMPIT cannot list every file a script must be kept from`;
-        return;
+      if (reach) {
+        if (++seenIgnored > ignoredMax) {
+          out.refuse = `the project's generated folders hold more than ${ignoredMax} files and a rule in PROMPIT.md reaches into them, so PROMPIT cannot list every file a script must be kept from`;
+          return;
+        }
+      } else if (!partial && ++seenBuiltin > ignoredMax) {
+        partial = `the project's generated folders (node_modules, dist, build and the like) hold more than ${ignoredMax} files, so PROMPIT cannot list every credential file and link in them a script must be kept from`;
       }
+      const shallow = !reach && partial !== null;
       const abs = joinPath(dir, e.name);
       const rel = `${relDir}/${e.name}`;
-      if (e.isDirectory && !e.isSymlink) {
+      if (e.isSymlink) { judgeLink(abs, rel); continue; }
+      if (e.isDirectory) {
         const st = lstatSafe(abs);
-        if (!st || st.isSymlink || !st.isDirectory) { if (fence(rel)) add(abs); continue; }
-        if (fence(`${rel}/${PROBE}`) && fence(`${rel}/${PROBE}/${PROBE}`)) { add(abs); lookForHardLink(abs, depth + 1); continue; }
-        fencedBelow(abs, rel, depth + 1);
-      } else if (fence(rel)) { add(abs); if (!deniedMulti && multiplyLinked(lstatSafe(abs))) deniedMulti = true; }
+        if (!st) continue;
+        if (st.isSymlink) { judgeLink(abs, rel); continue; }        // a junction
+        if (!st.isDirectory) { if (judged(rel, e.name)) add(abs); continue; }
+        if (e.name.toLowerCase() === ".git") { gitWhole(abs, rel); continue; }
+        if (wholeFolder(rel)) { add(abs); if (fencedWhole(rel)) lookForHardLink(abs, depth + 1); continue; }
+        if (!shallow) generatedWalk(abs, rel, depth + 1);
+      } else if (judged(rel, e.name)) { add(abs); if (!deniedMulti && multiplyLinked(lstatSafe(abs))) deniedMulti = true; }
     }
   };
 
@@ -380,7 +424,8 @@ export function scriptDenyList(root: string, fence?: ScriptReadFence, limits?: {
       if (st.isSymlink || e.isSymlink) { add(abs); continue; }
       if (st.isDirectory) {
         if (wholeFolder(rel)) { add(abs); if (fencedWhole(rel)) lookForHardLink(abs, depth + 1); continue; }
-        if (IGNORE_DIRS.has(e.name)) { skippedChildren(abs, rel); fencedBelow(abs, rel, depth + 1); continue; }
+        if (e.name.toLowerCase() === ".git") { gitWhole(abs, rel); continue; }
+        if (IGNORE_DIRS.has(e.name)) { generatedWalk(abs, rel, depth + 1); continue; }
         walk(abs, rel, depth + 1);
         continue;
       }
@@ -395,12 +440,26 @@ export function scriptDenyList(root: string, fence?: ScriptReadFence, limits?: {
   if (deniedMulti) for (const m of multi) add(m);
   if (out.refuse) return { refuse: out.refuse };
 
+  // Wave C (audit S1): a link in a generated folder that stays inside the project is denied when what it leads to is on
+  // the list, or holds something that is, or lies inside something that is: Deno would read it by the link's spelling.
+  // A link to the project itself leads to everything on the list.
+  if (insideLinks.length && deny.size) {
+    const r = normAbs(root);
+    const denied = [...deny].map((d) => normAbs(d).slice(r.length).replace(/^\/+/, ""));
+    for (const l of insideLinks) {
+      const t = l.target;
+      if (t === "" || denied.some((d) => d === t || d.startsWith(t + "/") || t.startsWith(d + "/"))) add(l.abs);
+    }
+    if (out.refuse) return { refuse: out.refuse };
+  }
+
   const list = [...deny].sort();
   if (list.join(",").length > SCRIPT_DENY_MAX_CHARS) {
     return { refuse: `${list.length} separate files in this project must be kept from a script, which is more than one command line holds. Put them in a folder and name it whole in deny-read: (folder/**).` };
   }
   // Audit S3: whether hard-linked files are denied, for the import check (scriptGraphVerdict's hardLinksDenied).
-  return deniedMulti ? { deny: list, multi: true } : { deny: list };
+  // Wave C: `partial` says the generated folders were not walked whole (see generatedWalk).
+  return { deny: list, ...(deniedMulti ? { multi: true as const } : {}), ...(partial ? { partial } : {}) };
 }
 
 /**
@@ -425,10 +484,18 @@ export function scriptDenyList(root: string, fence?: ScriptReadFence, limits?: {
 /** Bounded wall clock for Windows 8.3 short-name resolution via cmd.exe (~20 ms normally). */
 export const DENY_SPELLINGS_TIMEOUT_MS = 15_000;
 
+/** One line of denySpellings' lookup, `attributes?short`, or null when it is not that shape. `found` is cmd's own word
+ *  that the path exists (it prints no attributes for one it could not find). Exported for the suite. */
+export function shortLine(line: string): { found: boolean; short: string } | null {
+  const q = line.indexOf("?");
+  if (q < 0) return null;
+  const short = line.slice(q + 1);
+  return short ? { found: line.slice(0, q).trim() !== "", short } : null;
+}
+
 export async function denySpellings(root: string, deny: string[], signal?: AbortSignal): Promise<{ deny: string[] } | { refuse: string }> {
   if (!IS_WIN || !deny.length) return { deny };
   if (signal?.aborted) return { refuse: "the run was stopped before the short (8.3) names of the files a script may not read could be learned, so the deny list cannot be made complete" };
-  const depth = root.replace(/\//g, "\\").replace(/\\+$/, "").split("\\").length;
   Deno.mkdirSync(LOOP_DIR, { recursive: true });
   const list = joinPath(LOOP_DIR, `_short_${crypto.randomUUID().slice(0, 8)}.txt`);
   let shorts: string[];
@@ -439,8 +506,20 @@ export async function denySpellings(root: string, deny: string[], signal?: Abort
   signal?.addEventListener("abort", onAbort, { once: true });
   try {
     Deno.writeTextFileSync(list, deny.join("\r\n") + "\r\n");
+    // Wave C (audit S5): the list is UTF-8, and cmd reads it in its console's code page. Under code page 437 (a
+    // double-clicked prompit.bat, MEASURED on the operator's PC) a path with a letter outside ASCII did not resolve,
+    // `%~sI` handed it back unchanged, and no short spelling was denied. So the lookup runs under UTF-8 (65001), and
+    // each line carries the file's attributes before a `?` (never part of a Windows path): empty attributes mean cmd
+    // did not find the path, whatever the code page did, and that is judged below. The chcp is a cmd of its own, run
+    // first: MEASURED on Windows 11 (Wave C recheck), a cmd reads the list in the code page it STARTED with, so a chcp
+    // inside the same cmd reached only the next lookup and the first one in each server was refused. Its outcome is not
+    // judged: with no console to set it fails, and the proof per line below fails closed.
+    await new Deno.Command(windowsTool(WINDOWS_PROGRAMS.cmd), {
+      args: ["/d /c chcp 65001>nul"],
+      windowsRawArguments: true, stdin: "null", stdout: "null", stderr: "null", signal: ctl.signal,
+    }).output();
     const r = await new Deno.Command(windowsTool(WINDOWS_PROGRAMS.cmd), {
-      args: [`/d /c for /f "usebackq delims=" %I in ("${list}") do @echo %~sI`],
+      args: [`/d /c for /f "usebackq delims=" %I in ("${list}") do @echo %~aI?%~sI`],
       windowsRawArguments: true, stdin: "null", stdout: "piped", stderr: "null", signal: ctl.signal,
     }).output();
     shorts = new TextDecoder().decode(r.stdout).split(/\r?\n/).filter((l) => l !== "");
@@ -454,10 +533,27 @@ export async function denySpellings(root: string, deny: string[], signal?: Abort
     signal?.removeEventListener("abort", onAbort);
     try { Deno.removeSync(list); } catch { /* the list was never written, or is gone */ }
   }
+  return spellingsFrom(root, deny, shorts);
+}
+
+/** The second half of denySpellings, PURE but for an lstat per entry (a folder gets no `::$DATA` spelling): from cmd's
+ *  lines (`attributes?short`, one per entry of `deny`, in order), every spelling to deny, or the refusal. Exported for
+ *  the suite, which has no Windows to run cmd on. */
+export function spellingsFrom(root: string, deny: string[], shorts: string[]): { deny: string[] } | { refuse: string } {
+  if (shorts.length !== deny.length) return { refuse: "the short (8.3) names of the files a script may not read could not be learned, so the deny list cannot be made complete" };
+  const depth = root.replace(/\//g, "\\").replace(/\\+$/, "").split("\\").length;
   const out = new Set<string>();
   for (let i = 0; i < deny.length; i++) {
     const abs = deny[i].replace(/\//g, "\\");
-    const longParts = abs.split("\\"), shortParts = shorts[i].split("\\");
+    const line = shortLine(shorts[i]);
+    if (!line) return { refuse: "the short (8.3) names of the files a script may not read could not be read, so the deny list cannot be made complete" };
+    // Not found by cmd. A path all in ASCII reads the same in every code page, so it is taken as before (a dangling link
+    // has no attributes either); one with any other letter may have been garbled, and a list that only looks whole is
+    // not passed off as one.
+    if (!line.found && !/^[\x00-\x7f]*$/.test(abs)) {
+      return { refuse: `the short (8.3) name of ${abs} could not be looked up (Windows' command prompt could not find it; a letter outside A-Z in the path?), so the deny list cannot be made complete` };
+    }
+    const longParts = abs.split("\\"), shortParts = line.short.split("\\");
     if (shortParts.length !== longParts.length) return { refuse: `the short (8.3) name of ${abs} could not be read, so the deny list cannot be made complete` };
     const head = longParts.slice(0, depth).join("\\");
     const st = lstatSafe(abs);

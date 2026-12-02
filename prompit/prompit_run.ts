@@ -23,7 +23,7 @@ import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
 import { parseActions, loopToolsFor, withRenderTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan } from "./prompit_actions.ts";
 import { loopAudit, recordSelfTest, verifyAuditChainAndAlert } from "./prompit_record.ts";
 import { refreshShelf, shelfProblem } from "./prompit_shelf.ts";
-import { sandboxSelfTest, sandboxCeilings, type SandboxFacts, sandboxWallLabel, ceilingsOffAlertDetail, runtimeFactSheet, type SandboxWriteResult, sandboxWrite, sandboxRun, sandboxLowGranted, type SandboxRunResult, sandboxFileOp, sandboxLint, sandboxTypeCheck, CODECHECK_MAX_FINDINGS, sandboxReadFile, sandboxList, sandboxSearch, sandboxDigest, type ReaderOpts, type ReaderLayer, type ReaderFailure } from "./prompit_sandbox.ts";
+import { sandboxSelfTest, sandboxCeilings, scriptWrapState, type SandboxFacts, sandboxWallLabel, ceilingsOffAlertDetail, runtimeFactSheet, type SandboxWriteResult, sandboxWrite, sandboxRun, sandboxLowGranted, type SandboxRunResult, sandboxFileOp, sandboxLint, sandboxTypeCheck, CODECHECK_MAX_FINDINGS, sandboxReadFile, sandboxList, sandboxSearch, sandboxDigest, type ReaderOpts, type ReaderLayer, type ReaderFailure } from "./prompit_sandbox.ts";
 import { IS_WIN, isFile, isDir, joinPath, djb2, readTextCapped, statSafe, fileEnding, sha256HexSync, sha256HexBytes, MAX_TEXT_READ_BYTES, normAbs, keepsDay, globMatch } from "./prompit_core.ts";
 import { renderSelfTest, renderStartLine, renderPageAt, LOOP_VIEW_MAX_BYTES, renderRetryingHangs, RENDER_PAGE_HANG_RETRIES, RENDER_TIMEOUT_MS } from "./prompit_preview.ts";
 import { safeTarget, HALT_FILE, binaryReadReason, pathRefusalReason, canonicalRel, classifyRefusedPath, OUTBOX_DIR, leadingSlashNote, writeRefusedReason, rulesFileRefusal, sensitiveReadReason, linkedRel, isRulesFile } from "./prompit_paths.ts";
@@ -339,7 +339,7 @@ export const READ_WALL_TEST_SEAM: { openChecks: boolean; readerFile: string | nu
  *  degradation in each server start, so two runs in a row page once and a page stays worth reading. Keyed on the record
  *  directory, as the chain heads are. */
 export const readWallOffAlerted = new Set<string>();
-export function alertReadWallOff(project: string, which: "wrap" | "list", why: string): void {
+export function alertReadWallOff(project: string, which: "wrap" | "list" | "script-wrap", why: string): void {
   const key = `${loopDirFor(project)}\n${which}`;
   if (readWallOffAlerted.has(key)) return;
   readWallOffAlerted.add(key);
@@ -1270,6 +1270,16 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         secondWallLine(ceilings, IS_WIN, sandboxWallLabel()) +
         "; model scripts at " + (ceilings.low ? "LOW integrity (the kernel refuses them every write outside their scratch)" : `MEDIUM integrity (${ceilings.lowNote ?? "not attempted"})`));
       emit({ event: "SHELL_OUTPUT", payload: sandboxStartLine(listOffAtStart, readerWrapAtStart, ceilings, IS_WIN, sandboxWallLabel()), is_error: false });
+      // Wave C (audit S2): the scripts' tight wrap (Linux only). Off while bubblewrap is there is said on a line of its
+      // own, audited, and alerted once per project per server start; scripts then run in the wrap they always had.
+      // Read from the sandbox module, as the self-test just set it (the self-test's own answer keeps its shape).
+      const scriptWrapAtStart = scriptWrapState;
+      if (scriptWrapAtStart && !scriptWrapAtStart.on && scriptWrapAtStart.tried) {
+        const note = scriptWrapAtStart.note ?? "not attempted";
+        loopAudit(project, "read-wall", `the scripts' kernel wrap is off for this run: ${note}`);
+        alertReadWallOff(project, "script-wrap", `the scripts' kernel wrap is off for this run: ${note}`);
+        emit({ event: "SHELL_OUTPUT", payload: `● scripts' kernel wrap OFF (${note}): model scripts and type checks see the whole disk read-only, as before; Deno's permissions still keep their reads to this project`, is_error: false });
+      }
       loopAudit(project, "sandbox-ceilings", secondWallAudit(ceilings, IS_WIN, sandboxWallLabel()) +
         (ceilings.low ? `; integrity: low${sandboxLowGranted ? ` (WRITE_OWNER granted on ${SANDBOX_SCRATCH_DIR} to allow it)` : ""}` : `; integrity: medium (${ceilings.lowNote ?? "not attempted"})`));
       // Walls-down pages off-box; render does not (v11.34, finding #7).
