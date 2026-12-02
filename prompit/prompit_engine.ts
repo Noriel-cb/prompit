@@ -5316,8 +5316,9 @@ export async function pumpLlamaLog(child: Deno.ChildProcess, src?: "strata" | "v
     if (src === "vllm") { const v = vllmSeverity(line); if (v) return v; }
     const m = /^\s*(?:\[[^\]]*\]\s*)?[\d.:]+\s+([IWEDV])\s/.exec(line);
     if (m) return m[1] === "E" ? "error" : m[1] === "W" ? "warn" : "info";
-    // No level letter: fall back to the words llama.cpp actually uses.
-    if (/\b(error|failed|fatal|cannot|unable to)\b/i.test(line)) return "error";
+    // No level letter: fall back to the words llama.cpp actually uses. "no error" is CUDA's and HIP's word for a step
+    // that worked (cudaGetErrorString(cudaSuccess)), and Pro-Strata prints it: it is not an error.
+    if (/\b(error|failed|fatal|cannot|unable to)\b/i.test(line.replace(/\bno errors?\b/gi, ""))) return "error";
     if (/\b(warn|warning|deprecated)\b/i.test(line)) return "warn";
     return "info";
   };
