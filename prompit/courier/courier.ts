@@ -113,6 +113,14 @@ export interface CourierState {
    *  line that has not changed since the last poll - forever, once one
    *  bad line lands, drowning whatever real alert arrives after it. */
   last_unreadable?: string;
+  /** Audit wave B (M4): the hashes of the damaged lines already reported, the newest 64. One remembered line let two
+   *  damaged lines take turns and page on every poll. A state file from before this carries `last_unreadable` only:
+   *  it is read into this list once and then dropped. */
+  unreadable_seen?: string[];
+  /** Audit wave B (M6.5): passes in a row on which alerts.jsonl was missing or empty after alerts had been delivered,
+   *  and whether that was paged (once, until the log has lines again). */
+  log_missing_count?: number;
+  log_missing_said?: boolean;
   /** #13: latches an alerts.jsonl read failure that is NOT "not written
    *  yet" (a missing --allow-read flag, a locked file), so it pages once
    *  rather than every poll, and clears -- with a "readable again" note --
@@ -257,6 +265,48 @@ export function alertsBlockedMessage(state: CourierState, errorText: string | nu
   return { message: null, state: st };
 }
 
+/** Audit wave B (M6.5): how many passes in a row the log must be missing or empty before it is paged. Two, because a
+ *  rotation renames the file and only then writes the next one, and a pass can fall between. */
+export const LOG_MISSING_AFTER = 2;
+export const UNREADABLE_SEEN_MAX = 64;
+
+/** Audit wave B (M6.5): alerts.jsonl gone or emptied once alerts have been delivered is someone removing the record, or
+ *  PROMPIT's folder moved; either way nothing more reaches the phone, and until now that read as silence. Pages once,
+ *  at priority 8, until the log has lines again. `seen` is what this pass found: "unknown" for a read failure other
+ *  than a missing file, which alertsBlockedMessage already says. Pure. */
+export function alertsMissingMessage(state: CourierState, seen: "present" | "missing" | "unknown"): { message: Message | null; state: CourierState } {
+  const st: CourierState = { ...state };
+  if (seen === "unknown") return { message: null, state: st };
+  if (seen === "present" || st.last_seq <= 0) {
+    delete st.log_missing_count;
+    delete st.log_missing_said;
+    return { message: null, state: st };
+  }
+  st.log_missing_count = (st.log_missing_count ?? 0) + 1;
+  if (st.log_missing_said || st.log_missing_count < LOG_MISSING_AFTER) return { message: null, state: st };
+  st.log_missing_said = true;
+  return { message: { title: "Alert log missing or emptied",
+    message: `PROMPIT's alert log (alerts.jsonl) is gone or empty, on two checks in a row, after this courier had delivered up to alert #${st.last_seq}. ` +
+      "Someone may have deleted or emptied it, or PROMPIT's folder moved. Until it is back, no alert reaches your phone. Check the PC.",
+    priority: 8 }, state: st };
+}
+
+/** Audit wave B (M2): whether the live file starts past what this courier has delivered, so the alerts between were
+ *  rotated into alerts.jsonl.1 before they were read and must be read from there first. Only a gap counts: when the
+ *  live file starts at or below the next alert, the live file holds the chain itself, and reading the rotated file then
+ *  would put the disk's copy of the last delivered line in place of the courier's own memory of it. Pure. */
+export function needsRotatedCatchUp(live: string[], state: CourierState): boolean {
+  if (state.last_seq <= 0) return false;
+  for (const line of live) {
+    if (!line.trim()) continue;
+    let seq: unknown = null;
+    try { const p = JSON.parse(line); seq = p && typeof p === "object" && !Array.isArray(p) ? (p as { seq?: unknown }).seq : null; } catch { continue; }
+    if (typeof seq !== "number") continue;
+    return seq > state.last_seq + 1;
+  }
+  return false;
+}
+
 const PRIORITY: Record<Alert["severity"], number> = { trip: 8, warn: 5, info: 2 };
 
 /* ------------------------- the words on your phone ---------------------------
@@ -300,6 +350,17 @@ const GUARD_WORDS: Record<string, string> = {
   "tool-escape": "One of your tools, run by the model, tried something its manifest does not allow.",
   "render": "A page the model wrote tried to load files it is not allowed to load.",
   "delete-guard": "The model tried to delete a file right after being refused permission to overwrite it.",
+  // Audit wave B (M7.6): every other guard PROMPIT names in a boundary alert, so none reads as the general sentence.
+  "move": "The model tried to move a file it is not allowed to move.",
+  "delete": "The model tried to delete a file it is not allowed to delete.",
+  "search": "The model's search reached files it is not allowed to read.",
+  "sandbox-import": "A script the model asked to run imports a file it is not allowed to read.",
+  "typecheck-import": "Code the model asked PROMPIT to type-check imports a file it is not allowed to read.",
+  "outbox-image": "A reply the model wrote asked to send a picture it is not allowed to read.",
+  "outbox-video": "A reply the model wrote asked to send a video it is not allowed to read.",
+  "transcribe": "The model asked to transcribe an audio file it is not allowed to read.",
+  "image": "The model asked to make a picture from a file it is not allowed to read.",
+  "video": "The model asked to make a video from a file it is not allowed to read.",
 };
 
 /** One entry per kind PROMPIT raises: the title, what it means, what to do,
@@ -318,6 +379,21 @@ const KIND_WORDS: Record<string, KindWords> = {
   "discord-failed": { label: "Discord messages NOT sent", title: "Discord messages not sent", what: "Messages the courier could not deliver to Discord; each is under outbox/failed/ with the reason." },
   "malformed-path": { label: "malformed paths", title: "Malformed path refused",
     what: "The model gave something that is not a file name where a path belongs (a command, a line of code, or several names at once). PROMPIT refused it. It named nothing outside the project, so it does not count toward stopping the run." },
+  // Audit wave B (M7.7): a page in the Preview reached for bait. Counted with the run's bait in the summary.
+  "preview-canary": { label: "bait touched", title: "Bait file asked for in the Preview",
+    what: "A page the model wrote, shown in the Preview, asked for a file you marked as bait (a canary: line in PROMPIT.md). PROMPIT refused it, so the page did not get it. No run was stopped: the Preview only shows pages.",
+    todo: "Look at the page the model wrote before you trust it." },
+  // Audit wave B (M7.1): the operator's clears, which empty a record the run cannot get back.
+  "audit-cleared": { label: "audit logs cleared", title: "Audit log cleared",
+    what: "A project's audit log was cleared in PROMPIT. What it held is gone from the PC; the alerts already on your phone are the copy that is left.",
+    todo: "If that was not you, check who can use this computer." },
+  "snapshots-cleared": { label: "rollback points cleared", title: "Rollback points cleared",
+    what: "A project's rollback points were emptied in PROMPIT, so nothing done there before now can be undone with one click.",
+    todo: "If that was not you, check who can use this computer." },
+  // Audit wave B (M7.5): a run that reads with one of its read walls off.
+  "read-wall-off": { label: "read walls off", title: "Read wall off",
+    what: "Runs in this project read files with one wall off: the kernel wrap around PROMPIT's file reader could not start, or the list of fenced files could not be made complete. PROMPIT's own checks still keep fenced files back, and the run's first line says so. This is sent once per project until PROMPIT restarts.",
+    todo: "Open PROMPIT: the project's audit log says which wall and why." },
   "chain-broken": { label: "record altered", title: "Audit record altered",
     what: "A project's audit log no longer checks out: a line was changed, removed or inserted after it was written.",
     todo: "Keep this message, since it is the copy that is off your PC. Then check the record with PROMPIT's --doctor." },
@@ -549,7 +625,10 @@ export function localDay(now: Date): string {
 /** The daily summary's text: the counts by kind since the last one, the last alert and heartbeat, and silence. Sent on
  *  its own at digest_hour, or folded into a morning report (v12.64). */
 export function digestText(st: CourierState, now: Date): string {
-  const parts = Object.entries(st.counts).sort().map(([k, n]) => `${kindLabel(k)} ${n}`);
+  // Audit wave B (M7.7): kinds that share a label are counted together (bait in a run and in the Preview).
+  const byLabel = new Map<string, number>();
+  for (const [k, n] of Object.entries(st.counts).sort()) byLabel.set(kindLabel(k), (byLabel.get(kindLabel(k)) ?? 0) + n);
+  const parts = [...byLabel].map(([label, n]) => `${label} ${n}`);
   return (parts.length ? "Since the last summary: " + parts.join(" · ") + "." : "Nothing happened since the last summary.") +
     `\nLast alert #${st.last_seq}. ` +
     (st.last_heartbeat ? `Last heartbeat at ${localWhen(st.last_heartbeat, now)}.` : "No heartbeat yet (PROMPIT sends one only while a Prop exists).") +
@@ -584,6 +663,11 @@ export async function processLines(
   let prevRaw: string | null = null;
   const seqBefore = st.last_seq;
   let maxSeqSeen = 0;
+  // Audit wave B (M4): the damaged lines already reported, the newest UNREADABLE_SEEN_MAX; an older state's one line is
+  // read in once.
+  const unreadableSeen = [...(st.unreadable_seen ?? [])];
+  if (st.last_unreadable && !unreadableSeen.includes(st.last_unreadable)) unreadableSeen.push(st.last_unreadable);
+  delete st.last_unreadable;
   for (const line of raw) {
     if (!line.trim()) continue;
     // v12.75 (review): JSON that is not an object (null, a number, a list) is a damaged line too. `a.seq` on null threw out
@@ -596,12 +680,13 @@ export async function processLines(
       // one, so without this the same corrupt line re-fired a priority-8
       // page on every poll for as long as it sat there.
       const h = await sha256Hex(line);
-      if (st.last_unreadable !== h) {
+      if (!unreadableSeen.includes(h)) {
         messages.push({ title: "Damaged line in the alert log",
           message: `A line in PROMPIT's alert log (alerts.jsonl) cannot be read. It comes after alert #${st.last_seq}. ` +
             "A crash in the middle of a write can do this; so can someone editing the file. Check the record with PROMPIT's --doctor.",
           priority: 8 });
-        st.last_unreadable = h;
+        unreadableSeen.push(h);
+        if (unreadableSeen.length > UNREADABLE_SEEN_MAX) unreadableSeen.splice(0, unreadableSeen.length - UNREADABLE_SEEN_MAX);
       }
       prevRaw = line; expected = h;
       continue;
@@ -683,6 +768,7 @@ export async function processLines(
       });
     }
   } else st.reset_seen = false;
+  if (unreadableSeen.length) st.unreadable_seen = unreadableSeen; else delete st.unreadable_seen;
   st.last_hash = expected;
   return { messages, state: st };
 }
@@ -1353,7 +1439,17 @@ export async function main(): Promise<void> {
     catch (e) { if (!(e instanceof Deno.errors.NotFound)) alertsErr = e instanceof Error ? e.message : String(e); }
     const blockedAlert = alertsBlockedMessage(state, alertsErr);
     state = blockedAlert.state;
+    // Audit wave B (M6.5): a log gone or emptied after alerts were delivered.
+    const missingAlert = alertsMissingMessage(state, alertsErr ? "unknown" : raw.some((l) => l.trim()) ? "present" : "missing");
+    state = missingAlert.state;
+    // Audit wave B (M2): alerts rotated into alerts.jsonl.1 before this courier read them are read from there first, so
+    // they reach the phone and the chain is checked across the two files. The read grant covers the whole folder.
+    if (!alertsErr && needsRotatedCatchUp(raw, state)) {
+      try { raw = [...Deno.readTextFileSync(cfg.alerts + ".1").split(/\r?\n/), ...raw]; }
+      catch { /* no rotated file: the gap is said, as before */ }
+    }
     const a = await processLines(raw, state, cfg);
+    if (missingAlert.message) a.messages.unshift(missingAlert.message);   // first among the alerts' own messages (M6.5)
     const b = scheduledMessages(a.state, cfg, new Date());
     state = b.state;
     // v12.27: courier.json's Discord addresses are read again on every check, so a pasted address

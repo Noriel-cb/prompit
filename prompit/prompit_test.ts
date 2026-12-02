@@ -12098,6 +12098,137 @@ Deno.test("audit b3: the alert sequence counts the rotated generation, and the v
   }
 });
 
+/* ---------- audit wave B (2026-12-02): the alerts and record checks the sandbox audit found short ---------- */
+import * as WB_STATE from "./prompit_state.ts";
+import * as WB_DOCTOR from "./prompit_doctor.ts";
+
+/** An alert line as PROMPIT writes it, chained to `prev`. */
+function wbAlertLine(seq: number, prev: string): string {
+  return JSON.stringify({ seq, ts: new Date(seq * 1000).toISOString(), project: "", kind: "heartbeat", severity: "info", detail: "x", audit_head: "", prev });
+}
+
+Deno.test("audit wave B (M1): a chain file that cannot be read, or whose chain fields were all removed, does not verify; a missing one is still no file", () => {
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_wb_m1_" });
+  const f = joinTestPath(dir, "alerts.jsonl");
+  const prevOf = (l: string) => { try { const p = JSON.parse(l).prev; return typeof p === "string" ? p : null; } catch { return null; } };
+  try {
+    assertEquals(verifyChain(f, prevOf), { ok: true, lines: 0, chained: 0, note: "no file" }, "a file not written yet is still no file");
+    // VALIDITY: the same three lines, chained, verify; and old unchained lines BEFORE chained ones are still anchored.
+    const rows: string[] = [];
+    let prev = CHAIN_GENESIS;
+    for (const seq of [1, 2, 3]) { const l = wbAlertLine(seq, prev); rows.push(l); prev = sha256HexSync(l); }
+    Deno.writeTextFileSync(f, rows.join("\n") + "\n");
+    assertEquals(verifyChain(f, prevOf).ok, true, "VALIDITY: a chained file verifies");
+    const old = JSON.stringify({ seq: 1, kind: "started" });
+    const anchored = wbAlertLine(2, sha256HexSync(old));
+    Deno.writeTextFileSync(f, old + "\n" + anchored + "\n");
+    assertEquals(verifyChain(f, prevOf).ok, true, "VALIDITY: pre-chain lines anchored by a chained one still verify");
+    // Every chain field stripped.
+    Deno.writeTextFileSync(f, rows.map((l) => { const o = JSON.parse(l); delete o.prev; return JSON.stringify(o); }).join("\n") + "\n");
+    const stripped = verifyChain(f, prevOf);
+    assertEquals(stripped.ok, false, "lines and no chained line is a break: " + JSON.stringify(stripped));
+    assertEquals(stripped.broken?.line, 1);
+    // Unreadable: a folder where the file should be.
+    Deno.removeSync(f);
+    Deno.mkdirSync(f);
+    const unreadable = verifyChain(f, prevOf);
+    assertEquals(unreadable.ok, false, "a read failure that is not a missing file is a failure: " + JSON.stringify(unreadable));
+    assert(unreadable.broken && unreadable.broken.line === 0 && /could not be read/.test(unreadable.broken.why), JSON.stringify(unreadable));
+  } finally {
+    try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ }
+  }
+});
+
+Deno.test("audit wave B (M3): a torn tail continues from the last numbered line, in the live file or the rotated one, not from a line count", () => {
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_wb_m3_" });
+  const live = joinTestPath(dir, "alerts.jsonl");
+  const was = WB_STATE.ALERTS_FILE;
+  try {
+    // One line numbered 50000 (the rest rotated away long ago), then a torn write.
+    const l = wbAlertLine(50000, CHAIN_GENESIS);
+    Deno.writeTextFileSync(live, l + "\n" + '{"seq":50001,"ts":"2026');
+    setAlertsFileForTest(live);
+    assertEquals(primeAlertHead().seq, 50001, "the next alert is 50002, after the torn line, not 2");
+    // The numbered line is in the rotated file; the live file holds only the torn write.
+    Deno.writeTextFileSync(live + ".1", l + "\n");
+    Deno.writeTextFileSync(live, '{"seq":50001,"ts":"2026');
+    setAlertsFileForTest(live);
+    assertEquals(primeAlertHead().seq, 50001, "found in .1, plus the one line after it");
+    // Two torn lines after it, and a line whose seq is not a number.
+    Deno.writeTextFileSync(live, '{"torn\n{"seq":"x"}\n{"torn again');
+    setAlertsFileForTest(live);
+    assertEquals(primeAlertHead().seq, 50003);
+    // VALIDITY: nothing numbered anywhere keeps the old line count.
+    Deno.removeSync(live + ".1");
+    setAlertsFileForTest(live);
+    assertEquals(primeAlertHead().seq, 3, "VALIDITY: with no number on disk, the count of lines, as before");
+  } finally {
+    setAlertsFileForTest(was);
+    try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ }
+  }
+});
+
+Deno.test("audit wave B (M7.1): clearing a project's audit log is refused while a run holds it; each clear is an alert", async () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_wb_clear_" });
+  const project = "wbclear_" + root.slice(-6).replace(/[^A-Za-z0-9]/g, "");
+  state().projects[project] = root;
+  const req = (path: string) => new Request("http://127.0.0.1" + path, { method: "POST", body: JSON.stringify({ project }) });
+  const alerts = (kind: string) => readAlerts(1000).filter((a) => a.kind === kind && a.project === project);
+  // Its own alert file: a test before it leaves the suite's pointed into a folder it has removed.
+  const was = WB_STATE.ALERTS_FILE;
+  setAlertsFileForTest(joinTestPath(root, "alerts.jsonl"));
+  try {
+    loopAudit(project, "probe", "a line to clear");
+    const ticket = claimRestore(project);
+    assertEquals((await G1_API.loopAuditClearEndpoint(req("/api/loop/audit/clear"))).status, 409, "refused while the project is held");
+    assert(Deno.readTextFileSync(loopDirFor(project) + "/audit.log").includes("\tprobe\t"), "and the log is untouched");
+    assertEquals(alerts("audit-cleared").length, 0, "a refused clear is no alert");
+    releaseProjectRun(project, ticket);
+    assertEquals((await G1_API.loopAuditClearEndpoint(req("/api/loop/audit/clear"))).status, 200, "VALIDITY: allowed once it is not");
+    const a = alerts("audit-cleared");
+    assertEquals(a.length, 1, "the clear is an alert");
+    assertEquals(a[0].severity, "warn");
+    assertEquals((await snapshotClearEndpoint(req("/api/snapshots/clear"))).status, 200, "VALIDITY: the store clears");
+    const s = alerts("snapshots-cleared");
+    assertEquals(s.length, 1, "emptying the rollback points is an alert");
+    assertEquals(s[0].severity, "warn");
+  } finally {
+    setAlertsFileForTest(was);
+    try { clearSnapshots(project); } catch { /* none */ }
+    try { Deno.removeSync(loopDirFor(project), { recursive: true }); } catch { /* none */ }
+    delete state().projects[project];
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+Deno.test("audit wave B (M7.4): the install's own record stores are not orphans, --doctor verifies them, and the list names every one the code writes", () => {
+  const made: string[] = [];
+  try {
+    for (const p of WB_DOCTOR.INSTALL_LOOP_STORES) {
+      if (!isFile(loopDirFor(p) + "/audit.log")) made.push(p);
+      loopAudit(p, "probe", "the install's own store");
+      assert(!orphanedLoopStores().some((o) => o.dir === loopDirFor(p)), `${p} is not an orphaned store`);
+    }
+    // Every "_…" name a module audits or alerts under, or names a record folder by, is on the list (they are the only
+    // such names in the modules today).
+    const named = new Set<string>();
+    for (const e of Deno.readDirSync(".")) {
+      if (!/^prompit_.*\.ts$/.test(e.name) || e.name === "prompit_test.ts") continue;
+      const src = Deno.readTextFileSync(e.name);
+      // A "_name" given as a value (an argument, a default, a fallback), never one built into a longer string.
+      for (const m of src.matchAll(/(?:\(|, |\?\? |\|\| |= )"(_[A-Za-z][A-Za-z0-9_-]*)"/g)) named.add(m[1]);
+    }
+    assert(named.has("_install") && named.has("_profiles"), "VALIDITY: the scan finds the stores: " + [...named].join(", "));
+    for (const n of named) assert((WB_DOCTOR.INSTALL_LOOP_STORES as readonly string[]).includes(n), `${n} is a store the code writes, so --doctor must verify it`);
+    // --doctor walks each of them through verifyAuditChain, as it does a project's.
+    const doc = Deno.readTextFileSync("prompit_doctor.ts");
+    const at = doc.indexOf("for (const p of INSTALL_LOOP_STORES)");
+    assert(at > 0 && doc.slice(at, at + 200).includes("verifyAuditChain(p)"), "the doctor verifies them");
+  } finally {
+    for (const p of made) { try { Deno.removeSync(loopDirFor(p), { recursive: true }); } catch { /* gone */ } WB_STATE.auditHeads.delete(loopDirFor(p)); }
+  }
+});
+
 Deno.test("audit b3: a decided outbox folder is never captured, so a restore cannot re-send mail", async () => {
   // A restore used to do both halves of the damage at once: put BACK an
   // approved-but-unsent request out of the object store, and DELETE the sent/
@@ -17152,7 +17283,8 @@ Deno.test("preview (v11.90): no page is served a credential, a deny-read file or
     // one spelling shows).
     assertStrictEquals((audit.match(/\tpreview-refused\t[^\t]*notes\.txt:/g) || []).length, 1, "every spelling of the file is recorded as the one file");
     assert(/\tpreview-canary\tbait\/passwords\.txt:/.test(audit), "bait is audited as such");
-    assert(readAlerts(50).some((a) => a.kind === "canary" && a.project === project && a.detail.includes("bait/passwords.txt")), "and raised as an alert");
+    // Re-aimed for audit wave B (M7.7): its own kind, since no run is stopped here (the courier words "canary" as one that is).
+    assert(readAlerts(50).some((a) => a.kind === "preview-canary" && a.project === project && a.detail.includes("bait/passwords.txt")), "and raised as an alert");
     // An edit to the rules takes effect at once: lifting deny-read serves the file again.
     Deno.writeTextFileSync(`${root}/PROMPIT.md`, "## PROMPIT-ENFORCE\ncanary: bait/**\n");
     assertStrictEquals(await status("private/notes.txt"), 200, "the rules are re-read when the file changes");
@@ -77552,6 +77684,41 @@ Deno.test({
 });
 
 Deno.test({
+  name: "audit wave B (M7.5): a fence list that cannot be made complete pages once per project, not once per run, and a different wall pages on its own",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withSnapProject(async (project, root) => {
+      rw2Fixture(root);
+      Deno.writeTextFileSync(`${root}/PROMPIT.md`, RW1_RULES + "- deny-read: *.secret\n");
+      Deno.writeTextFileSync(`${root}/a,b.secret`, "COMMA");
+      const why = RW2SR.scriptDenyList(root, RW1RULES.scriptFenceFor(rw2Rules("- deny-read: *.secret\n")));
+      assert("refuse" in why, "VALIDITY: the list cannot be made");
+      const off = () => readAlerts(1000).filter((a) => a.kind === "read-wall-off" && a.project === project);
+      const was = WB_STATE.ALERTS_FILE;
+      const alertsDir = Deno.makeTempDirSync({ prefix: "prompit_wb_rwoff_" });
+      setAlertsFileForTest(joinTestPath(alertsDir, "alerts.jsonl"));   // its own, as M7.1's
+      try {
+        assertEquals(off().length, 0, "VALIDITY: nothing yet");
+        const r1 = await rw2Pump(project, (n) => n === 0 ? "```read\nplain/a.txt\n```" : null);
+        assertEquals(rw1Audit(r1.audit, "read-wall"), [`the fence list is off for this project: ${why.refuse}`], "VALIDITY: the run read with the list off");
+        const first = off();
+        assertEquals(first.length, 1, "the degraded wall pages: " + JSON.stringify(first));
+        assertEquals([first[0].severity, first[0].detail], ["warn", `the fence list is off for this project: ${why.refuse}`]);
+        await rw2Pump(project, (n) => n === 0 ? "```read\nplain/a.txt\n```" : null);
+        assertEquals(off().length, 1, "a second run in a row does not page again");
+        // The other wall, the kernel wrap, is its own page; the same one again is not.
+        RW1RUN.alertReadWallOff(project, "wrap", "the kernel wrap is off for this run: test");
+        RW1RUN.alertReadWallOff(project, "wrap", "the kernel wrap is off for this run: test");
+        assertEquals(off().length, 2, "the wrap pages once, beside the list");
+      } finally {
+        setAlertsFileForTest(was);
+        try { Deno.removeSync(alertsDir, { recursive: true }); } catch { /* gone */ }
+      }
+    });
+  },
+});
+
+Deno.test({
   name: "read wall 2 (W6): a search is charged at most once however many of its files were refused, every one in the audit line; a canary among them stops the run",
   sanitizeResources: false, sanitizeOps: false,
   fn: async () => {
@@ -77926,6 +78093,9 @@ Deno.test({
       Deno.writeTextFileSync(`${root}/a.txt`, "hello\n");
       // A missing library folder: without /lib64 the runtime's loader is not in view, and the reader cannot start.
       RW2SB.READER_WRAP_TEST_SEAM.systemDirs = ["/usr"];
+      const wasAlerts = WB_STATE.ALERTS_FILE;
+      const alertsDir = Deno.makeTempDirSync({ prefix: "prompit_rw3_alerts_" });
+      setAlertsFileForTest(joinTestPath(alertsDir, "alerts.jsonl"));   // its own, as audit wave B's tests do
       try {
         const off = await rw1Pump(project, (n) => n === 0 ? "```read\na.txt\n```" : null);
         const line = firstLine(off);
@@ -77935,8 +78105,15 @@ Deno.test({
         const audit = rw1Audit(off.audit, "read-wall");
         assertEquals(audit.length, 1, JSON.stringify(audit));
         assert(audit[0].startsWith("the kernel wrap is off for this run: the reader does not start inside it on this system"), audit[0]);
+        // Audit wave B (M7.5): and it pages, once, at warn.
+        const paged = readAlerts(1000).filter((a) => a.kind === "read-wall-off" && a.project === project);
+        assert(paged.length === 1 && paged[0].severity === "warn" && paged[0].detail.startsWith("the kernel wrap is off for this run: the reader does not start inside it on this system"), "the wrap off pages: " + JSON.stringify(paged));
         assert(rw1ReadBlock(off.lastUser(1), "a.txt").includes("hello"), "reads are served: " + off.lastUser(1));
-      } finally { RW2SB.READER_WRAP_TEST_SEAM.systemDirs = null; }
+      } finally {
+        RW2SB.READER_WRAP_TEST_SEAM.systemDirs = null;
+        setAlertsFileForTest(wasAlerts);
+        try { Deno.removeSync(alertsDir, { recursive: true }); } catch { /* gone */ }
+      }
     });
     await rw3Prove();
   },

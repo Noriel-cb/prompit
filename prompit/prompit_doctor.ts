@@ -19,9 +19,15 @@ import { llamaPort, llamaBinary, modelsDir, listModels, invalidateVramCache, que
  *  renaming it aside would break the `audit_head` anchor every alert carries
  *  into it, which is monitoring lowered rather than a bug fixed. What was
  *  actually missing is that nothing could SEE them, so nothing does. */
+/** The install's own record stores (audit wave B, M7.4): `_install` (DEPLOY, the halls, the connectors) and `_profiles`
+ *  (the engine settings). They belong to no project, so --doctor listed them as orphaned and never verified them. A
+ *  test holds this list to every `"_…"` name the code audits under. */
+export const INSTALL_LOOP_STORES = ["_install", "_profiles"] as const;
+
 export function orphanedLoopStores(): { dir: string; bytes: number }[] {
   const live = new Set<string>();
   for (const name of Object.keys(state().projects ?? {})) live.add(loopDirFor(name));
+  for (const name of INSTALL_LOOP_STORES) live.add(loopDirFor(name));
   const out: { dir: string; bytes: number }[] = [];
   let entries: Deno.DirEntry[];
   try { entries = [...Deno.readDirSync(LOOP_DIR)]; } catch { return out; }
@@ -79,10 +85,15 @@ export async function runDoctor(): Promise<void> {
     if (!names.length) line("projects", "none registered");
     for (const p of names) {
       const v = verifyAuditChain(p);
-      line(p, v.ok ? `ok, ${v.chained} chained line(s)${v.note ? " (" + v.note + ")" : ""}` : `BROKEN at line ${v.broken?.line}: ${v.broken?.why}`);
+      line(p, v.ok ? `ok, ${v.chained} chained line(s)${v.note ? " (" + v.note + ")" : ""}` : `BROKEN${v.broken?.line ? ` at line ${v.broken.line}` : ""}: ${v.broken?.why}`);
+    }
+    // M7.4: the install's own stores, verified as a project's are.
+    for (const p of INSTALL_LOOP_STORES) {
+      const v = verifyAuditChain(p);
+      line(p, v.ok ? `ok, ${v.chained} chained line(s)${v.note ? " (" + v.note + ")" : ""}` : `BROKEN${v.broken?.line ? ` at line ${v.broken.line}` : ""}: ${v.broken?.why}`);
     }
     const av = verifyAlertChain();
-    line("alerts.jsonl", av.ok ? `ok, ${av.chained} chained line(s)` : `BROKEN at line ${av.broken?.line}: ${av.broken?.why}`);
+    line("alerts.jsonl", av.ok ? `ok, ${av.chained} chained line(s)` : `BROKEN${av.broken?.line ? ` at line ${av.broken.line}` : ""}: ${av.broken?.why}`);
     // The chains of projects nobody has registered any more. Kept on purpose
     // (see orphanedLoopStores); counted here because until now nothing could
     // tell the operator they were there at all.

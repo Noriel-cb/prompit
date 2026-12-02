@@ -1,6 +1,7 @@
 import { alertsBlockedMessage, deliver, digestText, formatMessage, freshState, GENESIS, gotifyReport, kindLabel, localDay, oneLine, processLines, REPORT_HOLDS_DIGEST_MS, reportFigures, scheduledMessages, sha256Hex, type Alert, type Message } from "./courier.ts";
 import { configProblem, jsonErrorWhere, placeWebhookPlaceholders, webhookPlaceholder, webhooksFromText, withWebhookPlaceholders } from "./courier.ts";
 import { passInOrder } from "./courier.ts";
+import { alertsMissingMessage, needsRotatedCatchUp, UNREADABLE_SEEN_MAX } from "./courier.ts";
 import { CONNECTOR_RESET_PREFIX, forgetConnector, RESET_CONNECTORS, resetRequests, withConnectorPlaceholders, type CourierState } from "./courier.ts";
 import { freshTelegramState, TELEGRAM_TOKEN_PLACEHOLDER, type TelegramState } from "./telegram.ts";
 import { EMAIL_PASSWORD_PLACEHOLDER, freshEmailState } from "./email.ts";
@@ -241,6 +242,120 @@ Deno.test("courier: an alerts.jsonl read failure that is not simply \"not writte
   // the call site) is ordinary silence, not a page.
   const fine = alertsBlockedMessage(freshState(), null);
   assertEquals(fine.message, null, "an ordinary missing file says nothing");
+});
+
+/* ---------- audit wave B (2026-12-02): the courier's own gaps the sandbox audit found ---------- */
+Deno.test("audit wave B (M2): an alert rotated into alerts.jsonl.1 before the courier read it is delivered from there, with no false chain or gap alarm", async () => {
+  const [l1, l2, l3] = await stream([base("boundary", "warn", "read: a"), base("containment", "trip", "loop: x; halt file placed"), base("boundary", "warn", "write: b")]);
+  const st = (await processLines([l1], freshState(), { include_detail: false })).state;
+  // l2 was written, then the file rotated: .1 holds l1 and l2, the live file only l3.
+  assertEquals(needsRotatedCatchUp([l3], st), true, "the live file starts past the next alert");
+  const titles = (await processLines([l1, l2, l3], st, { include_detail: false })).messages.map((m) => m.title + " #" + (m.seq ?? "-"));
+  assertEquals(titles, ["Run STOPPED in proj #2", "Blocked in proj #3"], "both delivered, nothing else said");
+  // VALIDITY: without the rotated lines it is the alarm it was.
+  const without = (await processLines([l3], st, { include_detail: false })).messages.map((m) => m.title);
+  assert(without.includes("Alerts missing (sequence gap)") && without.includes("Alert log was altered (chain BROKEN)"), JSON.stringify(without));
+  // Only a gap reads the rotated file: a live file that holds the next alert, or delivered ones, or a new courier, does not.
+  assertEquals(needsRotatedCatchUp([l2, l3], st), false);
+  assertEquals(needsRotatedCatchUp([l1, l2, l3], st), false);
+  assertEquals(needsRotatedCatchUp([l3], freshState()), false);
+  assertEquals(needsRotatedCatchUp(["{torn", "", l3], st), true, "a damaged line is skipped to the first numbered one");
+  assertEquals(needsRotatedCatchUp([], st), false);
+  // The loop reads `.1` under exactly this check, before processLines; its read grant is the whole record folder.
+  const src = Deno.readTextFileSync(new URL("./courier.ts", import.meta.url));
+  const loop = src.slice(src.indexOf("export async function main()"));
+  const at = loop.indexOf("if (!alertsErr && needsRotatedCatchUp(raw, state)) {");
+  assert(at > 0 && at < loop.indexOf("const a = await processLines(raw, state, cfg);"), "the catch-up comes before the alerts are processed");
+  assert(loop.slice(at, at + 200).includes('raw = [...Deno.readTextFileSync(cfg.alerts + ".1").split(/\\r?\\n/), ...raw];'), loop.slice(at, at + 200));
+  for (const f of ["courier.bat", "courier.sh"]) {
+    const t = Deno.readTextFileSync(new URL("./" + f, import.meta.url));
+    assert(/PROMPIT_LOOP\s+the \.prompit_loop folder/.test(t) && /--allow-read="[%$]PROMPIT_LOOP%?"/.test(t), f + " grants the folder, so .1 is readable");
+  }
+});
+
+Deno.test("audit wave B (M4): two damaged lines are reported once each, not on every poll; an older state's one remembered line still counts", async () => {
+  const [l1] = await stream([base("boundary", "warn")]);
+  const raw = [l1, "{corrupt A", "{corrupt B"];
+  let st = freshState();
+  const counts: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const r = await processLines(raw, st, { include_detail: false });
+    st = r.state;
+    counts.push(r.messages.filter((m) => m.title.startsWith("Damaged")).length);
+  }
+  assertEquals(counts, [2, 0, 0, 0], "each once, then quiet");
+  assertEquals(st.last_unreadable, undefined, "the old field is not written");
+  // A state written before this: its one line is read in, and only the other line pages.
+  const old: CourierState = { ...freshState(), last_unreadable: await sha256Hex("{corrupt A") };
+  const r = await processLines(raw, old, { include_detail: false });
+  assertEquals(r.messages.filter((m) => m.title.startsWith("Damaged")).length, 1);
+  assertEquals(r.state.last_unreadable, undefined);
+  assertEquals(r.state.unreadable_seen?.length, 2);
+  // Bounded: the newest UNREADABLE_SEEN_MAX are kept.
+  const many = Array.from({ length: UNREADABLE_SEEN_MAX + 5 }, (_, i) => `{bad ${i}`);
+  const big = await processLines([l1, ...many], freshState(), { include_detail: false });
+  assertEquals(big.state.unreadable_seen?.length, UNREADABLE_SEEN_MAX);
+  assertEquals(big.state.unreadable_seen?.[UNREADABLE_SEEN_MAX - 1], await sha256Hex(many[many.length - 1]));
+});
+
+Deno.test("audit wave B (M6.5): an alert log missing or emptied on two passes in a row after alerts were delivered pages once, until it has lines again", () => {
+  const st: CourierState = { ...freshState(), last_seq: 7 };
+  const one = alertsMissingMessage(st, "missing");
+  assertEquals(one.message, null, "one miss is a rotation in progress, not an alarm");
+  assertEquals(alertsMissingMessage(one.state, "present").state.log_missing_count, undefined, "a pass that finds it resets the count");
+  const two = alertsMissingMessage(one.state, "missing");
+  assert(two.message && two.message.title === "Alert log missing or emptied" && two.message.priority === 8, JSON.stringify(two.message));
+  assert(two.message.message.includes("#7"), two.message.message);
+  const three = alertsMissingMessage(two.state, "missing");
+  assertEquals(three.message, null, "once, not every pass");
+  const blocked = alertsMissingMessage(one.state, "unknown");
+  assertEquals([blocked.message, blocked.state.log_missing_count], [null, 1], "a read failure is alertsBlockedMessage's to say, and is not a miss");
+  const back = alertsMissingMessage(three.state, "present");
+  assertEquals([back.message, back.state.log_missing_said], [null, undefined], "it returned: armed again");
+  const again = alertsMissingMessage(alertsMissingMessage(back.state, "missing").state, "missing");
+  assert(again.message, "a second loss pages again");
+  // VALIDITY: before anything was delivered, a missing log is ordinary silence.
+  const fresh = alertsMissingMessage(alertsMissingMessage(freshState(), "missing").state, "missing");
+  assertEquals(fresh.message, null);
+  // The loop says "missing" for a file not there or with no line, "unknown" for any other read failure.
+  const src = Deno.readTextFileSync(new URL("./courier.ts", import.meta.url));
+  assert(src.includes('const missingAlert = alertsMissingMessage(state, alertsErr ? "unknown" : raw.some((l) => l.trim()) ? "present" : "missing");'), "the loop's call");
+  assert(src.includes("if (missingAlert.message) a.messages.unshift(missingAlert.message);"), "and its message goes out with the alerts");
+});
+
+Deno.test("audit wave B (M7.6): every guard PROMPIT names in a boundary alert has its own words on the phone", () => {
+  const general = "The model tried to reach something outside what it is allowed.";
+  const kinds = new Set<string>();
+  for (const f of ["prompit_run.ts", "prompit_loop.ts", "prompit_preview.ts"]) {
+    const src = Deno.readTextFileSync(new URL("../" + f, import.meta.url));
+    for (const m of src.matchAll(/\bboundary(?:\?\.)?\(\s*"([a-z-]+)"/g)) kinds.add(m[1]);
+    for (const m of src.matchAll(/\b(?:pictureReadRefusal|refusedPath|wallRefused)\(\s*"([a-z-]+)"/g)) kinds.add(m[1]);
+  }
+  // A file operation's kind is passed as op.kind.
+  const ops = /\bkind: ("move"(?: \| "[a-z]+")*);/.exec(Deno.readTextFileSync(new URL("../prompit_actions.ts", import.meta.url)));
+  assert(ops, "VALIDITY: the file operations' kinds were found");
+  for (const k of ops[1].split(" | ")) kinds.add(k.replace(/"/g, ""));
+  for (const k of ["search", "move", "sandbox-import", "typecheck-import", "outbox-image", "outbox-video", "transcribe"]) assert(kinds.has(k), "VALIDITY: the scan finds " + k);
+  for (const k of kinds) {
+    const m = formatMessage({ seq: 1, prev: GENESIS, ts: "2026-09-21T06:48:02.785Z", kind: "boundary", severity: "warn", detail: `${k}: some/path`, audit_head: "", project: "p" }, false);
+    assert(!m.message.includes(general), `${k} has words of its own: ${m.message}`);
+  }
+});
+
+Deno.test("audit wave B (M7.1, M7.5, M7.7): the new kinds are worded; a Preview bait hit says no run was stopped, and the summary counts it with the run's bait", () => {
+  const at = new Date("2026-09-21T09:00:00.000Z");
+  const a = (kind: string): Alert => ({ seq: 3, prev: GENESIS, ts: "2026-09-21T06:48:02.785Z", kind, severity: "warn", detail: "d", audit_head: "", project: "p" });
+  for (const k of ["audit-cleared", "snapshots-cleared", "read-wall-off", "preview-canary"]) {
+    const m = formatMessage(a(k), false, at);
+    assert(!m.message.includes("a kind this courier does not know yet"), k + ": " + m.message);
+    assertEquals(m.priority, 5, k);
+  }
+  const p = formatMessage(a("preview-canary"), false, at);
+  assert(/Preview/.test(p.title) && /No run was stopped/.test(p.message) && !/stops the run/.test(p.message), p.title + "\n" + p.message);
+  assert(/stops the run at once/.test(formatMessage(a("canary"), false, at).message), "VALIDITY: a run's bait still says the run stops");
+  assertEquals(kindLabel("preview-canary"), kindLabel("canary"));
+  const st: CourierState = { ...freshState(), counts: { canary: 1, "preview-canary": 2, boundary: 1 } };
+  assert(digestText(st, at).startsWith("Since the last summary: blocked 1 · bait touched 3."), digestText(st, at));
 });
 
 Deno.test("courier: the digest's once-a-day latch follows the local calendar date, not UTC's (#21)", () => {

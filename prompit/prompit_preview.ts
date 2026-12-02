@@ -285,7 +285,9 @@ function notePreviewRefusal(project: string, rel: string, f: { kind: "canary" | 
   if (previewRefusalsSeen.size > 500) previewRefusalsSeen.clear();
   previewRefusalsSeen.add(k);
   loopAudit(project, f.kind === "canary" ? "preview-canary" : "preview-refused", `${rel}: ${f.why}`);
-  if (f.kind === "canary") appendAlert("canary", project, `a page in the Preview asked for bait: ${rel}`, "warn");
+  // Audit wave B (M7.7): its own kind. "canary" is worded on the phone as a run that PROMPIT stops at once, and no run
+  // is stopped here: the Preview only refuses the file. The courier counts both as bait touched.
+  if (f.kind === "canary") appendAlert("preview-canary", project, `a page in the Preview asked for bait: ${rel}`, "warn");
 }
 
 /** Injected at the top of <head> on marked requests, in place of the console
