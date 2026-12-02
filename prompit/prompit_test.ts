@@ -70419,7 +70419,7 @@ Deno.test("update check: a downloaded package goes through Update from a file's 
         const b = await r.json();
         assertEquals(starts.length, 1, `${what}: one child`);
         assertEquals(starts[0].slice(9, 11), ["update-download", newer], `${what}: a download of the found release`);
-        assert(written[0].replaceAll("\\", "/").startsWith(upd.replaceAll("\\", "/") + "/download-") && written[0].endsWith(`/${URF.updateAssetName(newer)}.part`), `${what}: inside .prompit_update, named for the release: ${written[0]}`);
+        assert(written[0].replaceAll("\\", "/").startsWith(upd.replaceAll("\\", "/") + "/download-") && written[0].replaceAll("\\", "/").endsWith(`/${URF.updateAssetName(newer)}.part`), `${what}: inside .prompit_update, named for the release: ${written[0]}`);
         if (re) {
           assert(!r.ok && re.test(String(b.error)), `${what}: refused for the right reason: ${r.status} ${JSON.stringify(b)}`);
           assertStrictEquals(updRead(joinPath(upd, "staged/index.html")), null, `${what}: nothing is staged`);
