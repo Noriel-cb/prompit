@@ -14228,7 +14228,7 @@ Deno.test("sandbox: a refused script's observation says what was refused and whe
   // One shared pattern since v11.76, asked at both sites; the pattern itself must read a refused
   // import, which says `Requires read access` and never `NotCapable`.
   const runOnly = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
-  assertEquals(runOnly.split("SANDBOX_DENIED_RE.test(").length - 1, 2, "both verbs that run a child count a refused import as a reach");
+  assertEquals(runOnly.split("SANDBOX_DENIED_RE.test(").length - 1, 3, "both verbs that run a child, and a finish line's script (audit S6), count a refused import as a reach");
   assert(runSrc.includes("SANDBOX_DENIED_RE = /"), "VALIDITY: the constant is declared where the whole server can see it");
   assert(SANDBOX_DENIED_RE.test(imp), "the shared pattern reads a refused import");
   assert(!/own copy/.test(sandboxDenialNote('NotCapable: Requires read access to "C:\\other\\x.txt", run')!), "an absolute path gets no guessed project copy");
@@ -65786,7 +65786,7 @@ Deno.test("step 4: below 16k tokens of context no tool list is sent, fences only
   assert(renderSkillIndex([{ name: "x", description: "d", origin: "global" } as never]).includes(F + "skill"), "skill: the skills index");
   const src = serverSource();
   for (const use of ["const toolsCtx = modelContextTokens();", "const nativeTools = mode === \"loop\" && isLocal && !!llama.child && llama.caps.tools;",
-    "nativeTools && sendToolSchemas(toolsCtx) ? loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile) : undefined,",
+    "const offeredTools = nativeTools && sendToolSchemas(toolsCtx) ? loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile) : undefined;", "      offeredTools,\n",
     'if (nativeTools && !sendToolSchemas(toolsCtx)) loopAudit(project, "tools-off",',
     'loopAudit(project, "tool-calls", (nativeTools && sendToolSchemas(toolsCtx))', '"fences only" + (nativeTools ? ` (template declares tools, but the context is under ${LOOP_TOOLS_MIN_CTX} tokens: tools-off)`', "```image:", "```video:", "```transcribe / ", "```meaning / ", "Call ONE per step with ```tool / <name> /"]) {
     assert(src.includes(use), "missing: " + use);
