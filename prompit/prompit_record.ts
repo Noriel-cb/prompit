@@ -155,7 +155,7 @@ export interface ChainVerdict {
    *  written before chaining existed and is anchored by it, not verified. */
   chained: number;
   /** The first place the chain fails, when it does. */
-  broken?: { line: number; why: string };
+  broken?: { line: number; why: string };  // line 0: the file itself could not be read (M1)
   /** Something worth saying that is not a failure. */
   note?: string;
 }
@@ -176,7 +176,13 @@ function tornNote(lines: string[], i: number, endsNl: boolean, prevOf: (line: st
  *  returns null for an unchained (pre-v11.13) line. */
 export function verifyChain(file: string, prevOf: (line: string) => string | null): ChainVerdict {
   let text = "";
-  try { text = Deno.readTextFileSync(file); } catch { return { ok: true, lines: 0, chained: 0, note: "no file" }; }
+  // Audit wave B (M1): only a file that is not there is "no file". Any other read failure (a folder where the file
+  // should be, a permission or lock problem) used to read as "no file" and verify OK, which is the answer a forger
+  // wants; now it is a failure that says why.
+  try { text = Deno.readTextFileSync(file); } catch (e) {
+    if (e instanceof Deno.errors.NotFound) return { ok: true, lines: 0, chained: 0, note: "no file" };
+    return { ok: false, lines: 0, chained: 0, broken: { line: 0, why: `the file could not be read (${e instanceof Error ? e.name : "error"})` } };
+  }
   const lines = text.split(/\r?\n/).filter((l) => l.length);
   let chained = 0;
   let expected: string | null = null;        // null until the first chained line
@@ -242,6 +248,12 @@ export function verifyChain(file: string, prevOf: (line: string) => string | nul
     }
     chained++;
     expected = sha256HexSync(lines[i]);
+  }
+  // Audit wave B (M1): lines and not one of them chained is what stripping every chain field leaves, and it used to
+  // verify OK. A log written before chaining existed (v11.13) reads the same way and is flagged too (the operator's
+  // pick, 2026-12-02): nothing on disk tells the two apart.
+  if (lines.length && chained === 0) {
+    return { ok: false, lines: lines.length, chained, broken: { line: 1, why: "the file has lines but none of them is chained (its chain fields were removed, or it was written before chaining)" } };
   }
   return { ok: true, lines: lines.length, chained };
 }
@@ -321,7 +333,7 @@ export function verifyAuditChainAndAlert(project: string, when: string): void {
   const v = verifyAuditChain(project);
   const key = loopDirFor(project);
   if (v.ok) { chainBreakReported.delete(key); return; }
-  const why = v.broken ? `line ${v.broken.line}: ${v.broken.why}` : (v.note ?? "audit chain broken");
+  const why = v.broken ? (v.broken.line ? `line ${v.broken.line}: ` : "") + v.broken.why : (v.note ?? "audit chain broken");
   if (chainBreakReported.get(key) === why) {
     // Already on the phone. The audit line still says so every time; the
     // page does not repeat.

@@ -377,7 +377,11 @@ export function rulesFileRefusal(rel: string): string | null {
   // Judged on the canonical form. This used to strip ONE leading "./" and then compare the
   // whole string, so `././PROMPIT.md`, `.\.\PROMPIT.md` and `/PROMPIT.md` all passed while
   // the resolver landed every one of them on the rules file.
-  const norm = canonicalRel(rel).toLowerCase();
+  const whole = canonicalRel(rel).toLowerCase();
+  // Next version (audit S8): a path UNDER one of these names is refused as the name is. `.prompit_halt/x.txt` made the
+  // kill switch a FOLDER, so containment's own write of the halt file failed (IsADirectory) and a folder there held every
+  // Prop on the project; `PROMPIT.md.sig/x.txt` likewise. Judged on the first segment of the same canonical form.
+  const norm = whole.split("/")[0];
   // The kill switch. Writing it would be a model halting a Prop (odd but
   // harmless); REMOVING it would be a Prop un-halting itself, which defeats
   // the point of a switch someone else threw. Both directions are refused.

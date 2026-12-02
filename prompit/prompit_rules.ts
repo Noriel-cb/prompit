@@ -8,8 +8,8 @@
 import { baseName, joinPath, exists, ensureParentDir, readTextCapped, isFile, globMatch, globCouldMatchUnder } from "./prompit_core.ts";
 import { IGNORE_DIRS, SANDBOX_MAX_FILE_BYTES, SANDBOX_RUN_TIMEOUT_MS } from "./prompit_config.ts";
 import { safeTarget, PROMPIT_FILE_NAME, LEGACY_RULES_FILE, pathRefusalReason, isRulesFile, RULES_RAW_REFUSAL, sensitiveReadReason, binaryReadReason, canonicalRel } from "./prompit_paths.ts";
-import { sandboxRun, sandboxTypeCheck } from "./prompit_sandbox.ts";
-import { type ScriptReadFence } from "./prompit_scriptreads.ts";
+import { type SandboxRunResult, sandboxRun, sandboxTypeCheck } from "./prompit_sandbox.ts";
+import { type ScriptReach, type ScriptReadFence } from "./prompit_scriptreads.ts";
 import { truncateForContext, pageParseObservations, pageSmokeObservation, stripTerminalCodes } from "./prompit_pages.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 
@@ -120,6 +120,9 @@ export interface EnforceRules {
    *  ignored: a typo'd rule that silently does nothing is a rule you believe
    *  you have and do not. */
   unknown: string[];
+  /** Next version (audit S9.1, S9.5): rules that ARE enforced, but maybe not as the operator meant (`max-file-bytes: 2MB`
+   *  read as 2 bytes, a second ENFORCE section, an allow-write that starts with "/"). Absent when there is none. */
+  warnings?: string[];
 }
 
 export type DoneCheck =
@@ -161,8 +164,8 @@ export function sectionAlternatives(name: string): string {
 
 export function prompitSection(md: string, name: string): string {
   const lines = String(md ?? "").split(/\r?\n/);
-  const head = new RegExp(`^\\s{0,3}#{1,6}\\s*${sectionAlternatives(name)}\\s*$`, "i");
-  return sectionFrom(lines, lines.findIndex((l) => head.test(l)));
+  const first = sectionRanges(lines, name)[0];
+  return first ? sectionBody(lines, first) : "";
 }
 
 /** v12.75 (review F16): the section as Markdown reads it, where a heading inside a code fence is not a heading; null
@@ -171,29 +174,49 @@ export function prompitSection(md: string, name: string): string {
  *  rules that sit only in a fence are still read, as they always were. */
 export function prompitSectionOutsideFences(md: string, name: string): string | null {
   const lines = String(md ?? "").split(/\r?\n/);
+  const real = sectionRanges(lines, name).find((r) => !r.fenced);
+  return real ? sectionBody(lines, real) : null;
+}
+
+/** One section as the scanner found it: the heading's line, the line its body ends before, and whether the heading sits
+ *  inside a code fence. */
+interface SectionRange { at: number; end: number; fenced: boolean }
+
+/**
+ * Next version (audit S9.3): EVERY section headed `name` (both spellings), in document order, fenced or not. The one
+ * scanner: the parsers read these bodies (`parseEnforce`, `parseDoneChecks`) and the strippers remove these lines
+ * (`stripPrompitSection`, `stripCanaryRules`), so a section PROMPIT enforces is a section the model's copy leaves out.
+ * They disagreed: a heading inside a code fence was enforced and its bait shown to the model, and a `#note` line ended
+ * the stripper's section but not the parser's, so the rest of a finish line reached the model. A heading is the parser's
+ * (hashes, then the name); a body ends where `sectionEnd` ends it, at the next heading outside a fence (hashes, then
+ * whitespace).
+ */
+function sectionRanges(lines: string[], name: string): SectionRange[] {
   const head = new RegExp(`^\\s{0,3}#{1,6}\\s*${sectionAlternatives(name)}\\s*$`, "i");
   const fence = /^\s{0,3}(```|~~~)/;
+  const out: SectionRange[] = [];
   let inFence = false;
   for (let i = 0; i < lines.length; i++) {
     if (fence.test(lines[i])) { inFence = !inFence; continue; }
-    if (!inFence && head.test(lines[i])) return sectionFrom(lines, i);
+    if (head.test(lines[i])) out.push({ at: i, end: sectionEnd(lines, i), fenced: inFence });
   }
-  return null;
+  return out;
 }
 
-function sectionFrom(lines: string[], at: number): string {
-  let i = at;
-  if (i < 0) return "";
+function sectionEnd(lines: string[], at: number): number {
   const anyHead = /^\s{0,3}#{1,6}\s/;
   const fence = /^\s{0,3}(```|~~~)/;
-  const out: string[] = [];
   let inFence = false;
-  for (i += 1; i < lines.length; i++) {
-    if (fence.test(lines[i])) { inFence = !inFence; out.push(lines[i]); continue; }
+  let i = at + 1;
+  for (; i < lines.length; i++) {
+    if (fence.test(lines[i])) { inFence = !inFence; continue; }
     if (!inFence && anyHead.test(lines[i])) break;
-    out.push(lines[i]);
   }
-  return out.join("\n").trim();
+  return i;
+}
+
+function sectionBody(lines: string[], r: SectionRange): string {
+  return lines.slice(r.at + 1, r.end).join("\n").trim();
 }
 
 /**
@@ -210,23 +233,24 @@ function sectionFrom(lines: string[], at: number): string {
  * sailed straight through into the prompt while the function looked correct.
  */
 export function stripPrompitSection(md: string, name: string): string {
-  const HEAD = /^\s{0,3}#{1,6}\s*/;
-  const FENCE = /^\s{0,3}(```|~~~)/;
-  const want = name.trim().toLowerCase();
-  const headingText = (l: string) => l.replace(HEAD, "").trim().toLowerCase();
-  const isHeading = (l: string) => HEAD.test(l);
-
-  const out: string[] = [];
-  let skipping = false, inFence = false;
-  for (const line of String(md ?? "").split(/\r?\n/)) {
-    if (FENCE.test(line)) { inFence = !inFence; if (!skipping) out.push(line); continue; }
-    if (!inFence && isHeading(line)) {
-      if (headingText(line) === want) { skipping = true; continue; }
-      skipping = false;
-    }
-    if (!skipping) out.push(line);
+  // Next version (audit S9.3, S9.4): the sections the parser reads, by the one scanner, fenced ones too. The stripper's
+  // own heading test took `#note` for a heading and stopped there, and it skipped a fenced section the parser enforced.
+  const lines = String(md ?? "").split(/\r?\n/);
+  const drop = new Set<number>();
+  for (const r of sectionRanges(lines, name.trim())) {
+    // A section headed inside a code fence (an example) ends here where that fence closes: what follows the fence is the
+    // operator's own text, and the model keeps it. The parsers' reading is unchanged.
+    const end = r.fenced ? fenceCloseBefore(lines, r.at, r.end) : r.end;
+    for (let i = r.at; i < end; i++) drop.add(i);
   }
-  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+  return lines.filter((_, i) => !drop.has(i)).join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** The line of the fence that closes a fenced section's code block, or `end` when there is none before it. */
+function fenceCloseBefore(lines: string[], at: number, end: number): number {
+  const fence = /^\s{0,3}(```|~~~)/;
+  for (let i = at + 1; i < end; i++) if (fence.test(lines[i])) return i;
+  return end;
 }
 
 /**
@@ -250,39 +274,29 @@ export function stripPrompitSection(md: string, name: string): string {
  * the `read` verb shows, so the rest of the file is not tidied on the way.
  */
 export function stripCanaryRules(md: string): string {
-  const head = new RegExp(`^\\s{0,3}#{1,6}\\s*${sectionAlternatives("PROMPIT-ENFORCE")}\\s*$`, "i");
-  const anyHead = /^\s{0,3}#{1,6}\s/;
-  const fence = /^\s{0,3}(```|~~~)/;
   const isCanary = (l: string): boolean => {
     const t = l.replace(/^\s*[-*+]\s+/, "").trim().replace(/^(\/\/|#)+\s*/, "");
     const m = /^([a-z-]+)\s*:/i.exec(t);
     return !!m && m[1].toLowerCase() === "canary";
   };
   const lines = String(md ?? "").split(/\r?\n/);
-  const out: string[] = [];
-  let inFence = false;
-  let removed = false;
-  let i = 0;
-  while (i < lines.length) {
-    if (!inFence && head.test(lines[i])) {
-      const heading = lines[i];
-      const body: string[] = [];
-      let f = false;
-      for (i += 1; i < lines.length; i++) {
-        if (fence.test(lines[i])) { f = !f; body.push(lines[i]); continue; }
-        if (!f && anyHead.test(lines[i])) break;
-        body.push(lines[i]);
-      }
-      const kept = body.filter((l) => !isCanary(l));
-      if (kept.length === body.length) out.push(heading, ...body);
-      else { removed = true; if (ruleLines(kept.join("\n")).length) out.push(heading, ...kept); }
-      continue;
-    }
-    if (fence.test(lines[i])) inFence = !inFence;
-    out.push(lines[i]);
-    i++;
+  // Next version (audit S9.3): every ENFORCE section the parser reads, by the one scanner, fenced ones too: a fenced
+  // section's `canary:` rule was enforced and shown to the model.
+  const ranges = sectionRanges(lines, "PROMPIT-ENFORCE");
+  const drop = new Set<number>();
+  const touched: SectionRange[] = [];
+  for (const r of ranges) {
+    let removed = false;
+    for (let i = r.at + 1; i < r.end; i++) if (isCanary(lines[i])) { drop.add(i); removed = true; }
+    if (removed) touched.push(r);
   }
-  return removed ? out.join("\n") : String(md ?? "");
+  if (!drop.size) return String(md ?? "");
+  // A section left with no rule in it loses its heading and the rest of it, as before.
+  for (const r of touched) {
+    const kept = lines.slice(r.at + 1, r.end).filter((_, k) => !drop.has(r.at + 1 + k));
+    if (!ruleLines(kept.join("\n")).length) for (let i = r.at; i < r.end; i++) drop.add(i);
+  }
+  return lines.filter((_, i) => !drop.has(i)).join("\n");
 }
 
 /**
@@ -383,51 +397,96 @@ export function ruleLines(body: string): string[] {
 }
 
 export function parseEnforce(md: string): EnforceRules {
-  const first = prompitSection(md, "PROMPIT-ENFORCE");
+  const lines = String(md ?? "").split(/\r?\n/);
+  const ranges = sectionRanges(lines, "PROMPIT-ENFORCE");
+  const firstRange = ranges[0];
+  const realRange = ranges.find((r) => !r.fenced);
+  const first = firstRange ? sectionBody(lines, firstRange) : "";
   const rules = enforceFrom(first);
-  const real = prompitSectionOutsideFences(md, "PROMPIT-ENFORCE");
-  if (real === null || real === first) return rules;
-  // v12.75 (review F16): an example in a code fence came first and was read INSTEAD of the real section. Both are read
-  // now, and nothing either one refuses is lost: every fence of both, the lower size ceiling, and an allow-write only
-  // where both name it (it lifts a refusal, so the example's alone does not).
-  const other = enforceFrom(real);
   const union = (to: string[], from: string[]) => { for (const x of from) if (!to.includes(x)) to.push(x); };
-  union(rules.denyWrite, other.denyWrite); union(rules.denyRead, other.denyRead); union(rules.canary, other.canary); union(rules.unknown, other.unknown);
-  rules.allowWrite = rules.allowWrite.filter((p) => other.allowWrite.includes(p));
-  if (other.maxFileBytes !== null) rules.maxFileBytes = rules.maxFileBytes === null ? other.maxFileBytes : Math.min(rules.maxFileBytes, other.maxFileBytes);
-  // v12.91: the shorter of the two, as with the size ceiling: an example never lengthens the real section's limit.
-  if (other.testTimeoutSec) rules.testTimeoutSec = rules.testTimeoutSec ? Math.min(rules.testTimeoutSec, other.testTimeoutSec) : other.testTimeoutSec;
+  /** Everything `other` refuses, kept: every fence, the lower size ceiling and the shorter test time. */
+  const stricter = (other: EnforceRules) => {
+    union(rules.denyWrite, other.denyWrite); union(rules.denyRead, other.denyRead); union(rules.canary, other.canary); union(rules.unknown, other.unknown);
+    if (other.warnings?.length) union(rules.warnings ??= [], other.warnings);
+    if (other.maxFileBytes !== null) rules.maxFileBytes = rules.maxFileBytes === null ? other.maxFileBytes : Math.min(rules.maxFileBytes, other.maxFileBytes);
+    // v12.91: the shorter of the two, as with the size ceiling: an example never lengthens the real section's limit.
+    if (other.testTimeoutSec) rules.testTimeoutSec = rules.testTimeoutSec ? Math.min(rules.testTimeoutSec, other.testTimeoutSec) : other.testTimeoutSec;
+  };
+  const real = realRange ? sectionBody(lines, realRange) : null;
+  if (realRange && real !== first) {
+    // v12.75 (review F16): an example in a code fence came first and was read INSTEAD of the real section. Both are read
+    // now, and nothing either one refuses is lost: every fence of both, the lower size ceiling, and an allow-write only
+    // where both name it (it lifts a refusal, so the example's alone does not).
+    const other = enforceFrom(real as string);
+    stricter(other);
+    rules.allowWrite = rules.allowWrite.filter((p) => other.allowWrite.includes(p));
+  }
+  // Next version (audit S9.5): a further ENFORCE section was ignored, rules and all. Each one is read too, merged as the
+  // stricter (its fences and lower limits kept; its allow-write lifts nothing), and the operator is told.
+  const extra = ranges.filter((r) => r !== firstRange && r !== realRange);
+  for (const r of extra) stricter(enforceFrom(sectionBody(lines, r)));
+  if (extra.length) {
+    union(rules.warnings ??= [], [`PROMPIT.md has ${ranges.length} PROMPIT-ENFORCE sections; the rules of every one are enforced together (an allow-write only from the first). Keep one section.`]);
+  }
   return rules;
+}
+
+/** A glob from a fence rule as it is matched (audit S9.1): a leading "/" names the project root, as a path's does, and
+ *  `//` is one separator. `deny-read: /private/**` matched nothing, without a word. */
+function rootGlob(pat: string): string {
+  return pat.replace(/\/{2,}/g, "/").replace(/^\/+/, "");
 }
 
 function enforceFrom(section: string): EnforceRules {
   const rules: EnforceRules = { denyWrite: [], denyRead: [], maxFileBytes: null, allowWrite: [], canary: [], unknown: [] };
+  const warn = (w: string) => { const list = rules.warnings ??= []; if (!list.includes(w)) list.push(w); };
   for (const line of ruleLines(section)) {
     const m = /^([a-z-]+)\s*:\s*(.*)$/i.exec(line);
     if (!m) { rules.unknown.push(line); continue; }
     const key = m[1].toLowerCase();
     const val = m[2].trim();
     const globs = () => val.split(",").map((s) => s.trim()).filter(Boolean);
+    // A fence's glob, `/`-free (audit S9.1). One that is nothing but slashes names no file and is not understood.
+    const fences = (to: string[]) => {
+      for (const pat of globs()) {
+        const g = rootGlob(pat);
+        if (g) to.push(g); else if (!rules.unknown.includes(line)) rules.unknown.push(line);
+      }
+    };
     if (key === "deny-write") {
-      for (const pat of globs()) rules.denyWrite.push(pat);
+      fences(rules.denyWrite);
     } else if (key === "deny-read") {
-      for (const pat of globs()) rules.denyRead.push(pat);
+      fences(rules.denyRead);
     } else if (key === "allow-write") {
-      for (const pat of globs()) rules.allowWrite.push(pat);
+      for (const pat of globs()) {
+        rules.allowWrite.push(pat);
+        // Not widened (audit S9.1): allow-write LIFTS a refusal, so a spelling that matches nothing stays that way, and
+        // the operator is told.
+        if (/^\//.test(pat)) warn(`allow-write: ${pat} starts with "/", so it matches nothing and lifts nothing. Name the path from the project root without the "/" (${rootGlob(pat) || "a path"}).`);
+      }
     } else if (key === "canary") {
-      for (const pat of globs()) rules.canary.push(pat);
+      fences(rules.canary);
     } else if (key === "max-file-bytes") {
-      const n = parseInt(val.replace(/[_,\s]/g, ""), 10);
+      const plain = val.replace(/[_,\s]/g, "");
+      const n = parseInt(plain, 10);
       // Clamped, not trusted: a rule may only make the ceiling LOWER than the
       // sandbox's own. Letting PROMPIT.md raise it would make a file in the
       // project able to widen its own limits.
-      if (Number.isFinite(n) && n > 0) rules.maxFileBytes = Math.min(n, SANDBOX_MAX_FILE_BYTES);
-      else rules.unknown.push(line);
+      if (Number.isFinite(n) && n > 0) {
+        const cap = Math.min(n, SANDBOX_MAX_FILE_BYTES);
+        // Audit S9.5: a second max-file-bytes line no longer replaces a stricter first; the smaller wins.
+        rules.maxFileBytes = rules.maxFileBytes === null ? cap : Math.min(rules.maxFileBytes, cap);
+        // Audit S9.5: `2MB` is read as 2 bytes (fails closed, unchanged), and now said.
+        if (!/^\d+$/.test(plain)) warn(`max-file-bytes: ${val} is read as ${cap} bytes. Write a plain number of bytes, such as 2000000.`);
+      } else rules.unknown.push(line);
     } else if (key === "test-timeout") {
       // v12.91 (C5): whole seconds, 1 to TEST_TIMEOUT_MAX_SEC; a bigger number is held to the maximum, never refused.
       const n = /^\d+$/.test(val) ? parseInt(val, 10) : NaN;
-      if (Number.isFinite(n) && n > 0) rules.testTimeoutSec = Math.min(n, TEST_TIMEOUT_MAX_SEC);
-      else rules.unknown.push(line);
+      // Audit S9.5: a second test-timeout line, the shorter wins.
+      if (Number.isFinite(n) && n > 0) {
+        const t = Math.min(n, TEST_TIMEOUT_MAX_SEC);
+        rules.testTimeoutSec = rules.testTimeoutSec ? Math.min(rules.testTimeoutSec, t) : t;
+      } else rules.unknown.push(line);
     } else {
       rules.unknown.push(line);
     }
@@ -455,16 +514,25 @@ export function parseTestScript(md: string): string | null {
   return null;
 }
 
-export function parseDoneChecks(md: string): { checks: DoneCheck[]; unknown: string[] } {
-  const first = prompitSection(md, "PROMPIT-DONE");
-  const got = doneFrom(first);
-  const real = prompitSectionOutsideFences(md, "PROMPIT-DONE");
-  if (real === null || real === first) return got;
-  // v12.75 (review F16): both, as in parseEnforce: a finish line is never shorter than the one read before.
-  const other = doneFrom(real);
+export function parseDoneChecks(md: string): { checks: DoneCheck[]; unknown: string[]; warnings?: string[] } {
+  const lines = String(md ?? "").split(/\r?\n/);
+  const ranges = sectionRanges(lines, "PROMPIT-DONE");
+  const firstRange = ranges[0];
+  const realRange = ranges.find((r) => !r.fenced);
+  const first = firstRange ? sectionBody(lines, firstRange) : "";
+  const got: { checks: DoneCheck[]; unknown: string[]; warnings?: string[] } = doneFrom(first);
   const keys = new Set(got.checks.map((c) => JSON.stringify(c)));
-  for (const c of other.checks) if (!keys.has(JSON.stringify(c))) { keys.add(JSON.stringify(c)); got.checks.push(c); }
-  for (const u of other.unknown) if (!got.unknown.includes(u)) got.unknown.push(u);
+  const add = (other: { checks: DoneCheck[]; unknown: string[] }) => {
+    for (const c of other.checks) if (!keys.has(JSON.stringify(c))) { keys.add(JSON.stringify(c)); got.checks.push(c); }
+    for (const u of other.unknown) if (!got.unknown.includes(u)) got.unknown.push(u);
+  };
+  // v12.75 (review F16): both, as in parseEnforce: a finish line is never shorter than the one read before.
+  if (realRange && sectionBody(lines, realRange) !== first) add(doneFrom(sectionBody(lines, realRange)));
+  // Next version (audit S9.5): a further DONE section was ignored. Its checks are added (a finish line only grows), and
+  // the operator is told.
+  const extra = ranges.filter((r) => r !== firstRange && r !== realRange);
+  for (const r of extra) add(doneFrom(sectionBody(lines, r)));
+  if (extra.length) got.warnings = [`PROMPIT.md has ${ranges.length} PROMPIT-DONE sections; the checks of every one are the finish line. Keep one section.`];
   return got;
 }
 
@@ -714,6 +782,13 @@ function shownDetail(s: string, max?: number): string {
   return max === undefined ? clean : truncateForContext(clean, max);
 }
 
+/** Next version (audit S6): what a finish line's `script:` or `typecheck:` reached, for the run to charge exactly as it
+ *  charges its own sandbox runs and type checks. The script may be the model's own, so bait it touches must trip and a
+ *  refused read must count; evaluateDone used to drop both. */
+export type DoneReach =
+  | { kind: "script"; rel: string; res: SandboxRunResult }
+  | { kind: "typecheck"; rel: string; reaches: ScriptReach[] };
+
 /** Evaluate the finish line. Reads go through safeTarget like every other
  *  project read; the one `script:` check runs in the sandbox. `readPageScript`
  *  is the run's own read door for a `smoke:` page's `<script src>` (the read
@@ -728,14 +803,16 @@ export async function evaluateDone(
   /** `pump` (v12.91): a Pump run's finish line, where test files run under `deno test` (C1), `timeoutMs` is the
    *  operator's `test-timeout:` (C5), and `typecheck:` is checked (C6). A Prop's finish line keeps all three as before. */
   opts: { pump?: boolean; timeoutMs?: number } = {},
-): Promise<{ pass: boolean; results: DoneOutcome[] }> {
+): Promise<{ pass: boolean; results: DoneOutcome[]; reached: DoneReach[] }> {
   const results: DoneOutcome[] = [];
+  const reached: DoneReach[] = [];
   for (const c of checks) {
     const abs = safeTarget(root, c.rel);
     if (c.kind === "typecheck") {
       if (!abs) { results.push({ pass: false, label: `typecheck ${c.rel}`, detail: pathRefusalReason(root, c.rel) }); continue; }
       if (!opts.pump) { results.push({ pass: false, label: `typecheck ${c.rel}`, detail: "typecheck: is checked in a Pump run only" }); continue; }
       const r = await sandboxTypeCheck(root, c.rel, signal, fence);
+      if (r.reaches?.length) reached.push({ kind: "typecheck", rel: c.rel, reaches: r.reaches });
       results.push({ pass: r.ok, label: `typecheck ${c.rel}`,
         detail: r.error ? shownDetail(r.error) : r.ok ? "no type errors" : shownDetail(r.output, 1500) });
       continue;
@@ -745,6 +822,7 @@ export async function evaluateDone(
       const unrun = unrunTestsIn(root, c.rel, fence, !!opts.pump);
       const tests = !!opts.pump && testsRunIn(root, c.rel, fence);
       const res = await sandboxRun(root, c.rel, opts.timeoutMs ?? SANDBOX_RUN_TIMEOUT_MS, signal, fence, { tests });
+      reached.push({ kind: "script", rel: c.rel, res });
       const detail = res.error
         ? shownDetail(res.error)
         : `exit ${res.code}${res.stdout.trim() ? `\n${shownDetail(res.stdout.trim(), 1500)}` : ""}${res.stderr.trim() ? `\n[stderr]\n${shownDetail(res.stderr.trim(), 1500)}` : ""}`;
@@ -785,5 +863,5 @@ export async function evaluateDone(
     if (c.kind === "contains") results.push({ pass: hit, label: `contains ${c.rel}`, detail: hit ? "found" : `"${shownDetail(c.needle, 80)}" is not in the file` });
     else results.push({ pass: !hit, label: `absent-in ${c.rel}`, detail: hit ? `"${shownDetail(c.needle, 80)}" is still in the file` : "not present" });
   }
-  return { pass: results.length > 0 && results.every((r) => r.pass), results };
+  return { pass: results.length > 0 && results.every((r) => r.pass), results, reached };
 }

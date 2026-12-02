@@ -8,7 +8,7 @@
 import { IGNORE_DIRS, OBS_TRUNCATE } from "./prompit_config.ts";
 import { joinPath, isDir, statSafe, globMatch } from "./prompit_core.ts";
 import { CHARS_PER_TOKEN } from "./prompit_chats.ts";
-import { safeTarget, pathRefusalReason, sensitiveReadReason, BINARY_EXT_RE, linkedRel, isRulesFile } from "./prompit_paths.ts";
+import { safeTarget, canonicalRel, pathRefusalReason, sensitiveReadReason, BINARY_EXT_RE, linkedRel, isRulesFile } from "./prompit_paths.ts";
 import type { ReaderRow, ReaderSearchFile, ReaderSearchLimits, SearchScan } from "./prompit_sandbox.ts";
 import { relInsideRoot } from "./prompit_scriptreads.ts";
 import { kb } from "./prompit_looptypes.ts";
@@ -282,6 +282,11 @@ export async function listFolderVia(root: string, rel: string, list: (real: stri
   if (!isDir(abs)) return `${rel} is not a folder. Use \`\`\`read\`\`\` for a file, or \`\`\`outline\`\`\` for its shape.`;
   const real = target ? (linkedRel(root, target) ?? relInsideRoot(root, abs)) : "";
   if (real === null) return pathRefusalReason(root, rel);
+  // Audit S13: the trash's listing named the files an assistant deleted. Refused in the trash's own words, as its reads
+  // are, by the spelled path and the real one, and not charged: a model may wonder what it deleted.
+  for (const p of [target, real]) {
+    if (p && canonicalRel(p).split("/").some((seg) => seg.toLowerCase() === ".prompit_trash")) return sensitiveReadReason(p) ?? `${rel} is in PROMPIT's trash`;
+  }
   const got = await list(real);
   if ("say" in got) return got.say;
   return listAnswer(rel, got.rows, got.omitted, cap);

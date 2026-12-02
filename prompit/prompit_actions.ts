@@ -76,6 +76,20 @@ export const LOOP_TOOLS: unknown[] = [
   { type: "function", function: { name: "task_complete", description: "Declare the task finished and verified. PROMPIT runs the finish line itself.", parameters: { type: "object", properties: {} } } },
 ];
 
+/** Audit F3.2: `render` as a native call, offered only where the render verb is: the run adds it to its tool list once
+ *  the render child's self-test has passed (withRenderTool), so a run without rendering is offered exactly what it was.
+ *  It maps to the very fence a model types (toolCallToFence), so it reaches nothing that fence does not. Kept out of
+ *  LOOP_TOOLS, which loopToolsFor filters, because whether rendering is on is known only after that list is made. */
+export const RENDER_TOOL: unknown = { type: "function", function: { name: "render", description: "A real browser's report on one .html page of the project (errors, paint, overflow, clipping) as text, and a PNG. One per step.", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } };
+
+/** The run's tool list with `render` added (audit F3.2), when `render` (the render child's self-test passed) and the
+ *  list is sent at all; in place, because the request reads the same list each step. Once only. */
+export function withRenderTool(tools: unknown[] | undefined, render: boolean): void {
+  if (!tools || !render || tools.includes(RENDER_TOOL)) return;
+  const at = tools.findIndex((t) => (t as { function?: { name?: string } }).function?.name === "task_complete");
+  if (at < 0) tools.push(RENDER_TOOL); else tools.splice(at, 0, RENDER_TOOL);
+}
+
 /** v12.72: the tools a run is offered. make_image only where the operator lets models make images (v12.73: IMAGE in the engine settings), so
  *  a run without it is offered exactly the tools v12.71 offered. AUD: transcribe likewise, only where models may transcribe.
  *  EMB: and meaning, only where models may search by meaning. v12.85: and make_video, only where models may make videos.
@@ -127,7 +141,7 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
     case "patch_lines": { const p = path("path"), from = int("from"), to = int("to"), c = str("content"); if (!p || from === null || to === null || c === null) return { error: "patch_lines needs path, from, to, content" }; if (fenceUnsafe(c)) return { error: "patch_lines: the content contains a code fence, which this form cannot carry — send it as a file: block, or as patch_text" }; const f = fenceFor(c); return { text: `${f}patch:${p}:${from}-${to}\n${c}\n${f}` }; }
     case "patch_text": { const p = path("path"), find = str("find"), rep = str("replace"); if (!p || !find || rep === null) return { error: "patch_text needs path, find, replace" }; if (fenceUnsafe(find + rep)) return { error: "patch_text: the find or replace text contains a code fence, which this form cannot carry — send the whole file as a file: block" }; const f = fenceFor(find + rep); return { text: `${f}patch:${p}\n${HUNK_OPEN}\n${find}\n${HUNK_MID}\n${rep}\n${HUNK_CLOSE}\n${f}` }; }
     case "read_file": { const p = path("path"); if (!p) return { error: "read_file needs path" }; const from = int("from"), to = int("to"); return { text: `${f3}read\n${p}${from !== null && to !== null ? `:${from}-${to}` : ""}\n${f3}` }; }
-    case "outline": case "sandbox": case "view": case "delete": case "transcribe": case "speak": { const p = path("path"); if (!p) return { error: `${name} needs path` }; return { text: `${f3}${name}\n${p}\n${f3}` }; }
+    case "outline": case "sandbox": case "view": case "delete": case "transcribe": case "render": case "speak": { const p = path("path"); if (!p) return { error: `${name} needs path` }; return { text: `${f3}${name}\n${p}\n${f3}` }; }
     case "list": { const p = path("path") ?? "."; return { text: `${f3}list\n${p}\n${f3}` }; }
     case "search": { const t = str("text"); if (!t || !t.trim()) return { error: "search needs text" }; if (fenceUnsafe(t)) return { error: "search: the text contains a code fence, which this form cannot carry" }; const f = fenceFor(t); return { text: `${f}search\n${t}\n${f}` }; }
     case "meaning": { const t = str("question"); if (!t || !t.trim()) return { error: "meaning needs a question" }; if (fenceUnsafe(t)) return { error: "meaning: the question contains a code fence, which this form cannot carry" }; const k = int("count"); const f = fenceFor(t); return { text: `${f}meaning${k !== null && k > 0 ? `:${k}` : ""}\n${t}\n${f}` }; }

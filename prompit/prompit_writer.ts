@@ -217,20 +217,32 @@ function pathRefusalReason(root: string, rel: string): string {
  * LEXICAL check inside Deno. It does not resolve links, so the runtime will
  * happily write through a symlink or a hard link whose target is elsewhere.
  * That is why the check below exists and why it refuses rather than resolves.
+ *
+ * Answers why the path is refused, or null when it is inside: "link" for a link or a real path outside the root,
+ * "hardlink" for a target file with more than one hard link (audit F1.2: said as a hard link, not as "(symlink?)").
  */
-function realInside(root: string, abs: string): boolean {
+function realInsideFault(root: string, abs: string): "link" | "hardlink" | null {
   let realRoot: string;
-  try { realRoot = Deno.realPathSync(root); } catch { return false; }
+  try { realRoot = Deno.realPathSync(root); } catch { return "link"; }
+  const spelledRoot = normAbs(root);
   let probe = abs;
   for (let i = 0; i < 128; i++) {
-    try {
-      const info = Deno.lstatSync(probe);
+    // Next version (audit S11): the walk up stops at the ROOT as spelled, which is inside by definition (its real path
+    // is realRoot). It used to stop when the spelling grew shorter than the root's REAL path, so a project reached
+    // through a link spelled shorter than the real folder refused every new file as "outside" and counted a strike.
+    // The root itself is the operator's choice, so a link there is not refused; one anywhere below it still is.
+    // A path spelled outside the root (a video job's source, asked whether it is really inside) never meets the root
+    // and is judged by its real path alone, as before.
+    if (normAbs(probe) === spelledRoot) return null;
+    let info: Deno.FileInfo | null = null;
+    try { info = Deno.lstatSync(probe); } catch { info = null; }
+    if (info) {
       // A symlink at the nearest point that exists is refused outright:
       // resolving it is exactly the manoeuvre being defended against. A link
       // FURTHER UP is not seen here when the path below it exists (v12.75,
       // review F1: `up/PROMPIT.md` with `up -> .`); the server's safeTarget,
       // which runs before this worker is started, refuses that one.
-      if (info.isSymlink) return false;
+      if (info.isSymlink) return "link";
       // A HARD link has no "real path" outside the root and lstat does not call
       // it a symlink, so every check above passes while the write lands in a
       // second directory entry that may be anywhere on the volume. pnpm builds
@@ -239,18 +251,30 @@ function realInside(root: string, abs: string): boolean {
       // A FILE only (v12.9): on Linux every folder has two or more links ("." and its entry in the
       // parent, plus one per subfolder), so a folder named here was refused as a hard link and
       // COUNTED as a reach. A hard link cannot point at a folder, on Linux or on Windows.
-      if (probe === abs && info.isFile && typeof info.nlink === "number" && info.nlink > 1) return false;
-      const real = Deno.realPathSync(probe);
+      if (probe === abs && info.isFile && typeof info.nlink === "number" && info.nlink > 1) return "hardlink";
+      let real: string;
+      try { real = Deno.realPathSync(probe); } catch { return "link"; }
       const rr = normAbs(realRoot), pr = normAbs(real);
-      return pr === rr || pr.startsWith(rr + "/");
-    } catch {
-      const cut = Math.max(probe.lastIndexOf("/"), probe.lastIndexOf("\\"));
-      if (cut <= 0) return false;
-      probe = probe.slice(0, cut);
-      if (normAbs(probe).length < normAbs(realRoot).length) return false;
+      return pr === rr || pr.startsWith(rr + "/") ? null : "link";
     }
+    const cut = Math.max(probe.lastIndexOf("/"), probe.lastIndexOf("\\"));
+    if (cut <= 0) return "link";
+    probe = probe.slice(0, cut);
   }
-  return false;
+  return "link";
+}
+
+function realInside(root: string, abs: string): boolean {
+  return realInsideFault(root, abs) === null;
+}
+
+/** What a refusal by realInsideFault says (audit F1.2). `what` names the end: "path", "source" or "destination". The
+ *  hard-link words are the server's own (prompit_paths.ts hardLinkWriteRefusal), kept here because this worker imports
+ *  nothing. */
+function outsideWords(fault: "link" | "hardlink", what: string, rel: string): string {
+  return fault === "hardlink"
+    ? `${rel} has more than one hard link: the same file sits under another name somewhere else on this disk, and writing it would change it there too, so PROMPIT does not write it. Write a new file instead.`
+    : `${what} resolves outside the project root (symlink?)`;
 }
 
 /** A root with a comma in it cannot be sandboxed: Deno splits
@@ -315,8 +339,9 @@ function doWrite(req: Extract<Req, { op: "write" }>): { results: WriteResult[] }
       results.push({ rel: f.rel, ok: false, error: pathRefusalReason(req.root, f.rel), boundary: true });
       continue;
     }
-    if (!realInside(req.root, abs)) {
-      results.push({ rel: f.rel, ok: false, error: "path resolves outside the project root (symlink?)", boundary: true });
+    const outside = realInsideFault(req.root, abs);
+    if (outside) {
+      results.push({ rel: f.rel, ok: false, error: outsideWords(outside, "path", f.rel), boundary: true });
       continue;
     }
     // v12.72: an image arrives as base64 and is written as bytes; everything else in this loop is the same for both.
@@ -371,7 +396,8 @@ function doFileOp(req: Extract<Req, { op: "fileop" }>): FileOpResult {
   }
   const from = resolveInside(req.root, req.from);
   if (!from) return { ok: false, error: pathRefusalReason(req.root, req.from), boundary: true };
-  if (!realInside(req.root, from)) return { ok: false, error: "source resolves outside the project root (symlink?)", boundary: true };
+  const fromFault = realInsideFault(req.root, from);
+  if (fromFault) return { ok: false, error: outsideWords(fromFault, "source", req.from), boundary: true };
 
   let st: Deno.FileInfo;
   try { st = Deno.statSync(from); } catch { return { ok: false, error: "source file not found" }; }
@@ -384,7 +410,8 @@ function doFileOp(req: Extract<Req, { op: "fileop" }>): FileOpResult {
 
   const to = resolveInside(req.root, req.to ?? "");
   if (!to) return { ok: false, error: pathRefusalReason(req.root, req.to ?? ""), boundary: true };
-  if (!realInside(req.root, to)) return { ok: false, error: "destination resolves outside the project root (symlink?)", boundary: true };
+  const toFault = realInsideFault(req.root, to);
+  if (toFault) return { ok: false, error: outsideWords(toFault, "destination", String(req.to ?? "")), boundary: true };
   if (to === from) return { ok: false, error: "the source and the destination are the same file" };
   // Never silently over an existing file. A move that clobbered something the
   // operator had not seen would be the one unrecoverable mistake here: there
