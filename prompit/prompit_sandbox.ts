@@ -1053,6 +1053,19 @@ export async function confineChild(pid: number, activeProcesses = 1, own = true)
 }
 
 /**
+ * The spelling the write worker is sent for `rel` (audit F1.3): `res://` taken off, when the server's own resolution of
+ * what is left is exactly `at`, the file safeTarget already judged; every other spelling as it came. Only the `res://`
+ * form: every guard before this one (the name walls, deny-write, canary) strips the scheme as the resolver does, so it
+ * judged this same path. The project's own absolute path is NOT translated (audit F1.4, not built): those guards read a
+ * leading "/" as the project root, so they judged a different path than the one it names.
+ */
+export function workerSpelling(root: string, rel: string, at: string): string {
+  if (!/^\s*res:\/\//i.test(rel)) return rel;
+  const plain = canonicalRel(rel);
+  return plain && safeTarget(root, plain) === at ? plain : rel;
+}
+
+/**
  * Write files through the scoped worker.
  *
  * The server checks the same paths before calling and the worker checks them
@@ -1106,7 +1119,10 @@ export async function sandboxWrite(
     // v12.75 (review F2): a credential file that is already there is not overwritten; a new one may be made.
     const credential = isFile(at) ? credentialChangeRefusal(f.rel) : null;
     if (credential) { verdict[i] = { rel: f.rel, ok: false, error: credential }; return; }
-    send.push(f);
+    // Audit F1.3: the worker is sent the project-relative spelling of the file safeTarget judged; the result keeps the
+    // model's own. The worker refuses a URL outright, so `res://src/b.txt` was refused and counted as a strike.
+    const workerRel = workerSpelling(root, f.rel, at);
+    send.push(workerRel === f.rel ? f : { ...f, rel: workerRel });
     sendIdx.push(i);
   });
 
@@ -1141,7 +1157,7 @@ export async function sandboxWrite(
     // Not a silent fallback to an unscoped write. A write that cannot be made
     // safely is a write that does not happen.
     sendIdx.forEach((idx, k) => {
-      if (fromChild && fromChild.length === send.length) verdict[idx] = fromChild[k];
+      if (fromChild && fromChild.length === send.length) verdict[idx] = fromChild[k] && typeof fromChild[k] === "object" ? { ...fromChild[k], rel: files[idx].rel } : fromChild[k];
       else if (fromChild) {
         // Length mismatch means the worker and this file disagree about the
         // protocol. Believe neither; report it rather than guessing a pairing.
@@ -1559,9 +1575,14 @@ export async function sandboxFileOp(
     if (!safeTarget(root, to)) return { ok: false, error: pathRefusalReason(root, to), boundary: true };
   }
 
+  // Audit F1.3: each end in the spelling the worker reads, as sandboxWrite sends it (safeTarget passed both above).
+  const fromAt = safeTarget(root, from);
+  const fromSent = fromAt ? workerSpelling(root, from, fromAt) : from;
+  const toAt = kind === "delete" ? null : safeTarget(root, to);
+  const toSent = toAt ? workerSpelling(root, to, toAt) : to;
   const payload = trashRel
-    ? JSON.stringify({ op: "fileop", root, kind: "move", from, to: trashRel })
-    : JSON.stringify({ op: "fileop", root, kind, from, to: kind === "delete" ? undefined : to, replace: replace || undefined });
+    ? JSON.stringify({ op: "fileop", root, kind: "move", from: fromSent, to: trashRel })
+    : JSON.stringify({ op: "fileop", root, kind, from: fromSent, to: kind === "delete" ? undefined : toSent, replace: replace || undefined });
   const res = await spawnScoped(
     [...sandboxFlags(root), SANDBOX_WORKER],
     root,
@@ -1668,11 +1689,13 @@ export async function sandboxRun(
   if (info.timedOut || info.flooded || info.code !== 0) {
     return fail(`the script's imports could not be analysed (${info.timedOut ? "the analysis timed out" : info.flooded ? "its module graph is too large" : `deno info exited ${info.code}`}), so it was not run`);
   }
-  const graph = scriptGraphVerdict(root, abs, info.stdout, fence);
+  // LAYER TWO's list is made first (audit S3): when it denies hard-linked files, an import of one is refused here too.
+  // Its own refusal still comes after the graph's, so a graph reach is charged as before.
+  const denied = scriptDenyList(root, fence);
+  const graph = scriptGraphVerdict(root, abs, info.stdout, fence, "run", "refuse" in denied || denied.multi === true);
   if (graph) return fail(graph.error, graph.reaches);
 
   // LAYER TWO: what it may not read once running.
-  const denied = scriptDenyList(root, fence);
   if ("refuse" in denied) return fail(`the script was not run: ${denied.refuse}`);
   // Every spelling Windows would accept for each entry (v11.76): the deny
   // list is judged as spelled, and `file::$DATA` and the 8.3 short name are
@@ -1882,7 +1905,9 @@ export async function sandboxTypeCheck(root: string, rel: string, signal?: Abort
   if (info.timedOut || info.flooded || info.code !== 0) {
     return fail(`its imports could not be analysed (${info.timedOut ? "the analysis timed out" : info.flooded ? "its module graph is too large" : `deno info exited ${info.code}`}), so it was not type-checked`);
   }
-  const graph = scriptGraphVerdict(root, abs, info.stdout, fence, "type-checked");
+  // Audit S3: the scripts' deny list says whether hard-linked files are denied (a list that cannot be completed: assume so).
+  const denied = scriptDenyList(root, fence);
+  const graph = scriptGraphVerdict(root, abs, info.stdout, fence, "type-checked", "refuse" in denied || denied.multi === true);
   if (graph) return fail(graph.error, graph.reaches);
   const res = await spawnScoped(["check", "--quiet", `--v8-flags=--max-old-space-size=${SANDBOX_MEM_MB}`, ...flags, url], root, null, CODECHECK_TIMEOUT_MS, signal, CODECHECK_OUTPUT_CAP);
   if (res.spawnError) return fail(`the type check could not start: ${res.spawnError}`);

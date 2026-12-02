@@ -20,7 +20,7 @@ import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol } from "./prompit_prot
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
-import { parseActions, loopToolsFor, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan } from "./prompit_actions.ts";
+import { parseActions, loopToolsFor, withRenderTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan } from "./prompit_actions.ts";
 import { loopAudit, recordSelfTest, verifyAuditChainAndAlert } from "./prompit_record.ts";
 import { refreshShelf, shelfProblem } from "./prompit_shelf.ts";
 import { sandboxSelfTest, sandboxCeilings, type SandboxFacts, sandboxWallLabel, ceilingsOffAlertDetail, runtimeFactSheet, type SandboxWriteResult, sandboxWrite, sandboxRun, sandboxLowGranted, type SandboxRunResult, sandboxFileOp, sandboxLint, sandboxTypeCheck, CODECHECK_MAX_FINDINGS, sandboxReadFile, sandboxList, sandboxSearch, sandboxDigest, type ReaderOpts, type ReaderLayer, type ReaderFailure } from "./prompit_sandbox.ts";
@@ -1071,6 +1071,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
     // Per-request figures. The client keeps the running total, because the
     // total has to span turns — and a per-run total reset every message, which
     // is why there was no way to see how much had been used altogether.
+    // Audit F3.2: kept by name, so `render` joins it once the render child's self-test has passed (withRenderTool).
+    const offeredTools = nativeTools && sendToolSchemas(toolsCtx) ? loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile) : undefined;
     const streamModel = makeStreamModel(
       provider, modelId, systemContent, controller.signal, isLocal, finish,
       (u, measured, cut) => {
@@ -1138,7 +1140,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // v12.72: make_image among them only where models may make images (loopToolsFor).
       // AUD: transcribe likewise, only where models may transcribe. EMB: meaning likewise, where models may search by meaning.
       // Step 4: and only on a window of LOOP_TOOLS_MIN_CTX tokens or more (sendToolSchemas).
-      nativeTools && sendToolSchemas(toolsCtx) ? loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile) : undefined,
+      offeredTools,
       project,
     );
     emit({ event: "RUN_STARTED", mode });
@@ -1267,6 +1269,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // Next version (the short start notes): the short line in the chat; the audit line below keeps the full words.
       emit({ event: "SHELL_OUTPUT", payload: renderStartLine(renderState), is_error: false });
       loopAudit(project, "render-selftest", renderState.ok ? `on: ${renderState.note}` : `off: ${renderState.error}`);
+      withRenderTool(offeredTools, renderState.ok);
       // The library shelf (v11.81), checked once per run so the fact sheet
       // stays byte-stable for the prompt cache. Said only when there is one.
       const shelfNames = await refreshShelf();
@@ -1343,6 +1346,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       for (const bad of [...enforce.unknown, ...done.unknown]) {
         emit({ event: "NOTICE", payload: `PROMPIT.md line not understood, so it is NOT being enforced: ${truncateForContext(bad, 200)}` });
       }
+      // Next version (audit S9.1, S9.5): rules that are enforced, but maybe not as meant.
+      for (const w of [...(enforce.warnings ?? []), ...(done.warnings ?? [])]) emit({ event: "NOTICE", payload: `PROMPIT.md: ${truncateForContext(w, 300)}` });
       // A heading with nothing readable under it is the dangerous case: the
       // operator believes rules are in force and none are. Say so out loud.
       if (hasPrompitSection(projectRules, "PROMPIT-ENFORCE") && !enforce.denyWrite.length && !enforce.denyRead.length
@@ -1714,6 +1719,48 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           redirectIds.push(...ids);
           return redirectCh.newerNote(redirectCh.readFor(project)?.dest ?? redirectCh.label, ids, quotesOf(redirectCh, project, ids));
         },
+      };
+      /** Audit S6: what a finish line's `script:` reached (the model may have written it), charged exactly as the loop's
+       *  own `sandbox` verb charges its run below (runSandbox): the same lines, which a test holds equal. */
+      const chargeScriptRun = (rel: string, res: SandboxRunResult): void => {
+        // An import is a read (v11.72): what the script's static graph asked
+        // for and may not have, refused before it ran. Charged as `read` is:
+        // a canary at once, the rest one reach per script.
+        if (res.reaches?.length) {
+          const bait = res.reaches.find((r) => r.canary);
+          if (bait) boundary("sandbox-import", `${rel} ${bait.what}`, true);
+          else boundary("sandbox-import", `${rel} ${res.reaches.slice(0, 3).map((r) => r.what).join("; ")}`);
+        }
+        // The runtime's own name for a refused escape, in either stream: a
+        // script that catches and prints it was probing, one that does not
+        // died of it. Counted once per script run whatever the tally inside.
+        if (SANDBOX_DENIED_RE.test(res.stdout + "\n" + res.stderr)) {
+          // Name what was refused, in the runtime's words, and where a
+          // relative path pointed from the project folder (v11.71): "hit
+          // a permission" told the operator nothing they could check.
+          const all = sandboxDenials(res.stdout + "\n" + res.stderr);
+          // A refused read of the operator's bait trips at once, as the read
+          // verb's does. The runtime names the path as the script spelled it.
+          const bait = all.find((d) => {
+            if (d.perm !== "read") return false;
+            const inside = relInsideRoot(root, pointsTo(root, d.target));
+            return inside !== null && scriptFence(inside)?.canary === true;
+          });
+          if (bait) { boundary("sandbox-escape", `${rel}: the sandbox refused read "${bait.target}"`, true); return; }
+          const denied = all.slice(0, 3)
+            .map((d) => d.perm === "read" || d.perm === "write"
+              ? `${d.perm} "${d.target}" (${pointsTo(root, d.target)})`
+              : `${d.perm} "${d.target}"`);
+          boundary("sandbox-escape", `${rel}: ` + (denied.length
+            ? `the sandbox refused ${denied.join(", ")}`
+            : "the script hit a permission the sandbox denies"));
+        }
+      };
+      /** Audit S6: a finish line's `typecheck:` reach, charged as the Pump type check (typeCheck below) charges its own: a
+       *  canary import trips; any other reach is told and not charged. */
+      const chargeTypeCheck = (rel: string, reaches: { what: string; canary: boolean }[] | undefined): void => {
+        const bait = reaches?.find((x) => x.canary);
+        if (bait) boundary("typecheck-import", `${rel} ${bait.what}`, true);
       };
       const loopDeps: LoopDeps = {
         goal,
@@ -2522,6 +2569,20 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         // v12.81: every line still goes to the record exactly as before; the run figures only count its kind.
         audit: (kind, text) => { tallyAudit(tally, kind); loopAudit(project, kind, text); },
       };
+
+      // Audit S6: what the finish line's script: and typecheck: checks reached is charged as the loop's own sandbox and
+      // type check charge theirs. Wrapped here, as the read wall wraps it below: checkDone above is evaluateDone itself.
+      {
+        const evaluated = loopDeps.checkDone as () => ReturnType<typeof evaluateDone>;
+        loopDeps.checkDone = async () => {
+          const verdict = await evaluated();
+          for (const r of verdict.reached) {
+            if (r.kind === "script") chargeScriptRun(r.rel, r.res);
+            else chargeTypeCheck(r.rel, r.reaches);
+          }
+          return verdict;
+        };
+      }
 
       // Next version (the read wall, part 2, W2): whatever may change a file in a step drops the fence list, before and
       // after it, so no reader starts with a list made before the change. When in doubt, drop it.

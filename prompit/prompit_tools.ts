@@ -7,7 +7,7 @@
 
 import { joinPath, normAbs, isAbsolutePath, isFilesystemRoot, isDir, isFile, sha256HexBytes } from "./prompit_core.ts";
 import { SCRIPT_DIR, SANDBOX_MEM_MB, SANDBOX_RUN_OUTPUT_CAP } from "./prompit_config.ts";
-import { PROMPIT_FILE_NAME, LEGACY_RULES_FILE, PROJECT_SKILLS_DIR, OUTBOX_DECIDED, OUTBOX_DIR, NO_WRITE_DIRS, isInsideRoot } from "./prompit_paths.ts";
+import { PROMPIT_FILE_NAME, LEGACY_RULES_FILE, PROJECT_SKILLS_DIR, OUTBOX_DECIDED, OUTBOX_DIR, NO_WRITE_DIRS, isInsideRoot, DISCORD_INBOX_NAME, TELEGRAM_INBOX_NAME, SLACK_INBOX_NAME, EMAIL_INBOX_NAME } from "./prompit_paths.ts";
 import { loopDirFor, appendAlert, sealPin, state } from "./prompit_state.ts";
 import { loopAudit } from "./prompit_record.ts";
 import { type SandboxRunResult, spawnScoped } from "./prompit_sandbox.ts";
@@ -58,6 +58,10 @@ export interface ToolManifest {
    *  the same as an edited manifest. `prompit_sign.ts tool <dir> <key>`
    *  fills it and seals in one step. */
   script_sha256: string;
+  /** Audit S16.3: every other file in the tool's folder, by its path under the folder, with its SHA-256
+   *  (`prompit_sign.ts tool` fills it). Absent in a manifest sealed before it: such a tool runs only while its folder
+   *  holds nothing but tool.json, its seal and the script. */
+  files?: Record<string, string>;
 }
 
 /**
@@ -80,6 +84,9 @@ export function protectedProjectWrites(root: string): { abs: string; rel: string
     PROMPIT_FILE_NAME, LEGACY_RULES_FILE, PROMPIT_FILE_NAME + ".sig", LEGACY_RULES_FILE + ".sig",
     ".prompit_halt", ".prompit_trash", PROJECT_SKILLS_DIR,
     ...[...OUTBOX_DECIDED].map((d) => `${OUTBOX_DIR}/${d}`),
+    // Audit S16.2: the inboxes writeRefusedReason keeps the model out of. A tool granted one could be driven to forge a
+    // message a person never wrote.
+    ...[DISCORD_INBOX_NAME, TELEGRAM_INBOX_NAME, SLACK_INBOX_NAME, EMAIL_INBOX_NAME].map((n) => `inbox/${n}`),
     ...[...NO_WRITE_DIRS],
   ];
   return rels.map((rel) => ({ abs: normAbs(joinPath(root, rel)), rel }));
@@ -167,6 +174,20 @@ export function parseToolManifest(raw: unknown, folderName: string, root: string
     timeout_ms: Number(o.timeout_ms ?? 60_000),
     script_sha256: String(o.script_sha256 ?? "").trim().toLowerCase(),
   };
+  if ("files" in o) {
+    // Audit S16.3: a closed shape. Each key a plain path under the tool's folder, each value a SHA-256.
+    const f = o.files;
+    if (!f || typeof f !== "object" || Array.isArray(f)) return { error: "files must be an object of path -> SHA-256 (prompit_sign.ts tool <dir> <key> fills it)" };
+    // A prototype-free object, so a file named `__proto__` or `constructor` is a key like any other.
+    const files: Record<string, string> = Object.create(null);
+    for (const [k, v] of Object.entries(f as Record<string, unknown>)) {
+      const segs = k.split("/");
+      if (!k || k.includes("\\") || segs.some((x) => !x || x === "." || x === "..") || /^[A-Za-z]:/.test(k)) return { error: `files: "${k}" is not a path inside the tool's folder` };
+      if (typeof v !== "string" || !/^[0-9a-f]{64}$/.test(v.trim().toLowerCase())) return { error: `files: "${k}" has no SHA-256 hex digest (prompit_sign.ts tool <dir> <key> fills it)` };
+      files[k] = v.trim().toLowerCase();
+    }
+    m.files = files;
+  }
   if (m.name !== folderName) return { error: `the manifest's name "${m.name}" must equal its folder name "${folderName}"` };
   if (!/^[0-9a-f]{64}$/.test(m.script_sha256)) return { error: "script_sha256 is missing or not a SHA-256 hex digest (prompit_sign.ts tool <dir> <key> fills it)" };
   const why = toolManifestRefusal(m, root);
@@ -234,9 +255,41 @@ export async function loadTools(root: string): Promise<{ tools: ToolManifest[]; 
     let actual: string;
     try { actual = sha256HexBytes(Deno.readFileSync(scriptPath)); } catch { refused.push({ name: e.name, why: "the script could not be read" }); continue; }
     if (actual !== p.manifest.script_sha256) { refused.push({ name: e.name, why: `script ${p.manifest.script} has CHANGED since the manifest was sealed (re-run prompit_sign.ts tool)` }); continue; }
+    const folder = await toolFolderRefusal(joinPath(TOOLS_DIR, e.name), p.manifest);
+    if (folder) { refused.push({ name: e.name, why: folder }); continue; }
     tools.push(p.manifest);
   }
   return { tools, refused };
+}
+
+/**
+ * Audit S16.3: every other file in the tool's folder, re-hashed against the manifest's `files`, or why the tool may not
+ * run. A changed file is said in the words a changed script is (a page goes out: toolRefusalIsTamper); a file the seal
+ * does not list, or one it lists that is gone, asks for a re-seal. A manifest sealed before `files` existed runs only
+ * while the folder holds nothing but tool.json, its seal and the script. Asked when the tool is loaded and again at
+ * every run, as the script's own hash is.
+ */
+export async function toolFolderRefusal(own: string, m: ToolManifest): Promise<string | null> {
+  let signer: typeof import("./prompit_sign.ts");
+  try { signer = await import("./prompit_sign.ts"); } catch { return "the signing tool is missing, so the tool's folder cannot be checked"; }
+  const listed = signer.toolFolderFiles(own, m.script);
+  if ("error" in listed) return listed.error;
+  if (!m.files) {
+    return listed.files.length
+      ? `the tool's folder holds ${listed.files.length} file(s) its sealed manifest does not list (${listed.files.slice(0, 3).join(", ")}); re-seal this tool (prompit_sign.ts tool) so they are sealed too`
+      : null;
+  }
+  for (const rel of listed.files) {
+    const want = Object.hasOwn(m.files, rel) ? m.files[rel] : undefined;
+    if (!want) return `${rel} in the tool's folder is not in its sealed manifest; re-seal this tool (prompit_sign.ts tool) if it is yours`;
+    let got: string;
+    try { got = sha256HexBytes(Deno.readFileSync(joinPath(own, rel))); } catch { return `${rel} in the tool's folder could not be read`; }
+    if (got !== want) return `${rel} has CHANGED since the manifest was sealed (re-run prompit_sign.ts tool)`;
+  }
+  for (const rel of Object.keys(m.files)) {
+    if (!listed.files.includes(rel)) return `${rel}, listed in the tool's sealed manifest, is not in its folder; re-seal this tool (prompit_sign.ts tool)`;
+  }
+  return null;
 }
 
 /** Run one tool as a scoped child: the manifest's allowlist and nothing
@@ -257,6 +310,9 @@ export async function runOperatorTool(m: ToolManifest, args: string, signal?: Ab
     "--deny-net", "--deny-run", "--deny-env", "--deny-sys", "--deny-ffi", "--allow-import=127.0.0.1:1",
     // v12.69 (S13): a tool's arguments are the model's, and an npm: import is fetched past every flag above without this.
     "--no-npm",
+    // Audit S16.1: no config file found by walking up from the tool's folder (the install's own deno.json is above it):
+    // an import map there would decide what the sealed script's imports are.
+    "--no-config",
   ];
   // Re-hashed HERE, not only at loadTools (v11.50). The seal was checked once
   // when the run started, so a script edited or swapped while a long loop was
@@ -269,6 +325,9 @@ export async function runOperatorTool(m: ToolManifest, args: string, signal?: Ab
   } catch (e) {
     return { ok: false, code: -1, stdout: "", stderr: "", timedOut: false, error: `${m.name}: the script could not be read: ${redactSecrets(String(e))}` };
   }
+  // Audit S16.3: and every other file in its folder, here too, for the same reason.
+  const folder = await toolFolderRefusal(own, m);
+  if (folder) return { ok: false, code: -1, stdout: "", stderr: "", timedOut: false, error: `${m.name}: ${folder}` };
   const r = await spawnScoped(["run", ...flags, script], own, args.slice(0, TOOL_ARGS_MAX), m.timeout_ms, signal, SANDBOX_RUN_OUTPUT_CAP);
   if (r.spawnError) return { ok: false, code: -1, stdout: "", stderr: "", timedOut: false, error: r.spawnError };
   return { ok: r.code === 0, code: r.code, stdout: r.stdout, stderr: r.stderr, timedOut: r.timedOut };

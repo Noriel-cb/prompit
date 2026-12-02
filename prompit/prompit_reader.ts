@@ -112,6 +112,9 @@ function checked(root: string, rel: string, opts: { allowRoot?: boolean; nameChe
   const r = normAbs(root), a = normAbs(abs);
   if (a !== r && !a.startsWith(r + "/")) return refusal("lexical", `${rel} is not a path inside the project`);
   if (opts.nameCheck && SENSITIVE_FILE_RE.test(parts.join("/"))) return refusal("credential", `${rel} holds credentials`);
+  // Audit S4: the trash, by the reader's own name check too (a file's, a digest's and a search's read), as a second check
+  // behind the server's: what an assistant deleted stays unread even when that one is not asked.
+  if (opts.nameCheck && parts.some((seg) => seg.toLowerCase() === ".prompit_trash")) return refusal("credential", `${rel} is in PROMPIT's trash`);
   // No part of the path below the root is a link. PROMPIT resolved the links before it asked, so one here means the two
   // disagree, and it is not followed.
   let p = root;
