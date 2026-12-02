@@ -70616,6 +70616,13 @@ Deno.test("desktop updates: Update from a file, Go back and the package stay ref
     await urSettled();
     assert(starts.length === 1 && starts[0].includes("update-check") && !starts[0].includes("update-download") && !starts[0].some((x) => x.startsWith("--allow-write")), "a check only");
   });
+  // The daily check on, at its own time, in the desktop app: it runs, and it is a check, never a download.
+  await dkWith({ installer: true, repo: { consent: true, daily: true, at: "09:00", tried: day(8) } }, async (starts) => {
+    assertEquals(UR.updateAtStart(day(8, 30)), false, "VALIDITY: no missed day (tried within the day)");
+    assertEquals(UR.updateDailyTick(day(9, 1)), true, "the daily check runs in the desktop app at its time");
+    await urSettled();
+    assert(starts.length === 1 && starts[0].includes("update-check") && !starts[0].includes("update-download"), "the daily check: a check only");
+  });
 });
 
 Deno.test("desktop updates: the installer is offered only under a SHA256SUMS signed by the pinned release key, at its signed hash, newer; saved in Downloads, never over another file; the work folder goes each time", async () => {
@@ -70821,6 +70828,10 @@ async function body() {
     ANSWERS["/api/update/repo/status"] = repo({});
     await openUpdates(); S.before = look(); closeUpdates();
     ANSWERS["/api/update/repo/status"] = repo({ checked: at, found: "v0.1.2" });
+    updFoundAtStart(); await wait(); await wait();
+    S.atOpen = asked();
+    if (S.atOpen) $("ask-yes").click();
+    await wait();
     await openUpdates(); S.found = look();
     // A refusal: the server's reason in the alert, and the window as it was.
     ANSWERS["/api/update/repo/download"] = { ok: false, data: { error: "v0.1.2: SHA256SUMS of v0.1.2 is signed by another key (aaaa), not this install's release key (bbbb)" } };
@@ -70853,6 +70864,7 @@ async function body() {
       const S = (r.themes as any)[th];
       assertEquals([S.before.sub, S.before.btn, S.before.disabled, S.before.net, S.before.file, S.before.back, S.before.state, S.before.dot], [WHY, "Check for updates", false, true, false, false, "", false], th + ": before a check: the top line, Check for updates, the daily row; no Update from a file or Go back");
       assertEquals([S.found.avail, S.found.btn, S.found.disabled, S.found.dot, S.found.file], ["v0.1.2", "Download installer v0.1.2", false, true, false], th + ": an installer found");
+      assertEquals(S.atOpen, { title: "UPDATE AVAILABLE", body: "PROMPIT v0.1.2 is available. Open UPDATES to get it." }, th + ": the at-open notice in the desktop app");
       assert(S.refusal && S.refusal.title === "NOT AN UPDATE" && S.refusal.body.includes("signed by another key") && S.refusal.body.includes("Nothing was changed."), th + ": the refusal says why: " + JSON.stringify(S.refusal));
       assertEquals([S.afterRefusal.btn, S.afterRefusal.state], ["Download installer v0.1.2", ""], th + ": nothing saved after a refusal");
       assertEquals([S.savedWin.btn, S.savedWin.state], ["Show the installer", "Close PROMPIT, then run PROMPIT-0.1.2-setup.exe from Downloads."], th + ": after a pass, Windows");
