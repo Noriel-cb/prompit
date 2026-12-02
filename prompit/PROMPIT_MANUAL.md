@@ -2627,8 +2627,9 @@ Your text model stays loaded. Four things use it:
   recording nor the words are kept: the audit log says only that a phrase of that length was
   transcribed (`dictation`, one line a phrase).
 - **Replies read aloud**, when the encoder can speak (LFM3-Audio's and LFM3-Omni's can; most
-  audio models only listen, and then no speaker button, VOICE or **Read replies aloud** is
-  shown). Each finished reply shows a speaker button under it: press it to
+  audio models only listen, and then no speaker button is shown). VOICE and **Read replies
+  aloud** stay visible, greyed with the reason in their hover, until the encoder can speak; a
+  saved tick is kept for then. Each finished reply shows a speaker button under it: press it to
   hear the reply, press it again to stop. Tick **Read replies aloud** to hear every chat reply
   as it finishes (a loop's steps are not read). Code blocks, links and markup are left out.
   The reply is spoken by the same audio model, a sentence or a few at a time, so the sound

@@ -1000,7 +1000,7 @@
             <h4>AUDIO MODEL</h4>
             <p>Selects a local audio model from your models folder to transcribe speech into text (and read replies aloud when supported), such as LFM3-Audio-2B.</p>
             <p>Runs locally as a separate llama-server process on 127.0.0.1:8081 with its own private key, leaving your text model loaded. Stays ready for KEEP LOADED minutes after each use; no audio ever leaves your computer.</p>
-            <p>Once a model and encoder are chosen, you can use the chat microphone, transcribe project audio files, and let Pump and Prop transcribe audio. Supported models (such as LFM3-Audio) also add a read-aloud button to each reply; Tick <b>Read replies aloud</b> to play every finished reply automatically. Turn off the last switch to keep the tool from Pump and Prop.</p>
+            <p>Once a model and encoder are chosen, you can use the chat microphone, transcribe project audio files, and let Pump and Prop transcribe audio. Supported models (such as LFM3-Audio) also turn on VOICE, <b>Read replies aloud</b> and a read-aloud button on each reply; Tick <b>Read replies aloud</b> to play every finished reply automatically. Turn off the last switch to keep the tool from Pump and Prop.</p>
           </span></span>
         </span>
         <select id="eaud-model" onchange="audSetupChanged().catch(oops)" aria-label="Audio model"></select>

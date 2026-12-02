@@ -287,6 +287,12 @@ export function audioCanSpeak(d: AudioOpts = audioDraft()): boolean {
   return !!e && !("error" in e) && ggufInfoCached(e.abs)?.speechOut === true;
 }
 
+/** Why the setup cannot read replies aloud, in the words speak() refuses with, or null when it can: AUD's status sends
+ *  it so the page's greyed VOICE and "Read replies aloud" say the server's own reason. */
+export function audioSpeakWhy(d: AudioOpts = audioDraft()): string | null {
+  return audioCanSpeak(d) ? null : CANNOT_SPEAK(d);
+}
+
 /** The setup Pump and Prop runs are offered the transcribe tool with, or null: the setup is not complete, or the
  *  operator unticked "Pump and Prop may transcribe". Read at each run's start. */
 export function audioForModels(): AudioOpts | null {
@@ -838,7 +844,7 @@ async function readBytesCapped(r: Response, max: number): Promise<Uint8Array<Arr
  * and nothing is kept: not the words, not the audio. One at a time with transcripts, in the same queue.
  */
 /** Why a setup cannot read a reply aloud. */
-const CANNOT_SPEAK = (o: Pick<AudioOpts, "model" | "encoder">) => `${o.model} with ${o.encoder} cannot speak: the encoder file holds no speech decoder (its header does not say clip.has_gen_audio_encoder). LFM3-Audio's and LFM3-Omni's encoders converted with their audio tokenizer can (llama.cpp tools/tts/README.md)`;
+const CANNOT_SPEAK = (o: Pick<AudioOpts, "model" | "encoder">) => `${o.model} with ${o.encoder} cannot speak: the encoder file holds no speech decoder (its header does not say clip.has_gen_audio_encoder). LFM3-Audio's and LFM3-Omni's encoders converted with their audio tokenizer can (llama.cpp tools/tts/README.md). LiquidAI's LFM3-Audio encoders (LiquidAI/LFM3-Audio-2B-GGUF) can speak.`;
 
 export async function speak(o: AudioOpts, raw: unknown, deps: AudioDeps): Promise<Speech> {
   const fail = (error: string): Speech => ({ ok: false, error });

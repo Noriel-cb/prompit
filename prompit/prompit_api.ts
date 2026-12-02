@@ -28,7 +28,7 @@ import { sdBinary, sdSearchNote, sdBinaryRefusal, imageStatus, listImageModels, 
 import { imageDraft, imageSetupProblem, imageProfileForModels, PICTURES, videoDraft, videoSetupProblem, videoEncoderWarning, videoProfileForModels, VIDEOS } from "./prompit_profiles.ts";
 import { sanitizeVideoDraft, listVideoModels, videoFiles, VIDEO_FAMILIES, VIDEO_STEPS, VIDEO_CFG, VIDEO_PER_TASK, VIDEO_MINUTES } from "./prompit_videogen.ts";
 import { embedDraft, embedSetupProblem, embedForModels, embedStatus, listEmbedFiles, embedFilesWithoutPooling, modelFacts, embedFileKind, sanitizeEmbedDraft, embedFolderRefusal, indexFacts, indexProject, indexMemory, indexFolder, dropIndex, searchByMeaning, rememberTranscript, resumeEmbedBackground, stopEmbedEngine, EMBED_PORT, EMBED_CTX, EMBED_THREADS, EMBED_IDLE_MINUTES, EMBED_FOLDERS_MAX, MEANING_K, type IndexResult } from "./prompit_embed.ts";
-import { audioDraft, audioSetupProblem, audioForModels, audioStatus, listAudioFiles, audioModelPath, audioFileKind, sanitizeAudioDraft, transcribe, transcribeFile, audioFormatOfName, AUDIO_FILE_MINUTES, AUDIO_MIC_MINUTES, AUDIO_CTX, AUDIO_THREADS, AUDIO_INSTRUCTION_DEFAULT, AUDIO_MAX_BYTES, audioClock, AUDIO_LANGUAGES, AUDIO_IDLE_MINUTES, AUDIO_VOICES, AUDIO_SPEAK_CHARS, MIC_KEY_DEFAULT, micKeyRefusal, audioLoaded, audioPortInUse, audioSetupSaved, speak, audioCanSpeak } from "./prompit_audio.ts";
+import { audioDraft, audioSetupProblem, audioForModels, audioStatus, listAudioFiles, audioModelPath, audioFileKind, sanitizeAudioDraft, transcribe, transcribeFile, audioFormatOfName, AUDIO_FILE_MINUTES, AUDIO_MIC_MINUTES, AUDIO_CTX, AUDIO_THREADS, AUDIO_INSTRUCTION_DEFAULT, AUDIO_MAX_BYTES, audioClock, AUDIO_LANGUAGES, AUDIO_IDLE_MINUTES, AUDIO_VOICES, AUDIO_SPEAK_CHARS, MIC_KEY_DEFAULT, micKeyRefusal, audioLoaded, audioPortInUse, audioSetupSaved, speak, audioCanSpeak, audioSpeakWhy } from "./prompit_audio.ts";
 import { decisionSetup, decisionSetupProblem, decisionModelPath, listDecisionModels, routeOptionCount, decisionStatus, sanitizeDecisionSetup, saveDecisionSetup, startDecision, stopDecision, DECISION_NGL, DECISION_IDLE, DECISION_THRESHOLD } from "./prompit_decision.ts";
 
 /** The rollback endpoints, all four (v11.50). A folder that is now the chats
@@ -1142,6 +1142,8 @@ export function audioStatusEndpoint(): Response {
     problem: audioSetupProblem(),
     // Whether the encoder can read replies aloud, by its own header: the page draws read-aloud only then.
     speaks: audioCanSpeak(),
+    // Why it cannot, in the server's own words (null when it can): the page's greyed rows show it.
+    speak_why: audioSpeakWhy(),
     models_may: !!audioForModels(),
     models: { model: pick("model"), encoder: pick("encoder") },
     port: audioPortInUse(),

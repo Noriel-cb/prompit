@@ -1079,10 +1079,7 @@ function audPaintSettings(d) {
   $("eaud-cpu").value = s.cpu === false ? "card" : "cpu";
   $("eaud-voice").value = s.voice === "male" ? "male" : "female";
   $("eaud-speak").checked = s.speakReplies === true;
-  // VOICE and "Read replies aloud" only for an encoder that can speak (most audio models only listen).
-  const speaks = d.speaks === true;
-  $("eaud-voice-g").classList.toggle("hidden", !speaks);
-  $("eaud-speak-l").classList.toggle("hidden", !speaks);
+  audPaintSpeakRows(audSpeakWhy(d));
   $("eaud-on").checked = d.on !== false;
   if ("loaded" in d) audLoadedNow = d.loaded || null;
   audPaintNote();
@@ -1090,6 +1087,29 @@ function audPaintSettings(d) {
   micPaint();
   // Each reply's read-aloud button is drawn only while the audio model is set up and can speak.
   if (audReady() !== wasReady || audSpeaks() !== wasSpeaks) renderChat();
+}
+/** Why VOICE and "Read replies aloud" are greyed, or null when the setup can speak: no model or encoder chosen, else
+ *  the setup's problem, else the server's own reason (speak_why). */
+function audSpeakWhy(d) {
+  if (d.ok && !d.problem && d.speaks === true) return null;
+  const s = d.setup || {};
+  if (!s.model || !s.encoder) return "Choose an audio model and encoder first.";
+  if (typeof d.problem === "string" && d.problem) return "Not set up: " + d.problem.replace(/\.$/, "") + ".";
+  return typeof d.speak_why === "string" && d.speak_why ? d.speak_why : "This audio encoder cannot speak.";
+}
+/** VOICE and "Read replies aloud" are always drawn. Until the setup can speak they are greyed, as the microphone is
+ *  (aria-disabled, still reachable by keyboard), with the reason as their hover; a change is refused in audSetupChanged.
+ *  The reason is text only. */
+function audPaintSpeakRows(why) {
+  for (const id of ["eaud-voice-g", "eaud-speak-l"]) {
+    $(id).classList.toggle("disabled", !!why);
+    if (why) $(id).title = why; else $(id).removeAttribute("title");
+  }
+  for (const id of ["eaud-voice", "eaud-speak"]) {
+    if (why) $(id).setAttribute("aria-disabled", "true"); else $(id).removeAttribute("aria-disabled");
+  }
+  $("eaud-voice").title = why || "The voice replies are read in";
+  if (why) $("eaud-speak").title = why; else $("eaud-speak").removeAttribute("title");
 }
 /** LANGUAGE's choices, from the server's list: auto, then each language by its English name. */
 function audFillLanguages(list, value) {
@@ -1151,6 +1171,17 @@ async function audSave(body, what) {
 }
 /** Any field of the setup changed: all of it is sent, as the fields show it. */
 async function audSetupChanged() {
+  // Greyed (the setup cannot speak): a change to VOICE or "Read replies aloud" is put back and nothing is saved, so a
+  // saved tick is kept for when it can. A change to another field still saves, with these two as saved.
+  if (audSpeakWhy(audShown || {})) {
+    const s = (audShown && audShown.setup) || {};
+    const voice = s.voice === "male" ? "male" : "female", tick = s.speakReplies === true;
+    if ($("eaud-voice").value !== voice || $("eaud-speak").checked !== tick) {
+      $("eaud-voice").value = voice;
+      $("eaud-speak").checked = tick;
+      return;
+    }
+  }
   const setup = {
     model: $("eaud-model").value, encoder: $("eaud-enc").value,
     instruction: $("eaud-instr").value, language: $("eaud-lang").value,
