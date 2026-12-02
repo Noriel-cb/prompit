@@ -2900,7 +2900,8 @@ Deno.test("sandbox reads: the deny list names a fully fenced folder whole, never
   const got = scriptDenyList(root, fence);
   assert("deny" in got, JSON.stringify(got));
   const rels = got.deny.map((d) => d.slice(root.length + 1).replace(/\\/g, "/")).sort();
-  assertEquals(rels, [".prompit_trash", "docs/top.key", "notes/x.txt", "private", "src/.env.local"], "folders whole, files singly, generated folders not walked, open files absent");
+  // Re-aimed in Wave C (audit S1): a credential name deep in a generated folder is on the list too.
+  assertEquals(rels, [".prompit_trash", "docs/top.key", "node_modules/pkg/.env", "notes/x.txt", "private", "src/.env.local"], "folders whole, files singly, credential names in generated folders, open files absent");
   assertEquals((scriptDenyList(root) as { deny: string[] }).deny.some((d) => /private$/.test(d)), false, "VALIDITY: without the fence the folder is not denied");
   // A comma cannot be written into the list: the nearest comma-free folder is denied instead...
   scriptFixture(root, { "keys/a,b.pem": "k" });
@@ -22830,12 +22831,24 @@ Deno.test({
       Deno.writeTextFileSync(lock, JSON.stringify({ pid: deno.pid, port: 8000, started: new Date(Date.now() - 3_600_000).toISOString() }));
       const recycled = await run();
       assert(/does not match the lock/.test(recycled) && await alive(deno.pid), "a start time that does not match is never ended: " + recycled);
-      // The same deno, with its real start time: HUNG, and its tree is ended.
+      // The same deno, with its real start time, but not running prompit_server.ts and holding no port: since Wave C
+      // (audit M5b) it is not this PROMPIT either.
       Deno.writeTextFileSync(lock, JSON.stringify({ pid: deno.pid, port: 8000, started: new Date(Date.now() - 1_000).toISOString() }));
+      const notServer = await run();
+      assert(/is a deno that is not running prompit_server\.ts; not killing/.test(notServer) && await alive(deno.pid), "a deno that is not PROMPIT is never ended: " + notServer);
+      // A deno running prompit_server.ts and holding the lock's port, with its real start time: HUNG, and its tree is ended.
+      Deno.writeTextFileSync(joinPath(install, "prompit_server.ts"), "const l = Deno.listen({ hostname: \"127.0.0.1\", port: 0 }); console.log((l.addr as Deno.NetAddr).port); for await (const c of l) c.close();\n");
+      const server = new Deno.Command(Deno.execPath(), { args: ["run", "--allow-net=127.0.0.1", joinPath(install, "prompit_server.ts")], stdout: "piped", stderr: "null" }).spawn();
+      children.push(server);
+      const reader = server.stdout.getReader();
+      let said = "";
+      while (!said.includes("\n")) { const { value, done } = await reader.read(); if (done) break; said += new TextDecoder().decode(value); }
+      reader.releaseLock();
+      Deno.writeTextFileSync(lock, JSON.stringify({ pid: server.pid, port: Number(said.trim()), started: new Date(Date.now() - 1_000).toISOString() }));
       const hung = await run();
       assert(/HUNG: liveness is \d+ min old, pid \d+ alive -> ending its tree/.test(hung) && /killed/.test(hung), hung);
-      await deno.status;
-      assert(!await alive(deno.pid), "the hung process is gone");
+      await server.status;
+      assert(!await alive(server.pid), "the hung process is gone");
       assert(!isFile(lock), "and its lock with it");
       const log = Deno.readTextFileSync(joinPath(loop, "watchdog.log"));
       assert(/HUNG/.test(log) && /is not this PROMPIT/.test(log), "everything it did is in watchdog.log");
@@ -39816,7 +39829,8 @@ Deno.test("sandbox v12.52 (Linux): the two children that run model code ask for 
   // These hold the wiring on a Windows gate too, where v12.50 and v12.51 were shipped with no Linux run at all.
   const src = serverSource();
   assert(src.includes("if (!IS_WIN && !opts.exe && opts.modelCode && (scriptCap ?? await scriptCapProbe()).on) {"), "a model-code child, off Windows, when the probe says on");
-  assert(src.includes("{ restricted: low, scratch, modelCode: true });"), "a sandbox script");
+  // Re-aimed in Wave C (audit S2, S15): the run also names its project and scratch for the scripts' own wall.
+  assert(src.includes("{ restricted: low, scratch, modelCode: true, wall: { root, scratch } });"), "a sandbox script");
   assert(src.includes("lowTmp ? { restricted: true, scratch: lowTmp, modelCode: true } : { modelCode: true },"), "the page checker, with or without a Low folder");
   assertEquals([...src.matchAll(/modelCode: true/g)].length, 3, "and nothing else: a write, a file operation and the import analysis run PROMPIT's own code");
   const run = src.slice(src.indexOf("export async function sandboxRun("), src.indexOf("export function dirSizeBytes("));
@@ -56133,9 +56147,10 @@ Deno.test("hard links: a fenced file inside a generated folder, by name or in a 
   await hlProject("git", (root) => {
     Deno.mkdirSync(`${root}/.git`);
     Deno.writeTextFileSync(`${root}/.git/config`, "[core]\n");
-    assertEquals(hlList(root), [".git/config"], "VALIDITY: today's list");
+    // Re-aimed in Wave C (audit S1): .git is denied whole, and its config is still listed by name.
+    assertEquals(hlList(root), [".git", ".git/config"], "VALIDITY: today's list");
     if (!hlLink(`${root}/.git/config`, `${root}/clips/h.txt`)) { console.log("SKIPPED: this machine makes no hard link"); return; }
-    assertEquals(hlList(root), [".git/config", "clips/h.txt"], "a credential name's link counted");
+    assertEquals(hlList(root), [".git", ".git/config", "clips/h.txt"], "a credential name's link counted");
   });
 });
 
