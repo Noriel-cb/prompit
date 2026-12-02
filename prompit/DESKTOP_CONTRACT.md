@@ -5373,9 +5373,10 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
 - **Desktop 0.1.0 (PROMPIT v0.1.0): no shell change; version reset from 0.2.115 to 0.1.0; built distributable.**
   Setup `91013f63`, `.deb` `813ed318`, AppImage `7200f0c0`, app manifest `6dd64ba3` (136 files from the signed
   source; installer list 141 files, same set; desktop tests 24/0, 15/0, Rust 34/0).
-- **Next version: Check for updates (UPDATES, updates step 2). One new signed server module (`prompit_updaterepo.ts`,
-  bundled into `prompit_server.js`, BUILD_ONLY); no new shipped file: the fetch is a second mode of the engine Download's
-  child `prompit_enginefetch.ts`, same two hosts (`github.com:443`, `release-assets.githubusercontent.com:443`).**
+- **v0.1.1: PRs #1-#5. One new signed server module (`prompit_updaterepo.ts`, bundled into `prompit_server.js`,
+  BUILD_ONLY); no new shipped file, port or permission; no new network destination: Check for updates (#3) is a second
+  mode of the engine Download's child `prompit_enginefetch.ts`, same two hosts (`github.com:443`,
+  `release-assets.githubusercontent.com:443`). The courier's code changes (`DISCORD_USER_AGENT` 0.1.1).**
   - **Refused on a desktop-started PROMPIT**, exactly where Update from a file is (`TOKEN_HANDED_IN`): the button is drawn
     greyed with "Updates come with a new installer", the daily check never runs, and no child is started.
   - New routes `POST /api/update/repo/{status,consent,check,daily,download}`, behind the token like every `/api` route.
@@ -5383,4 +5384,7 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
   - **The Linux archive's default name** (`prompit_package.ts linux-archive` with no output path) is now
     `prompit-<N.N.N>-linux.tar.gz`, from the release's signed `prompit_version.txt`, not `prompit-linux.tar.gz`. A desktop
     build script that reads `inputs/prompit-linux.tar.gz` must name the archive it builds, or read the new name.
+  - **Page and loop only (#1, #2, #4, #5):** PROMPIT's own chat cards wear a grey frame (#1); a saved Pump or Prop chat
+    keeps its THINKING card after the run (#2); a Pump step whose engine reported output that never arrived says so
+    (`output-lost`, display and record only, #4); Inkling's glued patch fences and bare read calls are taken (#5).
   - **For the shell:** nothing to change.

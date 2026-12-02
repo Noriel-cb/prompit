@@ -123,7 +123,7 @@ export const DISCORD_MAX_RETRIES = 5;
  */
 export const DISCORD_API = "https://discord.com/api/v10";
 /** Discord asks HTTP clients to name themselves in this form. */
-export const DISCORD_USER_AGENT = "DiscordBot (prompit-courier, 0.1.0)";
+export const DISCORD_USER_AGENT = "DiscordBot (prompit-courier, 0.1.1)";
 /** A Discord ID (a channel, a message, a user). */
 export const DISCORD_SNOWFLAKE_RE = /^\d{17,20}$/;
 /** The first second of 2015, where Discord's IDs count from. */
