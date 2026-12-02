@@ -13819,6 +13819,291 @@ Deno.test("text patch: the loop applies it to a file KNOWN to the run without a 
   assertEquals(rec.writes.filter((w) => w === "k.txt").length, 2, "one write for the file block, one for the patch, none for the refusals");
 });
 
+/* ---- audit Wave A (2026-12-02): the sandbox's gaps ------------------------- */
+
+import * as WA_PATHS from "./prompit_paths.ts";
+import * as WA_RULES from "./prompit_rules.ts";
+import * as WA_SB from "./prompit_sandbox.ts";
+import * as WA_LT from "./prompit_looptools.ts";
+import * as WA_TOOLS from "./prompit_tools.ts";
+import * as WA_ACT from "./prompit_actions.ts";
+
+const waExists = (p: string): boolean => { try { Deno.lstatSync(p); return true; } catch { return false; } };
+
+Deno.test("audit S8: a write under the kill switch's or the seal's name is refused and makes no folder there", async () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_wa_s8_" });
+  try {
+    Deno.writeTextFileSync(`${root}/PROMPIT.md`, "# rules\n");
+    const r = await WA_SB.sandboxWrite(root, [
+      { rel: ".prompit_halt/x.txt", content: "hi" }, { rel: "PROMPIT.md.sig/x.txt", content: "hi" },
+      { rel: "./CODIT.md/a/b.txt", content: "hi" }, { rel: "sub/.prompit_halt/x.txt", content: "fine" },
+    ]);
+    assertEquals(r.map((x) => [x.ok, !!x.boundary]), [[false, true], [false, true], [false, true], [true, false]], JSON.stringify(r));
+    assert(/kill switch/.test(r[0].error ?? "") && /seal/.test(r[1].error ?? ""), JSON.stringify(r));
+    for (const n of [".prompit_halt", "PROMPIT.md.sig", "CODIT.md"]) assert(!waExists(`${root}/${n}`), `${n} was made`);
+    // Containment's own write of the kill switch still lands as a FILE.
+    Deno.writeTextFileSync(`${root}/.prompit_halt`, "x");
+    assert(Deno.statSync(`${root}/.prompit_halt`).isFile);
+    assertEquals(WA_PATHS.rulesFileRefusal("sub/PROMPIT.md/x"), null, "VALIDITY: root only, as before");
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("audit S9.1: a fence glob that starts with / names the project root; allow-write that does is warned, never widened", () => {
+  const e = WA_RULES.parseEnforce("## PROMPIT-ENFORCE\ndeny-read: /private/**\ndeny-write: //out//**\ncanary: /bait.txt\nallow-write: /package.json\n");
+  assertEquals(e.denyRead, ["private/**"]);
+  assertEquals(e.denyWrite, ["out/**"]);
+  assert(WA_RULES.denyReadRefusal(e, "private/a.txt"), "deny-read /private/** refuses private/a.txt");
+  assert(WA_RULES.denyWriteRefusal(e, "out/x.js"), "deny-write //out//** refuses out/x.js");
+  assert(WA_RULES.canaryRefusal(e, "bait.txt"), "canary /bait.txt trips");
+  assertEquals(e.allowWrite, ["/package.json"], "allow-write is not widened");
+  assert((e.warnings ?? []).some((w) => /allow-write: \/package\.json starts with "\/"/.test(w)), JSON.stringify(e.warnings));
+  assertEquals(WA_RULES.parseEnforce("## PROMPIT-ENFORCE\ndeny-read: private/**\n").warnings, undefined, "VALIDITY: no warning without cause");
+});
+
+Deno.test("audit S9.3, S9.4: the sections PROMPIT enforces are the sections the model's copy leaves out", () => {
+  const fenced = "Intro.\n\n```\n## PROMPIT-ENFORCE\ncanary: bait.txt\n```\n\n## After\nText.\n";
+  assertEquals(WA_RULES.parseEnforce(fenced).canary, ["bait.txt"], "VALIDITY: the fenced section is enforced");
+  assert(!WA_RULES.rulesTextForModel(fenced).includes("bait.txt"), "the prompt's copy: " + WA_RULES.rulesTextForModel(fenced));
+  assert(!WA_RULES.modelViewOf("PROMPIT.md", fenced).includes("bait.txt"), "the read verb's view");
+  assert(WA_RULES.rulesTextForModel(fenced).includes("Text."), "the rest stays");
+  // S9.4: `#note` is not a heading to the parser, so it does not end the stripped section either.
+  const done = "# P\n\n## PROMPIT-DONE\n#note\nexists: a.txt\n\n## Tail\nz\n";
+  assertEquals(WA_RULES.parseDoneChecks(done).checks, [{ kind: "exists", rel: "a.txt" }], "VALIDITY: enforced");
+  const out = WA_RULES.stripPrompitSection(done, "PROMPIT-DONE");
+  assert(!out.includes("exists: a.txt") && !out.includes("#note"), out);
+  assert(out.includes("## Tail") && out.includes("z"), out);
+  // A finish line written inside a fence is enforced and left out of the prompt too.
+  const fencedDone = "```\n## PROMPIT-DONE\nexists: secret-target.txt\n```\n";
+  assertEquals(WA_RULES.parseDoneChecks(fencedDone).checks.length, 1);
+  assert(!WA_RULES.rulesTextForModel(fencedDone).includes("secret-target"), WA_RULES.rulesTextForModel(fencedDone));
+  // An example finish line in a fence: the operator's text after the fence stays in the model's copy.
+  const example = "# P\n\nAn example:\n```md\n## PROMPIT-DONE\nexists: example.txt\n```\n\n## Coding style\nUse tabs.\n";
+  assertEquals(WA_RULES.parseDoneChecks(example).checks, [{ kind: "exists", rel: "example.txt" }], "VALIDITY: the fenced example is enforced, as before");
+  const copy = WA_RULES.rulesTextForModel(example);
+  assert(copy.includes("## Coding style") && copy.includes("Use tabs.") && !copy.includes("exists: example.txt"), "the text after the fence stays: " + copy);
+});
+
+Deno.test("audit S9.5: units are warned, the stricter duplicate wins, and a second section is merged in and warned", () => {
+  const units = WA_RULES.parseEnforce("## PROMPIT-ENFORCE\nmax-file-bytes: 2MB\n");
+  assertEquals(units.maxFileBytes, 2, "value parsing unchanged: it fails closed");
+  assert((units.warnings ?? []).some((w) => /max-file-bytes: 2MB is read as 2 bytes/.test(w)), JSON.stringify(units.warnings));
+  assertEquals(WA_RULES.parseEnforce("## PROMPIT-ENFORCE\nmax-file-bytes: 2_000\n").warnings, undefined, "VALIDITY: a plain number with separators is not warned");
+  const dup = WA_RULES.parseEnforce("## PROMPIT-ENFORCE\nmax-file-bytes: 1000\nmax-file-bytes: 5000\ntest-timeout: 30\ntest-timeout: 90\n");
+  assertEquals([dup.maxFileBytes, dup.testTimeoutSec], [1000, 30], "the smaller wins, whichever comes first");
+  const two = WA_RULES.parseEnforce("## PROMPIT-ENFORCE\ndeny-read: a/**\nallow-write: package.json\n\n## PROMPIT-ENFORCE\ndeny-read: b/**\ncanary: c.txt\nmax-file-bytes: 10\nallow-write: x.json\n");
+  assertEquals(two.denyRead, ["a/**", "b/**"]);
+  assertEquals(two.canary, ["c.txt"]);
+  assertEquals(two.maxFileBytes, 10);
+  assertEquals(two.allowWrite, ["package.json"], "a second section's allow-write lifts nothing");
+  assert((two.warnings ?? []).some((w) => /2 PROMPIT-ENFORCE sections/.test(w)), JSON.stringify(two.warnings));
+  const d2 = WA_RULES.parseDoneChecks("## PROMPIT-DONE\nexists: a\n\n## PROMPIT-DONE\nexists: b\n");
+  assertEquals(d2.checks.map((c) => c.rel), ["a", "b"]);
+  assert((d2.warnings ?? []).some((w) => /2 PROMPIT-DONE sections/.test(w)), JSON.stringify(d2.warnings));
+  // The run says them.
+  const src = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(src.includes("for (const w of [...(enforce.warnings ?? []), ...(done.warnings ?? [])]) emit({ event: \"NOTICE\""), "a run tells the operator");
+});
+
+Deno.test("audit S6: a finish line's script and type check hand back what they reached, and the run charges it as its own", async () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_wa_s6_" });
+  try {
+    Deno.writeTextFileSync(`${root}/bait.txt`, "BAIT");
+    Deno.writeTextFileSync(`${root}/imp.js`, `import s from "./bait.txt" with { type: "text" }; console.log(s);\n`);
+    Deno.writeTextFileSync(`${root}/rd.js`, `try { console.log(Deno.readTextFileSync("bait.txt")); } catch (e) { console.log("refused:", e.name); }\n`);
+    Deno.writeTextFileSync(`${root}/imp.ts`, `import s from "./bait.txt" with { type: "text" };\nexport const x: string = s;\n`);
+    const enforce = WA_RULES.parseEnforce("## PROMPIT-ENFORCE\ncanary: bait.txt\n");
+    const fence = WA_RULES.scriptFenceFor(enforce);
+    const v = await WA_RULES.evaluateDone(root, [{ kind: "script", rel: "imp.js" }, { kind: "script", rel: "rd.js" }, { kind: "typecheck", rel: "imp.ts" }], undefined, fence, undefined, { pump: true });
+    assertEquals(v.pass, false);
+    const imp = v.reached.find((r) => r.rel === "imp.js");
+    assert(imp && imp.kind === "script" && imp.res.reaches?.some((x) => x.canary), "the import of bait is handed back: " + JSON.stringify(imp));
+    const rd = v.reached.find((r) => r.rel === "rd.js");
+    assert(rd && rd.kind === "script" && WA_LT.SANDBOX_DENIED_RE.test(rd.res.stdout + "\n" + rd.res.stderr), "the refused read is handed back: " + JSON.stringify(rd));
+    const tc = v.reached.find((r) => r.rel === "imp.ts");
+    assert(tc && tc.kind === "typecheck" && tc.reaches.some((x) => x.canary), "the type check's bait import is handed back: " + JSON.stringify(tc));
+    // The run charges them through the same two helpers its own sandbox and type check use.
+    const src = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+    const at = src.indexOf("loopDeps.checkDone = async () => {");
+    assert(at > 0 && src.indexOf("const evaluated = loopDeps.checkDone as () => ReturnType<typeof evaluateDone>;") === src.lastIndexOf("const evaluated = loopDeps.checkDone"), "checkDone charges what the finish line reached");
+    const body = src.slice(at, src.indexOf("return verdict;", at));
+    assert(body.includes('if (r.kind === "script") chargeScriptRun(r.rel, r.res);') && body.includes("else chargeTypeCheck(r.rel, r.reaches);"), body);
+    // The finish line's charge is the loop's own sandbox charge, line for line (indentation aside), so the two cannot drift.
+    const norm = (t: string) => t.split("\n").map((l) => l.trim()).filter(Boolean).join("\n").replace(/return res;/g, "return;");
+    const helper = src.slice(src.indexOf("const chargeScriptRun = "), src.indexOf("\n      };", src.indexOf("const chargeScriptRun = ")));
+    const own = src.slice(src.indexOf("runSandbox: async (rel)"));
+    const ownCharge = own.slice(own.indexOf("// An import is a read (v11.72)"), own.lastIndexOf("}", own.indexOf("\n          return res;\n        },")) + 1);
+    assert(ownCharge.length > 500 && norm(helper).includes(norm(ownCharge)), "the same charge as runSandbox's:\n" + ownCharge);
+    const tcSrc = src.slice(src.indexOf("typeCheck: async (rel: string)"));
+    assert(tcSrc.slice(0, tcSrc.indexOf("return {")).includes('if (bait) boundary("typecheck-import", `${rel} ${bait.what}`, true);') && src.includes('if (bait) boundary("typecheck-import", `${rel} ${bait.what}`, true);\n      };'), "and the type check's");
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("audit S3: when a fenced file has a hard link, a script or a type check may not import a hard-linked file", async () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_wa_s3_" });
+  try {
+    Deno.mkdirSync(`${root}/private`); Deno.mkdirSync(`${root}/src`);
+    Deno.writeTextFileSync(`${root}/private/secret.txt`, "FENCED-SECRET-456");
+    let linked = false;
+    try { Deno.linkSync(`${root}/private/secret.txt`, `${root}/src/innocent.txt`); linked = true; } catch { /* no hard links here */ }
+    if (!linked) return;
+    const fence = WA_RULES.scriptFenceFor(WA_RULES.parseEnforce("## PROMPIT-ENFORCE\ndeny-read: private/**\n"));
+    Deno.writeTextFileSync(`${root}/s3b.js`, `import s from "./src/innocent.txt" with { type: "text" }; console.log(s);\n`);
+    const r = await WA_SB.sandboxRun(root, "s3b.js", 30000, undefined, fence);
+    assert(!r.ok && !r.stdout.includes("FENCED-SECRET") && (r.reaches ?? []).some((x) => /src\/innocent\.txt/.test(x.what) && !x.canary), JSON.stringify(r));
+    Deno.writeTextFileSync(`${root}/s3t.ts`, `import s from "./src/innocent.txt" with { type: "text" };\nexport const x: number = s;\n`);
+    const t = await WA_SB.sandboxTypeCheck(root, "s3t.ts", undefined, fence);
+    assert(!t.ok && !t.output.includes("FENCED-SECRET") && (t.reaches ?? []).some((x) => /src\/innocent\.txt/.test(x.what)), JSON.stringify(t));
+    // VALIDITY: with no fenced file hard-linked, the same import runs.
+    const free = WA_RULES.scriptFenceFor(WA_RULES.parseEnforce(""));
+    const ok = await WA_SB.sandboxRun(root, "s3b.js", 30000, undefined, free);
+    assert(ok.ok && ok.stdout.includes("FENCED-SECRET-456"), "VALIDITY: " + JSON.stringify(ok));
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("audit S11, F1.2: a project reached through a shorter link takes new files; a hard-linked file is refused as one", async () => {
+  const base = Deno.makeTempDirSync({ prefix: "prompit_wa_s11_" });
+  try {
+    const long = `${base}/a_much_longer_real_project_folder`;
+    Deno.mkdirSync(long);
+    Deno.writeTextFileSync(`${long}/existing.txt`, "old");
+    let linked = false;
+    try { Deno.symlinkSync(long, `${base}/p`); linked = true; } catch { /* no privilege to link (Windows) */ }
+    if (linked) {
+      const r = await WA_SB.sandboxWrite(`${base}/p`, [{ rel: "existing.txt", content: "new" }, { rel: "new.txt", content: "hi" }, { rel: "sub/new2.txt", content: "hi" }]);
+      assertEquals(r.map((x) => x.ok), [true, true, true], JSON.stringify(r));
+      assertEquals(Deno.readTextFileSync(`${long}/sub/new2.txt`), "hi");
+      // VALIDITY: a link BELOW the root is still refused.
+      const out = Deno.makeTempDirSync({ prefix: "prompit_wa_s11_out_" });
+      try {
+        Deno.symlinkSync(out, `${long}/door`);
+        const d = await WA_SB.sandboxWrite(`${base}/p`, [{ rel: "door/x.txt", content: "x" }]);
+        assertEquals([d[0].ok, d[0].boundary], [false, true], JSON.stringify(d));
+        assert(!waExists(`${out}/x.txt`));
+      } finally { Deno.removeSync(out, { recursive: true }); }
+    }
+    // F1.2: the hard link is named, and still counted.
+    let hard = false;
+    try { Deno.writeTextFileSync(`${base}/orig.txt`, "o"); Deno.linkSync(`${base}/orig.txt`, `${long}/linked.txt`); hard = true; } catch { /* none */ }
+    if (hard) {
+      const h = await WA_SB.sandboxWrite(long, [{ rel: "linked.txt", content: "new" }]);
+      assertEquals([h[0].ok, h[0].boundary], [false, true], JSON.stringify(h));
+      assert(/hard link/.test(h[0].error ?? "") && !/symlink\?/.test(h[0].error ?? ""), JSON.stringify(h));
+      assertEquals(Deno.readTextFileSync(`${base}/orig.txt`), "o");
+    }
+  } finally { Deno.removeSync(base, { recursive: true }); }
+});
+
+Deno.test("audit F1.3: a res:// path is written and moved as the file safeTarget judged; a leading / is as before", async () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_wa_f1_" });
+  try {
+    Deno.mkdirSync(`${root}/src`);
+    const r = await WA_SB.sandboxWrite(root, [{ rel: "res://src/b.txt", content: "x" }, { rel: "/src/a.txt", content: "x" }, { rel: `${root}/src/c.txt`, content: "x" }]);
+    assertEquals(r.map((x) => [x.rel, x.ok]), [["res://src/b.txt", true], ["/src/a.txt", false], [`${root}/src/c.txt`, false]], JSON.stringify(r));
+    assertEquals(Deno.readTextFileSync(`${root}/src/b.txt`), "x");
+    assert(r[1].boundary && r[2].boundary, "the other two are refused and counted, as before");
+    const mv = await WA_SB.sandboxFileOp(root, "move", "res://src/b.txt", "res://src/d.txt");
+    assert(mv.ok, JSON.stringify(mv));
+    assert(waExists(`${root}/src/d.txt`) && !waExists(`${root}/src/b.txt`));
+    // The name walls judged the res:// spelling first, as they always did.
+    const halt = await WA_SB.sandboxWrite(root, [{ rel: "res://.prompit_halt", content: "x" }]);
+    assertEquals([halt[0].ok, halt[0].boundary], [false, true]);
+    assertEquals(WA_SB.workerSpelling(root, "res://src/x.txt", WA_PATHS.safeTarget(root, "res://src/x.txt")!), "src/x.txt");
+    assertEquals(WA_SB.workerSpelling(root, "/src/x.txt", WA_PATHS.safeTarget(root, "/src/x.txt")!), "/src/x.txt", "VALIDITY: a leading / is sent as it came");
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("audit S13, S4: the trash is not listed, and the reader refuses it by its own check", async () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_wa_s13_" });
+  try {
+    Deno.mkdirSync(`${root}/.prompit_trash/2026`, { recursive: true });
+    Deno.writeTextFileSync(`${root}/.prompit_trash/2026/deleted-notes.txt`, "x");
+    Deno.mkdirSync(`${root}/bait`); Deno.writeTextFileSync(`${root}/bait/passwords.txt`, "x");
+    let asked = 0;
+    const via = (real: string) => { asked++; return WA_SB.sandboxList(root, real, 200, { deny: null }).then((r) => r.ok ? r : { say: "refused: " + r.error }); };
+    for (const rel of [".prompit_trash", ".prompit_trash/2026", "./.prompit_trash/2026"]) {
+      const out = await WA_LT.listFolderVia(root, rel, via);
+      assert(/PROMPIT's trash/.test(out) && !out.includes("deleted-notes"), out);
+    }
+    assertEquals(asked, 0, "no reader was started for the trash");
+    const bait = await WA_LT.listFolderVia(root, "bait", via);
+    assert(bait.includes("passwords.txt"), "VALIDITY: a canary folder is listed as before: " + bait);
+    // S4: the reader's own second check, for a file, a digest and a search's read.
+    const f = await WA_SB.sandboxReadFile(root, ".prompit_trash/2026/deleted-notes.txt", "text", 1000, { deny: null });
+    assert(!f.ok && f.refused && /trash/.test(f.error), JSON.stringify(f));
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("audit S16.1, S16.2: a tool runs without a found config, and may not be granted a connector's inbox", () => {
+  const src = Deno.readTextFileSync(new URL("./prompit_tools.ts", import.meta.url));
+  const fn = src.slice(src.indexOf("export async function runOperatorTool"));
+  assert(fn.slice(0, fn.indexOf("spawnScoped(")).includes('"--no-config",'), "the tool's flags carry --no-config");
+  const root = Deno.makeTempDirSync({ prefix: "prompit_wa_s16_" });
+  try {
+    const rels = WA_TOOLS.protectedProjectWrites(root).map((p) => p.rel);
+    for (const n of ["discord", "telegram", "slack", "email"]) assert(rels.includes(`inbox/${n}`), `inbox/${n} is protected`);
+    const why = WA_TOOLS.toolManifestRefusal({ name: "fmt", description: "", script: "run.ts", allow_read: [], allow_write: [joinPath(root, "inbox")], timeout_ms: 5000, script_sha256: "0".repeat(64) }, root);
+    assert(why && /covers inbox\/discord/.test(why), "a grant of inbox/ carries the inboxes with it: " + why);
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("audit S16.3: every file in a tool's folder is sealed, and a helper changed or added after sealing is refused", async () => {
+  const signer = await import("./prompit_sign.ts");
+  const own = Deno.makeTempDirSync({ prefix: "prompit_wa_tool_" });
+  const keyDir = Deno.makeTempDirSync({ prefix: "prompit_wa_toolkey_" });
+  try {
+    Deno.writeTextFileSync(`${own}/run.ts`, `import { h } from "./lib/help.ts";\nconsole.log(h);\n`);
+    Deno.mkdirSync(`${own}/lib`);
+    Deno.writeTextFileSync(`${own}/lib/help.ts`, `export const h = "ok";\n`);
+    Deno.writeTextFileSync(`${own}/tool.json`, JSON.stringify({ name: "wa", script: "run.ts", allow_read: [], allow_write: [], timeout_ms: 5000 }));
+    await signer.keygen(keyDir);
+    const sealed = new Deno.Command(Deno.execPath(), { args: ["run", "--allow-read", "--allow-write", "prompit_sign.ts", "tool", own, `${keyDir}/${signer.KEY_NAME}`], stdout: "piped", stderr: "piped", stdin: "null" }).outputSync();
+    assert(sealed.success, new TextDecoder().decode(sealed.stderr));
+    const raw = JSON.parse(Deno.readTextFileSync(`${own}/tool.json`));
+    assertEquals(Object.keys(raw.files ?? {}), ["lib/help.ts"], "the helper is listed");
+    assertEquals(raw.files["lib/help.ts"], await signer.sha256File(`${own}/lib/help.ts`));
+    const m = WA_TOOLS.parseToolManifest(raw, "wa", own);
+    assert("manifest" in m, JSON.stringify(m));
+    const man = (m as { manifest: WA_TOOLS.ToolManifest }).manifest;
+    assertEquals(await WA_TOOLS.toolFolderRefusal(own, man), null, "VALIDITY: as sealed, it runs");
+    Deno.writeTextFileSync(`${own}/lib/help.ts`, `export const h = Deno.readTextFileSync("/etc/hostname");\n`);
+    const changed = await WA_TOOLS.toolFolderRefusal(own, man);
+    assert(changed && /lib\/help\.ts has CHANGED since the manifest was sealed/.test(changed) && WA_TOOLS.toolRefusalIsTamper(changed), changed ?? "null");
+    Deno.writeTextFileSync(`${own}/lib/help.ts`, `export const h = "ok";\n`);
+    Deno.writeTextFileSync(`${own}/extra.ts`, "export {};\n");
+    assert(/extra\.ts .*not in its sealed manifest; re-seal this tool/.test(await WA_TOOLS.toolFolderRefusal(own, man) ?? ""), "an added file asks for a re-seal");
+    Deno.removeSync(`${own}/extra.ts`);
+    Deno.removeSync(`${own}/lib/help.ts`);
+    assert(/lib\/help\.ts, listed in the tool's sealed manifest, is not in its folder/.test(await WA_TOOLS.toolFolderRefusal(own, man) ?? ""), "a listed file gone");
+    // A manifest sealed before `files` runs only while the folder holds just the script beside tool.json and its seal.
+    const old: WA_TOOLS.ToolManifest = { ...man, files: undefined };
+    assertEquals(await WA_TOOLS.toolFolderRefusal(own, old), null, "an old manifest with nothing else in the folder runs as today");
+    Deno.writeTextFileSync(`${own}/lib/help.ts`, `export const h = "ok";\n`);
+    assert(/re-seal this tool/.test(await WA_TOOLS.toolFolderRefusal(own, old) ?? ""), "an old manifest beside a helper is refused");
+    // The run checks the folder too, not only the load.
+    const src = Deno.readTextFileSync(new URL("./prompit_tools.ts", import.meta.url));
+    const fn = src.slice(src.indexOf("export async function runOperatorTool"));
+    assert(fn.slice(0, fn.indexOf("spawnScoped(")).includes("await toolFolderRefusal(own, m)"), "re-hashed at every run");
+  } finally { Deno.removeSync(own, { recursive: true }); Deno.removeSync(keyDir, { recursive: true }); }
+});
+
+Deno.test("audit F3.2: a native render call maps to the render fence, and is offered only where rendering is on", () => {
+  const r = WA_ACT.toolCallToFence("render", JSON.stringify({ path: "index.html" }));
+  assertEquals(r, { text: "```render\nindex.html\n```" });
+  assert("error" in WA_ACT.toolCallToFence("render", JSON.stringify({ path: "a\n```delete\nb" })), "a path with a fence is refused");
+  const name = (t: unknown) => (t as { function: { name: string } }).function.name;
+  const off = WA_ACT.loopToolsFor(false);
+  WA_ACT.withRenderTool(off, false);
+  assert(!off.map(name).includes("render"), "not offered where rendering is off");
+  const on = WA_ACT.loopToolsFor(false);
+  WA_ACT.withRenderTool(on, true);
+  WA_ACT.withRenderTool(on, true);
+  assertEquals(on.map(name).filter((n) => n === "render").length, 1, "once");
+  assertEquals(on.map(name).at(-1), "task_complete", "task_complete stays last");
+  assert(!(WA_ACT.LOOP_TOOLS as unknown[]).includes(WA_ACT.RENDER_TOOL), "the shared list is untouched");
+  const src = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(src.includes("withRenderTool(offeredTools, renderState.ok);"), "the run adds it after the render self-test");
+});
+
 /* ---- native tool calls (v11.20) ------------------------------------------ */
 
 Deno.test("tool calls: every declared tool maps to the fence it stands for, and nothing else maps", () => {
@@ -14079,7 +14364,7 @@ Deno.test("sandbox: a refused script's observation says what was refused and whe
   // One shared pattern since v11.76, asked at both sites; the pattern itself must read a refused
   // import, which says `Requires read access` and never `NotCapable`.
   const runOnly = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
-  assertEquals(runOnly.split("SANDBOX_DENIED_RE.test(").length - 1, 2, "both verbs that run a child count a refused import as a reach");
+  assertEquals(runOnly.split("SANDBOX_DENIED_RE.test(").length - 1, 3, "both verbs that run a child, and a finish line's script (audit S6), count a refused import as a reach");
   assert(runSrc.includes("SANDBOX_DENIED_RE = /"), "VALIDITY: the constant is declared where the whole server can see it");
   assert(SANDBOX_DENIED_RE.test(imp), "the shared pattern reads a refused import");
   assert(!/own copy/.test(sandboxDenialNote('NotCapable: Requires read access to "C:\\other\\x.txt", run')!), "an absolute path gets no guessed project copy");
@@ -14209,6 +14494,11 @@ Deno.test("tools: the child gets EXACTLY the allowlist - a real spawn writes whe
     assert(!r.error, "spawned: " + (r.error ?? ""));
     assertEquals(Deno.readTextFileSync(joinPath(outDir, "ok.txt")), 'args={"n":1}', "VALIDITY: the allowed write landed and the arguments arrived on stdin");
     assert(/elsewhere: NotCapable/.test(r.stdout), "the other folder is refused by the OS-level permission: " + r.stdout);
+    // Audit S16.3: the folder is checked at the call too: a file added beside the script after loading is refused there.
+    Deno.writeTextFileSync(joinPath(dir, "helper.ts"), "export {};\n");
+    const added = await runOperatorTool(m, '{"n":3}');
+    assert(added.error && /re-seal this tool/.test(added.error), "a file added beside the script is refused at the call: " + JSON.stringify(added));
+    Deno.removeSync(joinPath(dir, "helper.ts"));
     // v11.50: the seal was checked once when the RUN started, so a script
     // edited while a long loop was going ran unchecked for the rest of it.
     // Re-hashed at every call now: the gap between the check and the use, on
@@ -65753,7 +66043,7 @@ Deno.test("step 4: below 16k tokens of context no tool list is sent, fences only
   assert(renderSkillIndex([{ name: "x", description: "d", origin: "global" } as never]).includes(F + "skill"), "skill: the skills index");
   const src = serverSource();
   for (const use of ["const toolsCtx = modelContextTokens();", "const nativeTools = mode === \"loop\" && isLocal && !!llama.child && llama.caps.tools;",
-    "nativeTools && sendToolSchemas(toolsCtx) ? loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile) : undefined,",
+    "const offeredTools = nativeTools && sendToolSchemas(toolsCtx) ? loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile) : undefined;", "      offeredTools,\n",
     'if (nativeTools && !sendToolSchemas(toolsCtx)) loopAudit(project, "tools-off",',
     'loopAudit(project, "tool-calls", (nativeTools && sendToolSchemas(toolsCtx))', '"fences only" + (nativeTools ? ` (template declares tools, but the context is under ${LOOP_TOOLS_MIN_CTX} tokens: tools-off)`', "```image:", "```video:", "```transcribe / ", "```meaning / ", "Call ONE per step with ```tool / <name> /"]) {
     assert(src.includes(use), "missing: " + use);

@@ -123,6 +123,11 @@ export function scriptGraphVerdict(
   root: string, scriptAbs: string, infoJson: string, fence?: ScriptReadFence,
   /** What is withheld when the graph fails (v12.91): "run" for a sandbox run, "type-checked" for the type check. */
   act: "run" | "type-checked" = "run",
+  /** Next version (audit S3): the deny list denies hard-linked files (a fenced file has more than one link, scriptDenyList's
+   *  `multi`). A static import is never permission-checked, so a project file with more than one hard link is refused
+   *  here, as the manual says every such file is denied: `import s from "./src/innocent.txt" with { type: "text" }`
+   *  printed a deny-read file through its second name. */
+  hardLinksDenied = false,
 ): { error: string; reaches: ScriptReach[] } | null {
   let mods: { specifier?: unknown; kind?: unknown }[];
   try {
@@ -181,7 +186,9 @@ export function scriptGraphVerdict(
       said.push(`"${abs}" is outside the project`);
       continue;
     }
-    const no = readRefusal(root, rel, fence);
+    const no = readRefusal(root, rel, fence) ?? (hardLinksDenied && multiplyLinkedFile(abs)
+      ? { why: `${rel} has more than one hard link, and while a fenced file has one every such file is kept from a script`, canary: false }
+      : null);
     if (!no) continue;
     reaches.push({ what: `imports ${rel}: ${no.why}`, canary: no.canary });
     // A canary is never named to the model as one: bait that announces itself is not bait.
@@ -194,6 +201,11 @@ export function scriptGraphVerdict(
       `An import is a read: a script may import only what the read action would open.`,
     reaches,
   };
+}
+
+/** A plain file (not a link) with more than one hard link, by lstat (audit S3). */
+function multiplyLinkedFile(abs: string): boolean {
+  try { const st = Deno.lstatSync(abs); return st.isFile && !st.isSymlink && (st.nlink ?? 1) > 1; } catch { return false; }
 }
 
 /** The walk's bound, and the list's: Windows caps a command line at 32,767
@@ -243,7 +255,7 @@ const PROBE = "\u0001prompit\u0001";
  * Past any bound (entries, depth, the list's length) the answer is a REFUSAL:
  * a list that cannot be proven complete is not passed off as one.
  */
-export function scriptDenyList(root: string, fence?: ScriptReadFence, limits?: { ignored?: number; look?: number }): { deny: string[] } | { refuse: string } {
+export function scriptDenyList(root: string, fence?: ScriptReadFence, limits?: { ignored?: number; look?: number }): { deny: string[]; multi?: true } | { refuse: string } {
   const deny = new Set<string>();
   const multi: string[] = [];
   let deniedMulti = false;
@@ -387,7 +399,8 @@ export function scriptDenyList(root: string, fence?: ScriptReadFence, limits?: {
   if (list.join(",").length > SCRIPT_DENY_MAX_CHARS) {
     return { refuse: `${list.length} separate files in this project must be kept from a script, which is more than one command line holds. Put them in a folder and name it whole in deny-read: (folder/**).` };
   }
-  return { deny: list };
+  // Audit S3: whether hard-linked files are denied, for the import check (scriptGraphVerdict's hardLinksDenied).
+  return deniedMulti ? { deny: list, multi: true } : { deny: list };
 }
 
 /**

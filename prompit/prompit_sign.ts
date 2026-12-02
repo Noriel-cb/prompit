@@ -365,6 +365,46 @@ function join(dir: string, name: string): string {
   return dir.replace(/[\\/]+$/, "") + (dir.includes("\\") && !dir.includes("/") ? "\\" : "/") + name;
 }
 
+/* ------------------------------ a tool's other files (audit S16.3) ----------
+ * A tool's script may import helper modules from its own folder, and its folder is readable to it; until now only the
+ * script was hashed, so a helper changed after sealing ran unchecked. `tool` lists every other file in the folder with
+ * its SHA-256 into tool.json's `files`, and PROMPIT re-hashes them all when it loads the tool and again at every run.
+ * Bounded, so the re-hash stays small: a folder past these is refused, never half sealed. A link is refused: a seal
+ * vouches for bytes, and a link's bytes are somewhere else.
+ */
+export const TOOL_FOLDER_MAX_FILES = 256;
+export const TOOL_FOLDER_MAX_DEPTH = 8;
+export const TOOL_FOLDER_MAX_BYTES = 64 * 1024 * 1024;
+
+/** Every file in a tool's folder but tool.json, its seal and the script, by its path under the folder ("/" between the
+ *  parts), sorted; or why the folder cannot be sealed. Used by `tool` here and by PROMPIT's check (prompit_tools.ts). */
+export function toolFolderFiles(toolDir: string, script: string): { files: string[] } | { error: string } {
+  const files: string[] = [];
+  let bytes = 0;
+  const walk = (dir: string, rel: string, depth: number): string | null => {
+    if (depth > TOOL_FOLDER_MAX_DEPTH) return `the tool's folder is more than ${TOOL_FOLDER_MAX_DEPTH} folders deep`;
+    let entries: Deno.DirEntry[];
+    try { entries = [...Deno.readDirSync(dir)]; } catch (e) { return `the tool's folder could not be listed (${(e as Error).name})`; }
+    for (const e of entries) {
+      const sub = rel ? `${rel}/${e.name}` : e.name;
+      if (!rel && (e.name === "tool.json" || e.name === "tool.json" + SEAL_SUFFIX || e.name === script)) continue;
+      const abs = join(dir, e.name);
+      let st: Deno.FileInfo;
+      try { st = Deno.lstatSync(abs); } catch (x) { return `${sub} in the tool's folder could not be read (${(x as Error).name})`; }
+      if (st.isSymlink || e.isSymlink) return `${sub} in the tool's folder is a link, which a seal cannot vouch for`;
+      if (st.isDirectory) { const why = walk(abs, sub, depth + 1); if (why) return why; continue; }
+      if (!st.isFile) return `${sub} in the tool's folder is not a plain file`;
+      if (files.length >= TOOL_FOLDER_MAX_FILES) return `the tool's folder holds more than ${TOOL_FOLDER_MAX_FILES} files`;
+      bytes += st.size;
+      if (bytes > TOOL_FOLDER_MAX_BYTES) return `the tool's folder holds more than ${TOOL_FOLDER_MAX_BYTES / 1048576} MB`;
+      files.push(sub);
+    }
+    return null;
+  };
+  const why = walk(toolDir.replace(/[\\/]+$/, ""), "", 0);
+  return why ? { error: why } : { files: files.sort() };
+}
+
 /* ------------------------------ the library shelf (v11.81) ------------------
  * Libraries the OPERATOR places beside the server (three.min.js and the
  * like), served to any project's Preview and render at /_shelf/<name>. The
@@ -457,9 +497,15 @@ if (import.meta.main) {
       const script = String(m.script ?? "");
       if (!script || /[\\/]/.test(script)) { console.error("tool.json must name a script file inside the tool's folder"); Deno.exit(2); }
       m.script_sha256 = await sha256File(join(toolDir.replace(/[\\/]+$/, ""), script));
+      // Audit S16.3: and every other file in the folder, so a helper module is sealed as the script is.
+      const others = toolFolderFiles(toolDir, script);
+      if ("error" in others) { console.error(`not sealed: ${others.error}`); Deno.exit(2); }
+      const files: Record<string, string> = Object.create(null);
+      for (const f of others.files) files[f] = await sha256File(join(toolDir.replace(/[\\/]+$/, ""), f));
+      m.files = files;
       await Deno.writeTextFile(manifestPath, JSON.stringify(m, null, 2) + "\n");
       const r = await seal(manifestPath, keyPath);
-      console.log(`stamped ${script} (${String(m.script_sha256).slice(0, 12)}…) into ${manifestPath} and sealed it -> ${r.sealPath} under key ${r.fingerprint}. Re-run after ANY edit to the script or the manifest.`);
+      console.log(`stamped ${script} (${String(m.script_sha256).slice(0, 12)}…)${others.files.length ? ` and ${others.files.length} other file(s)` : ""} into ${manifestPath} and sealed it -> ${r.sealPath} under key ${r.fingerprint}. Re-run after ANY edit to the tool's folder or the manifest.`);
     } else if (cmd === "sealkey") {
       // sealkey <dir> (v11.96): the operator's own sealing key, made in <dir>
       // if it is not there. One JSON line, read by the DEPLOY panel; the

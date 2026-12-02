@@ -1146,6 +1146,9 @@ project folder — from Explorer, a script, or a file share; no PROMPIT needed �
 and that Prop starts nothing until the file is removed. The queue waits
 untouched, the roster says "held by .prompit_halt", and both the halt and the
 release are audited. The model can neither create nor remove the file.
+Next version: nor write anything *under* that name (`.prompit_halt/x.txt`), which made the switch a
+folder, so a halt could no longer be placed or removed as a file. The same holds for `PROMPIT.md`,
+`CODIT.md` and their `.sig` seals. Each is refused and counted as a boundary.
 
 **PROMPIT throws that switch itself when a run misbehaves.** Every refusal in a
 loop or Prop run is one of two kinds. Ordinary ones happen in healthy runs — a
@@ -1282,7 +1285,20 @@ tool on your machine. Near names (`mcp.json`, `travis.yml`, `Jenkinsfile.md`) ar
 elsewhere (a hard link) shares its bytes with that name, which may be outside the project.
 Pump and a Prop already refused to write one; Pep now refuses too, with a message naming the
 file. Reading still follows the link. pnpm's `node_modules` is built from hard links, so no
-mode writes there.
+mode writes there. Next version: Pump and a Prop say so in those words too ("has more than one
+hard link"), where they said "path resolves outside the project root (symlink?)". It is still
+counted as a boundary.
+
+**A project reached through a link takes new files (next version).** When the project folder is
+opened through a link or junction whose path is shorter than the real folder's, editing existing
+files worked but every new file was refused as "outside the project" and counted as a strike, so
+three new files stopped the run. The write worker now stops its check at the project folder as you
+opened it. A link *inside* the project is refused as before.
+
+**A path written `res://src/a.txt` is written (next version).** It was judged as `src/a.txt` by
+every fence and then refused by the write worker as a URL, and counted as a strike. It now lands
+on `src/a.txt`, for writes, moves, copies and deletes. A path that starts with `/`, or with the
+project's own full path, is refused as before.
 
 **An action is a fence that starts its own line.** A block like
 ```` ```sandbox ```` counts as an action only when it opens a line, with
@@ -3682,7 +3698,8 @@ is untrue. Two shots are taken, 1024×768 and the smallest window worth supporti
 and a PNG of each lands under `.prompit_run/render/`. A vision engine can look at the PNG with
 `view`; you can open it from the tree. The model can also ask for a look after changing only
 a script, with a `render` block naming the page, once per step; looking is not counted as
-work.
+work. Next version: engines with native tool calls are offered a `render` tool too, only when the
+render self-test passed; it becomes the same `render` block, with the same checks.
 
 **SHOW RENDERS** (v11.75, in the ENGINE popover and on every engine profile) attaches that
 PNG to the same message as the report, so the model sees the page it just changed without
@@ -3947,7 +3964,16 @@ deno run --allow-read --allow-write prompit_sign.ts tool .prompit_tools/fmt C:/P
 ```
 
 PROMPIT refuses a tool whose manifest is unsealed, sealed by another key, or whose script
-has changed since sealing. A manifest may not grant the network at all, may not write
+has changed since sealing. **Next version: every other file in the tool's folder is sealed too.**
+`prompit_sign.ts tool` lists each one (a helper module, a data file, in subfolders too) with its hash
+in the manifest's `files`, and PROMPIT re-hashes them all when it loads the tool and at every run. A
+changed file is refused as a changed script is (and paged); a file the seal does not list, or one it
+lists that is gone, asks you to re-seal. A link in the folder, more than 256 files, more than 8
+folders deep or more than 64 MB is refused. **A tool sealed before this runs only while its folder
+holds nothing but `tool.json`, its seal and the script; re-seal any tool with helper files once.**
+A tool also runs with `--no-config` now, so no `deno.json` above its folder decides its imports, and
+a manifest may not grant `inbox/discord`, `inbox/telegram`, `inbox/slack` or `inbox/email` (or a
+folder holding them): a tool there could be driven to forge a message. A manifest may not grant the network at all, may not write
 into PROMPIT's own folder, may not read PROMPIT's state or secrets, and may not name a
 whole drive. Since v12.69 it may not name a folder that HOLDS PROMPIT's own folder either (a
 grant is the whole folder, so a parent of the install granted the install), nor one that
@@ -4634,7 +4660,22 @@ with an example you can copy. It is the same guide as below, always to hand.
   asks.
 - `max-file-bytes:` — a size ceiling. It can only make PROMPIT's own 2 MB limit *smaller*;
   a rule asking for more is clamped, so a file in your project can never widen its own
-  limits.
+  limits. Write a plain number of bytes. Next version: `max-file-bytes: 2MB` (read as 2 bytes, as
+  before) is now said at the start of the run, and of two `max-file-bytes:` lines the smaller wins
+  (it was the last one). Two `test-timeout:` lines: the shorter wins.
+- **Next version: a glob that starts with `/` names the project root**, as a path does:
+  `deny-read: /private/**` and `canary: /bait.txt` matched nothing before, without a word. `//` is
+  one separator. `allow-write:` is the exception: it lifts a refusal, so `allow-write: /package.json`
+  still matches nothing, and the run says so at its start.
+- **Next version: a second `## PROMPIT-ENFORCE` or `## PROMPIT-DONE` section is read too.** Before,
+  only the first was. Every fence and the lower limits of each ENFORCE section are enforced together
+  (a second section's `allow-write:` lifts nothing), every check of each DONE section is part of the
+  finish line, and the run says the file has more than one. Keep one of each.
+- **Next version: the model's copy of your rules leaves out what PROMPIT enforces from a code fence.**
+  A section written inside a ```` ``` ```` block has always been enforced; its `canary:` bait and its
+  finish line used to stay in the model's copy. A `#note` line inside `## PROMPIT-DONE` no longer cuts
+  the section short in that copy either (it is not a heading, as the parser has always read it).
+  Such a section is left out only up to the fence that closes it: your text after the fence stays.
 - `test-timeout:` — seconds a sandbox script or test may run in a **Pump** run (v12.91), when
   60 is too short for your tests: `test-timeout: 180`. Whole seconds, up to 300; a bigger number is
   held to 300. The model cannot change it, because it cannot write `PROMPIT.md`. The memory,
@@ -4687,9 +4728,14 @@ with an example you can copy. It is the same guide as below, always to hand.
   a file, and a `Deno.bench` file anywhere, does not pass at exit 0 (v12.58): it runs as a plain
   script, so none of those tests ran. Write the check as a plain script that throws when a
   result is wrong (see *The test loop*).
+  **Next version: what it reaches is charged as the `sandbox` action's run is.** The model may
+  have written the script, so an import or read of `canary:` bait stops the run at once, and an
+  import refused or a read the sandbox refused counts as a boundary reach. Before, the finish line
+  refused them and charged nothing.
 - `typecheck: <file.ts>` — the TypeScript file must have no type errors (v12.91), checked with
   the same `deno check` and the same guards as the type check described in *Coding checks in
   Pump*. It is checked in a **Pump** run only; in a Prop's finish line it fails and says so.
+  Next version: an import of `canary:` bait it finds stops the run, as the Pump type check's does.
 - `smoke: <file.html>` — the page's scripts must parse and load without throwing,
   checked against a small DOM stub in the same sandbox. Use it for anything meant
   to open in a browser: a page that throws at load renders its static panels and
@@ -6749,11 +6795,17 @@ failed read, and the file is never read some other way. What stands, plainly:
   their contents, not their names. One listing line changes: an entry that is a link to a
   file *outside* the project shows `?` for its size and time, as a broken link does. The
   reader does not report on a target outside the project.
+  **Next version: the trash is not listed.** `list .prompit_trash` named every file an
+  assistant had deleted; it now answers in the trash's own words, as its reads do, and is not
+  counted. The reader also refuses a file in the trash by its own check, behind PROMPIT's.
 - **Some files a project does not fence can no longer be read.** The deny list is a little
   wider than the fences in two cases. When a fenced file has a hard link, every file in the
   project with more than one hard link is denied. A file with more than one hard link inside
   a generated folder (`dist/`, `node_modules/` and the like) is not on the list, so a hard
-  link there to a fenced file is still read. When a fenced path holds a comma, the
+  link there to a fenced file is still read. Next version: in that case a script or a type check
+  may not *import* a file with more than one hard link either, generated folders included (an
+  import is never checked against the list, so `import s from "./src/innocent.txt"` printed the
+  fenced file it was linked to). It is refused before the script starts and counted as a reach. When a fenced path holds a comma, the
   nearest folder above it without a comma is denied whole. Such a read fails with a reason
   saying so, and it is not counted against the run. Scripts could not read those files
   either.
