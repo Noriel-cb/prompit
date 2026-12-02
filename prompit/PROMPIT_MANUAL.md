@@ -3107,6 +3107,18 @@ both. A file that is not valid UTF-8 text is not patched at all: reading it puts
 U+FFFD in place of every byte that is not UTF-8, and a patch would write that character over
 those bytes. The model is told so, and can still replace the whole file with a `file:` block.
 
+**Glued patches and bare reads (next version).** Inkling 2 Mini writes a patch's opener at
+the end of a sentence (`...before the module.```patch:index.html`), often with no closing
+fence, and a tool's name alone on a line with the path under it (`read_file` then
+`js/main.js:147-192`). Both did nothing. Now a glued ```` ```patch: ```` opener, or a patch
+left open at the very end of a reply, is taken only when its body is a complete quoted hunk,
+so prose that names a patch never writes or draws a refusal. And `read_file`, `read`, `list`,
+`outline` and `view`, written bare outside every fenced block (alone with the path on the
+next line, glued to the end of a sentence, or as `read_file js/a.js` / `read: js/a.js`), are
+read as those actions, with every read guard and cap. Only a plain relative path is taken
+(no `..`, no absolute path or drive), so a stray match is never looked up or counted toward
+containment. Nothing that writes, moves, deletes or runs is ever taken bare.
+
 **Models that speak native tool calls are met halfway.** When the loaded model's chat
 template declares tools and the engine runs with `--jinja`, the loop offers its verbs as
 tool schemas and accepts the engine's tool calls. Each call is turned into the fenced
