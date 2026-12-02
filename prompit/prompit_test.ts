@@ -49990,6 +49990,8 @@ function frameOf(theme) {
   });
   var r = { bad: bad, bd: bd, folded: look(), foldedLines: lines(), outside: outside, count: cards().length };
   [].slice.call($("stream").querySelectorAll(".pgbar")).forEach(function (b) { b.click(); });
+  // Opening the cards can add a scrollbar (Windows), which narrows the THINKING card too: measure it again.
+  th = $("stream").querySelector(".think").getBoundingClientRect();
   r.opened = look(); r.openedLines = lines();
   r.open = [].slice.call($("stream").querySelectorAll(".pgbar")).map(function (b) { return b.getAttribute("aria-expanded"); });
   r.red = getComputedStyle($("stream").querySelector(".turn.sys.err.pg .sysfrom")).color === bad[2];
@@ -70692,7 +70694,7 @@ Deno.test("desktop updates: the installer is offered only under a SHA256SUMS sig
     // Another file of that name: refused, named, and left as it is.
     Deno.writeTextFileSync(target, "the operator's own file\n");
     const other = await press(good);
-    assert(other.status === 409 && String(other.body.error).includes(target) && /is not this installer\. It was left as it is/.test(String(other.body.error)), "refused and named: " + JSON.stringify(other.body));
+    assert(other.status === 409 && String(other.body.error).replaceAll("\\", "/").includes(target) && /is not this installer\. It was left as it is/.test(String(other.body.error)), "refused and named: " + JSON.stringify(other.body));
     assertEquals(Deno.readTextFileSync(target), "the operator's own file\n", "never written over");
     Deno.removeSync(target);
     // Each refusal: nothing in Downloads, the work folder gone.
@@ -70769,7 +70771,8 @@ Deno.test("desktop updates: the sums command writes SHA256SUMS in sha256sum's fo
     ];
     for (const [what, add, re] of refused) {
       const before = Deno.readTextFileSync(`${root}/rel/SHA256SUMS`);
-      add();
+      // Windows makes a link only with the symlink privilege; without it that one case cannot be set up here.
+      try { add(); } catch (e) { if (what === "a link" && Deno.build.os === "windows") continue; throw e; }
       await urRejects(UPD_PKG.writeSums(`${root}/rel`, `${root}/k/prompit_signing.key`), re, what);
       assertEquals(Deno.readTextFileSync(`${root}/rel/SHA256SUMS`), before, `${what}: SHA256SUMS is left as it was`);
       for (const n of ["sub", "link.txt", "two words.txt", "prompit_signing.key"]) try { Deno.removeSync(`${root}/rel/${n}`); } catch { /* not this one */ }
