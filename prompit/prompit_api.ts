@@ -84,8 +84,14 @@ export async function loopAuditClearEndpoint(req: Request): Promise<Response> {
   const body = await req.json().catch(() => ({} as Record<string, unknown>));
   const project = typeof body.project === "string" ? body.project : "";
   if (!Object.hasOwn(state().projects, project)) return json({ error: "unknown project" }, 404);
+  // Audit wave B (M7.1): not under a run that is writing to it, the same gate the snapshot clear has; and the clear goes
+  // off the machine as an alert, because the record it empties is the one an intruder would want gone.
+  if (projectRunHeld(project) || propWorking(project)) {
+    return json({ error: "a task is running in this project right now, and it is writing to this audit log. Stop it first, then clear." }, 409);
+  }
   try { clearAuditLog(project); }
   catch (e) { return json({ error: redactSecrets("could not clear the audit log: " + String(e)) }, 500); }
+  appendAlert("audit-cleared", project, "the operator cleared the audit log", "warn");
   return json({ ok: true });
 }
 
@@ -214,7 +220,10 @@ export async function snapshotClearEndpoint(req: Request): Promise<Response> {
     return json({ error: "a task is running in this project right now, and the point it took before it started is in that store. Stop it first, then clear." }, 409);
   }
   const ok = clearSnapshots(project);
-  if (ok) loopAudit(project, "snapshot-clear", "the operator emptied the snapshot store");
+  if (ok) {
+    loopAudit(project, "snapshot-clear", "the operator emptied the snapshot store");
+    appendAlert("snapshots-cleared", project, "the operator emptied the snapshot store", "warn");   // audit wave B (M7.1)
+  }
   return ok ? json({ ok: true }) : json({ error: "the store could not be removed" }, 500);
 }
 

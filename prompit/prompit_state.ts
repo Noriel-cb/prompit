@@ -1395,6 +1395,26 @@ export let alertHead: { seq: number; hash: string } | null = null;
  *  land, so a gap in the off-box record is never silent (v11.32). */
 export let alertsDropped = 0;
 
+/** The seq the stream stands at when its last line has none (M3): the last line, scanning back through the live file
+ *  and then `.1`, whose seq is a finite number above 0, plus the lines after it; the count of every line when none has
+ *  one. Exported for its test. */
+export function seqPastTornTail(file: string): number {
+  let after = 0;
+  let total = 0;
+  for (const f of [file, file + ".1"]) {
+    let lines: string[] = [];
+    try { lines = Deno.readTextFileSync(f).split("\n").filter((l) => l.length); } catch { continue; /* absent */ }
+    total += lines.length;
+    for (let i = lines.length - 1; i >= 0; i--) {
+      let v: unknown = null;
+      try { v = (JSON.parse(lines[i]) as { seq?: unknown } | null)?.seq; } catch { v = null; }
+      if (typeof v === "number" && Number.isFinite(v) && v > 0) return v + after;
+      after++;
+    }
+  }
+  return total;
+}
+
 export function primeAlertHead(): { seq: number; hash: string } {
   if (alertHead) return alertHead;
   const last = lastLineOf(ALERTS_FILE);
@@ -1419,11 +1439,13 @@ export function primeAlertHead(): { seq: number; hash: string } {
     // highest seq it has delivered, so every alert after that, containment
     // included, was silently dropped off-box for ever, while the chain
     // verifier — which checks hashes and not numbers — reported ok.
-    let n = 0;
-    for (const f of [ALERTS_FILE + ".1", ALERTS_FILE]) {
-      try { n += Deno.readTextFileSync(f).split("\n").filter((l) => l.length).length; } catch { /* absent */ }
-    }
-    seq = n;
+    //
+    // ...AND A TORN TAIL DOES NOT FORGET THE NUMBERS BEFORE IT (audit wave B, M3). Counting lines is only right while
+    // the count matches the numbering, and after one rotation it does not: a live file of one line numbered 50000 and a
+    // torn line after it counted 2, and the courier, at 50000 already, discarded everything that followed. Now the
+    // last line that does carry a number is found, live file first and then `.1`, and the count goes on from it plus
+    // the unreadable lines after it. The line count is only the answer when no line carries a number at all.
+    seq = seqPastTornTail(ALERTS_FILE);
   }
   alertHead = { seq, hash: sha256HexSync(last) };
   return alertHead;

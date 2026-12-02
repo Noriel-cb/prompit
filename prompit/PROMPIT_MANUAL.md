@@ -1690,7 +1690,8 @@ files, so those are never restored and never sit in the store; the copies live
 beside PROMPIT, not in your project, where the model can neither read nor
 write them. **clear all** empties the store for that project; the project
 itself is untouched, and it is refused while a task is running there, because
-the point that task took before it started is in that store.
+the point that task took before it started is in that store. Since the next version,
+emptying it also sends a *Rollback points cleared* alert to your phone (medium).
 
 **A file your rules fence is not copied either** (v12.52). A file under a
 `canary:` or `deny-read:` rule is one you said the model has no business
@@ -4055,7 +4056,9 @@ Two things deletion does not do, and both are said in the confirmation:
 * **It does not clear the audit log.** That is the record of what a Prop actually did
   to your files while you were not watching, so it is not something a tidy-up of the
   task list takes with it. There is a **Clear** button on the **AUDIT LOG** section in
-  the Prop's LOGS view when you do want it, and that cannot be undone.
+  the Prop's LOGS view when you do want it, and that cannot be undone. Since the next
+  version it is refused while a run or a Prop task is working in that project, and each
+  clear sends an *Audit log cleared* alert to your phone (medium).
 
 Deleting a project deletes its Prop's queue and schedules, so a new project on the
 same folder never inherits work nobody asked for. It keeps the task records and the
@@ -6721,6 +6724,9 @@ A wall that is OFF, or a ceiling that is missing, is said as before: in capitals
 in brackets and what that leaves standing (for example *fence list OFF (too many files), fenced
 files kept back by PROMPIT's own checks only*). Nothing is dropped: before the short line is
 shown, the full line as it read before is written to the folder's audit log as `sandbox-line`.
+Since the next version, a read wall that is off (the reader's kernel wrap, or a fence list that
+cannot be made complete) also sends a *Read wall off* alert to your phone (medium), once for each
+project and each of the two walls until PROMPIT restarts, so two runs in a row page once.
 
 **Reads in Pump and Prop mode (next version).** A loop's reads (`read`, `outline`, `view`,
 `list`, `search`, and the picture an outbox request names) no longer happen in PROMPIT's own
@@ -6855,17 +6861,29 @@ failing to write two minutes running (medium); a Prop reaching its daily
 ceiling, someone throwing or removing the halt file, PROMPIT itself
 starting, a path the model gave that names nothing (*Malformed path refused*, v12.5,
 never a strike), and a **heartbeat** every 30 minutes while any Prop exists (low).
+Since the next version also: a project's audit log cleared, its rollback points emptied, a
+read wall off (see **The run's first lines** in section 9), and a page in the Preview asking for bait (medium; its own
+kind, *Bait file asked for in the Preview*, because the Preview refuses the file and stops no
+run; the daily summary counts it with the runs' bait). A blocked action names its guard for
+every guard PROMPIT has, so none reads as the general sentence any more.
 A courier installed before v12.5 does not know the malformed-path kind and will call it
 "a kind this courier does not know yet"; reinstalling the courier from DEPLOY fixes the
 wording.
 Heartbeats are not forwarded; their *absence* is — after an hour of silence
 the courier sends "PROMPIT has gone SILENT", because a killed alarm looks exactly like
 one with nothing to say. A line that will not parse is reported once, not on
-every poll; a Prop watcher that switched itself off after six wakes in an
+every poll (since the next version each damaged line once: the courier remembers the last 64,
+where it remembered one, so two damaged lines no longer take turns paging); a Prop watcher that switched itself off after six wakes in an
 hour (medium, so an unattended collaboration that has gone quiet is not
 silent); an alerts file the courier cannot *read* (a permission, as
 opposed to one not written yet) is reported once, after two polls in a row
-fail, and its recovery once. Once a day, at the configured hour on the local calendar, it sends a digest of
+fail, and its recovery once. Since the next version, an alerts file that is **gone or empty**
+on two checks in a row, after the courier has delivered alerts, sends one top-priority *Alert log
+missing or emptied* (two checks, because a rotation renames the file before it writes the next
+one); it is sent again only after the file has had lines again. And when PROMPIT rotates its
+alerts file (`alerts.jsonl` to `alerts.jsonl.1`, at 4 MB) between two checks, the alerts that
+went into `.1` unread are read from there and sent, with the chain checked across the two files,
+where the courier used to report a broken chain and a gap. Once a day, at the configured hour on the local calendar, it sends a digest of
 counts, so a missing digest is itself the signal. Since v12.64, with a **MORNING REPORT** set in PROPS,
 the digest rides inside the report instead (one message, the counts starting again from it), and is
 sent on its own again on any day no report has come in the last 26 hours, so the signal stays.
@@ -6915,7 +6933,12 @@ state; the courier checks it on every poll and pushes a top-priority message
 if it breaks. And because every alert carries the project's audit-chain head
 at that moment, Gotify's own message history on another machine holds
 anchors a local rewrite cannot reach. An audit log written before this
-existed is not rejected: its last old line becomes the first link. Since v12.75, when the
+existed is not rejected: its last old line becomes the first link. Since the next version,
+a record that has lines and **not one chained line** reads as broken (at line 1). That is what
+removing every chain field leaves; a log written before chaining and never added to since reads
+the same way and is flagged too, since nothing on disk tells the two apart. A record that is
+there but **cannot be read** (a folder in its place, a permission) reads as broken too, where it
+used to read as "no file"; only a record that does not exist yet is "no file". Since v12.75, when the
 break is "an unchained line after chained ones" and it looks like a write cut short (the line
 after it links to it as it stands, or the file ends inside it), the words add "(torn by a power
 cut?)". It is still reported as a break, at the same line and the same level: you decide what
@@ -9562,7 +9585,9 @@ by a forget, and how many belong to no project at all, with their total size.
 It never deletes any of them — that is yours to do, by hand, when you are sure.
 And it verifies every registered project's **audit chain** and the alert
 stream's, naming the first broken line if there is one — the same check a run
-now makes at its own start and stop. It counts **orphaned chains** too: the
+now makes at its own start and stop, and since the next version the install's own two
+records too, `_install` (DEPLOY, the halls and the connectors) and `_profiles` (the engine
+settings), which it used to count among the orphaned ones and never verify. It counts **orphaned chains** too: the
 audit logs of projects you have since forgotten. Those are kept on purpose —
 they are the record of what an unattended model did to files that may still be
 there — but until now nothing could tell you they existed, because the folder

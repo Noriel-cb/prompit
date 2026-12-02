@@ -334,6 +334,18 @@ export const READ_WALL_KEPT = "the read wall keeps this file back: it shares a h
  *  refusing on their own; `readerFile` starts a stand-in reader in place of prompit_reader.ts. */
 export const READ_WALL_TEST_SEAM: { openChecks: boolean; readerFile: string | null } = { openChecks: false, readerFile: null };
 
+/** Audit wave B (M7.5): a read wall that runs degraded (the kernel wrap off, or the fence list not complete) was said in
+ *  the audit log and the chat only, never off the machine. Now it pages too, at "warn", once per project and per kind of
+ *  degradation in each server start, so two runs in a row page once and a page stays worth reading. Keyed on the record
+ *  directory, as the chain heads are. */
+export const readWallOffAlerted = new Set<string>();
+export function alertReadWallOff(project: string, which: "wrap" | "list", why: string): void {
+  const key = `${loopDirFor(project)}\n${which}`;
+  if (readWallOffAlerted.has(key)) return;
+  readWallOffAlerted.add(key);
+  appendAlert("read-wall-off", project, why, "warn");
+}
+
 /** Where a model's path really is, root-relative (read wall 2, item 3): a link inside the project followed, the spelling
  *  made plain. */
 export function realRelIn(root: string, rel: string, abs: string): string {
@@ -1239,7 +1251,11 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // silent, said on the line below, and audited once when bubblewrap was there and the wrap still failed (a missing
       // bubblewrap is today's note, on the same line).
       const readerWrapAtStart = probe.readerWrap ?? null;
-      if (readerWrapAtStart && !readerWrapAtStart.on && readerWrapAtStart.tried) loopAudit(project, "read-wall", `the kernel wrap is off for this run: ${readerWrapAtStart.note ?? "not attempted"}`);
+      if (readerWrapAtStart && !readerWrapAtStart.on && readerWrapAtStart.tried) {
+        const why = `the kernel wrap is off for this run: ${readerWrapAtStart.note ?? "not attempted"}`;
+        loopAudit(project, "read-wall", why);
+        alertReadWallOff(project, "wrap", why);
+      }
       // Next version (the short start notes): the chat shows the short line (sandboxStartLine); the full wording, as the
       // line read before, goes to the audit log first, once per run, so nothing it said is lost.
       const listOffAtStart = "refuse" in readListAtStart ? readListAtStart.refuse : null;
@@ -1572,7 +1588,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           const made = await readerDenyList(root, scriptFence, controller.signal);
           if ("refuse" in made) {
             // Item 12: the reader starts without it, and reads are served. Audited once each time the reason changes.
-            if (readWall.off !== made.refuse) loopAudit(project, "read-wall", `the fence list is off for this project: ${made.refuse}`);
+            if (readWall.off !== made.refuse) {
+              loopAudit(project, "read-wall", `the fence list is off for this project: ${made.refuse}`);
+              alertReadWallOff(project, "list", `the fence list is off for this project: ${made.refuse}`);
+            }
             readWall.off = made.refuse;
             readWall.deny = null;
           } else {
@@ -3138,7 +3157,11 @@ export function outboxReads(project: string, root: string, at: string) {
     if (deny === undefined) {
       builds++;
       const made = await readerDenyList(root, scriptFenceFor(rulesNow()));
-      if ("refuse" in made) { loopAudit(project, "read-wall", `the fence list is off for this project: ${made.refuse}`); deny = null; }
+      if ("refuse" in made) {
+        loopAudit(project, "read-wall", `the fence list is off for this project: ${made.refuse}`);
+        alertReadWallOff(project, "list", `the fence list is off for this project: ${made.refuse}`);
+        deny = null;
+      }
       else deny = made.deny;
     }
     return {
