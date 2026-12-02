@@ -726,12 +726,12 @@ export const LOOP_DRAFT_BLOCKS = 5;
 /** An action fence as parseActions reads one: a header, or a verb opening the label. */
 // v12.75 (review g4 L8): `image:` is one of them (parseActions reads ```image:<path>), so a picture asked for right after a
 // read was cut as a result the model had made up, drew as a draft block, and counted as one at a handoff.
-// AUD: and ```transcribe, a verb as view is. EMB: and ```meaning, as search is.
+// AUD: and ```transcribe, a verb as view is, and ```speak as transcribe is. EMB: and ```meaning, as search is.
 /** v12.91: a file the code checks look at, and how many of them one step's checks cover. */
 const CODE_FILE_RE = /\.(js|mjs|ts|mts)$/i;
 const CODECHECK_MAX_FILES_PER_STEP = 3;
 
-const ACTION_FENCE_RE = /^(file|patch|continue|image|video):|^(read|search|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|meaning)/i;
+const ACTION_FENCE_RE = /^(file|patch|continue|image|video):|^(read|search|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|speak|meaning)/i;
 /** ACTION_FENCE_RE, or a ```<language>:<path> block (v12.73), which parseActions reads as a file block too. */
 const isActionFence = (info: string): boolean => ACTION_FENCE_RE.test(info) || labelledFileInfo(info) !== null;
 /** A fence line that may open a block whose path is on the NEXT line (v12.101): ```file, ```file:, ```write_file, or a
@@ -2470,6 +2470,8 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       const videosThisStep: string[] = [];
       // AUD: the transcripts this step wrote, counted in wroteThisStep and named apart in the STATE line, as images are.
       const transcriptsThisStep: string[] = [];
+      // AUD: and the speech files it wrote, likewise.
+      const speechThisStep: string[] = [];
       // The pages this step's render reported on (v12.74), for what a made-up <render> tag is told (inventedTagNote).
       const renderedThisStep: string[] = [];
       // Where this step's own writes begin in the cycle's list (v11.75), so
@@ -2674,6 +2676,34 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           } else {
             deps.audit("transcribe-refused", `${r.rel}: ${r.error ?? "unknown"}`);
             say("transcribes", 0, "refused", `[transcribe NOT done: ${r.rel}: ${redactSecrets(r.error ?? "unknown")}]`);
+          }
+        }
+      }
+
+      // SPEECH FILES (AUD): ONE per step, made by PROMPIT with the audio model, only once the operator ticked "Pump and
+      // Prop may make speech" and the model can speak, through this run's read and write guards and the sandboxed worker
+      // (deps.speak). A WAV already there is never written over for a model. Absent: refused by name, nothing spoken.
+      if (plan.speaks.length) {
+        if (!deps.speak) {
+          obs.push("[speak REFUSED: PROMPIT makes no speech in this run (the operator has not ticked \"Pump and Prop may make speech\" under AUD, or the audio model cannot speak).]");
+          acts.rest("speaks", 0, "refused", obs[obs.length - 1]);
+        } else {
+          const rel = plan.speaks[0];
+          if (plan.speaks.length > 1) { obs.push(`[speak: one per step; not spoken this step: ${plan.speaks.slice(1).join(", ")}.]`); acts.rest("speaks", 1, "not run", obs[obs.length - 1]); }
+          let r: Awaited<ReturnType<NonNullable<LoopDeps["speak"]>>>;
+          try { r = await deps.speak(rel); } catch (e) { r = { ok: false, rel, error: (e as Error).message }; }
+          if (r.ok && r.out) {
+            speechThisStep.push(r.out);
+            filesWritten++; wroteThisStep++; noteWritten(r.out); deps.onFileWritten(r.out);
+            ledger.delete(r.out);
+            placedThisRun.add(fileOpKey(r.out));
+            // The text itself is never logged: who, the file, its characters, the pieces, the length and the size.
+            deps.audit("speech", `${r.rel} -> ${r.out}: ${r.chars ?? 0} characters, ${r.pieces ?? 0} piece(s), ${Math.round(r.seconds ?? 0)} s, ${r.bytes ?? 0} bytes (the run)`);
+            acts.done("speaks", 0);
+            obs.push(`[speech written: ${r.out} (${Math.round(r.seconds ?? 0)} s, ${kb(r.bytes ?? 0)}, from ${r.chars ?? 0} characters of ${r.rel}). It is audio: do not read it, view it or render it.]`);
+          } else {
+            deps.audit("speech-refused", `${r.rel}: ${r.error ?? "unknown"} (the run)`);
+            say("speaks", 0, "refused", `[speak NOT done: ${r.rel}: ${redactSecrets(r.error ?? "unknown")}]`);
           }
         }
       }
@@ -3815,8 +3845,9 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       // never of what was asked for; a refusal is its own line below.
       const imagesNote = (imagesThisStep.length ? ` · made ${imagesThisStep.length} image(s) (landed: ${imagesThisStep.join(", ")})` : "")
         + (videosThisStep.length ? ` · made ${videosThisStep.length} video(s) (landed: ${videosThisStep.join(", ")})` : "");
-      const transcriptsNote = transcriptsThisStep.length ? ` · PROMPIT wrote ${transcriptsThisStep.length} transcript(s) (landed: ${transcriptsThisStep.join(", ")})` : "";
-      const stateLine = `[STATE after cycle ${cycle} step ${it + 1}: wrote ${wroteThisStep - imagesThisStep.length - videosThisStep.length - transcriptsThisStep.length} file(s) (landed)${imagesNote}${transcriptsNote} · patched ${patchedThisStep} (landed) · ${testNote} · next step thinking: ${stepThinkPolicy(false, lastTestFailed, lastStepCut)}]`;
+      const transcriptsNote = (transcriptsThisStep.length ? ` · PROMPIT wrote ${transcriptsThisStep.length} transcript(s) (landed: ${transcriptsThisStep.join(", ")})` : "")
+        + (speechThisStep.length ? ` · PROMPIT wrote ${speechThisStep.length} speech file(s) (landed: ${speechThisStep.join(", ")})` : "");
+      const stateLine = `[STATE after cycle ${cycle} step ${it + 1}: wrote ${wroteThisStep - imagesThisStep.length - videosThisStep.length - transcriptsThisStep.length - speechThisStep.length} file(s) (landed)${imagesNote}${transcriptsNote} · patched ${patchedThisStep} (landed) · ${testNote} · next step thinking: ${stepThinkPolicy(false, lastTestFailed, lastStepCut)}]`;
 
       // What actually happened, not what was requested. A read that failed, a
       // write that was refused, and a write whose bytes were already on disk

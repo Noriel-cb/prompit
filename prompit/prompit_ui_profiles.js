@@ -1081,6 +1081,8 @@ function audPaintSettings(d) {
   $("eaud-speak").checked = s.speakReplies === true;
   audPaintSpeakRows(audSpeakWhy(d));
   $("eaud-on").checked = d.on !== false;
+  // OFF until ticked: only a stored true shows it on.
+  $("eaud-speech").checked = d.speech_on === true;
   if ("loaded" in d) audLoadedNow = d.loaded || null;
   audPaintNote();
   paintTypeDots();
@@ -1101,15 +1103,16 @@ function audSpeakWhy(d) {
  *  (aria-disabled, still reachable by keyboard), with the reason as their hover; a change is refused in audSetupChanged.
  *  The reason is text only. */
 function audPaintSpeakRows(why) {
-  for (const id of ["eaud-voice-g", "eaud-speak-l"]) {
+  for (const id of ["eaud-voice-g", "eaud-speak-l", "eaud-speech-l"]) {
     $(id).classList.toggle("disabled", !!why);
     if (why) $(id).title = why; else $(id).removeAttribute("title");
   }
-  for (const id of ["eaud-voice", "eaud-speak"]) {
+  for (const id of ["eaud-voice", "eaud-speak", "eaud-speech"]) {
     if (why) $(id).setAttribute("aria-disabled", "true"); else $(id).removeAttribute("aria-disabled");
   }
   $("eaud-voice").title = why || "The voice replies are read in";
   if (why) $("eaud-speak").title = why; else $("eaud-speak").removeAttribute("title");
+  if (why) $("eaud-speech").title = why; else $("eaud-speech").removeAttribute("title");
 }
 /** LANGUAGE's choices, from the server's list: auto, then each language by its English name. */
 function audFillLanguages(list, value) {
@@ -1155,6 +1158,7 @@ function audOnStatus(job, loaded) {
   audJob = job && typeof job === "object" ? job : null;
   if (loaded !== undefined) audLoadedNow = typeof loaded === "string" && loaded ? loaded : null;
   if (engType === "audio") audPaintNote();
+  speakProgress(audJob);
 }
 async function audLoadSettings() {
   const r = await api("/api/audio/status").catch(() => null);
@@ -1225,6 +1229,19 @@ async function audToggleOn() {
     if (!ok) { box.checked = false; return; }
   }
   await audSave({ on: box.checked }, "whether Pump and Prop may transcribe");
+}
+/** "Pump and Prop may make speech": off until ticked. Greyed while the setup cannot speak (the change is put back and
+ *  nothing is saved); turning it ON asks first, as the transcribe tick does; turning it off does not. */
+async function audToggleSpeech() {
+  const box = $("eaud-speech");
+  if (audSpeakWhy(audShown || {})) { box.checked = !!(audShown && audShown.speech_on === true); return; }
+  if (box.checked) {
+    const ok = await prompitConfirm("Let Pump and Prop make speech?",
+      "A model in a Pump or Prop run can then ask PROMPIT to read a .txt or .md file in its project aloud with the audio model. The speech is written beside it as a .wav through the same refusals as a file; one already there is never written over. The text goes only to the local audio model.",
+      "Let them", false);
+    if (!ok) { box.checked = false; return; }
+  }
+  await audSave({ speech: box.checked }, "whether Pump and Prop may make speech");
 }
 
 /* ---- DCN, the engine settings' third type (v12.76) ----

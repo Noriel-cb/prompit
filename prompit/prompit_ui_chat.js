@@ -32,7 +32,7 @@ function nextLineFileAt(lines, i) {
    path. The server writes it only
    as a new file; the card cannot know which, so it says so. A test runs both. */
 const LABEL_NOT_A_FILE_RE = new RegExp("^(" + ["file", "continue", "patch", "image", "video", "run", "read", "outline", "view", "tool", "list", "move", "copy",
-  "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "meaning", "diff", "udiff", "output", "console", "terminal", "stdout", "stderr", "log",
+  "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning", "diff", "udiff", "output", "console", "terminal", "stdout", "stderr", "log",
   "shell-session", "sh-session"].join("|") + ")", "i");
 function labelledFileInfo(info) {
   const m = /^([A-Za-z][A-Za-z0-9+#_-]{1,23}):(.+)$/.exec(String(info == null ? "" : info).trim());
@@ -136,7 +136,7 @@ function scanFences(content, finished = false, stray = null) {
   // make_image or make_video call, were drawn as prose and a stray "shown, not run" while the server made them. Never
   // inside a file block: there the server's extractFileFences reads such a line as the file's closer with prose after
   // it (three backticks) or as body (four or more), and the rules below go on doing the same.
-  const verbInfo = (s) => /^(run|read|outline|view|transcribe|tool|list|delete|skill|search|meaning|check|sandbox|render|image:|video:)/.test(s);
+  const verbInfo = (s) => /^(run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|meaning|check|sandbox|render|image:|video:)/.test(s);
   // A bare ``` at depth zero inside a three-backtick file block: the file's
   // closer, or the opener of an unlabelled inner block? The server's
   // bareFenceOpensInner answers by lookahead (next bare fence with no blank
@@ -1043,7 +1043,7 @@ function actionPhrase(info, body) {
   // by move and copy (`replace` anywhere in them). Every other verb takes what it acts on from the block's body, so the
   // card names that and never the words beside the verb. A path-on-the-next-line slip is the server's own whole-word,
   // any-case check (patch, file, continue, image), which only says nothing ran.
-  const vm = /^(run|read|outline|view|transcribe|tool|list|move|copy|delete|skill|search|meaning|check|sandbox|render)/.exec(s);
+  const vm = /^(run|read|outline|view|transcribe|speak|tool|list|move|copy|delete|skill|search|meaning|check|sandbox|render)/.exec(s);
   const word = s.split(/\s+/)[0].toLowerCase();
   const head = vm ? vm[1] : /^(patch|file|continue|image)$/.test(word) && s.toLowerCase() === word ? word : "";
   const rest = vm ? s.slice(head.length) : "";
@@ -1076,6 +1076,8 @@ function actionPhrase(info, body) {
     case "outline": return slip(firstLine(0), false) ? notRun(firstLine(0)) : { verb: "outlined", target: firstLine(0) };
     case "view":    return slip(firstLine(0), false) ? notRun(firstLine(0)) : { verb: "viewed", target: firstLine(0) };
     case "transcribe": return slip(firstLine(0), false) ? notRun(firstLine(0)) : { verb: "transcribed", target: firstLine(0) };
+    // AUD: the speech is written beside the text as <name>.wav (the server's speechRel).
+    case "speak":   return slip(firstLine(0), false) ? notRun(firstLine(0)) : { verb: "spoke", target: firstLine(0) + (/\.(txt|md)$/i.test(firstLine(0)) ? " into " + firstLine(0).replace(/\.(txt|md)$/i, "") + ".wav" : "") };
     case "tool":    return { verb: "ran the tool", target: firstLine(0) };
     case "list":    return slip(firstLine(0), false) ? notRun(firstLine(0)) : { verb: "listed", target: firstLine(0) || "the project" };
     case "search":  return { verb: "searched for", target: firstLine(0) };
@@ -1126,7 +1128,7 @@ const LIVE_TOOL_VERBS = {
   write_file: "writing", patch_lines: "patching", patch_text: "patching", read_file: "reading", outline: "outlining",
   search: "searching for", list: "listing", sandbox: "running", skill: "loading the skill", move: "moving", copy: "copying",
   delete: "deleting", view: "attaching", tool: "running the tool", make_image: "making the image", make_video: "making the video",
-  transcribe: "transcribing", meaning: "searching by meaning for", task_complete: "declaring the task complete",
+  transcribe: "transcribing", speak: "speaking", meaning: "searching by meaning for", task_complete: "declaring the task complete",
 };
 function liveToolText(d) {
   const name = String((d && d.name) || "");

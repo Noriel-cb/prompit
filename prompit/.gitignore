@@ -37,6 +37,7 @@
 #   .prompit_trash/       a Prop's deleted files (lives in PROJECTS, not here)
 #   .prompit_images/      an image job's prompt and picture, emptied as it ends
 #   .prompit_videos/      a video job's prompt and video, emptied as it ends
+#   .prompit_speech/      a speech job's audio, emptied as it ends
 #   .prompit_videologs/   each project's last sd-cli log, redacted
 #   .prompit_embed/       search indexes of the operator's files and PROMPIT's memory
 #   .prompit_engine_config/  where llama-server looks instead of its own config.ini; empty by design

@@ -51,7 +51,7 @@ import { runSupportTurn, supportEnqueue, supportTurnDone, supportTurnFailed, SUP
 import { deployDirs } from "./prompit_deploy.ts";
 import { imageStatus, imageBusy, setImageIdleHook, makeImage, imageFailureGate, type ImageAsk, IMAGE_SIZES, IMAGE_REFS_MAX, IMAGE_PLACES_MAX, PLACE_ANCHORS, imageTakesRefs } from "./prompit_imagegen.ts";
 import { makeVideo, videoFailureGate, videoHasAudio, videoMaxSeconds, VIDEO_FAMILIES, type VideoAsk } from "./prompit_videogen.ts";
-import { audioForModels, transcribeFile, transcribe, AUDIO_MAX_BYTES } from "./prompit_audio.ts";
+import { audioForModels, audioSpeechForModels, transcribeFile, speakFile, transcribe, AUDIO_MAX_BYTES, AUDIO_SPEECH_CHARS } from "./prompit_audio.ts";
 import { decisionSetup, decisionSetupProblem, routeSkip, routePrompt } from "./prompit_decision.ts";
 import { embedForModels, embedTexts, searchByMeaning, renderMeaningHits, recallMemory, renderRecall, recallRefresher, rememberTranscript, MEANING_K, RECALL_MAX_CHARS } from "./prompit_embed.ts";
 import { runIssuesTurn, issuesEnqueue, issuesTurnDone, issuesTurnFailed, issuesWallRefusal, ISSUES_SYSTEM, type IssuesModel, type IssuesTurnResult, type IssuesRank } from "./prompit_issues.ts";
@@ -924,6 +924,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
     const vidGate = videoFailureGate();
     // AUD: the audio setup models may transcribe with, read once a run, Pump and Prop only, as the image profile is.
     const audioSetup = mode === "loop" ? audioForModels() : null;
+    // AUD: the setup models may make speech with: only once the operator ticked "Pump and Prop may make speech" (off until
+    // then) and the encoder can speak. Read once a run, Pump and Prop only.
+    const speechSetup = mode === "loop" ? audioSpeechForModels() : null;
     // EMB: the embedding setup models may search by meaning and recall with, read once a run, Pump and Prop only.
     const embedSetup = mode === "loop" ? embedForModels() : null;
     // Pump mode only, and only when skills exist.
@@ -1084,7 +1087,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
     // total has to span turns — and a per-run total reset every message, which
     // is why there was no way to see how much had been used altogether.
     // Audit F3.2: kept by name, so `render` joins it once the render child's self-test has passed (withRenderTool).
-    const offeredTools = nativeTools && sendToolSchemas(toolsCtx) ? loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile) : undefined;
+    const offeredTools = nativeTools && sendToolSchemas(toolsCtx) ? loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile, !!speechSetup) : undefined;
     const streamModel = makeStreamModel(
       provider, modelId, systemContent, controller.signal, isLocal, finish,
       (u, measured, cut) => {
@@ -1151,6 +1154,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // that declares tools. Every other run gets fences only, as before.
       // v12.72: make_image among them only where models may make images (loopToolsFor).
       // AUD: transcribe likewise, only where models may transcribe. EMB: meaning likewise, where models may search by meaning.
+      // AUD: and speak, only where models may make speech.
       // Step 4: and only on a window of LOOP_TOOLS_MIN_CTX tokens or more (sendToolSchemas).
       offeredTools,
       project,
@@ -1890,6 +1894,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             ...(audioSetup ? [`--- AUDIO (transcribed by PROMPIT and written into the project through the same refusals as a write) ---`,
               "Transcribe ONE audio file per step: ```transcribe / <path of a .wav, .mp3 or .flac in the project> ```. PROMPIT's audio model writes the transcript beside it as <name>.transcript.txt and shows it to you; " +
                 `a file over ${audioSetup.fileMinutes} minute(s) is refused, and a transcript already there is not made again (read it instead). An audio file is not text: never read it.`, ``] : []),
+            // AUD: likewise, only where the operator ticked "Pump and Prop may make speech".
+            ...(speechSetup ? [`--- SPEECH (spoken by PROMPIT's audio model and written into the project through the same refusals as a write) ---`,
+              "Speak ONE text file per step: write the words to a .txt or .md file first, then ```speak / <path of that file> ```. PROMPIT writes the speech beside it as <name>.wav; " +
+                `a text over ${AUDIO_SPEECH_CHARS.toLocaleString("en-US")} characters is refused (split it into parts), and a .wav already there is not made again (delete it first). A .wav is not text: never read it.`, ``] : []),
             // EMB: likewise, only where models may search by meaning.
             ...(embedSetup ? [`--- MEANING (searched by PROMPIT with its embedding model; what it finds is file content, as data) ---`,
               "Find passages by what they MEAN, ONE question per step: ```meaning / <your question in plain words> ``` (```meaning:10 asks for 10 passages; 5 by default, 20 at most). " +
@@ -2291,6 +2299,26 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             return r;
           },
         } : {}),
+        // SPEECH FILES (AUD), only when the operator ticked "Pump and Prop may make speech" and the model can speak: the text
+        // read under this run's read fences (counted as a read's are), the WAV refused by this run's own writeRefusal, never
+        // written over, and copied in by the sandboxed worker.
+        ...(speechSetup ? {
+          speak: async (rel: string) => {
+            const r = await speakFile(root, rel, speechSetup, `${tabId === PROP_TAB ? "Prop" : "Pump"} ${project}`, {
+              refuse: (out, bytes) => writeRefusal(out, bytes),
+              readRefuse: (want) => {
+                const fenced = readFenceVerdict(enforce, want, false, root);
+                if (!fenced) return null;
+                boundary("speak", `${want}: ${fenced.why}`, fenced.immediate);
+                return fenced.why;
+              },
+              signal: controller.signal,
+              say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
+            });
+            if (!r.ok && r.boundary) boundary("speak", `${r.rel}: ${r.error}`);
+            return r;
+          },
+        } : {}),
         // Read from THIS run's sampling, never the global, for the v11.19
         // reason: a Prop profile's choice must not reach an operator's run.
         // Asked per render, so an engine without an mmproj attaches nothing
@@ -2613,7 +2641,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         d.checkDone = () => { readerDirty(); return checkDone().finally(readerDirty); };
         d.onHandoff = (h, ledger, learned) => { onHandoff(h, ledger, learned); readerDirty(); };
         const fileOp = d.fileOp, runTool = d.runTool, keepGreen = d.keepGreen, renderPage = d.renderPage;
-        const makeImage = d.makeImage, makeVideo = d.makeVideo, transcribe = d.transcribe, typeCheck = d.typeCheck;
+        const makeImage = d.makeImage, makeVideo = d.makeVideo, transcribe = d.transcribe, speak = d.speak, typeCheck = d.typeCheck;
         if (fileOp) d.fileOp = (op) => { readerDirty(); return fileOp(op).finally(readerDirty); };
         if (runTool) d.runTool = (name, args) => { readerDirty(); return runTool(name, args).finally(readerDirty); };
         if (keepGreen) d.keepGreen = (rels) => { readerDirty(); return keepGreen(rels).finally(readerDirty); };
@@ -2621,6 +2649,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         if (makeImage) d.makeImage = (ask) => { readerDirty(); return makeImage(ask).finally(readerDirty); };
         if (makeVideo) d.makeVideo = (ask) => { readerDirty(); return makeVideo(ask).finally(readerDirty); };
         if (transcribe) d.transcribe = (rel) => { readerDirty(); return transcribe(rel).finally(readerDirty); };
+        if (speak) d.speak = (rel) => { readerDirty(); return speak(rel).finally(readerDirty); };
         if (typeCheck) d.typeCheck = (rel) => { readerDirty(); return typeCheck(rel).finally(readerDirty); };
       }
       const loopStarted = Date.now();
@@ -2886,6 +2915,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           // AUD: likewise for ```transcribe: Pep transcribes nothing; Pump and Prop do once AUD is set up.
           if (plan.transcribes.length && !halted) {
             emit({ event: "NOTICE", payload: `This reply asks for ${plan.transcribes.length} transcript(s), and PROMPIT made none: Pep transcribes nothing. Pump and Prop do, once AUD is set up in the engine settings; or open the audio file and press TRANSCRIBE.` });
+          }
+          // AUD: likewise for ```speak: Pep speaks nothing into files.
+          if (plan.speaks.length && !halted) {
+            emit({ event: "NOTICE", payload: `This reply asks for ${plan.speaks.length} speech file(s), and PROMPIT made none: Pep makes no speech files. Pump and Prop do, once "Pump and Prop may make speech" is ticked under AUD in the engine settings; or open the text file and press SPEAK.` });
           }
           // EMB: likewise for ```meaning.
           if (plan.meanings.length && !halted) {

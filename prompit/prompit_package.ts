@@ -149,6 +149,9 @@ export const MUST_NEVER_SHIP = [
   // ends; a crash can leave one.
   ".prompit_images",
   ".prompit_videos",
+  // Next version: a speech job's folder, beside the server: the spoken text's audio before it is placed. Emptied as
+  // each job ends; a crash can leave one.
+  ".prompit_speech",
   // v12.89: each project's last sd-cli log, with its prompt and the paths of its files.
   ".prompit_videologs",
   // v12.91: the search indexes: passages of PROMPIT's memory of each project, and the vectors of the operator's files and extra folders.

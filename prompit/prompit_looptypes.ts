@@ -366,6 +366,10 @@ export interface LoopDeps {
    *  it, through the run's own read and write guards and the sandboxed worker (prompit_audio.ts, transcribeFile). Absent
    *  when AUD in the engine settings is not set up or its tick is off; the loop then refuses the block by name. */
   transcribe?: (rel: string) => Promise<{ ok: boolean; rel: string; out?: string; chars?: number; seconds?: number; text?: string; error?: string }>;
+  /** `speak` (AUD): speak the one text file a step's ```speak block names into a WAV beside it, through the run's own read
+   *  and write guards and the sandboxed worker (prompit_audio.ts, speakFile). Absent unless the operator ticked "Pump and
+   *  Prop may make speech" and the audio model can speak; the loop then refuses the block by name and speaks nothing. */
+  speak?: (rel: string) => Promise<{ ok: boolean; rel: string; out?: string; chars?: number; pieces?: number; seconds?: number; bytes?: number; error?: string }>;
   /** `meaning` (EMB): search the project and the operator's extra folders by meaning for the question a step's ```meaning
    *  block asks, through the run's own read fences (prompit_embed.ts, searchByMeaning), and return what the model is shown.
    *  Absent when EMB in the engine settings is not set up or its tick is off; the loop then refuses the block by name. */

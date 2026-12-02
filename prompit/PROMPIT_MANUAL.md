@@ -2627,7 +2627,7 @@ PROMPIT can turn speech into text with an **audio model**: **LFM3-Audio-2B** fro
 first, and any model llama.cpp runs with an audio encoder. It is run by the same
 **llama-server** as your text model, as a second, small server of its own, kept loaded for
 **KEEP LOADED** minutes after its last use (10 by default) so the next use starts at once.
-Your text model stays loaded. Four things use it:
+Your text model stays loaded. These use it:
 
 - **TRANSCRIBE** on an audio file in a project (`.wav`, `.mp3` or `.flac`): open the file and
   press **transcribe**. The transcript is written beside it, `talks/memo.mp3` becoming
@@ -2659,6 +2659,22 @@ Your text model stays loaded. Four things use it:
   since the browser would not play it; its speaker button still reads it. Next version: a reply
   that a line from PROMPIT ends part-way through a run shows its speaker button as soon as the
   line lands; it used to appear only when the run finished.
+- **SPEAK** on a text file in a project (`.txt` or `.md`), when the encoder can speak: open
+  the file and press **speak** (the button is not shown otherwise). The file as it is saved is
+  read aloud by the audio model in VOICE and LANGUAGE, and the speech is written beside it as
+  one WAV, `notes/script.md` becoming `notes/script.wav`; it never starts by itself. The text is
+  cut at sentence ends into pieces of at most 600 characters, each spoken in turn, and the
+  button counts them (`speaking 3/12…`). If the `.wav` is already there you are asked before it
+  is written over. **STOP ALL** stops it, and a stop or a failure leaves no `.wav` behind. A text
+  may be **12,000 characters** at most (split a longer one into parts), and the speech **20
+  minutes** and **200 MB** at most. Only the text goes to the local audio model on this
+  machine; the audit log records the file, its length and size, never the words.
+- **Pump and Prop's speak tool**, only once you tick **Pump and Prop may make speech** (below):
+  a run may ask for one speech file a step with a ```` ```speak ```` block naming a `.txt` or
+  `.md` in the project (engines with native tool calls are offered a `speak` tool). The model
+  writes its script to a file first, then asks for it to be spoken. The same limits apply, and
+  a `.wav` already there is never written over for a model: it is refused. Pep makes none; a
+  Pep reply that asks gets a notice. Joining the speech into a video is not done.
 - **Pump and Prop's transcribe tool**: a run may ask for one transcript a step with a
   ```` ```transcribe ```` block naming the audio file (engines with native tool calls are
   offered a `transcribe` tool). The transcript is written beside the file and shown to the
@@ -2727,6 +2743,9 @@ Your text model stays loaded. Four things use it:
 - **Pump and Prop may transcribe**: setting the audio model up is the yes, as for pictures;
   untick this to keep runs from transcribing. Ticking it again asks first. TRANSCRIBE and the
   microphone work either way.
+- **Pump and Prop may make speech**: **off until you tick it**, unlike the other switches.
+  Ticked (it asks first), runs are offered the speak tool while the encoder can speak; greyed,
+  with the reason in its hover, while it cannot. SPEAK on a text file works either way.
 
 Each change is saved at once and written in the audit log (`audio-settings`). The line at the
 foot says **Ready**, or what is missing. An alert is raised when Pump and Prop may now
@@ -2776,14 +2795,16 @@ the wait. The text model never waits for them.
   and is shown as text, never run.
 - **Unloaded when not in use.** The audio model is unloaded KEEP LOADED minutes after its last
   use (at once at 0), when its setup changes, by **STOP ALL**, and when PROMPIT closes.
-- **Reading aloud sends text only**: the reply's words, the voice and the language, to the
-  audio model on 8081. No voice sample is sent, and the sound that comes back is checked to be
+- **Reading aloud sends text only**: the reply's words (or a speech file's text), the voice and
+  the language, to the audio model on 8081. No voice sample is sent, and the sound that comes back is checked to be
   a WAV and played, never put in the page.
 - **The microphone** is allowed for PROMPIT's own page only; no project preview gets it. The
   browser asks you the first time. In the desktop app it has not been tried: on Windows its
   webview is expected to ask the same way, and on Linux the app needs a change of its own first.
 
-The audit log records each transcript (`transcribe`) and each one refused (`transcribe-refused`).
+The audit log records each transcript (`transcribe`) and each one refused (`transcribe-refused`),
+and each speech file (`speech`: who asked, the file, its characters, pieces, seconds and bytes)
+and each one refused (`speech-refused`).
 
 **Not yet tested** with the real LFM3-Audio model, on Windows, or in the desktop app: the
 tests run a stand-in llama-server on Linux. Reading aloud, the pause detection on a real

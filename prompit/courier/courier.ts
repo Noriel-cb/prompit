@@ -359,6 +359,7 @@ const GUARD_WORDS: Record<string, string> = {
   "outbox-image": "A reply the model wrote asked to send a picture it is not allowed to read.",
   "outbox-video": "A reply the model wrote asked to send a video it is not allowed to read.",
   "transcribe": "The model asked to transcribe an audio file it is not allowed to read.",
+  "speak": "The model asked to read aloud a text file it is not allowed to read.",
   "image": "The model asked to make a picture from a file it is not allowed to read.",
   "video": "The model asked to make a video from a file it is not allowed to read.",
 };
