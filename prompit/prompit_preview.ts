@@ -317,12 +317,20 @@ export function renderShim(nonce: string): string {
   "GCS=window.getComputedStyle.bind(window),MIN=Math.min,MAX=Math.max,FLR=Math.floor,RND=Math.round,SQ=Math.sqrt;" +
   "var PRE=D.createElement('pre');PRE.id=" + JSON.stringify(id) + ";PRE.hidden=true;PRE.textContent='pending';" +
   "try{(D.documentElement||D).appendChild(PRE);}catch(e){}" +
-  "var R={errors:[],consoleErrors:0};" +
+  "var R={errors:[],consoleErrors:0,consoleErrorText:[]};" +
   "try{Object.defineProperty(window,'RTCPeerConnection',{value:undefined,writable:false,configurable:false});}catch(e){}" +
   "try{Object.defineProperty(window,'webkitRTCPeerConnection',{value:undefined,writable:false,configurable:false});}catch(e){}" +
   "AEL('error',function(e){if(R.errors.length<5)R.errors.push(String(e.message||'')+' @'+String(e.filename||'').split('/').pop()+':'+(e.lineno||0));});" +
   "AEL('unhandledrejection',function(e){if(R.errors.length<5)R.errors.push('unhandled rejection: '+String(e&&e.reason).slice(0,160));});" +
-  "var ce=console.error;console.error=function(){R.consoleErrors++;try{ce.apply(console,arguments);}catch(e){}};" +
+  // The first 3 console.error calls keep their text, 160 characters each: the errors a page CATCHES and logs (a failed
+  // fetch in a try/catch, a framework's own log) are said, not only counted. Rule 1 again: Error, String and slice are
+  // taken here, and the text is built with + and defineProperty (a setter the page puts on Array.prototype is never
+  // called), never the page's join or push. A part that will not turn into text is "?", never a throw into the page.
+  // After 3, a call costs a count only.
+  "var E=Error,S=String,SL=Function.prototype.call.bind(String.prototype.slice),DP=Object.defineProperty,T=R.consoleErrorText;" +
+  "var ce=console.error;console.error=function(){R.consoleErrors++;" +
+  "if(T.length<3){try{var t='';for(var i=0;i<arguments.length&&t.length<=160;i++){var a=arguments[i],p;try{p=a instanceof E?S(a.name)+': '+S(a.message):S(a);}catch(e){p='?';}t+=(i?' ':'')+p;}DP(T,T.length,{value:SL(t,0,160),enumerable:true,writable:true,configurable:true});}catch(e){}}" +
+  "try{ce.apply(console,arguments);}catch(e){}};" +
   "function desc(el){var t=el.tagName.toLowerCase();if(el.id)t+='#'+el.id;else if(typeof el.className==='string'&&el.className.trim())t+='.'+el.className.trim().split(/\s+/)[0];var r=el.getBoundingClientRect();return t+' ('+RND(r.width)+'x'+RND(r.height)+' at '+RND(r.left)+','+RND(r.top)+')';}" +
   "function visible(el){var s=GCS(el);if(s.display==='none'||s.visibility==='hidden'||parseFloat(s.opacity)===0)return false;var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}" +
   // Sampled by ROWS: getImageData(0,0,w,h) on an 8192-square canvas is a 268 MB copy to read
@@ -334,7 +342,7 @@ export function renderShim(nonce: string): string {
   "var step=MAX(1,FLR(SQ((w*h)/4000)));var n=0,lit=0,seen={},colors=0;" +
   "for(var y=0;y<h;y+=step){var row=g.getImageData(0,y,w,1).data;for(var x=0;x<w;x+=step){var k=x*4;n++;if(row[k+3]>0){lit++;var key=row[k]+','+row[k+1]+','+row[k+2];if(!seen[key]){seen[key]=1;colors++;}}}}" +
   "item.paintedPct=n?RND(100*lit/n):0;item.colors=colors;item.sampled=n;}}}catch(e){item.note='unreadable ('+e.name+')';}out.canvas.push(item);}}" +
-  "function measure(withCanvas){var out={title:D.title,w:innerWidth,h:innerHeight,errors:R.errors,consoleErrors:R.consoleErrors,elements:D.getElementsByTagName('*').length,brokenImages:[],canvas:[],overflow:[],overlaps:[],clipped:[]};" +
+  "function measure(withCanvas){var out={title:D.title,w:innerWidth,h:innerHeight,errors:R.errors,consoleErrors:R.consoleErrors,consoleErrorText:R.consoleErrorText,elements:D.getElementsByTagName('*').length,brokenImages:[],canvas:[],overflow:[],overlaps:[],clipped:[]};" +
   "try{var imgs=D.images;for(var i=0;i<imgs.length&&out.brokenImages.length<5;i++){if(imgs[i].complete&&imgs[i].naturalWidth===0)out.brokenImages.push(imgs[i].getAttribute('src')||'?');}" +
   "if(withCanvas)canvases(out);else out.canvasPending=true;" +
   "var all=D.body?D.body.getElementsByTagName('*'):[];var boxes=[];" +
@@ -354,7 +362,7 @@ export function renderShim(nonce: string): string {
 }
 
 export interface RenderReport {
-  title?: string; w?: number; h?: number; errors?: string[]; consoleErrors?: number; elements?: number;
+  title?: string; w?: number; h?: number; errors?: string[]; consoleErrors?: number; consoleErrorText?: string[]; elements?: number;
   brokenImages?: string[]; canvasPending?: boolean;
   canvas?: { el: string; paintedPct?: number; colors?: number; sampled?: number; note?: string; opaque?: boolean }[];
   overflow?: string[]; overlaps?: { a: string; b: string; w: number; h: number }[]; clipped?: string[]; measureError?: string;
@@ -377,11 +385,20 @@ export function parseRenderReport(dom: string, nonce: string): RenderReport | nu
 
 /** The report as sentences that are true when the page is fine — the one
  *  idea from the DevHarness kit worth keeping: a failure reads as what is
- *  untrue, not as numbers. Worst first, capped by the caps in the shim. */
-export function renderSentences(r: RenderReport): string[] {
+ *  untrue, not as numbers. Worst first, capped by the caps in the shim.
+ *  `consoleText`: only the main shot says what console.error was given; the smallest-window and from-disk shots run
+ *  the same page, which logs the same errors there, so they keep the count. */
+export function renderSentences(r: RenderReport, consoleText = false): string[] {
   const s: string[] = [];
   s.push(r.errors && r.errors.length ? `THREW: ${r.errors.join(" | ")}` : "loaded without throwing");
-  if (r.consoleErrors) s.push(`${r.consoleErrors} console.error call(s)`);
+  if (r.consoleErrors) {
+    // The page wrote this text, and the report is advisory (a page can rewrite it), so the shim's caps are applied
+    // again here: 3 strings, 160 characters each, whitespace folded so a message cannot start a line of its own.
+    const said = consoleText && Array.isArray(r.consoleErrorText)
+      ? r.consoleErrorText.filter((t): t is string => typeof t === "string").slice(0, 3).map((t) => `"${t.slice(0, 160).replace(/\s+/g, " ")}"`)
+      : [];
+    s.push(`${r.consoleErrors} console.error call(s)` + (said.length ? `: ${said.join(" | ")}` : ""));
+  }
   // A fresh canvas is fully TRANSPARENT, so opacity is the paint test — except for a context
   // made with {alpha:false}, whose backing store starts fully opaque black and would read as
   // 100% painted having been drawn on not at all. There, the colour count is the only signal:
@@ -424,12 +441,12 @@ export interface RenderResult {
 /** One observation line per rendered page. */
 export function renderObservation(rel: string, r: RenderResult): string {
   if (!r.ok || !r.main) return `[RENDER ${rel} failed: ${redactSecrets(r.error ?? "unknown")}]`;
-  const part = (s: RenderShot, label: string) => {
-    const lines = s.report ? renderSentences(s.report) : [s.error ?? "no report came back from the page"];
+  const part = (s: RenderShot, label: string, consoleText = false) => {
+    const lines = s.report ? renderSentences(s.report, consoleText) : [s.error ?? "no report came back from the page"];
     const png = s.png ? `PNG ${s.png}` : (s.pngNote ?? "no PNG");
     return `${label} ${s.w}x${s.h}: ${lines.join(" · ")} · ${png}`;
   };
-  const out = [`[RENDER ${rel} in a real headless browser (no network, no local files)]`, part(r.main, "at")];
+  const out = [`[RENDER ${rel} in a real headless browser (no network, no local files)]`, part(r.main, "at", true)];
   if (r.small) out.push(part(r.small, "smallest window"));
   // v12.47: a library-shelf path is refused from disk BY DESIGN (the shelf exists only in PROMPIT's preview), so it is
   // said as a fact and never as a defect. Called "BROKEN ... the weakest part", it sent Gemma after a fix that cannot
