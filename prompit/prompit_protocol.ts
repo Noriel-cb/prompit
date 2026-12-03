@@ -50,7 +50,7 @@ const LOOP_HEAD =
   `  Written at once. If the file itself contains a ${F} line, fence it with four backticks.\n` +
   `  ${F}patch:src/app.js:12-14\n  <new lines for 12-14, never empty>\n  ${F}\n` +
   `  Line numbers from a read of that file THIS cycle. After a patch, every line below it has moved: read again.\n` +
-  `  ${F}patch:src/app.js\n  <<<<\n  <whole lines copied, not typed, found once>\n  ====\n  <new lines>\n  >>>>\n  ${F}\n` +
+  `  ${F}patch:src/app.js\n  <<<<\n  <whole lines copied, not typed, found once>\n  ====\n  <new lines; none deletes them>\n  >>>>\n  ${F}\n` +
   `  A quoted hunk needs no range (one only picks among repeats of the quoted text), and its file must have been read, outlined or written in this run. Always patch rather than rewrite.\n` +
   `  ${F}read\n  src/app.js:40-80\n  ${F}\n  (or a whole file; one path per line) returns numbered lines.\n` +
   `  ${F}outline\n  src/app.js\n  ${F}\n  declarations with line numbers at a tenth of a read: use it first on an unknown file.\n` +
@@ -106,7 +106,7 @@ export const PROTOCOL_LOOP_TELEGRAM =
   `- A Telegram message: an outbox file holding {"kind": "telegram", "text": "...", "reply_to": "<the message's ID>"}; up to 1,900 characters, {WHEN}.\n`;
 
 /** v12.50: only when this project is one of Email's Props (with an address of the operator's to reach). No address and no
- *  shape here: with every other piece on there are some 100 characters left under the 6,000 cap, so a request with no
+ *  shape here: with every other piece on there are some 45 characters left under the 6,050 cap, so a request with no
  *  `to` goes to the operator (the courier's rule), and the full shape is in an email task's own instructions (emailGoal).
  *  `{WHEN}` says whether it waits for approval. */
 export const PROTOCOL_LOOP_EMAIL =
