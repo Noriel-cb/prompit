@@ -262,6 +262,10 @@ export interface Verdict {
   files?: Record<string, string>;
 }
 
+/** Optimization wave 1: how many files verify() hashes at once. Small enough for a slow hard disk or a network share as
+ *  well as an SSD. */
+export const VERIFY_HASH_AT_ONCE = 8;
+
 /** What the server runs at start. Never throws. */
 export async function verify(dir: string): Promise<Verdict> {
   let raw: string;
@@ -286,15 +290,31 @@ export async function verify(dir: string): Promise<Verdict> {
   const set = integritySet(dir);
   if (!set.entry) problems.push(`no server entry file in ${dir}`);
   for (const f of set.files) if (!(f in m.files)) problems.push(`${f} is on disk but not in the manifest`);
+  // Optimization wave 1: the files are hashed VERIFY_HASH_AT_ONCE at a time, and the problems are then said in the
+  // manifest's own order, each with the same words as when they were hashed one after another.
+  const entries = Object.entries(m.files);
+  const hashed: (string | null | undefined)[] = new Array(entries.length);   // undefined: not hashed; null: missing
+  const toHash: number[] = [];
+  entries.forEach(([f, want], i) => {
+    if (typeof want === "string" && /^[0-9a-f]{64}$/.test(want) && integrityKeyOk(f)) toHash.push(i);
+  });
+  let next = 0;
+  const worker = async () => {
+    while (next < toHash.length) {
+      const i = toHash[next++];
+      try { hashed[i] = await sha256File(join(dir, entries[i][0])); } catch { hashed[i] = null; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(VERIFY_HASH_AT_ONCE, toHash.length) }, worker));
   let checked = 0;
-  for (const [f, want] of Object.entries(m.files)) {
-    if (typeof want !== "string" || !/^[0-9a-f]{64}$/.test(want)) { problems.push(`${f}: manifest entry is not a SHA-256`); continue; }
-    if (!integrityKeyOk(f)) { problems.push(`${f}: manifest names a path this install may not cover`); continue; }
-    let got: string;
-    try { got = await sha256File(join(dir, f)); } catch { problems.push(`${f}: listed in the manifest but missing from disk`); continue; }
+  entries.forEach(([f, want], i) => {
+    if (typeof want !== "string" || !/^[0-9a-f]{64}$/.test(want)) { problems.push(`${f}: manifest entry is not a SHA-256`); return; }
+    if (!integrityKeyOk(f)) { problems.push(`${f}: manifest names a path this install may not cover`); return; }
+    const got = hashed[i];
+    if (typeof got !== "string") { problems.push(`${f}: listed in the manifest but missing from disk`); return; }
     checked++;
     if (got !== want) problems.push(`${f}: CHANGED since it was signed`);
-  }
+  });
   if (problems.length) return { status: "bad", fingerprint, checked, problems };
   return { status: "ok", fingerprint, checked, problems, files: { ...m.files } as Record<string, string> };
 }

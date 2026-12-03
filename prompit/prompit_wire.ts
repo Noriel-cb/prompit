@@ -64,12 +64,34 @@ export function broadcastTo(obj: unknown, want: (socket: WebSocket) => boolean):
   for (const sess of sessions) if (want(sess.socket)) sendText(sess.socket, text);
 }
 
+/** Optimization wave 1: what one page may leave waiting in THIS process's memory before its socket is closed. A page that
+ *  stopped reading holds everything sent to it (bufferedAmount); the terminal's own cap (TERM_BACKLOG_BYTES, 8 MiB,
+ *  prompit_terminals.ts) acts first, and this one, 8 times that, covers every other event. Past it the page is sent
+ *  nothing more: its socket is closed with WIRE_BACKLOG_CLOSE_CODE, and the page's reconnect, once it reads again, gets
+ *  the current state as any reconnect does. Nothing is dropped from a socket that stays open. */
+export const WIRE_BACKLOG_BYTES = 64 * 1024 * 1024;
+/** The close code a page too far behind is closed with (4000-4999 is for applications, RFC 6455 7.4.2). */
+export const WIRE_BACKLOG_CLOSE_CODE = 4008;
+/** The sockets closed for being too far behind: each is said once and closed once. */
+const wireBehind = new WeakSet<WebSocket>();
+
+/** Can this socket be sent more? Open, and not past WIRE_BACKLOG_BYTES; one past it is closed here, once. */
+function wireRoom(socket: WebSocket): boolean {
+  if (socket.readyState !== 1 || wireBehind.has(socket)) return false;
+  // Only a number past the cap closes it: an object that does not say how much waits (a stand-in) is sent as before.
+  if (!(socket.bufferedAmount > WIRE_BACKLOG_BYTES)) return true;
+  wireBehind.add(socket);
+  console.log(`[prompit] a page is more than ${WIRE_BACKLOG_BYTES / 1048576} MiB behind on what it is sent; its connection is closed and it is sent no more, and it gets the current state when it reconnects`);
+  try { socket.close(WIRE_BACKLOG_CLOSE_CODE, "too far behind"); } catch { /* already closing */ }
+  return false;
+}
+
 export function sendSafe(socket: WebSocket, obj: unknown): void {
-  try { if (socket.readyState === 1) socket.send(JSON.stringify(obj)); } catch { /* socket closing */ }
+  try { if (wireRoom(socket)) socket.send(JSON.stringify(obj)); } catch { /* socket closing */ }
 }
 
 function sendText(socket: WebSocket, text: string): void {
-  try { if (socket.readyState === 1) socket.send(text); } catch { /* socket closing */ }
+  try { if (wireRoom(socket)) socket.send(text); } catch { /* socket closing */ }
 }
 
 /* --- the optional local log -------------------------------------------------

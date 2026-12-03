@@ -256,8 +256,13 @@ export const GGUF_TYPE_SIZE: Record<number, number> = {
  *  readGgufHeader says that is why. */
 export const GGUF_MAX_HEADER = 16 * 1024 * 1024;
 
-/** How much one read asks for beyond what the parser needs now. */
-const GGUF_READ_CHUNK = 1024 * 1024;
+/** Optimization wave 1: the header is read through a window of this many bytes over the file's absolute offsets, not
+ *  into a GGUF_MAX_HEADER buffer per file. Big enough for the longest string the reader keeps (GGUF_MAX_STR) and its
+ *  8-byte length together, so every read the parser makes fits in one window. */
+export const GGUF_WINDOW = 128 * 1024;
+
+/** The one decoder for the strings the reader keeps (keys, names, types). A string it skips is never decoded. */
+const GGUF_DECODER = new TextDecoder();
 
 /** What reading a header found: the verdict (null = none), and whether none is because the header ran past
  *  GGUF_MAX_HEADER, as opposed to a file that is not a GGUF, is cut short, or cannot be read. The video fix map (F13):
@@ -282,40 +287,55 @@ export function readGgufHeader(path: string, opts: { tensorTypes?: boolean } = {
   const none = (): GgufRead => ({ info: null, pastCap });
   try {
     f = Deno.openSync(path, { read: true });
-    // v12.75 (review g2 E12): the header is read as far as the parser needs it, up to GGUF_MAX_HEADER. The loop used to
-    // stop asking once it held 4 MiB; on a local disk one read returned all 16 MiB so that never showed, but a file that
-    // arrives in pieces (a share, a pipe) was cut at 4 MiB and a header past it was a "no verdict" for a good model.
+    // v12.75 (review g2 E12): the header is read as far as the parser needs it, up to GGUF_MAX_HEADER, and a file that
+    // arrives in pieces (a share, a pipe) is asked again until it has given what was asked or ends.
+    // Optimization wave 1: through a GGUF_WINDOW window at absolute file offsets (`off`), not a 16 MiB buffer per file.
+    // A skip moves `off` past bytes it never reads, and still proves they are there: past the end of the file is cut
+    // short (no verdict), and past GGUF_MAX_HEADER sets pastCap, exactly as when every byte was read into the buffer.
     const CAP = GGUF_MAX_HEADER;
-    const buf = new Uint8Array(CAP);
-    let filled = 0;
-    const fill = (upTo: number): void => {
-      const want = Math.min(upTo, CAP);
-      while (filled < want) {
-        const n = f!.readSync(buf.subarray(filled, Math.min(CAP, Math.max(want, filled + GGUF_READ_CHUNK))));
-        if (n === null || n === 0) break;
-        filled += n;
-      }
-    };
-    const dv = new DataView(buf.buffer);
+    const size = f.statSync().size;
+    const win = new Uint8Array(GGUF_WINDOW);
+    const dv = new DataView(win.buffer);
+    let winAt = 0, winLen = 0;              // the window holds the file's bytes [winAt, winAt + winLen)
     let off = 0;
-    const need = (n: number) => {
-      if (off + n > filled) fill(off + n);
-      if (off + n > filled) {
-        // Past the cap is not the same as cut short: the header itself asked for more than the cap holds.
-        if (off + n > CAP) pastCap = true;
-        throw new Error("short");
-      }
+    // Bytes [off, off + n) exist inside the cap: past the cap is not the same as cut short (the header itself asked for
+    // more than the cap allows), and both are no verdict.
+    const bound = (n: number) => {
+      if (off + n > CAP) { pastCap = true; throw new Error("short"); }
+      if (off + n > size) throw new Error("short");
     };
-    const u32 = () => { need(4); const v = dv.getUint32(off, true); off += 4; return v; };
-    const u64 = () => { need(8); const v = dv.getBigUint64(off, true); off += 8; return Number(v); };
-    const str = (cap = GGUF_MAX_STR) => {
+    // Bytes [off, off + n) in the window, n <= GGUF_WINDOW; the index of `off` in it is returned.
+    const need = (n: number): number => {
+      if (off >= winAt && off + n <= winAt + winLen) return off - winAt;
+      bound(n);
+      f!.seekSync(off, Deno.SeekMode.Start);
+      winAt = off; winLen = 0;
+      const upTo = Math.min(GGUF_WINDOW, CAP - off);
+      while (winLen < upTo) {
+        const r = f!.readSync(win.subarray(winLen, upTo));
+        if (r === null || r === 0) break;
+        winLen += r;
+      }
+      if (n > winLen) throw new Error("short");    // the file ended before its stated size
+      return 0;
+    };
+    const skip = (n: number) => { bound(n); off += n; };
+    const u32 = () => { const i = need(4); const v = dv.getUint32(i, true); off += 4; return v; };
+    const u64 = () => { const i = need(8); const v = dv.getBigUint64(i, true); off += 8; return Number(v); };
+    const strLen = (cap: number) => {
       const len = u64();
       if (len < 0 || len > cap) throw new Error("string too long");
-      need(len);
-      const out = new TextDecoder().decode(buf.subarray(off, off + len));
+      return len;
+    };
+    const str = (cap = GGUF_MAX_STR) => {
+      const len = strLen(cap);
+      const i = need(len);
+      const out = GGUF_DECODER.decode(win.subarray(i, i + len));
       off += len;
       return out;
     };
+    // A string read past: its length, capped as str() caps it, and never decoded.
+    const skipStr = (cap = GGUF_MAX_STR) => { skip(strLen(cap)); };
     if (u32() !== GGUF_MAGIC) return none();
     const version = u32();
     // v1 used 32-bit counts and is long gone; refusing it beats misparsing it.
@@ -367,34 +387,36 @@ export function readGgufHeader(path: string, opts: { tensorTypes?: boolean } = {
     };
     const scalar = (t: number): number | string | boolean => {
       switch (t) {
-        case 0: { need(1); return dv.getUint8(off++); }
-        case 1: { need(1); return dv.getInt8(off++); }
-        case 2: { need(2); const v = dv.getUint16(off, true); off += 2; return v; }
-        case 3: { need(2); const v = dv.getInt16(off, true); off += 2; return v; }
-        case 4: { need(4); const v = dv.getUint32(off, true); off += 4; return v; }
-        case 5: { need(4); const v = dv.getInt32(off, true); off += 4; return v; }
-        case 6: { need(4); const v = dv.getFloat32(off, true); off += 4; return v; }
-        case 7: { need(1); return dv.getUint8(off++) !== 0; }
+        case 0: { const i = need(1); off++; return dv.getUint8(i); }
+        case 1: { const i = need(1); off++; return dv.getInt8(i); }
+        case 2: { const i = need(2); off += 2; return dv.getUint16(i, true); }
+        case 3: { const i = need(2); off += 2; return dv.getInt16(i, true); }
+        case 4: { const i = need(4); off += 4; return dv.getUint32(i, true); }
+        case 5: { const i = need(4); off += 4; return dv.getInt32(i, true); }
+        case 6: { const i = need(4); off += 4; return dv.getFloat32(i, true); }
+        case 7: { const i = need(1); off++; return dv.getUint8(i) !== 0; }
         case 8: return str();
         case 10: case 11: return u64();
-        case 12: { need(8); const v = dv.getFloat64(off, true); off += 8; return v; }
+        case 12: { const i = need(8); off += 8; return dv.getFloat64(i, true); }
         default: throw new Error("unknown type " + t);
       }
     };
     const skipValue = (t: number): void => {
-      if (t === 8) { str(); return; }
+      if (t === 8) { skipStr(); return; }
       if (t === 9) {                          // array: elem type + count
         const et = u32();
         const count = u64();
         if (count < 0 || count > GGUF_MAX_ARRAY) throw new Error("array too big");
-        if (et === 8) { for (let i = 0; i < count; i++) str(); return; }
+        if (et === 8) { for (let i = 0; i < count; i++) skipStr(); return; }
         if (et === 9) throw new Error("nested arrays");
         const sz = GGUF_TYPE_SIZE[et];
         if (!sz) throw new Error("unknown array elem " + et);
-        need(sz * count); off += sz * count;
+        skip(sz * count);
         return;
       }
-      scalar(t);                              // reads and discards
+      const sz = GGUF_TYPE_SIZE[t];
+      if (!sz) throw new Error("unknown type " + t);
+      skip(sz);                               // a scalar, moved past
     };
     for (let i = 0; i < nKv; i++) {
       const key = str(4096);
@@ -421,12 +443,12 @@ export function readGgufHeader(path: string, opts: { tensorTypes?: boolean } = {
         const et = u32();
         const count = u64();
         if (count < 0 || count > GGUF_MAX_ARRAY) throw new Error("array too big");
-        if (et === 8) { for (let j = 0; j < count; j++) str(); decisionLabels = count; continue; }
+        if (et === 8) { for (let j = 0; j < count; j++) skipStr(); decisionLabels = count; continue; }
         // Not strings: not labels llama.cpp reads, so not counted, and skipped exactly as skipValue skips them.
         if (et === 9) throw new Error("nested arrays");
         const sz = GGUF_TYPE_SIZE[et];
         if (!sz) throw new Error("unknown array elem " + et);
-        need(sz * count); off += sz * count;
+        skip(sz * count);
         continue;
       }
       // DFlash: the target layers, an array of integers; any other element type, or too many, is read past and kept as null.
@@ -434,12 +456,12 @@ export function readGgufHeader(path: string, opts: { tensorTypes?: boolean } = {
         const et = u32();
         const count = u64();
         if (count < 0 || count > GGUF_MAX_ARRAY) throw new Error("array too big");
-        if (et === 8) { for (let j = 0; j < count; j++) str(); continue; }
+        if (et === 8) { for (let j = 0; j < count; j++) skipStr(); continue; }
         if (et === 9) throw new Error("nested arrays");
         const sz = GGUF_TYPE_SIZE[et];
         if (!sz) throw new Error("unknown array elem " + et);
         const ints = [0, 1, 2, 3, 4, 5, 10, 11].includes(et);
-        if (!ints || count > DFLASH_MAX_TARGET_LAYERS) { need(sz * count); off += sz * count; continue; }
+        if (!ints || count > DFLASH_MAX_TARGET_LAYERS) { skip(sz * count); continue; }
         const got: number[] = [];
         for (let j = 0; j < count; j++) got.push(Number(scalar(et)));
         targetLayers = got.every((v) => Number.isSafeInteger(v) && v >= 0) ? got : null;
@@ -484,7 +506,7 @@ export function readGgufHeader(path: string, opts: { tensorTypes?: boolean } = {
           if (str(4096) === "markov_w1.weight") { markov = true; break; }
           const dims = u32();
           if (dims < 1 || dims > 8) throw new Error("dims");
-          need(8 * dims); off += 8 * dims;
+          skip(8 * dims);
           u32(); u64();
         }
         info.markovHead = markov;
@@ -503,7 +525,7 @@ export function readGgufHeader(path: string, opts: { tensorTypes?: boolean } = {
           if (m) { seen = true; if (Number(m[1]) < first) { below = true; break; } }
           const dims = u32();
           if (dims < 1 || dims > 8) throw new Error("dims");
-          need(8 * dims); off += 8 * dims;
+          skip(8 * dims);
           u32(); u64();
         }
         if (below) info.nextnOnly = false;
@@ -524,7 +546,7 @@ export function readGgufHeader(path: string, opts: { tensorTypes?: boolean } = {
           if (str(4096).startsWith("model.layers.")) textLayers++;
           const dims = u32();
           if (dims < 1 || dims > 8) throw new Error("dims");
-          need(8 * dims); off += 8 * dims;
+          skip(8 * dims);
           const t = u32();
           u64();
           byType[t] = (byType[t] ?? 0) + 1;
