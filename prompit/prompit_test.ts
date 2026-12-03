@@ -7085,7 +7085,9 @@ Deno.test("the protocol text sent to the model is byte-identical across the dedu
     // code it tests" became "not the code it tests" to pay for it. +3, with 8 left under the cap with every piece on.
     // Re-pinned next version: the quoted hunk's placeholder says its lines are copied, not typed, at the same length
     // ("<exact whole lines, found once in the file>" became "<whole lines copied, not typed, found once>").
-    ["loop", PROTOCOL_LOOP, 4130, "30247c2d7f7ab20feb1b2626a1b993edb267af09e7d82df6e02478cc50d92d61"],
+    // Re-pinned next version (an empty ranged patch is refused): the ranged form's placeholder no longer teaches that an
+    // empty body deletes ("<new lines for 12-14; none deletes them>" became "<new lines for 12-14, never empty>"). -6.
+    ["loop", PROTOCOL_LOOP, 4124, "0436bcd0c6b750f926ca0a7bba66f1e20ab305233f1efeeacce91c502006ff62"],
     ["loop: view piece (a vision engine only)", PROTOCOL_LOOP_VIEW, 176, "a610bc50ee055433981de034a0739f0c272ff06394e37b3581876424cf1cd2e1"],
     // Re-pinned in v12.38 (the operator's debloat, 5 October 2026), the four outbox / Discord pieces shorter, every rule
     // kept: outbox 231 -> 214, message 205 -> 171, notify 234 -> 210, message with approval off 282 -> 244.
@@ -31748,7 +31750,8 @@ Deno.test("next version: the quoted hunk is taught as copied, not typed, in both
   const NEW = "<whole lines copied, not typed, found once>", OLD = "<exact whole lines, found once in the file>";
   assert(PROTOCOL_LOOP.includes(NEW) && !PROTOCOL_LOOP.includes(OLD), "the loop protocol says copied, not typed");
   assertEquals(NEW.length, OLD.length, "the same length");
-  assertEquals(PROTOCOL_LOOP.length, 4130, "the protocol is no longer than before");
+  // Re-pinned next version: 4130 -> 4124, the ranged placeholder's "never empty" (an empty ranged patch is refused).
+  assertEquals(PROTOCOL_LOOP.length, 4124, "the protocol is no longer than before");
   // The example still parses as the verb it teaches: a text patch whose old text is the placeholder.
   const ex = PROTOCOL_LOOP.split("\n");
   const at = ex.findIndex((l) => l === "  " + NEW);
@@ -37004,6 +37007,112 @@ Deno.test("loop v12.49: every refusal of a named patch is recorded for the escal
   const recorded = src.split('patchRefused.push(p.rel); deps.audit("patch-refused", `${p.rel}').length - 1;
   assert(audits >= 11, "VALIDITY: the refusals are where they were: " + audits);
   assertEquals(recorded, audits, "a refusal that is audited and not recorded would never count");
+});
+
+// Next version: an EMPTY ranged patch is refused, never applied as "delete these lines". The QFN bench lost whole functions
+// (all of enforceFrom in prompit_rules.ts, 35 lines) to replies that ended right after a ranged patch's opener. Deleting on
+// purpose keeps its cut-safe form: a quoted hunk with nothing between ==== and >>>>, or patch_text with an empty replace.
+import type { ActOutcome as ActOutcomeER } from "./prompit_actions.ts";
+
+const ER_FILE = Array.from({ length: 600 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
+type ErStep = string | { tools: { name: string; args: Record<string, unknown> }[] };
+/** Step 0 reads `rel` (600 lines); then each of `steps`, as text or as native tool calls. Records, per step, every read and
+ *  write, what the model was told next, and each step's card outcomes. */
+async function emptyRangeRig(rel: string, steps: ErStep[]) {
+  let disk = ER_FILE;
+  let n = 0;
+  const writes: { step: number; rel: string }[] = [];
+  const reads: number[] = [];
+  const seen: string[] = [];
+  const outs: ActOutcomeER[][] = [];
+  const { deps, rec } = harness(() => "unused", {
+    maxItersPerCycle: steps.length + 3,
+    handoffTokens: 1_000_000,
+    budget: { maxMs: 1e9, maxCycles: 1, maxTokens: 1e9, maxBarrenCycles: 9 },
+    streamModel: async function* (msgs: ChatMsg[]) {
+      if (isHandoffAsk1249(msgs)) { yield { kind: "text" as const, d: HANDOFF_REPLY }; return; }
+      const k = n++;
+      if (k > 0) seen.push(String(msgs[msgs.length - 1].content));
+      const s = k === 0 ? "```read\n" + rel + "\n```" : steps[k - 1] ?? "[TASK_COMPLETE]";
+      if (typeof s === "string") { yield { kind: "text" as const, d: s }; return; }
+      for (const t of s.tools) yield { kind: "tool" as const, d: t.name, args: JSON.stringify(t.args) };
+    },
+    readFile: (r: string) => { reads.push(n - 1); return r === rel ? Promise.resolve(disk) : Promise.reject(new Error("no such file")); },
+    writeFiles: (batch: { rel: string; content: string }[]) => {
+      for (const f of batch) { writes.push({ step: n - 1, rel: f.rel }); if (f.rel === rel) disk = f.content; }
+      return Promise.resolve(batch.map((f) => ({ rel: f.rel, ok: true, bytes: f.content.length })));
+    },
+    onOutcomes: (a) => outs.push(a),
+  });
+  await runLoopCore(deps);
+  return { disk: () => disk, writes, reads, seen, outs, rec };
+}
+
+Deno.test("next version: an empty ranged patch is refused in every shape, before anything is read or written, and the read it was made from still stands", async () => {
+  const shapes: [string, ErStep][] = [
+    ["closed right after its opener", "```patch:src/a.ts:492-526\n```"],
+    ["a body of blank lines", "```patch:src/a.ts:492-526\n\n   \n\t\n```"],
+    ["four backticks, empty", "````patch:src/a.ts:492-526\n````"],
+    ["four backticks, blank", "````patch:src/a.ts:492-526\n  \n````"],
+    ["patch_lines with empty content", { tools: [{ name: "patch_lines", args: { path: "src/a.ts", from: 492, to: 526, content: "" } }] }],
+    ["patch_lines with blank content", { tools: [{ name: "patch_lines", args: { path: "src/a.ts", from: 492, to: 526, content: "\n  \n" } }] }],
+  ];
+  for (const [name, shape] of shapes) {
+    // The step after the refusal patches by range with NO re-read: it lands only if the read entry was left alone.
+    const r = await emptyRangeRig("src/a.ts", [shape, "```patch:src/a.ts:2-2\nNEW TWO\n```", "[TASK_COMPLETE]"]);
+    const all = r.rec.audit.join(" | ");
+    assertEquals(r.rec.audit.filter((a) => a.startsWith("patch-refused: ")), ["patch-refused: src/a.ts:492-526: no new lines in the body; nothing changed"], name + ": " + all);
+    assertEquals(r.writes.filter((w) => w.step === 1), [], name + ": nothing written");
+    assertEquals(r.reads.filter((s) => s === 1), [], name + ": nothing read");
+    const told = r.seen[1] ?? "";
+    assert(told.includes('[patch REFUSED: "src/a.ts:492-526" has no new lines, so nothing was changed. A reply cut off right after the opener looks like this. To change those lines, send the patch again with the new lines.'), name + ": " + told.slice(0, 600));
+    assert(told.includes("To delete them on purpose, quote them: ```patch:src/a.ts``` with <<<< / the exact lines / ==== / >>>> and nothing between ==== and >>>> (or patch_text with an empty replace).]"), name + ": " + told.slice(0, 600));
+    assertEquals(r.outs[1]?.filter((o) => o.head.includes("492-526")).map((o) => o.o), ["refused"], name + ": the block's card: " + JSON.stringify(r.outs[1]));
+    assertEquals(r.disk(), ER_FILE.replace("line 2\n", "NEW TWO\n"), name + ": the file is whole, and only the next patch changed it");
+    assert(r.rec.audit.includes("patch: src/a.ts:2-2 (1 line(s) -> 1)"), name + ": VALIDITY: the next ranged patch landed without a re-read: " + all);
+  }
+});
+
+Deno.test("next version: the bench's shape, a reply that is only the opener and a closer for prompit_rules.ts:492-526, leaves a 600-line file whole", async () => {
+  const r = await emptyRangeRig("prompit_rules.ts", ["```patch:prompit_rules.ts:492-526\n```", "[TASK_COMPLETE]"]);
+  assertStrictEquals(r.disk(), ER_FILE);
+  assertEquals(r.writes, [], "nothing was written in the whole run");
+  assert(r.rec.audit.includes("patch-refused: prompit_rules.ts:492-526: no new lines in the body; nothing changed"), r.rec.audit.join(" | "));
+});
+
+Deno.test("next version: an empty ranged patch counts toward the escalation like any refused patch", async () => {
+  // A different range each time, so the repeat guard stays out of it; real work in between, so the idle guard does too.
+  const steps: ErStep[] = [];
+  for (let s = 2; s <= 9; s++) steps.push(s % 2 === 0 ? "```patch:a.js:" + s + "-" + (s + 1) + "\n```" : work1249(s));
+  const r = await emptyRangeRig("a.js", steps);
+  assertEquals(r.rec.audit.filter((a) => a.startsWith("fail-note: cycle 1 "))[0], "fail-note: cycle 1 step 6: a patch to a.js was refused, in 3 steps", r.rec.audit.join(" | "));
+  assert(r.seen.some((s) => s.includes("[THE SAME FAILURE AGAIN: a patch to a.js was refused, in 3 steps of this cycle.")), "the model is told at 3");
+  assert(!r.rec.audit.some((a) => /^repeat|^idle/.test(a)), "VALIDITY: neither the repeat guard nor idleness was in play");
+  assertStrictEquals(r.disk(), ER_FILE, "and the file is whole");
+});
+
+Deno.test("next version: deleting on purpose still works, a ranged patch with lines still replaces, and a cut-off empty ranged patch is still skipped", async () => {
+  const gone = ER_FILE.replace("line 492\nline 493\n", "");
+  // A quoted hunk with nothing between ==== and >>>> deletes exactly the quoted lines, with or without a range header.
+  const q = await emptyRangeRig("src/a.ts", ["```patch:src/a.ts\n<<<<\nline 492\nline 493\n====\n>>>>\n```", "[TASK_COMPLETE]"]);
+  assertStrictEquals(q.disk(), gone, "a quoted hunk deletes: " + q.rec.audit.join(" | "));
+  const qr = await emptyRangeRig("src/a.ts", ["```patch:src/a.ts:490-495\n<<<<\nline 492\nline 493\n====\n>>>>\n```", "[TASK_COMPLETE]"]);
+  assertStrictEquals(qr.disk(), gone, "under a range header too: " + qr.rec.audit.join(" | "));
+  // patch_text with an empty replace deletes.
+  const t = await emptyRangeRig("src/a.ts", [{ tools: [{ name: "patch_text", args: { path: "src/a.ts", find: "line 492\nline 493", replace: "" } }] }, "[TASK_COMPLETE]"]);
+  assertStrictEquals(t.disk(), gone, "patch_text deletes: " + t.rec.audit.join(" | "));
+  for (const x of [q, qr, t]) assert(!x.rec.audit.some((a) => a.startsWith("patch-refused")), x.rec.audit.join(" | "));
+  // A ranged patch with lines replaces them, as a fence and as patch_lines.
+  const want = ER_FILE.replace("line 492\nline 493\n", "NEW A\nNEW B\nNEW C\n");
+  const lr = await emptyRangeRig("src/a.ts", ["```patch:src/a.ts:492-493\nNEW A\nNEW B\nNEW C\n```", "[TASK_COMPLETE]"]);
+  assertStrictEquals(lr.disk(), want, lr.rec.audit.join(" | "));
+  const ln = await emptyRangeRig("src/a.ts", [{ tools: [{ name: "patch_lines", args: { path: "src/a.ts", from: 492, to: 493, content: "NEW A\nNEW B\nNEW C" } }] }, "[TASK_COMPLETE]"]);
+  assertStrictEquals(ln.disk(), want, ln.rec.audit.join(" | "));
+  // Cut off right after the opener, with no closer: still no patch at all (no refusal, no write), as before.
+  const u = await emptyRangeRig("src/a.ts", ["Fixing it now.\n```patch:src/a.ts:492-526\n", "[TASK_COMPLETE]"]);
+  assertStrictEquals(u.disk(), ER_FILE);
+  assertEquals(u.writes, []);
+  assert(!u.rec.audit.some((a) => a.startsWith("patch-refused") || a.startsWith("patch: ")), u.rec.audit.join(" | "));
 });
 
 Deno.test("loop v12.49: a step cut for the same loop in its REPLY five times in a cycle ends the cycle too", async () => {

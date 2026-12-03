@@ -48,7 +48,7 @@ const LOOP_HEAD =
   `Act only with fenced blocks in exactly these forms (paths and numbers are examples):\n` +
   `  ${F}file:src/app.js\n  <the COMPLETE file, never "..." or placeholders>\n  ${F}\n` +
   `  Written at once. If the file itself contains a ${F} line, fence it with four backticks.\n` +
-  `  ${F}patch:src/app.js:12-14\n  <new lines for 12-14; none deletes them>\n  ${F}\n` +
+  `  ${F}patch:src/app.js:12-14\n  <new lines for 12-14, never empty>\n  ${F}\n` +
   `  Line numbers from a read of that file THIS cycle. After a patch, every line below it has moved: read again.\n` +
   `  ${F}patch:src/app.js\n  <<<<\n  <whole lines copied, not typed, found once>\n  ====\n  <new lines>\n  >>>>\n  ${F}\n` +
   `  A quoted hunk needs no range (one only picks among repeats of the quoted text), and its file must have been read, outlined or written in this run. Always patch rather than rewrite.\n` +

@@ -3101,6 +3101,10 @@ is told how many it found and where. The markers can never be written as lines, 
 is never written as lines. 62 of these patches were refused across the stored runs, and 23 more
 in Qwen 3.5 9B's test 1.9.1 on v12.4.
 
+From the next version an **empty ranged patch is refused** (a reply cut off right after the
+opener looks like one): nothing is changed, and lines are deleted with a quoted hunk that has
+nothing between `====` and `>>>>`.
+
 From v11.73 the markers are read loosely, because models write the ones they were trained
 on: **four or more** of the character, with anything after it on the line. So git's
 `<<<<<<< SEARCH` / `=======` / `>>>>>>> REPLACE`, and the same markers bare, are all read
