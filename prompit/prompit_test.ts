@@ -34736,6 +34736,81 @@ Deno.test("Prop menu (2026-11-29): the strip's face and name open it; the name i
   assert(v1192Grab(ui, "closePicks").includes('if (typeof btlPickClose === "function") btlPickClose(false);'), "closed with PROVIDER's menus (outside click, scroll, resize)");
 });
 
+/** Picker menus during a run (2026-12-03): the page's own scroll listener and closePicks, cut from the page's source and
+ *  run on a stand-in tree shaped like index.html: each menu inside its button's wrapper, the chat, a Prop's steps and the
+ *  shell beside them. Returns the tree, the listener and what btlPickClose was asked. */
+function pickScroll2612() {
+  class El {
+    parentElement: El | null; cls: Set<string>; id: string;
+    constructor(id: string, parent: El | null, cls: string[] = []) { this.id = id; this.parentElement = parent; this.cls = new Set(cls); }
+    get classList() {
+      const c = this.cls;
+      return { add: (x: string) => { c.add(x); }, remove: (x: string) => { c.delete(x); }, contains: (x: string) => c.has(x) };
+    }
+    contains(o: El | null) { for (let x = o; x; x = x.parentElement) if (x === this) return true; return false; }
+    closest(sel: string): El | null { return this.cls.has(sel.replace(/^\./, "")) ? this : this.parentElement ? this.parentElement.closest(sel) : null; }
+  }
+  const els: Record<string, El> = {};
+  const mk = (id: string, parent: El | null, cls: string[] = []) => (els[id] = new El(id, parent, cls));
+  const body = mk("body", null);
+  const engine = mk("engine-panel", body, ["enginepanel"]);
+  mk("prov-menu", mk("prov-wrap", engine, ["pickwrap"]), ["pickmenu", "hidden"]);
+  mk("mdl-menu", mk("mdl-wrap", engine, ["pickwrap"]), ["pickmenu", "hidden"]);
+  mk("prov-row", els["prov-menu"], ["pickopt"]);
+  const desk = mk("butler-desk", body);
+  mk("btl-pmenu", mk("btl-strip", desk, ["btl-strip"]), ["pickmenu", "hidden"]);
+  mk("btl-steps", mk("btl-views", desk, ["btl-views"]), ["btl-steps"]);
+  mk("pp-menu", mk("promport", body, ["pp"]), ["pickmenu", "pp-menu", "hidden"]);
+  mk("stream", body); mk("shell", body);
+  const asked: boolean[] = [];
+  const ui = pageSource();
+  const w = new Function("$", "Element", "btlPickClose", v1192Grab(ui, "closePicks") + v1192Grab(ui, "closePicksOnScroll") + "\nreturn { closePicksOnScroll };")(
+    (id: string) => els[id] ?? null, El, (focusBack: boolean) => { asked.push(focusBack); els["btl-pmenu"].classList.add("hidden"); });
+  const ids = ["prov-menu", "mdl-menu", "btl-pmenu", "pp-menu"];
+  const openAll = () => { for (const id of ids) els[id].classList.remove("hidden"); asked.length = 0; };
+  const open = () => ids.filter((id) => !els[id].classList.contains("hidden"));
+  return { els, w, asked, openAll, open, ids };
+}
+
+Deno.test("picker menus (2026-12-03): a box that scrolls itself during a run (chat, a Prop's steps, the shell) leaves every open menu open", () => {
+  const t = pickScroll2612();
+  for (const box of ["stream", "btl-steps", "shell"]) {
+    t.openAll();
+    t.w.closePicksOnScroll({ target: t.els[box] });
+    assertEquals(t.open(), t.ids, "a scroll of #" + box + " closes nothing");
+    assertEquals(t.asked, [], "and the Prop menu is not asked to close");
+  }
+  t.openAll();
+  t.w.closePicksOnScroll({ target: t.els["prov-row"] });
+  assertEquals(t.open(), t.ids, "a scroll inside a menu never closes it");
+  const ui = pageSource();
+  assert(ui.includes('window.addEventListener("scroll", closePicksOnScroll, true);'), "the page listens with it, in the capture phase");
+  assert(!ui.includes('e.target.closest(".pickmenu"))) closePicks(); }, true);'), "the listener that closed every menu on any scroll is gone");
+});
+
+Deno.test("picker menus (2026-12-03): the page's scroll, or the panel a menu's button sits in, still closes that menu and only it", () => {
+  const t = pickScroll2612();
+  t.openAll();
+  t.w.closePicksOnScroll({ target: {} });
+  assertEquals(t.open(), [], "the page's own scroll (the document, not an element) closes all four");
+  assertEquals(t.asked, [false], "the Prop menu closes through btlPickClose, so its button says so, without taking focus");
+  t.openAll();
+  t.w.closePicksOnScroll({ target: t.els["engine-panel"] });
+  assertEquals(t.open(), ["btl-pmenu", "pp-menu"], "ENGINE's panel scrolling closes PROVIDER and MODEL, whose buttons it moves");
+  assertEquals(t.asked, [], "and not the Prop menu");
+  t.openAll();
+  t.w.closePicksOnScroll({ target: t.els["butler-desk"] });
+  assertEquals(t.open(), ["prov-menu", "mdl-menu", "pp-menu"], "the desk scrolling closes the Prop menu on its strip");
+  assertEquals(t.asked, [false]);
+  t.openAll();
+  t.w.closePicksOnScroll({ target: t.els["body"] });
+  assertEquals(t.open(), [], "a box holding them all closes them all");
+  for (const id of t.ids) t.els[id].classList.add("hidden");
+  t.asked.length = 0;
+  t.w.closePicksOnScroll({ target: {} });
+  assertEquals(t.asked, [], "a closed Prop menu is not asked again");
+});
+
 Deno.test("Prop menu (2026-11-29): one row per Prop with its name, state and folder; the open folder's Prop is the picked row; picking does what ROSTER does", async () => {
   const props = [{ project: "Ticket", name: "Ticket", path: "C:\\Ticket" }, { project: "Assistant", name: "Assistant", path: "C:\\Assistant", queued: 1 }, { project: "Shop", name: "Shop <b>watcher</b>", path: "C:\\Shop" }];
   const m = propMenu2611(props, "Ticket", ["Assistant"], ["Ticket"]);
