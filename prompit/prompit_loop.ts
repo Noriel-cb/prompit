@@ -3281,6 +3281,19 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           }
           continue;
         }
+        // Next version: a RANGED patch as sent (no quoted hunk, so no `find`) with an empty or blank body is refused before
+        // anything is read, claimed or written. It used to delete the range, and a reply cut off right after the opener has
+        // exactly this shape: the QFN bench lost whole functions to it. Deleting on purpose keeps its cut-safe form, a quoted
+        // hunk with nothing between ==== and >>>> (its closing >>>> cannot survive a cut), which is the text-patch branch above.
+        if (/^\s*$/.test(p.content)) {
+          patchRefused.push(p.rel); deps.audit("patch-refused", `${p.rel}:${p.from}-${p.to}: no new lines in the body; nothing changed`);
+          say("patches", pi, "refused",
+            `[patch REFUSED: "${p.rel}:${p.from}-${p.to}" has no new lines, so nothing was changed. A reply cut off right after the opener looks like this. ` +
+            `To change those lines, send the patch again with the new lines. To delete them on purpose, quote them: ` +
+            `\`\`\`patch:${p.rel}\`\`\` with <<<< / the exact lines / ==== / >>>> and nothing between ==== and >>>> (or patch_text with an empty replace).]`,
+          );
+          continue;
+        }
         const spans = claimed.get(p.rel) ?? [];
         const clash = spans.find((s) => p.from <= s.to && p.to >= s.from);
         if (clash) {
