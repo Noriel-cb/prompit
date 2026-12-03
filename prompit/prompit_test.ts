@@ -37113,6 +37113,13 @@ Deno.test("next version: deleting on purpose still works, a ranged patch with li
   assertStrictEquals(u.disk(), ER_FILE);
   assertEquals(u.writes, []);
   assert(!u.rec.audit.some((a) => a.startsWith("patch-refused") || a.startsWith("patch: ")), u.rec.audit.join(" | "));
+  // An empty ranged patch claims no lines: a patch overlapping its range later in the same reply was written against
+  // numbers nothing has moved, so it still lands (patches apply bottom-up, so 492-526 is judged first).
+  const two = await emptyRangeRig("src/a.ts", ["```patch:src/a.ts:492-526\n```\n```patch:src/a.ts:490-492\nNEW A\n```", "[TASK_COMPLETE]"]);
+  assertStrictEquals(two.disk(), ER_FILE.replace("line 490\nline 491\nline 492\n", "NEW A\n"), two.rec.audit.join(" | "));
+  // The native tool no longer teaches that empty content deletes.
+  const pl = (LOOP_TOOLS as { function: { name: string; description: string } }[]).find((t) => t.function.name === "patch_lines")!;
+  assert(pl.function.description.includes("content is never empty: to delete, use patch_text with an empty replace") && !pl.function.description.includes("empty content deletes"), pl.function.description);
 });
 
 Deno.test("loop v12.49: a step cut for the same loop in its REPLY five times in a cycle ends the cycle too", async () => {
