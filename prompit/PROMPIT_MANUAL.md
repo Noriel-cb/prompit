@@ -5736,8 +5736,8 @@ memory and scratch limits), and two that repeated what each cycle's opening alre
 your tools and your app seed. The line about looking at an image is sent only when the loaded
 engine can see, and the outbox line only when the project has an `outbox/` folder; the verbs and
 their refusals are the same either way. A test fails the build if everything PROMPIT itself
-writes into a system prompt ever passes 2,000 tokens, counted cautiously at three characters a
-token (6,000 characters): your goal, your PROMPIT.md and your skills are yours and are not
+writes into a system prompt ever passes 6,050 characters, about 2,000 tokens counted cautiously
+at three characters a token: your goal, your PROMPIT.md and your skills are yours and are not
 counted. Each run's audit starts with a `protocol` line giving the protocol's fingerprint, which
 pieces were sent and the whole system prompt's size, so two runs can be compared by what they
 were told. The Pep protocol (about 1,050 characters) is unchanged.

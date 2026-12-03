@@ -7087,7 +7087,9 @@ Deno.test("the protocol text sent to the model is byte-identical across the dedu
     // ("<exact whole lines, found once in the file>" became "<whole lines copied, not typed, found once>").
     // Re-pinned next version (an empty ranged patch is refused): the ranged form's placeholder no longer teaches that an
     // empty body deletes ("<new lines for 12-14; none deletes them>" became "<new lines for 12-14, never empty>"). -6.
-    ["loop", PROTOCOL_LOOP, 4124, "0436bcd0c6b750f926ca0a7bba66f1e20ab305233f1efeeacce91c502006ff62"],
+    // Re-pinned next version (the safe delete taught in the example, VOLKS's pick "Keep both, raise the cap (+19)"): the
+    // quoted form's "<new lines>" became "<new lines; none deletes them>". +19.
+    ["loop", PROTOCOL_LOOP, 4143, "371f4c885d40f5588500ec63f138a1c7128e62e3468af9d7a75428998c517dd2"],
     ["loop: view piece (a vision engine only)", PROTOCOL_LOOP_VIEW, 176, "a610bc50ee055433981de034a0739f0c272ff06394e37b3581876424cf1cd2e1"],
     // Re-pinned in v12.38 (the operator's debloat, 5 October 2026), the four outbox / Discord pieces shorter, every rule
     // kept: outbox 231 -> 214, message 205 -> 171, notify 234 -> 210, message with approval off 282 -> 244.
@@ -21481,7 +21483,7 @@ Deno.test("protocol v12.5: every example the loop protocol teaches parses as its
   assert(!PROTOCOL_LOOP.includes("no such limit") && !PROTOCOL_LOOP.includes("PROMPIT's preview"), "the sentence that kept modules is gone");
 });
 
-Deno.test("protocol v12.5: everything PROMPIT itself writes into a system prompt stays under the operator's cap of 2,000 tokens (6,000 characters at PROMPIT's 3 a token)", () => {
+Deno.test("protocol v12.5: everything PROMPIT itself writes into a system prompt stays under the operator's cap of 6,050 characters (about 2,000 tokens at PROMPIT's 3 a token)", () => {
   // The worst case: every conditional piece on, the default opening line, the project-rules
   // wrapper with the finish-line note, and the skill index's own words. The operator's own
   // text (the goal, PROMPIT.md, each skill's name and description) is theirs and not counted.
@@ -21491,7 +21493,8 @@ Deno.test("protocol v12.5: everything PROMPIT itself writes into a system prompt
   // v12.6: the Discord pieces are PROMPIT's words too; one destination name stands for the operator's.
   const total = opening.length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true }).length + rulesWords + skillWords;
   assert(rulesWords > 200 && skillWords > 200, `VALIDITY: the wrappers were measured (${rulesWords}, ${skillWords})`);
-  assert(total <= 6000, `PROMPIT's own words in a Pump system prompt: ${total} characters, over the cap of 6,000`);
+  // The Pump cap rose from 6,000 to 6,050 next version, for the safe delete taught in the example (VOLKS's pick). Chat keeps 6,000.
+  assert(total <= 6050, `PROMPIT's own words in a Pump system prompt: ${total} characters, over the cap of 6,050`);
   assert(PROTOCOL_PEP.length + opening.length + rulesWords <= 6000, "and in Chat");
 });
 
@@ -30158,7 +30161,7 @@ Deno.test("protocol v12.36: the message line names the one destination that goes
   const rulesWords = rulesBlockForModel("x\n\n## PROMPIT-DONE\nexists: a.txt\n").length - 1;
   const skillWords = renderSkillIndex([{ name: "n", description: "d", origin: "project" } as unknown as Parameters<typeof renderSkillIndex>[0][number]]).length - 2;
   const total = opening.length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true, auto: "x" }).length + rulesWords + skillWords;
-  assert(total <= 6000, `PROMPIT's own words with every piece on, including this one: ${total} characters, over the cap of 6,000`);
+  assert(total <= 6050, `PROMPIT's own words with every piece on, including this one: ${total} characters, over the cap of 6,050`);
   // The system prompt is composed inside runGeneration, which no harness here drives (a source pin, like the alert pins above):
   // the pieces it hands composeLoopProtocol must carry the destination that goes out without approval, or the model is never told.
   // Re-aimed in v12.50: the pieces now end with Telegram's, which holds braces of its own.
@@ -31751,18 +31754,29 @@ Deno.test("next version: the quoted hunk is taught as copied, not typed, in both
   assert(PROTOCOL_LOOP.includes(NEW) && !PROTOCOL_LOOP.includes(OLD), "the loop protocol says copied, not typed");
   assertEquals(NEW.length, OLD.length, "the same length");
   // Re-pinned next version: 4130 -> 4124, the ranged placeholder's "never empty" (an empty ranged patch is refused).
-  assertEquals(PROTOCOL_LOOP.length, 4124, "the protocol is no longer than before");
+  // Re-pinned next version: 4124 -> 4143, the quoted placeholder's "; none deletes them" (the safe delete taught in the
+  // example; VOLKS's pick "Keep both, raise the cap (+19)").
+  assertEquals(PROTOCOL_LOOP.length, 4143, "the protocol is no longer than before");
   // The example still parses as the verb it teaches: a text patch whose old text is the placeholder.
   const ex = PROTOCOL_LOOP.split("\n");
   const at = ex.findIndex((l) => l === "  " + NEW);
   const block = ex.slice(at - 2, at + 5).map((l) => l.replace(/^  /, "")).join("\n");
   const plan = parseActionsNV(block);
   assertEquals([plan.patches.length, plan.badPatches.length], [1, 0], block);
-  assertEquals([plan.patches[0].rel, plan.patches[0].find, plan.patches[0].content], ["src/app.js", NEW, "<new lines>"]);
+  assertEquals([plan.patches[0].rel, plan.patches[0].find, plan.patches[0].content], ["src/app.js", NEW, "<new lines; none deletes them>"]);
   // The native tool says the same, no longer than before (134 characters).
   const tool = (LOOP_TOOLS_NV as { function: { name: string; description: string } }[]).find((t) => t.function.name === "patch_text")!;
   assertEquals(tool.function.description, "Replace the text `find` (whole lines copied, not typed, found once) with `replace`; empty replace deletes it. No line numbers needed.");
   assert(tool.function.description.length <= 134, "not grown");
+});
+
+Deno.test("next version: the quoted example teaches the safe delete, once, and the ranged one still says never empty", () => {
+  const SAFE = "<new lines; none deletes them>";
+  assertEquals(PROTOCOL_LOOP.split(SAFE).length - 1, 1, "once");
+  const ex = PROTOCOL_LOOP.split("\n");
+  const at = ex.indexOf("  " + SAFE);
+  assertEquals([ex[at - 1], ex[at + 1]], ["  ====", "  >>>>"], "inside the quoted example, between ==== and >>>>");
+  assert(PROTOCOL_LOOP.includes("  <new lines for 12-14, never empty>\n"), "the ranged example is unchanged");
 });
 
 Deno.test("next version: quoteMissKind names each 'found 0 times' kind, first that fits, and stops at the ceiling", () => {
@@ -37506,7 +37520,7 @@ Deno.test("protocol v12.50: the Telegram line is sent only to a Telegram Prop, s
   const rulesWords = rulesBlockForModel("x\n\n## PROMPIT-DONE\nexists: a.txt\n").length - 1;
   const skillWords = renderSkillIndex([{ name: "n", description: "d", origin: "project" } as unknown as Parameters<typeof renderSkillIndex>[0][number]]).length - 2;
   const total = opening.length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true, auto: "x", telegram: { auto: true } }).length + rulesWords + skillWords;
-  assert(total <= 6000, `PROMPIT's own words with every piece on, Telegram's too: ${total} characters, over the cap of 6,000`);
+  assert(total <= 6050, `PROMPIT's own words with every piece on, Telegram's too: ${total} characters, over the cap of 6,050`);
   assert(serverSource().includes("...(grants.telegram ? { telegram: { auto: grants.telegram.auto } } : {}),"), "runGeneration hands the piece over when the project is a Telegram Prop (SOURCE PIN)");
 });
 
@@ -38532,7 +38546,7 @@ Deno.test("protocol v12.50: the email line is sent only to an Email Prop, says w
   const skillWords = renderSkillIndex([{ name: "n", description: "d", origin: "project" } as unknown as Parameters<typeof renderSkillIndex>[0][number]]).length - 2;
   const five = ["a234567890123456789012345@example.com", "b234567890123456789012345@example.com", "c234567890123456789012345@example.com", "d234567890123456789012345@example.com", "e234567890123456789012345@example.com"];
   const total = opening.length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true, auto: "x", telegram: { auto: true }, email: { auto: true, mine: five } }).length + rulesWords + skillWords;
-  assert(total <= 6000, `PROMPIT's own words with every piece on, Email's with five long addresses too: ${total} characters, over the cap of 6,000`);
+  assert(total <= 6050, `PROMPIT's own words with every piece on, Email's with five long addresses too: ${total} characters, over the cap of 6,050`);
   assert(serverSource().includes("...(grants.email ? { email: { auto: grants.email.auto, mine: grants.email.mine } } : {}),"), "runGeneration hands the piece over (SOURCE PIN)");
 });
 
@@ -44658,7 +44672,7 @@ Deno.test("v12.58: the sandbox line tells the model it runs a script, never Deno
   const five = ["a", "b", "c", "d", "e"].map((c) => c + "234567890123456789012345@example.com");
   const total = opening.length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true, auto: "x", telegram: { auto: true }, email: { auto: true, mine: five } }).length + rulesWords + skillWords;
   assert(rulesWords > 200 && skillWords > 200, `VALIDITY: the wrappers were measured (${rulesWords}, ${skillWords})`);
-  assert(total <= 6000, `PROMPIT's own words with every piece on: ${total} characters, over the cap of 6,000`);
+  assert(total <= 6050, `PROMPIT's own words with every piece on: ${total} characters, over the cap of 6,050`);
 });
 
 /* ---- v12.58: THINKING's HIGH, a step of its own below XHIGH (the operator's "include the high thinking effort") ---- */
