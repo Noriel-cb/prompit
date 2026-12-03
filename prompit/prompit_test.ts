@@ -56644,6 +56644,439 @@ Deno.test("gguf v12.75 (addendum g2-E12): a header larger than 4 MiB is read who
   } finally { console.error = realErr; try { Deno.removeSync(f); } catch { /* gone */ } }
 });
 
+// ---------------------------------------------------------------------------
+// Optimization wave 1 (2026-12-03): the GGUF header read through a small window with skips that never decode, the
+// signature check hashing 8 files at once, and a cap on what one page that stopped reading can make the server hold.
+// Every stand-in below is built here in the shapes any user's models have; none is one machine's model list.
+import * as GGUFW1 from "./prompit_gguf.ts";
+import * as SIGNW1 from "./prompit_sign.ts";
+import * as WIREW1 from "./prompit_wire.ts";
+import * as TERMW1 from "./prompit_terminals.ts";
+
+/** Optimization wave 1: one GGUF value as a stand-in header writes it. */
+type W1V =
+  | ["str", string] | ["u32", number] | ["i32", number] | ["f32", number] | ["bool", boolean]
+  | ["strs", number, (i: number) => string] | ["f32s", number] | ["i32s", number] | ["u32s", number[]] | ["f64s", number];
+/** A stand-in GGUF (v3) of these keys and these tensors (name, ggml type), in the shapes any user's models have. Built
+ *  here, never read off one machine. `cut` keeps only the first bytes. */
+function w1Gguf(kv: [string, W1V][], tensors: [string, number][] = []): Uint8Array {
+  let buf = new Uint8Array(1 << 16), n = 0;
+  const room = (k: number) => { if (n + k > buf.length) { const b = new Uint8Array(Math.max(buf.length * 2, n + k)); b.set(buf.subarray(0, n)); buf = b; } };
+  const dv = () => new DataView(buf.buffer);
+  const u32 = (v: number) => { room(4); dv().setUint32(n, v, true); n += 4; };
+  const u64 = (v: number) => { room(8); dv().setBigUint64(n, BigInt(v), true); n += 8; };
+  const enc = new TextEncoder();
+  const str = (s: string) => { const b = enc.encode(s); u64(b.length); room(b.length); buf.set(b, n); n += b.length; };
+  u32(0x46554747); u32(3); u64(tensors.length); u64(kv.length);
+  for (const [key, v] of kv) {
+    str(key);
+    switch (v[0]) {
+      case "str": u32(8); str(v[1]); break;
+      case "u32": u32(4); u32(v[1]); break;
+      case "i32": u32(5); room(4); dv().setInt32(n, v[1], true); n += 4; break;
+      case "f32": u32(6); room(4); dv().setFloat32(n, v[1], true); n += 4; break;
+      case "bool": u32(7); room(1); buf[n++] = v[1] ? 1 : 0; break;
+      case "strs": u32(9); u32(8); u64(v[1]); for (let i = 0; i < v[1]; i++) str(v[2](i)); break;
+      case "f32s": u32(9); u32(6); u64(v[1]); room(4 * v[1]); for (let i = 0; i < v[1]; i++) { dv().setFloat32(n, -i / 7, true); n += 4; } break;
+      case "i32s": u32(9); u32(5); u64(v[1]); room(4 * v[1]); for (let i = 0; i < v[1]; i++) { dv().setInt32(n, i % 6, true); n += 4; } break;
+      case "u32s": u32(9); u32(4); u64(v[1].length); for (const x of v[1]) u32(x); break;
+      // A fixed-size array that says it holds this many 8-byte values: only the count is written, none of the values.
+      case "f64s": u32(9); u32(12); u64(v[1]); break;
+    }
+  }
+  let at = 0;
+  for (const [name, type] of tensors) { str(name); u32(2); u64(4096); u64(4096); u32(type); u64(at); at += 1 << 20; }
+  return buf.slice(0, n);
+}
+/** A vocabulary's tokens and merges in the spellings tokenizers use (SentencePiece's ▁, byte-level BPE's Ġ), some
+ *  multi-byte. */
+const w1Tok = (i: number) => (i % 3 === 0 ? "▁" : i % 3 === 1 ? "Ġ" : "") + i.toString(36) + (i % 11 === 0 ? "é中" : "");
+const w1Merge = (i: number) => `${(i * 7 % 997).toString(36)} ${i.toString(36)}`;
+/** A chat model of this architecture and vocabulary, with merges or without. */
+function w1Llm(arch: string, vocab: number, merges: boolean, extra: [string, W1V][] = []): Uint8Array {
+  return w1Gguf([
+    ["general.architecture", ["str", arch]],
+    ["general.type", ["str", "model"]],
+    ["general.name", ["str", `Stand-in ${arch} ${vocab}`]],
+    ["general.basename", ["str", `stand-in-${arch}`]],
+    [`${arch}.block_count`, ["u32", 28]],
+    [`${arch}.context_length`, ["u32", 32768]],
+    [`${arch}.embedding_length`, ["u32", 3072]],
+    [`${arch}.attention.head_count`, ["u32", 24]],
+    [`${arch}.attention.head_count_kv`, ["u32", 8]],
+    [`${arch}.attention.key_length`, ["u32", 128]],
+    [`${arch}.attention.value_length`, ["u32", 128]],
+    ...extra,
+    ["general.sampling.temp", ["f32", 0.6]],
+    ["general.sampling.top_k", ["i32", 40]],
+    ["tokenizer.ggml.model", ["str", merges ? "gpt2" : "llama"]],
+    ["tokenizer.ggml.tokens", ["strs", vocab, w1Tok]],
+    ["tokenizer.ggml.scores", ["f32s", vocab]],
+    ["tokenizer.ggml.token_type", ["i32s", vocab]],
+    ...(merges ? [["tokenizer.ggml.merges", ["strs", vocab, w1Merge]] as [string, W1V]] : []),
+    ["tokenizer.ggml.bos_token_id", ["u32", 1]],
+    ["tokenizer.chat_template", ["str", "{% for m in messages %}{{ m.content }}{% endfor %}"]],
+  ], [["token_embd.weight", 12], ["blk.0.attn_q.weight", 12], ["blk.27.ffn_down.weight", 14], ["output_norm.weight", 0]]);
+}
+/** Every stand-in shape: a name and its bytes. */
+function w1Shapes(): [string, Uint8Array][] {
+  const out: [string, Uint8Array][] = [];
+  for (const [arch, vocab] of [["llama", 32000], ["llama", 128256], ["qwen3", 151936], ["gemma3", 262144]] as const) {
+    for (const merges of [false, true]) out.push([`llm-${vocab}-${merges ? "merges" : "no-merges"}`, w1Llm(arch, vocab, merges)]);
+  }
+  out.push(["vision-mmproj", w1Gguf([
+    ["general.architecture", ["str", "clip"]], ["general.type", ["str", "mmproj"]],
+    ["clip.has_vision_encoder", ["bool", true]], ["clip.projector_type", ["str", "gemma3"]],
+    ["clip.vision.projection_dim", ["u32", 2560]], ["clip.vision.block_count", ["u32", 27]],
+    ["clip.vision.image_mean", ["u32s", [1, 2, 3]]],
+  ], [["v.blk.0.attn_q.weight", 1], ["mm.input_projection.weight", 1]])]);
+  for (const speech of [false, true]) {
+    out.push([`audio-mmproj${speech ? "-speech" : ""}`, w1Gguf([
+      ["general.architecture", ["str", "clip"]], ["general.type", ["str", "mmproj"]],
+      ["clip.has_vision_encoder", ["bool", false]], ["clip.has_audio_encoder", ["bool", true]],
+      ...(speech ? [["clip.has_gen_audio_encoder", ["bool", true]] as [string, W1V]] : []),
+      ["clip.audio.projector_type", ["str", "ultravox"]], ["clip.audio.projection_dim", ["u32", 2048]],
+      ["clip.audio.num_mel_bins", ["u32", 128]],
+    ], [["a.blk.0.attn_q.weight", 1]])]);
+  }
+  out.push(["embedding", w1Gguf([
+    ["general.architecture", ["str", "bert"]], ["general.name", ["str", "Stand-in embed"]],
+    ["bert.block_count", ["u32", 12]], ["bert.context_length", ["u32", 512]], ["bert.embedding_length", ["u32", 768]],
+    ["bert.embedding_length_out", ["u32", 512]], ["bert.pooling_type", ["u32", 2]],
+    ["tokenizer.ggml.model", ["str", "bert"]], ["tokenizer.ggml.tokens", ["strs", 30522, w1Tok]],
+  ], [["token_embd.weight", 1]])]);
+  out.push(["decision", w1Gguf([
+    ["general.architecture", ["str", "lfm3"]], ["lfm3.block_count", ["u32", 16]], ["lfm3.context_length", ["u32", 8192]],
+    ["lfm3.decision.type", ["str", "lfm3-d1-omni"]], ["lfm3.decision.labels", ["strs", 12, (i) => `label ${i}`]],
+    ["lfm3.attention.causal", ["bool", false]],
+    ["tokenizer.ggml.model", ["str", "gpt2"]], ["tokenizer.ggml.tokens", ["strs", 65536, w1Tok]],
+  ], [["blk.0.attn_q.weight", 8]])]);
+  out.push(["moe", w1Llm("qwen3moe", 151936, true, [["qwen3moe.expert_count", ["u32", 128]], ["qwen3moe.expert_used_count", ["u32", 8]]])]);
+  // An MTP head cut out of its model (only its last block), and a model that carries its own MTP layer.
+  for (const own of [false, true]) {
+    out.push([own ? "mtp-own-layer" : "mtp-head", w1Gguf([
+      ["general.architecture", ["str", "qwen35"]], ["qwen35.block_count", ["u32", 49]],
+      ["qwen35.nextn_predict_layers", ["u32", 1]],
+      ["tokenizer.ggml.model", ["str", "gpt2"]], ["tokenizer.ggml.tokens", ["strs", 248320, w1Tok]],
+    ], own ? [["blk.0.attn_q.weight", 12], ["blk.48.nextn.eh_proj.weight", 8]] : [["blk.48.nextn.eh_proj.weight", 8], ["blk.48.attn_q.weight", 8]])]);
+  }
+  // A DFlash drafter, and DSpark's (the same architecture with a Markov head).
+  for (const markov of [false, true]) {
+    out.push([markov ? "dspark-draft" : "dflash-draft", w1Gguf([
+      ["general.architecture", ["str", "dflash"]], ["dflash.block_count", ["u32", 5]],
+      ["dflash.target_layers", ["u32s", [6, 12, 18, 24, 36]]],
+      ["tokenizer.ggml.model", ["str", "gpt2"]], ["tokenizer.ggml.tokens", ["strs", 201088, w1Tok]],
+    ], [["blk.0.attn_q.weight", 30], ...(markov ? [["markov_w1.weight", 30] as [string, number]] : []), ["fc.weight", 30]])]);
+  }
+  return out;
+}
+/** What the reader made of each stand-in on main 87568fc, before the window (readGgufHeader with tensorTypes, as JSON). */
+const W1_PINS: [string, string][] = [
+    ["llm-32000-no-merges", "{\"info\":{\"version\":3,\"arch\":\"llama\",\"blockCount\":28,\"ctxTrain\":32768,\"headCountKv\":8,\"headCount\":24,\"keyLength\":128,\"valueLength\":128,\"embeddingLength\":3072,\"type\":\"model\",\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":\"Stand-in llama 32000\",\"basename\":\"stand-in-llama\",\"sampling\":{\"temperature\":0.6,\"top_k\":40}},\"pastCap\":false,\"tensorTypes\":{\"tensors\":4,\"byType\":{\"0\":1,\"12\":2,\"14\":1},\"textLayers\":0}}"],
+    ["llm-32000-merges", "{\"info\":{\"version\":3,\"arch\":\"llama\",\"blockCount\":28,\"ctxTrain\":32768,\"headCountKv\":8,\"headCount\":24,\"keyLength\":128,\"valueLength\":128,\"embeddingLength\":3072,\"type\":\"model\",\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":\"Stand-in llama 32000\",\"basename\":\"stand-in-llama\",\"sampling\":{\"temperature\":0.6,\"top_k\":40}},\"pastCap\":false,\"tensorTypes\":{\"tensors\":4,\"byType\":{\"0\":1,\"12\":2,\"14\":1},\"textLayers\":0}}"],
+    ["llm-128256-no-merges", "{\"info\":{\"version\":3,\"arch\":\"llama\",\"blockCount\":28,\"ctxTrain\":32768,\"headCountKv\":8,\"headCount\":24,\"keyLength\":128,\"valueLength\":128,\"embeddingLength\":3072,\"type\":\"model\",\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":\"Stand-in llama 128256\",\"basename\":\"stand-in-llama\",\"sampling\":{\"temperature\":0.6,\"top_k\":40}},\"pastCap\":false,\"tensorTypes\":{\"tensors\":4,\"byType\":{\"0\":1,\"12\":2,\"14\":1},\"textLayers\":0}}"],
+    ["llm-128256-merges", "{\"info\":{\"version\":3,\"arch\":\"llama\",\"blockCount\":28,\"ctxTrain\":32768,\"headCountKv\":8,\"headCount\":24,\"keyLength\":128,\"valueLength\":128,\"embeddingLength\":3072,\"type\":\"model\",\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":\"Stand-in llama 128256\",\"basename\":\"stand-in-llama\",\"sampling\":{\"temperature\":0.6,\"top_k\":40}},\"pastCap\":false,\"tensorTypes\":{\"tensors\":4,\"byType\":{\"0\":1,\"12\":2,\"14\":1},\"textLayers\":0}}"],
+    ["llm-151936-no-merges", "{\"info\":{\"version\":3,\"arch\":\"qwen3\",\"blockCount\":28,\"ctxTrain\":32768,\"headCountKv\":8,\"headCount\":24,\"keyLength\":128,\"valueLength\":128,\"embeddingLength\":3072,\"type\":\"model\",\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":\"Stand-in qwen3 151936\",\"basename\":\"stand-in-qwen3\",\"sampling\":{\"temperature\":0.6,\"top_k\":40}},\"pastCap\":false,\"tensorTypes\":{\"tensors\":4,\"byType\":{\"0\":1,\"12\":2,\"14\":1},\"textLayers\":0}}"],
+    ["llm-151936-merges", "{\"info\":{\"version\":3,\"arch\":\"qwen3\",\"blockCount\":28,\"ctxTrain\":32768,\"headCountKv\":8,\"headCount\":24,\"keyLength\":128,\"valueLength\":128,\"embeddingLength\":3072,\"type\":\"model\",\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":\"Stand-in qwen3 151936\",\"basename\":\"stand-in-qwen3\",\"sampling\":{\"temperature\":0.6,\"top_k\":40}},\"pastCap\":false,\"tensorTypes\":{\"tensors\":4,\"byType\":{\"0\":1,\"12\":2,\"14\":1},\"textLayers\":0}}"],
+    ["llm-262144-no-merges", "{\"info\":{\"version\":3,\"arch\":\"gemma3\",\"blockCount\":28,\"ctxTrain\":32768,\"headCountKv\":8,\"headCount\":24,\"keyLength\":128,\"valueLength\":128,\"embeddingLength\":3072,\"type\":\"model\",\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":\"Stand-in gemma3 262144\",\"basename\":\"stand-in-gemma3\",\"sampling\":{\"temperature\":0.6,\"top_k\":40}},\"pastCap\":false,\"tensorTypes\":{\"tensors\":4,\"byType\":{\"0\":1,\"12\":2,\"14\":1},\"textLayers\":0}}"],
+    ["llm-262144-merges", "{\"info\":{\"version\":3,\"arch\":\"gemma3\",\"blockCount\":28,\"ctxTrain\":32768,\"headCountKv\":8,\"headCount\":24,\"keyLength\":128,\"valueLength\":128,\"embeddingLength\":3072,\"type\":\"model\",\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":\"Stand-in gemma3 262144\",\"basename\":\"stand-in-gemma3\",\"sampling\":{\"temperature\":0.6,\"top_k\":40}},\"pastCap\":false,\"tensorTypes\":{\"tensors\":4,\"byType\":{\"0\":1,\"12\":2,\"14\":1},\"textLayers\":0}}"],
+    ["vision-mmproj", "{\"info\":{\"version\":3,\"arch\":\"clip\",\"blockCount\":null,\"ctxTrain\":null,\"headCountKv\":null,\"headCount\":null,\"keyLength\":null,\"valueLength\":null,\"embeddingLength\":null,\"type\":\"mmproj\",\"projectionDim\":2560,\"nextnLayers\":null,\"tokenizer\":false,\"audioEncoder\":false,\"visionEncoderSaid\":true,\"audioProjectionDim\":null,\"audioProjector\":\"gemma3\",\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":null,\"basename\":null,\"sampling\":null},\"pastCap\":false,\"tensorTypes\":{\"tensors\":2,\"byType\":{\"1\":2},\"textLayers\":0}}"],
+    ["audio-mmproj", "{\"info\":{\"version\":3,\"arch\":\"clip\",\"blockCount\":null,\"ctxTrain\":null,\"headCountKv\":null,\"headCount\":null,\"keyLength\":null,\"valueLength\":null,\"embeddingLength\":null,\"type\":\"mmproj\",\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":false,\"audioEncoder\":true,\"visionEncoderSaid\":false,\"audioProjectionDim\":2048,\"audioProjector\":\"ultravox\",\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":null,\"basename\":null,\"sampling\":null},\"pastCap\":false,\"tensorTypes\":{\"tensors\":1,\"byType\":{\"1\":1},\"textLayers\":0}}"],
+    ["audio-mmproj-speech", "{\"info\":{\"version\":3,\"arch\":\"clip\",\"blockCount\":null,\"ctxTrain\":null,\"headCountKv\":null,\"headCount\":null,\"keyLength\":null,\"valueLength\":null,\"embeddingLength\":null,\"type\":\"mmproj\",\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":false,\"audioEncoder\":true,\"visionEncoderSaid\":false,\"audioProjectionDim\":2048,\"audioProjector\":\"ultravox\",\"speechOut\":true,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":null,\"basename\":null,\"sampling\":null},\"pastCap\":false,\"tensorTypes\":{\"tensors\":1,\"byType\":{\"1\":1},\"textLayers\":0}}"],
+    ["embedding", "{\"info\":{\"version\":3,\"arch\":\"bert\",\"blockCount\":12,\"ctxTrain\":512,\"headCountKv\":null,\"headCount\":null,\"keyLength\":null,\"valueLength\":null,\"embeddingLength\":768,\"type\":null,\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":2,\"embeddingLengthOut\":512,\"name\":\"Stand-in embed\",\"basename\":null,\"sampling\":null},\"pastCap\":false,\"tensorTypes\":{\"tensors\":1,\"byType\":{\"1\":1},\"textLayers\":0}}"],
+    ["decision", "{\"info\":{\"version\":3,\"arch\":\"lfm3\",\"blockCount\":16,\"ctxTrain\":8192,\"headCountKv\":null,\"headCount\":null,\"keyLength\":null,\"valueLength\":null,\"embeddingLength\":null,\"type\":null,\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":\"lfm3-d1-omni\",\"decisionLabels\":12,\"causalAttn\":false,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":null,\"basename\":null,\"sampling\":null},\"pastCap\":false,\"tensorTypes\":{\"tensors\":1,\"byType\":{\"8\":1},\"textLayers\":0}}"],
+    ["moe", "{\"info\":{\"version\":3,\"arch\":\"qwen3moe\",\"blockCount\":28,\"ctxTrain\":32768,\"headCountKv\":8,\"headCount\":24,\"keyLength\":128,\"valueLength\":128,\"embeddingLength\":3072,\"type\":\"model\",\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":\"Stand-in qwen3moe 151936\",\"basename\":\"stand-in-qwen3moe\",\"sampling\":{\"temperature\":0.6,\"top_k\":40},\"expertCount\":128},\"pastCap\":false,\"tensorTypes\":{\"tensors\":4,\"byType\":{\"0\":1,\"12\":2,\"14\":1},\"textLayers\":0}}"],
+    ["mtp-head", "{\"info\":{\"version\":3,\"arch\":\"qwen35\",\"blockCount\":49,\"ctxTrain\":null,\"headCountKv\":null,\"headCount\":null,\"keyLength\":null,\"valueLength\":null,\"embeddingLength\":null,\"type\":null,\"projectionDim\":null,\"nextnLayers\":1,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":null,\"basename\":null,\"sampling\":null,\"nextnOnly\":true},\"pastCap\":false,\"tensorTypes\":{\"tensors\":2,\"byType\":{\"8\":2},\"textLayers\":0}}"],
+    ["mtp-own-layer", "{\"info\":{\"version\":3,\"arch\":\"qwen35\",\"blockCount\":49,\"ctxTrain\":null,\"headCountKv\":null,\"headCount\":null,\"keyLength\":null,\"valueLength\":null,\"embeddingLength\":null,\"type\":null,\"projectionDim\":null,\"nextnLayers\":1,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":null,\"basename\":null,\"sampling\":null,\"nextnOnly\":false},\"pastCap\":false,\"tensorTypes\":{\"tensors\":2,\"byType\":{\"8\":1,\"12\":1},\"textLayers\":0}}"],
+    ["dflash-draft", "{\"info\":{\"version\":3,\"arch\":\"dflash\",\"blockCount\":5,\"ctxTrain\":null,\"headCountKv\":null,\"headCount\":null,\"keyLength\":null,\"valueLength\":null,\"embeddingLength\":null,\"type\":null,\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":null,\"basename\":null,\"sampling\":null,\"targetLayers\":[6,12,18,24,36],\"markovHead\":false},\"pastCap\":false,\"tensorTypes\":{\"tensors\":2,\"byType\":{\"30\":2},\"textLayers\":0}}"],
+    ["dspark-draft", "{\"info\":{\"version\":3,\"arch\":\"dflash\",\"blockCount\":5,\"ctxTrain\":null,\"headCountKv\":null,\"headCount\":null,\"keyLength\":null,\"valueLength\":null,\"embeddingLength\":null,\"type\":null,\"projectionDim\":null,\"nextnLayers\":null,\"tokenizer\":true,\"audioEncoder\":false,\"visionEncoderSaid\":null,\"audioProjectionDim\":null,\"audioProjector\":null,\"speechOut\":false,\"decisionType\":null,\"decisionLabels\":null,\"causalAttn\":null,\"poolingType\":null,\"embeddingLengthOut\":null,\"name\":null,\"basename\":null,\"sampling\":null,\"targetLayers\":[6,12,18,24,36],\"markovHead\":true},\"pastCap\":false,\"tensorTypes\":{\"tensors\":3,\"byType\":{\"30\":3},\"textLayers\":0}}"],
+];
+
+Deno.test("gguf wave 1: every stand-in shape (vocabularies of 32,000 to 262,144 with and without merges, vision and audio encoders, embedding, decision, MoE, MTP and DFlash) reads exactly as before, also in pieces", () => {
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_w1_gguf_" });
+  try {
+    const shapes = w1Shapes();
+    assertEquals(shapes.map(([n]) => n), W1_PINS.map(([n]) => n), "VALIDITY: one pin for every shape");
+    for (const [name, bytes] of shapes) {
+      const f = joinPath(dir, name + ".gguf");
+      Deno.writeFileSync(f, bytes);
+      const pin = W1_PINS.find(([n]) => n === name)![1];
+      assertStrictEquals(JSON.stringify(GGUFW1.readGgufHeader(f, { tensorTypes: true })), pin, `${name}: the same header, tensor types and move-back checks`);
+      const plain = JSON.parse(pin) as { info: unknown; pastCap: boolean };
+      assertStrictEquals(JSON.stringify(GGUFW1.readGgufHeader(f)), JSON.stringify({ info: plain.info, pastCap: plain.pastCap }), `${name}: without tensor types`);
+      // A share hands back part of what was asked: an odd size, so reads end inside strings and lengths.
+      assertStrictEquals(JSON.stringify(withShortReadsG2(4093, () => GGUFW1.readGgufHeader(f, { tensorTypes: true }))), pin, `${name}: read 4,093 bytes at a time`);
+      if (bytes.length < 4096) assertStrictEquals(JSON.stringify(withShortReadsG2(7, () => GGUFW1.readGgufHeader(f, { tensorTypes: true }))), pin, `${name}: read 7 bytes at a time`);
+    }
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("gguf wave 1: a skipped string is never decoded: a 262,144-entry vocabulary makes no decoder and decodes only the strings kept", () => {
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_w1_dec_" });
+  type TD = typeof TextDecoder;
+  const RealTD: TD = globalThis.TextDecoder;
+  const realDecode = RealTD.prototype.decode;
+  let made = 0, decodes = 0;
+  try {
+    for (const merges of [false, true]) {
+      const f = joinPath(dir, `v262144-${merges}.gguf`);
+      Deno.writeFileSync(f, w1Llm("gemma3", 262144, merges));
+      made = 0; decodes = 0;
+      (globalThis as { TextDecoder: TD }).TextDecoder = class extends RealTD { constructor(...a: ConstructorParameters<TD>) { super(...a); made++; } };
+      RealTD.prototype.decode = function (this: TextDecoder, ...a: Parameters<TextDecoder["decode"]>) { decodes++; return realDecode.apply(this, a); };
+      let info: ReturnType<typeof GGUFW1.readGgufInfo>;
+      try { info = GGUFW1.readGgufInfo(f); } finally {
+        (globalThis as { TextDecoder: TD }).TextDecoder = RealTD;
+        RealTD.prototype.decode = realDecode;
+      }
+      assertEquals([info?.arch, info?.blockCount, info?.tokenizer], ["gemma3", 28, true], `VALIDITY: merges ${merges}: the header was read`);
+      assert(made <= 1, `merges ${merges}: at most one decoder is made for a header: ${made}`);
+      // The kept strings are the 20 or 21 keys and the 6 string values read: never one of the 262,144 tokens.
+      assert(decodes <= 32, `merges ${merges}: only the strings kept are decoded, not the vocabulary: ${decodes} decodes`);
+    }
+  } finally {
+    (globalThis as { TextDecoder: TD }).TextDecoder = RealTD;
+    RealTD.prototype.decode = realDecode;
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
+
+Deno.test("gguf wave 1: a cut header, a skip past the end, a header past 16 MiB and strings at the cap give the same verdicts as before", () => {
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_w1_edge_" });
+  const f = joinPath(dir, "edge.gguf");
+  const realErr = console.error;
+  const said: string[] = [];
+  const kv = (extra: [string, W1V][]): [string, W1V][] => [["general.architecture", ["str", "llama"]], ["llama.block_count", ["u32", 32]], ...extra];
+  const header = (bytes: Uint8Array) => { Deno.writeFileSync(f, bytes); return GGUFW1.readGgufHeader(f, { tensorTypes: true }); };
+  try {
+    // Cut in the middle of a vocabulary: short, no verdict, and not the cap.
+    const whole = w1Llm("llama", 128256, true);
+    let r = header(whole.slice(0, Math.floor(whole.length / 2)));
+    assertEquals([r.info, r.pastCap], [null, false], "cut mid-vocabulary");
+    assert(header(whole).info, "VALIDITY: the whole file reads");
+    // The last key a fixed-size array that says it runs past the end of the file: skipped, and still no verdict.
+    r = header(w1Gguf(kv([["tokenizer.ggml.scores", ["f64s", 1000]]])));
+    assertEquals([r.info, r.pastCap], [null, false], "a skipped array past the end of the file");
+    // One that says it runs past GGUF_MAX_HEADER: no verdict because of the cap, and the cached door says so once.
+    r = header(w1Gguf(kv([["tokenizer.ggml.scores", ["f64s", 2_200_000]]])));
+    assertEquals([r.info, r.pastCap], [null, true], "a skipped array past 16 MiB");
+    console.error = (...a: unknown[]) => { said.push(a.map(String).join(" ")); };
+    assertStrictEquals(GGUFW1.ggufInfoCached(f), null);
+    GGUFW1.ggufInfoCached(f);
+    console.error = realErr;
+    assertEquals(said.length, 1, "said once: " + JSON.stringify(said));
+    assert(said[0].includes("edge.gguf") && said[0].includes("16 MiB"), said[0]);
+    // A string kept at exactly GGUF_MAX_STR fits the window whole; the key after it still reads.
+    const max = "a".repeat(GGUFW1.GGUF_MAX_STR);
+    r = header(w1Gguf([["general.name", ["str", "x"]], ["general.architecture", ["str", max]], ["general.type", ["str", "model"]]]));
+    assertEquals([r.info?.arch, r.info?.type, r.pastCap], [max, "model", false], "a kept string at the cap");
+    // The same length skipped, then a key after it.
+    r = header(w1Gguf(kv([["tokenizer.chat_template", ["str", max]], ["llama.context_length", ["u32", 4096]]])));
+    assertEquals([r.info?.arch, r.info?.ctxTrain], ["llama", 4096], "a skipped string at the cap");
+    // One byte over, kept or skipped: no verdict.
+    r = header(w1Gguf([["general.architecture", ["str", max + "a"]], ["llama.block_count", ["u32", 32]]]));
+    assertEquals([r.info, r.pastCap], [null, false], "a kept string one byte over the cap");
+    r = header(w1Gguf(kv([["tokenizer.chat_template", ["str", max + "a"]]])));
+    assertEquals([r.info, r.pastCap], [null, false], "a skipped string one byte over the cap");
+    // A skipped string whose length runs past the end of the file.
+    const cut = w1Gguf(kv([["tokenizer.chat_template", ["str", "b".repeat(5000)]]]));
+    r = header(cut.slice(0, cut.length - 1));
+    assertEquals([r.info, r.pastCap], [null, false], "a skipped string cut short");
+    assertStrictEquals(GGUFW1.GGUF_MAX_HEADER, 16 * 1024 * 1024, "the caps stay");
+    assertEquals([GGUFW1.GGUF_MAX_STR, GGUFW1.GGUF_MAX_ARRAY, GGUFW1.GGUF_MAX_KV, GGUFW1.GGUF_MAX_TENSORS, GGUFW1.DFLASH_MAX_TARGET_LAYERS], [65536, 10_000_000, 2048, 200_000, 1024], "every cap stays");
+  } finally { console.error = realErr; Deno.removeSync(dir, { recursive: true }); }
+});
+
+/** A fake signed install in `dir`: the entry, every REQUIRED file and the signer, each a fixed text (one larger), signed
+ *  with a key in `keyDir`. */
+async function w1Install(dir: string, keyDir: string): Promise<string> {
+  Deno.mkdirSync(dir, { recursive: true });
+  for (const f of ["prompit_server.js", "prompit_sign.ts", ...SIGNW1.INTEGRITY_REQUIRED]) Deno.writeTextFileSync(joinPath(dir, f), `// ${f}\n`);
+  // A larger file early in the manifest, so its hash finishes after the ones behind it when they are hashed at once.
+  Deno.writeTextFileSync(joinPath(dir, "prompit_server.js"), "// entry\n" + "x".repeat(8 << 20));
+  await SIGNW1.sign(dir, joinPath(keyDir, SIGNW1.KEY_NAME));
+  return (JSON.parse(Deno.readTextFileSync(joinPath(dir, SIGNW1.MANIFEST_NAME))) as { pubkey: string }).pubkey;
+}
+
+Deno.test("sign wave 1: verify() gives the same verdict, problem lines in the same order, and count, for a good install and every kind of problem", async () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_w1_sign_" });
+  const keyDir = joinPath(root, "key");
+  Deno.mkdirSync(keyDir);
+  const k = await SIGNW1.keygen(keyDir);
+  const SIGBAD = "the signature does not match the manifest (edited after signing, or signed with another key)";
+  // The manifest rewritten with these entries, in this order (its signature then no longer matches, as when edited).
+  const rewrite = (dir: string, files: (m: Record<string, string>) => Record<string, string>) => {
+    const p = joinPath(dir, SIGNW1.MANIFEST_NAME);
+    const m = JSON.parse(Deno.readTextFileSync(p)) as { files: Record<string, string> };
+    m.files = files(m.files);
+    Deno.writeTextFileSync(p, JSON.stringify(m));
+  };
+  const n = ["prompit_server.js", "prompit_sign.ts", ...SIGNW1.INTEGRITY_REQUIRED].length;
+  const cases: [string, (dir: string) => void, { status: string; checked: number; problems: string[] }][] = [
+    ["a good install", () => {}, { status: "ok", checked: n, problems: [] }],
+    ["one changed file", (d) => Deno.writeTextFileSync(joinPath(d, "prompit.css"), "/* changed */"), { status: "bad", checked: n, problems: ["prompit.css: CHANGED since it was signed"] }],
+    ["one missing file", (d) => Deno.removeSync(joinPath(d, "prompit_reader.ts")), { status: "bad", checked: n - 1, problems: ["prompit_reader.ts: listed in the manifest but missing from disk"] }],
+    ["a bad hash entry", (d) => rewrite(d, (m) => ({ ...m, "prompit_apply.ts": "not-a-hash" })), { status: "bad", checked: n - 1, problems: [SIGBAD, "prompit_apply.ts: manifest entry is not a SHA-256"] }],
+    ["a bad path entry", (d) => rewrite(d, (m) => ({ ...m, "../outside.js": m["prompit.css"] })), { status: "bad", checked: n, problems: [SIGBAD, "../outside.js: manifest names a path this install may not cover"] }],
+    ["an extra file on disk", (d) => { Deno.mkdirSync(joinPath(d, "courier")); Deno.writeTextFileSync(joinPath(d, "courier/courier.ts"), "// extra\n"); }, { status: "bad", checked: n, problems: ["courier/courier.ts is on disk but not in the manifest"] }],
+    ["several at once, the slow one first", (d) => {
+      Deno.writeTextFileSync(joinPath(d, "prompit_server.js"), "// entry, changed\n" + "y".repeat(8 << 20));
+      Deno.writeTextFileSync(joinPath(d, "index.html"), "<!-- changed -->");
+      Deno.removeSync(joinPath(d, "prompit.css"));
+      rewrite(d, (m) => {
+        const o: Record<string, string> = { "prompit_server.js": m["prompit_server.js"], "prompit.css": m["prompit.css"], "bad-hash.js": "0".repeat(63) };
+        for (const [f, h] of Object.entries(m)) if (!(f in o)) o[f] = h;
+        o["C:/x.js"] = m["index.html"];
+        o["index.html"] = m["index.html"];   // already in place: keeps its own spot
+        return o;
+      });
+    }, { status: "bad", checked: n - 1, problems: [SIGBAD, "prompit_server.js: CHANGED since it was signed", "prompit.css: listed in the manifest but missing from disk", "bad-hash.js: manifest entry is not a SHA-256", "index.html: CHANGED since it was signed", "C:/x.js: manifest names a path this install may not cover"] }],
+  ];
+  try {
+    for (const [name, bend, want] of cases) {
+      const dir = joinPath(root, name.replaceAll(/[^a-z]+/g, "-"));
+      await w1Install(dir, keyDir);
+      bend(dir);
+      const v = await SIGNW1.verify(dir);
+      assertEquals({ status: v.status, checked: v.checked, problems: v.problems }, want, name);
+      assertStrictEquals(v.fingerprint, k.fingerprint, `${name}: the key's fingerprint`);
+      if (want.status === "ok") assertEquals(v.files, (JSON.parse(Deno.readTextFileSync(joinPath(dir, SIGNW1.MANIFEST_NAME))) as { files: unknown }).files, `${name}: and what each file hashed to`);
+      else assertStrictEquals(v.files, undefined, `${name}: no hashes when it is bad`);
+    }
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("sign wave 1: verify() hashes 8 files at once, never more", async () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_w1_par_" });
+  const realRead = Deno.readFile;
+  let now = 0, most = 0;
+  try {
+    Deno.mkdirSync(joinPath(root, "key"));
+    await SIGNW1.keygen(joinPath(root, "key"));
+    const dir = joinPath(root, "install");
+    await w1Install(dir, joinPath(root, "key"));
+    (Deno as unknown as { readFile: unknown }).readFile = async (...a: Parameters<typeof Deno.readFile>) => {
+      now++; most = Math.max(most, now);
+      try { await new Promise((r) => setTimeout(r, 5)); return await realRead(...a); } finally { now--; }
+    };
+    const v = await SIGNW1.verify(dir);
+    (Deno as unknown as { readFile: unknown }).readFile = realRead;
+    assertStrictEquals(v.status, "ok", "VALIDITY: the install verifies");
+    assert(v.checked > 8, `VALIDITY: more files than run at once: ${v.checked}`);
+    assertStrictEquals(most, 8, `files hashed at once: ${most}`);
+  } finally {
+    (Deno as unknown as { readFile: unknown }).readFile = realRead;
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+/** A stand-in page socket that says how much waits for it, and records what it is sent and how it is closed. */
+function w1Socket(buffered: number) {
+  const s = { readyState: 1, bufferedAmount: buffered, sent: [] as string[], closed: [] as [number | undefined, string | undefined][],
+    send(t: string) { s.sent.push(t); }, close(code?: number, reason?: string) { s.closed.push([code, reason]); } };
+  return s;
+}
+
+Deno.test("wire wave 1: a page more than 64 MiB behind is closed once, with its own code, and sent nothing more; under the cap nothing changes", () => {
+  const realLog = console.log;
+  const said: string[] = [];
+  const behind = w1Socket(WIREW1.WIRE_BACKLOG_BYTES + 1), at = w1Socket(WIREW1.WIRE_BACKLOG_BYTES), fresh = w1Socket(0);
+  const sess = [behind, at, fresh].map((s) => ({ socket: s as unknown as WebSocket, tabRuns: new Map() }));
+  try {
+    assertStrictEquals(WIREW1.WIRE_BACKLOG_BYTES, 64 * 1024 * 1024, "the cap");
+    assertStrictEquals(WIREW1.WIRE_BACKLOG_BYTES, 8 * TERMW1.TERM_BACKLOG_BYTES, "8 times the terminal's, so the terminal's acts first");
+    console.log = (...a: unknown[]) => { said.push(a.map(String).join(" ")); };
+    for (const s of sess) WIREW1.sessions.add(s);
+    WIREW1.broadcast({ event: "W1", payload: 1 });
+    WIREW1.sendSafe(behind as unknown as WebSocket, { event: "W1", payload: 2 });
+    WIREW1.broadcastTo({ event: "W1", payload: 3 }, () => true);
+    WIREW1.sendSafe(at as unknown as WebSocket, { event: "W1", payload: 4 });
+    console.log = realLog;
+    assertEquals(behind.sent, [], "the page past the cap is sent nothing");
+    assertEquals(behind.closed, [[WIREW1.WIRE_BACKLOG_CLOSE_CODE, "too far behind"]], "and closed once, with the code");
+    assert(WIREW1.WIRE_BACKLOG_CLOSE_CODE >= 4000 && WIREW1.WIRE_BACKLOG_CLOSE_CODE <= 4999, "an application's own close code");
+    assertEquals(said.filter((l) => l.includes("64 MiB behind")).length, 1, "said once: " + JSON.stringify(said));
+    assertEquals(at.sent.length, 3, "a page exactly at the cap is sent everything");
+    assertEquals(fresh.sent.length, 2, "and a page that keeps up is sent everything");
+    assertEquals([at.closed, fresh.closed], [[], []], "neither is closed");
+  } finally {
+    console.log = realLog;
+    for (const s of sess) WIREW1.sessions.delete(s);
+  }
+});
+
+Deno.test("wire wave 1: the terminal's cap acts first: a page 9 MiB behind is left out of terminal output, is sent every other event and is not closed", async () => {
+  const realLog = console.log;
+  const page = w1Socket(9 * 1024 * 1024);
+  const sess = { socket: page as unknown as WebSocket, tabRuns: new Map() };
+  try {
+    console.log = () => {};
+    WIREW1.sessions.add(sess);
+    TERMW1.termBroadcastData({ event: "TERM_DATA", payload: { term_id: "w1-none", b64: "QQ==" } });
+    WIREW1.broadcast({ event: "W1", payload: "other" });
+    console.log = realLog;
+    assertEquals(page.sent.map((t) => (JSON.parse(t) as { event: string }).event), ["W1"], "terminal output left out, every other event sent");
+    assertEquals(page.closed, [], "not closed");
+  } finally {
+    console.log = realLog;
+    WIREW1.sessions.delete(sess);
+    page.readyState = 3;                       // the terminal's catch-up check lets it go, then stops itself
+    await new Promise((r) => setTimeout(r, 600));
+  }
+});
+
+Deno.test("wire wave 1: a real page that stops reading is held to about 64 MiB, and once it reads it finds the close with the code, which its reconnect answers", async () => {
+  let socket: WebSocket | null = null;
+  const server = Deno.serve({ port: 0, hostname: "127.0.0.1", onListen: () => {} }, (req) => {
+    const up = Deno.upgradeWebSocket(req);
+    up.socket.onopen = () => { socket = up.socket; };
+    return up.response;
+  });
+  const port = server.addr.port;
+  const conn = await Deno.connect({ hostname: "127.0.0.1", port });
+  const key = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))));
+  await conn.write(new TextEncoder().encode(`GET / HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`));
+  await conn.read(new Uint8Array(1024));
+  const sess = { socket: null as unknown as WebSocket, tabRuns: new Map() };
+  const realLog = console.log;
+  try {
+    for (let i = 0; i < 100 && !socket; i++) await new Promise((r) => setTimeout(r, 20));
+    assert(socket, "VALIDITY: the socket opened");
+    const s = socket as WebSocket;
+    sess.socket = s;
+    WIREW1.sessions.add(sess);
+    console.log = () => {};
+    const chunk = "A".repeat(1 << 20);
+    let sentMiB = 0;
+    for (let i = 0; i < 96; i++) { WIREW1.broadcast({ event: "W1", payload: chunk }); sentMiB++; if (i % 8 === 7) await new Promise((r) => setTimeout(r, 10)); }
+    console.log = realLog;
+    assertStrictEquals(s.readyState, 2, "past the cap the server closes it (CLOSING until the page answers)");
+    // What the page finds once it reads: the frames sent before the cap, then the close frame with the code.
+    const code = new Uint8Array([0x88, 2 + "too far behind".length, WIREW1.WIRE_BACKLOG_CLOSE_CODE >> 8, WIREW1.WIRE_BACKLOG_CLOSE_CODE & 0xff]);
+    let total = 0, tail = new Uint8Array(0), found = false;
+    const b = new Uint8Array(1 << 16);
+    const until = Date.now() + 20_000;
+    while (!found && Date.now() < until) {
+      const r = await conn.read(b).catch(() => null);
+      if (r === null) break;
+      total += r;
+      const t = new Uint8Array(tail.length + r);
+      t.set(tail); t.set(b.subarray(0, r), tail.length);
+      for (let i = 0; i + code.length <= t.length && !found; i++) found = code.every((x, j) => t[i + j] === x);
+      tail = t.slice(-8);
+    }
+    assert(found, `the page finds the close frame with code ${WIREW1.WIRE_BACKLOG_CLOSE_CODE}`);
+    const mib = total / 1048576;
+    assert(mib < sentMiB - 16, `it was held to about the cap, not all ${sentMiB} MiB sent: ${mib.toFixed(1)} MiB reached it`);
+    assert(mib >= WIREW1.WIRE_BACKLOG_BYTES / 1048576 - 2, `VALIDITY: it really fell behind by the cap: ${mib.toFixed(1)} MiB`);
+  } finally {
+    console.log = realLog;
+    WIREW1.sessions.delete(sess);
+    try { conn.close(); } catch { /* closed */ }
+    await server.shutdown();
+  }
+});
+
 Deno.test("engine v12.75 (addendum g2-E13): the model fingerprint cache has a stated bound, oldest out", () => {
   const max = ENGG2.MODEL_FP_CACHE_MAX;
   assert(typeof max === "number" && max >= 8 && max <= 1024, "the cache states its bound: " + max);

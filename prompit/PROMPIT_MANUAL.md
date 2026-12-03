@@ -5838,6 +5838,14 @@ as it connects (this, the engine's state, the image, audio and embedding lines, 
 settings" notice and a port warning) was sent before the connection was open, and lost. A tab
 could then stay on *working* for good after its Pump had finished.
 
+**A page that stops reading is disconnected (optimization wave 1).** Everything PROMPIT sends a
+page waits in PROMPIT's memory until the page has read it. A page more than 64 MiB behind (one
+that has frozen, or stopped reading its connection) is sent nothing more: PROMPIT closes its
+connection and the server window says so once. The page then shows "connection lost" and
+reconnects as above, once it reads again. A Pump keeps running on the server; a Pep reply that
+was streaming into that page stops, as it does when the page reloads. Terminal output has its own,
+smaller limit (8 MiB, below), which acts first.
+
 **HALT on a Pump that has already ended.** If a tab still shows a Pump as working but the
 server has no run for that folder, HALT now ends the tab with "HALT: the Pump had already ended,
 so its last message did not arrive". Before, HALT did nothing in that case. A tab whose folder's
