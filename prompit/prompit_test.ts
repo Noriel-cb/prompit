@@ -56887,6 +56887,31 @@ Deno.test("gguf wave 1: a cut header, a skip past the end, a header past 16 MiB 
   } finally { console.error = realErr; Deno.removeSync(dir, { recursive: true }); }
 });
 
+Deno.test("gguf wave 1: a tensor list longer than the window is read again from its start by each check (DFlash's Markov head, the MTP check, the tensor types), whole and in pieces", () => {
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_w1_back_" });
+  const f = joinPath(dir, "back.gguf");
+  const header = (bytes: Uint8Array, chunk = 0) => {
+    Deno.writeFileSync(f, bytes);
+    return chunk ? withShortReadsG2(chunk, () => GGUFW1.readGgufHeader(f, { tensorTypes: true })) : GGUFW1.readGgufHeader(f, { tensorTypes: true });
+  };
+  try {
+    // 3,000 tensors with long names: the list alone is longer than two windows, so each check that reads it again from
+    // its start (DFlash's Markov head, the MTP check, then the tensor types) moves back out of the window it reached.
+    const n = 3000, long = (i: number) => `blk.48.a_tensor_name_long_enough_to_fill_the_window_${i}.weight`;
+    assert(n * (8 + long(0).length + 4 + 16 + 4 + 8) > 2 * GGUFW1.GGUF_WINDOW, "VALIDITY: the tensor list is longer than two windows");
+    const dflash = w1Gguf([["general.architecture", ["str", "dflash"]], ["dflash.block_count", ["u32", 5]]],
+      [...Array.from({ length: n }, (_, i): [string, number] => [long(i), 30]), ["markov_w1.weight", 30]]);
+    const mtp = w1Gguf([["general.architecture", ["str", "qwen35"]], ["qwen35.block_count", ["u32", 49]], ["qwen35.nextn_predict_layers", ["u32", 1]]],
+      [...Array.from({ length: n }, (_, i): [string, number] => [long(i), 8]), ["blk.0.attn_q.weight", 12]]);
+    for (const chunk of [0, 4093]) {
+      let r = header(dflash, chunk);
+      assertEquals([r.info?.markovHead, r.tensorTypes], [true, { tensors: n + 1, byType: { 30: n + 1 }, textLayers: 0 }], `DFlash, its Markov head last (read ${chunk || "whole"})`);
+      r = header(mtp, chunk);
+      assertEquals([r.info?.nextnOnly, r.tensorTypes], [false, { tensors: n + 1, byType: { 8: n, 12: 1 }, textLayers: 0 }], `an MTP model, its own layer last (read ${chunk || "whole"})`);
+    }
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
 /** A fake signed install in `dir`: the entry, every REQUIRED file and the signer, each a fixed text (one larger), signed
  *  with a key in `keyDir`. */
 async function w1Install(dir: string, keyDir: string): Promise<string> {
@@ -56937,7 +56962,12 @@ Deno.test("sign wave 1: verify() gives the same verdict, problem lines in the sa
       const dir = joinPath(root, name.replaceAll(/[^a-z]+/g, "-"));
       await w1Install(dir, keyDir);
       bend(dir);
-      const v = await SIGNW1.verify(dir);
+      // The hashes are now gathered before the checks are said: a path the install may not cover is still never read.
+      const realRead = Deno.readFile, read: string[] = [];
+      (Deno as unknown as { readFile: unknown }).readFile = (...a: Parameters<typeof Deno.readFile>) => { read.push(String(a[0])); return realRead(...a); };
+      let v: SIGNW1.Verdict;
+      try { v = await SIGNW1.verify(dir); } finally { (Deno as unknown as { readFile: unknown }).readFile = realRead; }
+      assertEquals(read.filter((r) => /outside\.js$|[\\/]x\.js$/.test(r)), [], `${name}: a path the install may not cover is never read`);
       assertEquals({ status: v.status, checked: v.checked, problems: v.problems }, want, name);
       assertStrictEquals(v.fingerprint, k.fingerprint, `${name}: the key's fingerprint`);
       if (want.status === "ok") assertEquals(v.files, (JSON.parse(Deno.readTextFileSync(joinPath(dir, SIGNW1.MANIFEST_NAME))) as { files: unknown }).files, `${name}: and what each file hashed to`);
