@@ -2007,9 +2007,15 @@ click away.
 and its folder under them. The Prop you are on is the shaded row with a tick. Picking another does
 exactly what clicking its ROSTER card does: its folder opens as the active tab and the desk shows
 that Prop. Nothing is started, stopped or held; a task that is running keeps running. A click
-outside the menu, scrolling or **Escape** closes it, and the keyboard reaches it as PROVIDER's
-menu: **Tab** to the name, **Enter** to open, **Tab** to a row, **Enter** to pick. With no Prop
-made yet, the name is not a button.
+outside the menu, scrolling the page or the panel its button sits in, or **Escape** closes it, and
+the keyboard reaches it as PROVIDER's menu: **Tab** to the name, **Enter** to open, **Tab** to a
+row, **Enter** to pick. With no Prop made yet, the name is not a button.
+
+**Menus stay open while a run works (3 December 2026).** This menu, PROVIDER and MODEL used to
+close by themselves a moment after opening while a Pep, Pump or Prop run was working: the chat,
+the Prop's steps and the shell scroll themselves to keep the newest line in view, and any scroll
+closed every menu. Now only scrolling the page, or the panel the menu's button sits in, closes it.
+PROVIDER stays locked while the open folder's Prop is working, as before.
 
 The daily token ceiling takes effect on the next task. It needs no restart and does not
 touch the engine. A task already running keeps the budget it started with.

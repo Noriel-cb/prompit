@@ -529,8 +529,23 @@ function placePick(menu, btn, width) {
   menu.style.bottom = up ? (window.innerHeight - a.top + GAP) + "px" : "";
 }
 document.addEventListener("click", closePicks);
-// A fixed menu would stay put while the sheet under it scrolled away.
-window.addEventListener("scroll", (e) => { if (!(e.target instanceof Element && e.target.closest(".pickmenu"))) closePicks(); }, true);
+/** A fixed menu would stay put while the box holding its button scrolled away, so that box's scroll closes it, as does the
+ *  page's own. Only that box (2026-12-03): during a run PROMPIT scrolls the chat, a Prop's steps and the shell by itself to
+ *  keep the newest line in view (scrollToBottom, pushPropStep, pushShell), and any scroll used to close every menu, so a
+ *  menu opened mid-run shut again at once. Each menu sits inside its button's wrapper (.pickwrap, .btl-strip, #promport);
+ *  a scroll inside a menu never closes it. */
+function closePicksOnScroll(e) {
+  const box = e.target instanceof Element ? e.target : null;
+  if (box && box.closest(".pickmenu")) return;
+  for (const id of ["prov-menu", "mdl-menu", "pp-menu", "btl-pmenu"]) {
+    const m = $(id);
+    if (!m || m.classList.contains("hidden") || (box && !box.contains(m.parentElement))) continue;
+    // The Prop menu closes the way closePicks closes it, so its button says so.
+    if (id === "btl-pmenu") { if (typeof btlPickClose === "function") btlPickClose(false); }
+    else m.classList.add("hidden");
+  }
+}
+window.addEventListener("scroll", closePicksOnScroll, true);
 window.addEventListener("resize", closePicks);
 
 function toggleEngine(ev) {
