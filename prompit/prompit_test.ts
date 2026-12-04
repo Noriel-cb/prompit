@@ -6212,7 +6212,7 @@ Deno.test("KV QUANT panel: the menu is a cell in the ENGINE panel's grid after F
 
 /** Engine settings, TXT, in groups (next version): the page's own HTML cut at each group's header. */
 const ESR_GROUPS: [string, string[]][] = [
-  ["esec-size", ["provider", "mdl", "vllm-tool", "vllm-reasoning", "ctx", "maxreply", "ngl", "fit-fix-ctx", "fit-fix-kv", "thr"]],
+  ["esec-size", ["provider", "mdl", "vllm-tool", "vllm-reasoning", "ctx", "maxreply", "ngl", "fit-fix-ctx", "fit-fix-kv", "fit-fix-ngl", "thr"]],
   ["esec-load", ["decoding", "draft", "flash", "set-kvquant", "mmap", "vision", "strata-skip", "strata-bias", "strata-reserve", "strata-ram"]],   // next version: RAM CACHE last
   ["esec-sampling", ["sampling-auto", "temp", "topp", "topk", "presence", "dry"]],
   ["esec-how", ["reserve", "plancap", "renderview", "critpass"]],   // next version: CRITICAL PASSES last
@@ -6360,7 +6360,7 @@ Deno.test("Engine settings groups: each group's words are true for every control
   // The handlers: a restart group's controls go through the engine's options (or KV QUANT's and Pro-Strata's own saves,
   // which START applies); the others through onSampling.
   const handlers = (s: string) => [...s.matchAll(/<(?:select|input|button)[^>]* id="([^"]+)"[^>]*\s(?:onchange|oninput|onclick)="([A-Za-z]+)\(/g)].map((m) => [m[1], m[2]]);
-  const restartFns = ["onProviderPicked", "togglePick", "onModelPick", "onOptsChanged", "fitFixCtx", "fitFixKv", "onKvQuantPicked", "onStrataTune"];
+  const restartFns = ["onProviderPicked", "togglePick", "onModelPick", "onOptsChanged", "fitFixCtx", "fitFixKv", "fitFixNgl", "onKvQuantPicked", "onStrataTune"];
   for (const h of ["esec-size", "esec-load"]) for (const [id, fn] of handlers(g[h])) {
     if (id === "maxreply") { assertEquals(fn, "onSampling", "MAX REPLY applies to the next message"); continue; }
     assert(restartFns.includes(fn), `${h}: ${id} goes through ${fn}`);
@@ -51612,29 +51612,30 @@ Deno.test({
 
 Deno.test("page v12.69 (W3, W4): the fit line draws the server's presses, each changes its one setting, a new load redraws it, and only the operator presses", async () => {
   const ui = pageSource();
-  const fx = new Function(v1192Grab(ui, "fitFixesOf") + "return fitFixesOf;")() as (d: Record<string, unknown>) => { text: string; fixes: { ctx: number; kv: { flash: boolean } | null } | null };
+  const fx = new Function(v1192Grab(ui, "fitFixesOf") + "return fitFixesOf;")() as (d: Record<string, unknown>) => { text: string; fixes: { ctx: number; kv: { flash: boolean } | null; ngl: number } | null };
   assertEquals(fx({ ok: true, verdict: "fits" }), { text: "", fixes: null }, "nothing offered: nothing drawn");
   assertEquals(fx({ ok: false, fitCtx: 8192 }), { text: "", fixes: null }, "no estimate: nothing");
   const both = fx({ ok: true, fitCtx: 28672, kvFix: { needMib: 18432, verdict: "tight", flash: true } });
-  assertEquals(both.fixes, { ctx: 28672, kv: { flash: true } });
+  assertEquals(both.fixes, { ctx: 28672, kv: { flash: true }, ngl: 0 }, "next version: no GPU LAYERS offered, none carried");
   assert(both.text.includes("~18.0 GB") && both.text.includes("KV QUANT") && /Windows keeps/.test(both.text), both.text);
   const kvOnly = fx({ ok: true, kvFix: { needMib: 17688, verdict: "fits", flash: false } });
-  assertEquals(kvOnly.fixes, { ctx: 0, kv: { flash: false } });
+  assertEquals(kvOnly.fixes, { ctx: 0, kv: { flash: false }, ngl: 0 });
   assert(/which fits/.test(kvOnly.text), kvOnly.text);
   // Drawn over the stand-in DOM.
   const dom = fakeDom1228();
   dom.byId["fit-fix"] = dom.mk("div", "hidden"); dom.byId["fit-fix-ctx"] = dom.mk("button", "hidden"); dom.byId["fit-fix-kv"] = dom.mk("button", "hidden");
-  const p = new Function("$", "let fitFixWant = { ctx: 0, kvFlash: false };\n" + v1192Grab(ui, "paintFitFixes") + "return { paint: paintFitFixes, want: () => fitFixWant };")(dom.$) as
-    { paint: (f: unknown) => void; want: () => { ctx: number; kvFlash: boolean } };
+  dom.byId["fit-fix-ngl"] = dom.mk("button", "hidden");
+  const p = new Function("$", "let fitFixWant = { ctx: 0, kvFlash: false, ngl: 0 };\n" + v1192Grab(ui, "paintFitFixes") + "return { paint: paintFitFixes, want: () => fitFixWant };")(dom.$) as
+    { paint: (f: unknown) => void; want: () => { ctx: number; kvFlash: boolean; ngl: number } };
   const shown = (id: string) => !dom.byId[id].className.split(" ").includes("hidden");
   p.paint(both.fixes);
-  assertEquals([shown("fit-fix"), shown("fit-fix-ctx"), shown("fit-fix-kv")], [true, true, true]);
+  assertEquals([shown("fit-fix"), shown("fit-fix-ctx"), shown("fit-fix-kv"), shown("fit-fix-ngl")], [true, true, true, false]);
   assert(/^CTX 28.?672$/.test(dom.byId["fit-fix-ctx"].textContent), dom.byId["fit-fix-ctx"].textContent);
-  assertEquals([dom.byId["fit-fix-kv"].textContent, p.want()], ["FLASH ATTN + KV QUANT ON", { ctx: 28672, kvFlash: true }]);
+  assertEquals([dom.byId["fit-fix-kv"].textContent, p.want()], ["FLASH ATTN + KV QUANT ON", { ctx: 28672, kvFlash: true, ngl: 0 }]);
   p.paint(kvOnly.fixes);
   assertEquals([shown("fit-fix"), shown("fit-fix-ctx"), dom.byId["fit-fix-kv"].textContent], [true, false, "KV QUANT ON"]);
   p.paint(null);
-  assertEquals([shown("fit-fix"), shown("fit-fix-ctx"), shown("fit-fix-kv"), p.want()], [false, false, false, { ctx: 0, kvFlash: false }]);
+  assertEquals([shown("fit-fix"), shown("fit-fix-ctx"), shown("fit-fix-kv"), shown("fit-fix-ngl"), p.want()], [false, false, false, false, { ctx: 0, kvFlash: false, ngl: 0 }]);
   // The presses: each through its control's own path, FLASH ATTN marked as the operator's before the status read.
   const calls: string[] = [];
   const els: Record<string, { value: string }> = { flash: { value: "off" }, "set-kvquant": { value: "f16" } };
@@ -70496,7 +70497,7 @@ Deno.test("Steam Deck 2: the start asks in plain words before the load, and a ye
   // The ask sits after the card is read and before anything is spawned; only the operator's yes adds to what is kept.
   const eng = src1269("prompit_engine.ts");
   const start = eng.slice(eng.indexOf("export async function startLlama("), eng.indexOf("export const FATAL_LOAD_PATTERNS"));
-  const read = start.indexOf("llamaFreeBeforeStart = await queryFreeVramMib();"), asked = start.indexOf("const ask = est ? freezeAskText(o.model, o.ctx, est) : vllm ? vllmFreezeAskText(o.model) : strataFreezeAskText(o.model, strataCacheSaid(splan?.kv ?? null));");
+  const read = start.indexOf("llamaFreeBeforeStart = await queryFreeVramMib();"), asked = start.indexOf("const ask = est ? freezeAskText(o.model, o.ctx, est) : vllm ? vllmFreezeAskText(o.model) : sq?.ask ?? null;");
   assert(read > 0 && asked > read && asked < start.indexOf("const args = vplan ? vllmArgs(o, vplan.folder, vplan.options) : strata ? strataArgs(o, strataEngine, strataOptions) : llamaArgs(o, { visionCpu });"), "read, then asked, then the launch line");
   assert(start.includes("if (how.freezeOk) {") && start.includes("} else if (!freezeYes.has(key)) {"), "a yes, or one given before for these settings");
   const refused = start.indexOf("} else if (!freezeYes.has(key)) {");
@@ -70583,12 +70584,12 @@ Deno.test("WSL: the start and RESTART ask only under WSL, only for llama.cpp, ne
   assert(!block.includes("freezeYes.add("), "nothing but the operator's yes keeps one");
   const keep = eng.slice(eng.indexOf("function keepFreezeYes(key: string): void {"));
   assert(keep.startsWith("function keepFreezeYes(key: string): void {\n  if (freezeYes.size >= FREEZE_YES_MAX) freezeYes.clear();\n  freezeYes.add(key);\n}"), "kept bounded, as the Deck's start keeps it");
-  assert(start.includes("const ask = est ? freezeAskText(o.model, o.ctx, est) : vllm ? vllmFreezeAskText(o.model) : strataFreezeAskText(o.model, strataCacheSaid(splan?.kv ?? null));"), "the Deck's question is its own, unchanged");
+  assert(start.includes("const ask = est ? freezeAskText(o.model, o.ctx, est) : vllm ? vllmFreezeAskText(o.model) : sq?.ask ?? null;"), "the Deck's question is its own, unchanged");
   const fn = eng.slice(eng.indexOf("export async function restartFreezeAsk("), eng.indexOf("/** llama.cpp's own figures for these settings, judged"));
-  const strataOut = fn.indexOf('if (engineKindOf(o) === "strata") {'), vllmOut = fn.indexOf('if (engineKindOf(o) === "vllm") return vllmFreezeAsk(o);');
+  const strataOut = fn.indexOf('if (engineKindOf(o) === "strata") {'), vllmOut = fn.indexOf('if (engineKindOf(o) === "vllm") return ask(vllmFreezeAsk(o));');
   const wslIn = fn.indexOf("if (free === null || !(shared || await isWsl())) return null;");
   assert(strataOut > 0 && vllmOut > strataOut && wslIn > vllmOut, "RESTART: Pro-Strata and vLLM answer before WSL is read");
-  assert(fn.includes("const ask = shared ? freezeAskText(o.model, o.ctx, est) : wslLoadAskText(o.model, o.ctx, o.ngl, est);"), "RESTART: the Deck's words on shared memory, WSL's elsewhere");
+  assert(fn.includes("const q = shared ? freezeAskText(o.model, o.ctx, est) : wslLoadAskText(o.model, o.ctx, o.ngl, est);"), "RESTART: the Deck's words on shared memory, WSL's elsewhere");
   assert(fn.includes("!freezeYes.has(freezeYesKey(o, kvCacheFor(o)))"), "RESTART: a yes given at START stands");
 });
 
@@ -70630,8 +70631,8 @@ Deno.test("Steam Deck review: a shared chip is read as shared, every card is tri
   const eng = src1269("prompit_engine.ts");
   assert(eng.includes('vramKind = nv !== null ? "nvidia" : amd ? (amd.shared ? "amd-shared" : "amd") : null;'), "a shared chip is read as shared, which is what turns the warning on");
   const start = eng.slice(eng.indexOf("export async function startLlama("), eng.indexOf("export const FATAL_LOAD_PATTERNS"));
-  assert(start.includes('  if (vramKind === "amd-shared" && (strata || vllm || llamaFreeBeforeStart !== null)) {\n    // Strata and vLLM: always asked, as PROMPIT has no figure for what they take (strataFreezeAskText, vllmFreezeAskText).\n    const est = strata || vllm ? null : '), "the start asks on shared memory");
-  assert(start.includes('    if (llama.gen !== gen) return { ok: false, error: "cancelled" };\n    const ask = est ? freezeAskText(o.model, o.ctx, est) : vllm ? vllmFreezeAskText(o.model) : strataFreezeAskText(o.model, strataCacheSaid(splan?.kv ?? null));'), "a STOP pressed while the estimate ran is not followed by a load");
+  assert(start.includes('  if (vramKind === "amd-shared" && (strata || vllm || llamaFreeBeforeStart !== null)) {\n    // vLLM: always asked, as PROMPIT has no figure for what it takes (vllmFreezeAskText). Strata: asked unless the launch\n    // keeps a reserve of at least Auto\'s (next version, strataSharedAsk), which is said instead.\n    const est = strata || vllm ? null : '), "the start asks on shared memory");
+  assert(start.includes('    if (llama.gen !== gen) return { ok: false, error: "cancelled" };\n    // Next version: a llama.cpp load over the free shared memory') && start.includes('    const ask = est ? freezeAskText(o.model, o.ctx, est) : vllm ? vllmFreezeAskText(o.model) : sq?.ask ?? null;'), "a STOP pressed while the estimate ran is not followed by a load");
   assert(start.includes("answer yes to load it anyway.`), needsYes: ask };"), "the refusal is a question the page can answer");
   assert(start.includes("if (freezeYes.size >= FREEZE_YES_MAX) freezeYes.clear();"), "what is kept stays bounded");
   assertEquals(src1269("prompit_api.ts").split("json({ error: res.error, needs_yes: true, ask: res.needsYes }, 409)").length - 1, 1, "START answers with the question");
@@ -71019,6 +71020,325 @@ Deno.test("v12.94: RESTART asks before it stops the engine, and a CANCEL leaves 
   const eng = src1269("prompit_engine.ts");
   const fn = eng.slice(eng.indexOf("export async function restartFreezeAsk("), eng.indexOf("/** llama.cpp's own figures for these settings, judged"));
   assert(fn.includes("await vramForModelsMib()") && fn.includes("!freezeYes.has(freezeYesKey(o, kvCacheFor(o)))"), "on the fit line's figure, and a yes given before stands (SOURCE PIN)");
+});
+
+/* ---- next version: on shared memory, a llama.cpp load over the free figure is refused (Engine: Refuse shared-memory loads
+   that cannot fit). Shapes any user may have, not one machine's: dense, MoE with the experts left to the CPU, a vision
+   encoder, MTP built in or a head file, builds with and without --no-host/--no-repack. ---- */
+import * as SMFAPI from "./prompit_api.ts";
+const smfO = (more: Record<string, unknown> = {}) => ({ model: "no-such-model.gguf", ctx: 16384, ngl: 99, threads: 8, flashAttn: true, mmap: false, decoding: "plain", mmproj: null, ...more }) as never;
+const smfPrint = (model: number, context = 400, compute = 300, host: { model: number; context: number; compute: number } | null = null) =>
+  ({ devices: [{ name: "Vulkan0", model, context, compute }], host });
+
+Deno.test("Shared memory refusal: set only when llama.cpp's own device rows and encoder exceed the free figure; MTP's share, the +430, the host part and PROMPIT's arithmetic never refuse; never off shared memory", () => {
+  const free = 8704;   // 8.50 GB, a stand-in; any figure works the same way
+  const hadFlags = ENGDECK.llama.flags, was = ENGDECK.vramKind;
+  const judge = (p: ReturnType<typeof smfPrint>, o = smfO(), extra = 0, mtp = 0, f: number | null = free) => ENGDECK.judgeFit(ENGDECK.fitFromLlamaCpp(p, f, o, null, extra, null, mtp), o);
+  try {
+    ENGDECK.setVramKindForTest("amd-shared");
+    for (const flags of [["--ctx-size", "--n-gpu-layers", "--no-host", "--no-repack"], ["--ctx-size", "--n-gpu-layers"]]) {
+      ENGDECK.llama.flags = new Set(flags);
+      const tag = flags.includes("--no-host") ? "with --no-host/--no-repack" : "without them";
+      // Dense, over by llama.cpp's own rows: refused, and its words say so.
+      const over = judge(smfPrint(8100));
+      assertEquals([over.llamaNeedMib, over.overFree], [8800, true], tag + ": dense, 8,800 of 8,704");
+      const said = ENGDECK.sharedOverFreeText("m.gguf", 16384, 99, over)!;
+      assertStrictEquals(said, "m.gguf at 16,384 CTX with 99 GPU LAYERS needs about 8.59 GB by llama.cpp's own figures, more than the 8.50 GB free in this machine's shared graphics memory."
+        + " A load over the free memory can only fail or stall the whole machine, so it was not loaded."
+        + " Lower GPU LAYERS or CTX, turn on KV QUANT, or pick a smaller model: the fit line on the ENGINE panel offers settings that fit.", tag);
+      assert(!/\byes\b|anyway/i.test(said), "no yes is offered for it");
+      // Pushed over only by the +430 correction: today's question, not a refusal.
+      const corr = judge(smfPrint(7800));
+      assertEquals([corr.llamaNeedMib, corr.overFree, corr.freezeRisk], [8500, undefined, "too_much"], tag + ": the correction alone asks");
+      assertStrictEquals(ENGDECK.sharedOverFreeText("m", 16384, 99, corr), null);
+      assert(ENGDECK.freezeAskText("m", 16384, corr) !== null, "and the question stands");
+      // Exactly the free figure is not over it.
+      assertStrictEquals(judge(smfPrint(8004)).overFree, undefined, tag + ": 8,704 of 8,704");
+      // MTP's share (built in, or a head file's) never counts toward the refusal.
+      for (const mtp of [ENGDECK.MTP_BUILTIN_EXTRA_MIB, 700]) {
+        const m = judge(smfPrint(7600), smfO({ decoding: "mtp" }), 0, mtp);
+        assertEquals([m.llamaNeedMib, m.overFree, m.freezeRisk], [8300, undefined, "too_much"], `${tag}: MTP ${mtp} pushes the estimate over, the rows do not`);
+        assert(m.needMib! > free, "VALIDITY: the corrected figure is over the free one");
+      }
+      // A vision encoder on the card counts; the same rows with it on the CPU do not.
+      assertEquals([judge(smfPrint(7600), smfO({ mmproj: "v.gguf" }), 900).overFree, judge(smfPrint(7600), smfO({ mmproj: "v.gguf" }), 0).overFree], [true, undefined], tag + ": the encoder's file");
+      // MoE with its experts left to the CPU: the Host row is never part of the refusal (it may be part of the question).
+      const moe = judge(smfPrint(5000, 400, 300, { model: 9000, context: 0, compute: 50 }), smfO({ ngl: 12 }));
+      assertEquals([moe.llamaNeedMib, moe.overFree], [5700, undefined], tag + ": MoE, the CPU's part left out");
+      if (!flags.includes("--no-host")) assertStrictEquals(moe.freezeRisk, "too_much", "VALIDITY: without the flags the question counts it");
+    }
+    // No free figure: nothing claimed.
+    const none = judge(smfPrint(20000), smfO(), 0, 0, null);
+    assertEquals([none.overFree, ENGDECK.sharedOverFreeText("m", 1, 1, none)], [undefined, null]);
+    // PROMPIT's arithmetic: never refused, and its question says whose figure it is.
+    const arith = ENGDECK.judgeFit({ ...ENGDECK.fitFromLlamaCpp(smfPrint(12000), free, smfO(), null, 0, null), source: "arithmetic" as const }, smfO());
+    assertEquals([arith.overFree, arith.llamaNeedMib, arith.freezeRisk], [undefined, undefined, "too_much"], "arithmetic: asked, never refused");
+    assert(ENGDECK.freezeAskText("m", 16384, arith)!.includes(" That figure is PROMPIT's own estimate: llama.cpp's fit tool did not answer."), "its words say estimate");
+    assert(!ENGDECK.freezeAskText("m", 16384, judge(smfPrint(7800)))!.includes("estimate"), "llama.cpp's own figure is not called one");
+    // NVIDIA, and WSL (an NVIDIA card under Linux): never carried.
+    for (const wsl of [false, true]) {
+      ENGDECK.setWslForTest(wsl);
+      ENGDECK.setVramKindForTest("nvidia");
+      const nv = judge(smfPrint(30000));
+      assert(!("overFree" in nv) && !("llamaNeedMib" in nv), `NVIDIA${wsl ? " under WSL" : ""}: not carried`);
+    }
+  } finally { ENGDECK.setWslForTest(false); ENGDECK.llama.flags = hadFlags; ENGDECK.setVramKindForTest(was); }
+});
+
+/** A stand-in llama.cpp build for the shared-memory starts: llama-server answers --help and --list-devices, and
+ *  llama-fit-params prints one device row from its --n-gpu-layers (250 MiB a layer of `layers`, plus 200) and --ctx-size
+ *  (1 MiB per 32 tokens), and a compute row of 300. */
+function smfBuild(tmp: string, layers: number): void {
+  Deno.mkdirSync(`${tmp}/bin`, { recursive: true });
+  Deno.writeTextFileSync(`${tmp}/bin/llama-server`, "#!/bin/sh\ncase \"$1\" in --help) echo '--ctx-size --n-gpu-layers --threads --flash-attn --jinja --api-key --no-host --no-repack --list-devices';; --list-devices) printf 'Available devices:\\n  Vulkan0: stand-in\\n';; esac\n");
+  Deno.writeTextFileSync(`${tmp}/bin/llama-fit-params`, "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --help) echo '--fit --fit-print --model --ctx-size --n-gpu-layers --flash-attn --no-host --no-repack'; exit 0;; esac; done\n"
+    + "ngl=0; ctx=0; prev=''\nfor a in \"$@\"; do case \"$prev\" in --n-gpu-layers) ngl=$a;; --ctx-size) ctx=$a;; esac; prev=$a; done\n"
+    + `[ "$ngl" -gt ${layers} ] && ngl=${layers}\necho "Vulkan0 $((ngl * 250 + 200)) $((ctx / 32)) 300"\n`);
+  Deno.chmodSync(`${tmp}/bin/llama-server`, 0o755);
+  Deno.chmodSync(`${tmp}/bin/llama-fit-params`, 0o755);
+  Deno.mkdirSync(`${tmp}/models`, { recursive: true });
+  Deno.writeFileSync(`${tmp}/models/t.gguf`, buildGguf({ kv: [["llama.block_count", 4, layers]] }));
+}
+
+Deno.test({
+  name: "Shared memory refusal (Linux, stand-in build): START refuses with a yes and with a stored yes, keeps nothing and gives the settings back; the API answers 400; RESTART refuses before it stops anything; a Prop's paths get no yes hint",
+  ignore: Deno.build.os !== "linux",
+  fn: async () => {
+    const tmp = Deno.makeTempDirSync({ prefix: "prompit_smf_" });
+    const before = { bin: state().llama_binary ?? null, dir: state().models_dir ?? null, port: state().llama_port ?? null };
+    const L = ENGDECK.llama;
+    const saved = { opts: L.opts, child: L.child, starting: L.starting, stopping: L.stopping, flags: L.flags, probed: L.flagsProbed, probe: L.flagsProbe, by: ENGDECK.engineLastStartBy(), was: ENGDECK.vramKind,
+      own: (["llama", "strata", "vllm"] as const).map((k) => ENGDECK.engineOperatorOpts(k)) };
+    const restoreTuning = snapshotTuning();
+    try {
+      smfBuild(tmp, 32);
+      mutateState((m) => { m.llama_binary = `${tmp}/bin/llama-server`; m.models_dir = `${tmp}/models`; m.kv_quant = "f16"; m.llama_port = freePortG2(); });
+      L.flags = new Set(["--ctx-size", "--n-gpu-layers", "--threads", "--flash-attn", "--jinja", "--api-key", "--no-host", "--no-repack"]); L.flagsProbed = true; L.flagsProbe = null;
+      L.child = null; L.starting = false; L.stopping = false;
+      ENGDECK.forgetFreezeYesForTest();
+      ENGDECK.setVramReadForTest({ mib: 8704, kind: "amd-shared", sharedPartMib: 8000 });
+      ENGDECK.setVramKindForTest("amd-shared", 8000);
+      const o = ENGDECK.sanitizeOpts({ model: "t.gguf", ctx: 16384, ngl: 99, threads: 8, flashAttn: true });
+      const prior = ENGDECK.sanitizeOpts({ model: "earlier.gguf", ctx: 4096, ngl: 10, threads: 4 });
+      L.opts = prior;
+      ENGDECK.setEngineStartForTest("profile", prior);
+      // 32 x 250 + 200 = 8,200 + 512 + 300 = 9,012 MiB by llama.cpp's own rows, over the 8,704 free.
+      const est = await ENGDECK.llamaCppFitFor(o, 8704);
+      assert(est && est.overFree === true && est.llamaNeedMib === 9012, "VALIDITY: the stand-in tool's figures are over: " + JSON.stringify(est));
+      const words = ENGDECK.sharedOverFreeText("t.gguf", 16384, 99, est)!;
+      for (const [what, run] of [
+        ["a yes", () => ENGDECK.startLlama(o, { freezeOk: true, by: "operator" })],
+        ["a stored yes", () => { ENGDECK.giveFreezeYesForTest(o, "f16"); return ENGDECK.startLlama(o, { by: "operator" }); }],
+      ] as const) {
+        const r = await run();
+        assertEquals(r, { ok: false, error: words }, what + ": refused, with no question to answer");
+        assertStrictEquals(L.opts, prior, what + ": the engine's settings are the ones before");
+        assertStrictEquals(ENGDECK.engineLastStartBy(), "profile", what + ": and who started it");
+        assertStrictEquals(ENGDECK.engineOperatorOpts("llama"), prior, what + ": and the operator's own");
+        assertEquals([L.child, L.starting], [null, false], what + ": nothing spawned");
+        ENGDECK.forgetFreezeYesForTest();
+      }
+      // No yes was kept: with more free memory the same settings are not over, and are asked about again.
+      ENGDECK.setVramReadForTest({ mib: 9200, kind: "amd-shared", sharedPartMib: 8000 });
+      const asked = await ENGDECK.restartFreezeAsk(o);
+      assert(asked !== null && asked.refuse === false && asked.text.includes("which is too much."), "asked again, so no yes was stored: " + JSON.stringify(asked));
+      ENGDECK.setVramReadForTest({ mib: 8704, kind: "amd-shared", sharedPartMib: 8000 });
+      ENGDECK.giveFreezeYesForTest(o, "f16");
+      assertEquals(await ENGDECK.restartFreezeAsk(o), { text: words, refuse: true }, "RESTART's check: a refusal, whatever yes was given");
+      ENGDECK.forgetFreezeYesForTest();
+      // The API: START answers 400 with no question; RESTART refuses before its stop (the stop bumps gen).
+      const body = JSON.stringify({ model: "t.gguf", ctx: 16384, ngl: 99, threads: 8, flashAttn: true, freeze_ok: true });
+      const s = await SMFAPI.llamaStartEndpoint(new Request("http://x/", { method: "POST", body }));
+      const sj = await s.json();
+      assertEquals([s.status, "needs_yes" in sj, sj.error], [400, false, words], "START: 400, no needs_yes");
+      const genBefore = L.gen;
+      const rs = await SMFAPI.llamaRestartEndpoint(new Request("http://x/", { method: "POST", body }));
+      const rj = await rs.json();
+      assertEquals([rs.status, "needs_yes" in rj, rj.error], [400, false, `${words} Not restarted: the engine keeps running as it was.`], "RESTART: 400 with freeze_ok, no needs_yes");
+      assertStrictEquals(L.gen, genBefore, "RESTART stopped nothing (stopLlama bumps gen)");
+      assertStrictEquals(L.opts, prior, "and the engine's settings are as they were");
+      // A Prop's wake, a profile's swap and a swap back: the refusal as it is, a question with its hint.
+      assertStrictEquals(PROPV.freezeGateWhy({ text: words, refuse: true }, o, "Big"), words, "no yes hint on a refusal");
+      assert(PROPV.freezeGateWhy({ text: "q", refuse: false }, o, "Big").startsWith("q Not loaded: start t.gguf once on the ENGINE panel"), "a question keeps its hint");
+      const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+      assertEquals(run.split("await restartFreezeAsk(").length - 1, 3, "VALIDITY: the three callers (SOURCE PIN)");
+      assertEquals(run.split("freezeGateWhy(ask, ").length - 1, 3, "each answers through freezeGateWhy (SOURCE PIN)");
+      assert(!/\$\{ask\} \$\{propYesHint\((p\.engine|target|o), /.test(run), "no caller adds the hint to whatever came back (SOURCE PIN)");
+    } finally {
+      ENGDECK.setVramReadForTest(null);
+      ENGDECK.forgetFreezeYesForTest();
+      L.opts = saved.opts; L.child = saved.child; L.starting = saved.starting; L.stopping = saved.stopping; L.flags = saved.flags; L.flagsProbed = saved.probed; L.flagsProbe = saved.probe;
+      ENGDECK.setEngineStartForTest(saved.by, null);
+      for (const own of saved.own) if (own) ENGDECK.setEngineStartForTest(saved.by, own);
+      ENGDECK.setVramKindForTest(saved.was);
+      mutateState((m) => { m.llama_binary = before.bin; m.models_dir = before.dir; m.llama_port = before.port; });
+      restoreTuning();
+      Deno.removeSync(tmp, { recursive: true });
+    }
+  },
+});
+
+Deno.test("Shared memory refusal: GPU LAYERS offered is the largest that clears, within 3 tool runs; none when none clears, off shared memory or with no layer count; offered on a shared load that spills", async () => {
+  const tmp = Deno.makeTempDirSync({ prefix: "prompit_smfngl_" });
+  const before = state().models_dir ?? null;
+  const hadFlags = ENGDECK.llama.flags, was = ENGDECK.vramKind;
+  const restoreTuning = snapshotTuning();
+  try {
+    Deno.writeFileSync(`${tmp}/m32.gguf`, buildGguf({ kv: [["llama.block_count", 4, 32]] }));
+    Deno.writeTextFileSync(`${tmp}/plain.gguf`, "not a header");
+    mutateState((m) => { m.models_dir = tmp; m.kv_quant = "f16"; });
+    ENGDECK.llama.flags = new Set(["--ctx-size", "--n-gpu-layers", "--no-host", "--no-repack"]);
+    ENGDECK.setVramKindForTest("amd-shared");
+    const free = 8704;
+    const o = (ngl = 99, model = "m32.gguf") => ENGDECK.sanitizeOpts({ model, ctx: 16384, ngl, threads: 8, flashAttn: true });
+    // Shapes: what one layer costs, model weights and its cache (any model's spread), and fixed rows that stay on the card.
+    const shapeOf = (perW: number, perC: number, fixed: number, host = 0) => (x: { ngl: number }) => {
+      const n = Math.min(x.ngl, 32);
+      return Promise.resolve({ devices: [{ name: "Vulkan0", model: n * perW + fixed, context: n * perC, compute: 300 }], host: host ? { model: host * (32 - n), context: 0, compute: 0 } : null } as never);
+    };
+    const clears = async (print: (x: { ngl: number }) => Promise<never>, n: number) => ENGDECK.fitFromPrint(await print({ ngl: n }), free, o(n)).freezeRisk === undefined;
+    const largest = async (print: (x: { ngl: number }) => Promise<never>, top: number) => { for (let n = top - 1; n >= 1; n--) if (await clears(print, n)) return n; return undefined; };
+    const fix = async (print: (x: { ngl: number }) => Promise<never>, oo = o()) => {
+      let runs = 0;
+      const counted = ((x: { ngl: number }) => { if (x.ngl !== oo.ngl) runs++; return print(x); }) as never;
+      const est = ENGDECK.fitFromPrint(await print({ ngl: oo.ngl }), free, oo);
+      return { est, out: await ENGDECK.fitFixes(est, oo, free, counted), runs };
+    };
+    for (const [name, print] of [
+      ["the weights' share as llama.cpp reports it", shapeOf(250, 20, 200)],
+      ["a large cache per layer (the first guess too low)", shapeOf(250, 60, 200)],
+      ["a small cache, big fixed rows", shapeOf(180, 5, 2000)],
+      ["a vision-sized fixed row", shapeOf(230, 30, 1100)],
+    ] as const) {
+      const { est, out, runs } = await fix(print as never);
+      assert(est.freezeRisk !== undefined, `VALIDITY ${name}: this load asks`);
+      const want = await largest(print as never, 32);
+      assert(want !== undefined, `VALIDITY ${name}: some GPU LAYERS clears`);
+      assertStrictEquals(out.fitNgl, want, `${name}: the largest that clears`);
+      assert(runs >= 1 && runs <= 3, `${name}: ${runs} tool runs`);
+    }
+    // Far from a line (a cube in the layers): never more than three tool runs, and what is offered clears, even where a
+    // larger one would too.
+    const cube = ((x: { ngl: number }) => { const n = Math.min(x.ngl, 32); return Promise.resolve({ devices: [{ name: "Vulkan0", model: Math.round(0.4 * n * n * n) + 300, context: 300, compute: 300 }], host: null } as never); }) as never;
+    const c = await fix(cube);
+    assert(c.est.freezeRisk !== undefined && c.runs <= 3, `three runs at most: ${c.runs}`);
+    assert(c.out.fitNgl !== undefined && await clears(cube, c.out.fitNgl), "what is offered clears: " + c.out.fitNgl);
+    // None clears (the CPU's part counts too without the flags, so fewer layers on the card take nothing off): absent.
+    ENGDECK.llama.flags = new Set(["--ctx-size", "--n-gpu-layers"]);
+    const stuck = await fix(shapeOf(250, 0, 3000, 250) as never);
+    assert(stuck.est.freezeRisk !== undefined, "VALIDITY: it asks");
+    assert(!("fitNgl" in stuck.out) && stuck.runs <= 3, "nothing offered that would still ask: " + JSON.stringify(stuck.out.fitNgl));
+    ENGDECK.llama.flags = new Set(["--ctx-size", "--n-gpu-layers", "--no-host", "--no-repack"]);
+    // Only one layer would clear it below... never 0.
+    const tiny = await fix(shapeOf(250, 20, 8000) as never);
+    assert(!("fitNgl" in tiny.out), "fixed rows alone over: none offered, never 0");
+    // No layer count (a header that cannot be read): absent, and the tool is not asked for it.
+    const noHeader = await fix(shapeOf(250, 20, 200) as never, o(99, "plain.gguf"));
+    assert(noHeader.est.freezeRisk !== undefined && !("fitNgl" in noHeader.out) && noHeader.runs === 0, "no layer count: none");
+    // A shared load that already leaves layers to the CPU and spills: offered (fitFixes used to return early).
+    const spill = await fix(shapeOf(250, 20, 200) as never, o(31));
+    assertStrictEquals(spill.est.verdict, "spills", "VALIDITY: a spilling load");
+    assertStrictEquals(spill.out.fitNgl, await largest(shapeOf(250, 20, 200) as never, 31), "offered there too, below the 31 asked");
+    // Off shared memory: never.
+    ENGDECK.setVramKindForTest("nvidia");
+    const nv = await fix(shapeOf(250, 20, 200) as never);
+    assert(!("fitNgl" in nv.out) && nv.runs === 0, "NVIDIA: no GPU LAYERS press, and the tool not asked for one");
+  } finally {
+    ENGDECK.llama.flags = hadFlags; ENGDECK.setVramKindForTest(was);
+    mutateState((m) => { m.models_dir = before; });
+    restoreTuning();
+    Deno.removeSync(tmp, { recursive: true });
+  }
+});
+
+Deno.test("Pro-Strata on shared memory: no question with a reserve of 2 GB or more (Auto or set), one line instead; a question with the figures otherwise; START and RESTART agree", async () => {
+  const qwen = { arch: "qwen35moe", expertCount: 256, blockCount: 40, ctxTrain: 262144 } as never;
+  const routed = { arch: ENGDECK.STRATA_ROUTED_ARCHS[0], expertCount: 512, blockCount: 48, ctxTrain: 262144 } as never;
+  const lists = { poly: null, front: null, polyFlags: new Set(["--tail-skip", "--cache-bias", "--vram-reserve-mib"]) };
+  const without = { poly: null, front: null, polyFlags: new Set(["--tail-skip", "--cache-bias"]) };
+  const tune = (reserve: number | null) => ({ skip: null, bias: null, reserve, ram: null });
+  const reserveOf = (main: never, r: number | null, formats: typeof lists) => ENGDECK.strataReserveOf(ENGDECK.strataTuneFor(main, tune(r), formats as never, true, null), tune(r));
+  assertEquals(reserveOf(qwen, null, lists), { mib: 2048, auto: true }, "Auto on strata-poly, shared memory: 2048");
+  assertEquals(reserveOf(qwen, 4096, lists), { mib: 4096, auto: false });
+  assertEquals(reserveOf(qwen, 1024, lists), { mib: 1024, auto: false });
+  assertStrictEquals(reserveOf(routed, null, lists), null, "a model the front end hands to strata, on Auto: none passed");
+  assertStrictEquals(reserveOf(qwen, null, without), null, "a build that does not list the flag: none passed");
+  assertStrictEquals(ENGDECK.strataReserveOf(null, tune(4096)), null, "an engine other than strata-poly: no tuning at all");
+  assertStrictEquals(ENGDECK.strataTunePlanOf(ENGDECK.sanitizeOpts({ model: "q.gguf", engine: "strata" }), "/opt/x/other-engine", lists as never, null), null, "VALIDITY: no plan for another engine");
+  const free = 8704;
+  for (const [what, r, auto] of [["Auto's 2048", 2048, true], ["a set 2048", 2048, false], ["a set 6144", 6144, false]] as const) {
+    const q = ENGDECK.strataSharedAsk("q.gguf", { mib: r, auto }, free, "q8_0");
+    assertStrictEquals(q.ask, null, what + ": nothing asked");
+    assertStrictEquals(q.line, `Pro-Strata on shared graphics memory: 8.50 GB free, a reserve of ${(r / 1024).toFixed(2)} GB kept free (VRAM RESERVE, ${auto ? "Auto" : "set"}), so it loads without asking. This load keeps an 8-bit cache, about half of f16's memory.`, what);
+  }
+  assertStrictEquals(ENGDECK.strataSharedAsk("q.gguf", { mib: 2048, auto: true }, null, "f16").line, "Pro-Strata on shared graphics memory: a reserve of 2.00 GB kept free (VRAM RESERVE, Auto), so it loads without asking. This load keeps an f16 cache, about twice the memory of an 8-bit one.", "the free figure left out when it was not read");
+  for (const [what, reserve, has] of [["a set 1024", { mib: 1024, auto: false }, "a reserve of 1.00 GB"], ["none passed", null, "the engine's own reserve"], ["2047", { mib: 2047, auto: false }, "a reserve of 2.00 GB"]] as const) {
+    const q = ENGDECK.strataSharedAsk("q.gguf", reserve, free, "f16");
+    assert(q.ask !== null && q.line === null, what + ": asked");
+    assert(q.ask.startsWith("8.50 GB is free in this machine's shared graphics memory, and Pro-Strata's load of q.gguf keeps " + has + " free beside it, less than the 2.00 GB"), what + ": " + q.ask);
+    assert(q.ask.includes("This load keeps an f16 cache") && q.ask.includes("froze the whole desktop") && !q.ask.includes("cannot tell"), what);
+  }
+  // START and RESTART, one owner (SOURCE PINS: no Pro-Strata build here), and RESTART's answer run for real.
+  const eng = src1269("prompit_engine.ts");
+  const start = eng.slice(eng.indexOf("export async function startLlama("), eng.indexOf("export const FATAL_LOAD_PATTERNS"));
+  assert(start.includes("const sq = strata ? strataSharedAsk(o.model, strataReserveOf(tplan, strataTuneOfOpts(o)), llamaFreeBeforeStart, splan?.kv ?? null) : null;"), "START asks the owner");
+  assert(start.includes('if (sq?.line) {\n      broadcast({ event: "LLAMA_LOG", severity: "info", is_error: false, payload: sq.line });\n      broadcast({ event: "NOTICE", payload: sq.line });'), "the line goes to the engine log and the chat");
+  const fn = eng.slice(eng.indexOf("export async function restartFreezeAsk("), eng.indexOf("/** llama.cpp's own figures for these settings, judged"));
+  assert(fn.includes("strataReserveOf(strataTunePlanOf(o, engine, formats, mp.plan), strataTuneOfOpts(o))") && fn.includes("strataSharedAsk(o.model, reserve,"), "RESTART asks the same owner with the same plan");
+  const tmp = Deno.makeTempDirSync({ prefix: "prompit_smfst_" });
+  const had = { dir: state().models_dir ?? null, eng: state().strata_engine ?? null, front: state().strata_frontend ?? null, res: state().strata_reserve ?? null }, was = ENGDECK.vramKind;
+  try {
+    Deno.writeFileSync(`${tmp}/q.gguf`, ggufKvBytes([["general.architecture", "str", "qwen35moe"], ["qwen35moe.block_count", "u32", 40], ["qwen35moe.expert_count", "u32", 256]]));
+    mutateState((m) => { m.models_dir = tmp; m.strata_engine = `${tmp}/no-such/strata-poly`; m.strata_frontend = `${tmp}/no-such/unbiased-strata`; m.strata_reserve = null; });
+    ENGDECK.forgetFreezeYesForTest();
+    ENGDECK.setVramReadForTest({ mib: free, kind: "amd-shared", sharedPartMib: 8000 });
+    ENGDECK.setVramKindForTest("amd-shared");
+    const so = ENGDECK.sanitizeOpts({ model: "q.gguf", ctx: 32768, engine: "strata" });
+    const plan = ENGDECK.strataTunePlanOf(so, `${tmp}/no-such/strata-poly`, ENGDECK.STRATA_NO_FORMATS, null);
+    assertEquals(ENGDECK.strataReserveOf(plan, ENGDECK.strataTuneOfOpts(so)), { mib: 2048, auto: true }, "VALIDITY: Auto passes 2048 for this model");
+    assertStrictEquals(await ENGDECK.restartFreezeAsk(so), null, "RESTART: Auto's reserve, no question");
+    mutateState((m) => { m.strata_reserve = 1024; });
+    const want = ENGDECK.strataSharedAsk("q.gguf", { mib: 1024, auto: false }, free, ENGDECK.kvPassedFor(so)).ask;
+    assertEquals(await ENGDECK.restartFreezeAsk(so), { text: want, refuse: false }, "RESTART: a set 1024, the question with its figures");
+  } finally {
+    ENGDECK.setVramReadForTest(null); ENGDECK.setVramKindForTest(was); ENGDECK.forgetFreezeYesForTest();
+    mutateState((m) => { m.models_dir = had.dir; m.strata_engine = had.eng; m.strata_frontend = had.front; m.strata_reserve = had.res; });
+    Deno.removeSync(tmp, { recursive: true });
+  }
+});
+
+Deno.test("Shared memory refusal, the page: an over-free answer says START will not load it and offers GPU LAYERS; the press moves the slider and starts nothing; an answer without it is as before", () => {
+  const ui = pageSource();
+  const fitNote = new Function(v1192Grab(ui, "fitNote") + "return fitNote;")() as (d: Record<string, unknown>, ctx: number) => { text: string };
+  const base = { ok: true, source: "llama.cpp", freeMib: 8704, needMib: 9442, spillMib: 0, maxCtxOnGpu: 0, verdict: "wont_load", reserveMib: 350, shared: true, freezeRisk: "too_much" };
+  const refused = fitNote({ ...base, overFree: true, llamaNeedMib: 9012 }, 16384).text, asked = fitNote(base, 16384).text;
+  assert(refused.includes("START will not load it.") && !refused.includes("START will ask"), refused);
+  assert(asked.includes("START will ask before loading it.") && !asked.includes("will not load"), "without it, as before: " + asked);
+  assertStrictEquals(refused.replace("START will not load it", "START will ask before loading it"), asked, "nothing else changes");
+  const fx = new Function(v1192Grab(ui, "fitFixesOf") + "return fitFixesOf;")() as (d: Record<string, unknown>) => { text: string; fixes: { ctx: number; kv: unknown; ngl: number } | null };
+  assertEquals(fx({ ...base, overFree: true, fitNgl: 27 }).fixes, { ctx: 0, kv: null, ngl: 27 });
+  for (const bad of [0, -3, 2.5, "27", null]) assertEquals(fx({ ...base, fitNgl: bad }).fixes, null, "not a layer count: " + String(bad));
+  const dom = fakeDom1228();
+  for (const id of ["fit-fix-ctx", "fit-fix-kv", "fit-fix-ngl"]) dom.byId[id] = dom.mk("button", "hidden");
+  dom.byId["fit-fix"] = dom.mk("div", "hidden");
+  const calls: string[] = [];
+  const ngl = { value: "99" };
+  const $ = (id: string) => id === "ngl" ? ngl : dom.$(id);
+  const page = new Function("$", "onOptsChanged", "post", "api", "let fitFixWant = { ctx: 0, kvFlash: false, ngl: 0 };\n" + v1192Grab(ui, "paintFitFixes") + v1192Grab(ui, "fitFixNgl")
+    + "return { paint: paintFitFixes, press: fitFixNgl, want: () => fitFixWant };")($, () => calls.push("opts " + ngl.value), () => calls.push("post"), () => calls.push("api")) as { paint: (f: unknown) => void; press: () => void; want: () => { ngl: number } };
+  page.paint({ ctx: 12288, kv: null, ngl: 27 });
+  const shown = (id: string) => !dom.byId[id].className.split(" ").includes("hidden");
+  assertEquals([shown("fit-fix"), shown("fit-fix-ctx"), shown("fit-fix-kv"), shown("fit-fix-ngl"), dom.byId["fit-fix-ngl"].textContent], [true, true, false, true, "GPU LAYERS 27"]);
+  page.press();
+  assertEquals([ngl.value, calls], ["27", ["opts 27"]], "the slider moved, then the path every slider change takes; nothing posted, nothing started");
+  page.paint(null);
+  assertEquals([shown("fit-fix"), shown("fit-fix-ngl"), page.want().ngl], [false, false, 0]);
+  calls.length = 0; page.press();
+  assertEquals([ngl.value, calls], ["27", []], "nothing offered: the press does nothing");
+  const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
+  assert(html.includes('<button class="btn sm hidden" id="fit-fix-ngl" onclick="fitFixNgl()" title="Set GPU LAYERS to the most that fit in shared memory by llama.cpp\'s figures. Applies at the next start."></button></div>'), "its press, in the fit line's box");
+  const scripts = pageFiles().map((f) => Deno.readTextFileSync(new URL("./" + f, import.meta.url))).join("\n");
+  assertEquals(scripts.split("fitFixNgl(").length - 1, 1, "the scripts only define it: only the operator presses it");
 });
 
 Deno.test("v12.94: a machine-wide notice with a name is said once a page, however often its socket reconnects", () => {
@@ -74398,16 +74718,18 @@ Deno.test("Strata: the engine is carried with the settings, never inherited, and
   assert(line.startsWith("ENGINE: Pro-Strata · Qwen3.6 · context 32k") && !line.includes("GPU layers") && !line.includes("flash attention"), line);
 });
 
-Deno.test("Strata: a yes to a llama.cpp load is not a yes to Strata's, and on shared memory Strata is always asked about", async () => {
+Deno.test("Strata: a yes to a llama.cpp load is not a yes to Strata's, and on shared memory Strata without a reserve is asked about", async () => {
   const llamaO = strataOpts({ engine: undefined });
   assert(STRATA.freezeYesKey(llamaO, "f16") !== STRATA.freezeYesKey(strataOpts(), "f16"), "the engine is part of what a yes covers");
   const ask = STRATA.strataFreezeAskText("q.gguf");
-  assert(ask.includes("cannot tell how much") && ask.includes("froze the whole desktop") && ask.includes("q.gguf"), ask);
+  assert(ask.includes("the engine's own reserve") && ask.includes("froze the whole desktop") && ask.includes("q.gguf"), ask);
   STRATA.forgetFreezeYesForTest();
   const was = STRATA.vramKind;
   try {
     STRATA.setVramKindForTest("amd-shared");
-    assertStrictEquals(await STRATA.restartFreezeAsk(strataOpts()), ask.replace("q.gguf", "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf"), "RESTART asks before it stops anything");
+    // No strata-poly set here, so the launch passes no reserve, and the free figure is whatever this machine read (none).
+    const got = await STRATA.restartFreezeAsk(strataOpts());
+    assert(got !== null && got.refuse === false && got.text.endsWith(ask.slice(ask.indexOf(" Pro-Strata's load of ")).replace("q.gguf", "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf")), "RESTART asks before it stops anything: " + JSON.stringify(got));
     STRATA.setVramKindForTest("nvidia");
     assertStrictEquals(await STRATA.restartFreezeAsk(strataOpts()), null, "a card of its own: nothing asked");
   } finally { STRATA.setVramKindForTest(was); STRATA.forgetFreezeYesForTest(); }
@@ -75376,7 +75698,7 @@ Deno.test("vLLM Props: a text profile's task runs on its profile's engine, not h
     assertStrictEquals(yes, `${VLLM.vllmFreezeAskText("Qwen3-8B")} Not loaded: press START on the ENGINE panel and answer yes to load it anyway.`);
     assertStrictEquals(propPick()?.project === v, false, "it waits, its task kept");
     assertStrictEquals(loadProp(v)!.queue.length, 1);
-    assertStrictEquals(await VLLM.restartFreezeAsk(vllmOpts()), VLLM.vllmFreezeAskText("Qwen3-8B"), "RESTART asks the same question");
+    assertEquals(await VLLM.restartFreezeAsk(vllmOpts()), { text: VLLM.vllmFreezeAskText("Qwen3-8B"), refuse: false }, "RESTART asks the same question, as a question");
     // The yes START keeps for these settings covers a later wake of them (after an idle stop, say): it no longer waits.
     VLLM.giveFreezeYesForTest(vllmOpts(), "f16");
     assertStrictEquals(PROPV.propEngineWait(v, st, st.queue[0]), null, "a yes given at START: the wake goes ahead");
@@ -76278,7 +76600,7 @@ Deno.test("Pro-Strata profile (Part D): its own KV QUANT and four settings are s
     const eng = Deno.readTextFileSync(new URL("./prompit_engine.ts", import.meta.url));
     const start = eng.slice(eng.indexOf("export async function startLlama("));
     assert(start.includes("splan = strataPlan(o, b.engine, modelsDir(), strataKvOf(o), undefined, formats, mp.plan);")
-      && start.includes("tplan = poly ? strataTuneFor(main, strataTuneOfOpts(o), formats,"), "START passes them (SOURCE PINS: no Pro-Strata build here)");
+      && start.includes("tplan = strataTunePlanOf(o, b.engine, formats, mp.plan);") && eng.includes("return strataTuneFor(main, strataTuneOfOpts(o), formats,"), "START passes them (SOURCE PINS: no Pro-Strata build here)");
     assert(eng.includes("? strataPlan(o, state().strata_engine ?? \"\", modelsDir(), strataKvOf(o), undefined,"), "and the cache it is said to run reads them too");
     // SAVE, with Pro-Strata's two programs set and the model in the models folder: stored with its own, listed as Pro-Strata.
     Deno.writeTextFileSync(joinPath(dir, "a.gguf"), "x");
@@ -84311,10 +84633,10 @@ Deno.test("next version: the plan is asked of the front end only, with --plan an
     "splan = strataPlan(o, b.engine, modelsDir(), strataKvOf(o), undefined, formats, mp.plan);", "if (splan.refuse) return fail(splan.refuse);",
     "const whole = await strataModelPlanFor(o, state(), formats, strataOptions);", "if (whole.plan?.refuse) return fail(", "const child = new Deno.Command(bin, {"), "asked, planned, the whole line asked, all before the spawn");
   assert(start.includes("if (mp.asked && !mp.plan) splan.notes.unshift(STRATA_NO_PLAN_NOTE);"), "a build that gives no plan is said");
-  assert(start.includes("tplan = poly ? strataTuneFor(main, strataTuneOfOpts(o), formats, vramKind === \"amd-shared\", mp.plan) : null;"), "CACHE BIAS from the same plan");
+  assert(start.includes("tplan = strataTunePlanOf(o, b.engine, formats, mp.plan);") && src.includes("  return strataTuneFor(main, strataTuneOfOpts(o), formats, vramKind === \"amd-shared\", plan);"), "CACHE BIAS from the same plan");
   assert(start.includes("const routed = mp.plan ? mp.plan.engine === \"strata\" : "), "and the program that runs it");
   assert(src.includes("strataKvFormatsKnown(), strataModelPlanKnown(o)).kv ?? \"f16\""), "the sync readers (records, the shared-memory key) read the plan asked");
-  assert(src.includes("    await strataModelPlanFor(o);  // next version:"), "RESTART asks it before its key");
+  assert(src.includes("    const mp = await strataModelPlanFor(o, state(), formats);  // next version:"), "RESTART asks it before its key");
   assert(src.includes("strata_kv: polyEngine ? strataKvTable(info, formats, plan) : null,") && src.includes("strata_tune: polyEngine ? strataTuneListing(info, formats, shared, plan) : null,"), "the page's table and listing per model");
   if (IS_WIN) return;   // Pro-Strata is Linux's; nothing is run here
   const dir = Deno.makeTempDirSync({ prefix: "zz_strataplan_" });
@@ -84455,15 +84777,16 @@ Deno.test("next version (A7): the Deck's question before a Strata load names the
   // Flash-Next with KV QUANT off on a build with --plan: f16 runs, and the question says so.
   const off = withPlan("qwen4exp", "f16");
   const ask = STRATA.strataFreezeAskText("qfn.gguf", STRATA.strataCacheSaid(off.kv));
-  assert(ask.includes("for qfn.gguf. This load keeps an f16 cache, about twice the memory of an 8-bit one. On a Steam Deck"), ask);
+  assert(ask.includes("load of qfn.gguf keeps the engine's own reserve free beside it, less than the 2.00 GB that lets PROMPIT load it without asking. This load keeps an f16 cache, about twice the memory of an 8-bit one. On a Steam Deck"), ask);
   assertStrictEquals(STRATA.strataFreezeAskText("q.gguf", ""), STRATA.strataFreezeAskText("q.gguf"), "without a cache, the question as before");
   // And the yes is per cache: a yes for Flash-Next's int8 (the old path) is not a yes for its f16.
   const o = strataOpts({ model: "qfn.gguf" });
   assert(STRATA.freezeYesKey(o, off.kv!) !== STRATA.freezeYesKey(o, STRATA.strataPlan(strataOpts({ model: QFN_1314 }), POLY_1303, "/models", "f16", read1314).kv!));
   // v12.124 (merge review): START's and RESTART's questions are the ones that carry the sentence (no test ran them).
   const engineSrc = Deno.readTextFileSync(new URL("./prompit_engine.ts", import.meta.url));
-  assert(engineSrc.includes(": strataFreezeAskText(o.model, strataCacheSaid(splan?.kv ?? null));"), "START's question names the cache that runs");
-  assert(engineSrc.includes("strataFreezeAskText(o.model, strataReadsGguf(state().strata_engine ?? \"\") ? strataCacheSaid(kvPassedFor(o)) : \"\")"), "and RESTART's");
+  assert(engineSrc.includes("strataSharedAsk(o.model, strataReserveOf(tplan, strataTuneOfOpts(o)), llamaFreeBeforeStart, splan?.kv ?? null)"), "START's question names the cache that runs");
+  assert(engineSrc.includes("await vramForModelsMib().catch(() => null), strataReadsGguf(engine) ? kvPassedFor(o) : null).ask)"), "and RESTART's");
+  assert(engineSrc.includes("  const cache = strataCacheSaid(kv);\n  if (!reserve || reserve.mib < STRATA_SHARED_RESERVE_MIB) return { ask: strataFreezeAskText(model, cache, freeMib, reserve?.mib ?? null), line: null };"), "both through one owner (strataSharedAsk)");
 });
 
 Deno.test("v12.103: KV QUANT gives strata-poly --kv q8_0 on a Qwen3.5/3.6 MoE model, says so where it cannot, and claims nothing for another engine", () => {
@@ -84614,7 +84937,9 @@ Deno.test("v12.103: the start, the records and the models list take KV and DECOD
   assert(eng.includes("runningKv: llama.child && llama.launch && !llama.launch.kvUnknown ? llama.launch.kv : null,"));
   // v12.114: strata_kv (what each choice runs, per model) took over from strata_q8.
   assert(eng.includes("strata_kv: polyEngine ? strataKvTable(info, formats, plan) : null,") && !eng.includes("strata_q8:"), "the page is told what each model keeps on Strata");
-  assert(eng.includes("    await strataKvFormatsFor();   // v12.114: so the key is the cache the start will pass\n    await strataModelPlanFor(o);  // next version: and Pro-Strata's own plan for the model, where the build gives one\n    return freezeYes.has(freezeYesKey(o, kvPassedFor(o))) ? null : strataFreezeAskText(o.model, strataReadsGguf(state().strata_engine ?? \"\") ? strataCacheSaid(kvPassedFor(o)) : \"\");"), "RESTART asks with the same key, the build asked first, and names the cache");
+  // Re-aimed next version (Pro-Strata asks only without a reserve): the same key, the build asked first, the cache named.
+  assert(eng.includes("    const formats = await strataKvFormatsFor();   // v12.114: so the key is the cache the start will pass\n    const mp = await strataModelPlanFor(o, state(), formats);  // next version: and Pro-Strata's own plan for the model, where the build gives one\n    if (freezeYes.has(freezeYesKey(o, kvPassedFor(o)))) return null;\n")
+    && eng.includes("strataReadsGguf(engine) ? kvPassedFor(o) : null).ask);") && eng.includes("  const cache = strataCacheSaid(kv);\n"), "RESTART asks with the same key, the build asked first, and names the cache");
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
   // Re-aimed next version: nor a vLLM run (the vLLM tests pin all six for it).
   assert(run.includes("gpuLayers: isLocal && provider !== STRATA_PROVIDER && provider !== VLLM_PROVIDER ? (o?.ngl ?? null) : null,") && run.includes("flashAttn: isLocal && provider !== STRATA_PROVIDER && provider !== VLLM_PROVIDER ? (o?.flashAttn ?? null) : null,"), "a Strata run records no GPU layers or flash attention");
@@ -85364,8 +85689,8 @@ Deno.test("engine v12.115: Gemma's Auto skip only for a Gemma with experts, and 
   assertEquals(STRATA.strataTuneListing(e4b, known as never, false), { auto: {}, bias: false, ram: false });
   const src = Deno.readTextFileSync(new URL("./prompit_engine.ts", import.meta.url));
   const br = src.slice(src.indexOf("    const formats = await strataKvFormatsFor();"), src.indexOf("  } else if (vllm) {"));
-  assert(br.indexOf("await queryFreeVramMib();") > 0 && br.indexOf("await queryFreeVramMib();") < br.indexOf("tplan = poly ?"), "START reads the VRAM figure before it plans");
-  assert(br.includes("strataTuneFor(main, strataTuneOfOpts(o), formats, vramKind === \"amd-shared\", mp.plan)"), "START plans with the reading");
+  assert(br.indexOf("await queryFreeVramMib();") > 0 && br.indexOf("await queryFreeVramMib();") < br.indexOf("tplan = strataTunePlanOf("), "START reads the VRAM figure before it plans");
+  assert(br.includes("tplan = strataTunePlanOf(o, b.engine, formats, mp.plan);") && src.includes("strataTuneFor(main, strataTuneOfOpts(o), formats, vramKind === \"amd-shared\", plan)"), "START plans with the reading");
   assert(src.includes("const shared = polyEngine && vramKind === \"amd-shared\";") && src.includes("strata_tune: polyEngine ? strataTuneListing(info, formats, shared, plan) : null,"), "the listing reads it too");
 });
 
@@ -85442,7 +85767,7 @@ Deno.test("engine v12.115: the settings are saved through their own route, Auto 
   assert(http.includes(`if (pathname === "/api/llama/strata-tune" && method === "POST") return strataTuneEndpoint(req);`), "routed behind the token like its neighbours");
   const src = Deno.readTextFileSync(new URL("./prompit_engine.ts", import.meta.url));
   assert(src.includes("strataOptions = [...splan.flags, ...(tplan?.flags ?? []), ...pg.args];"), "DECODING's flags, the settings', then the options (an expert profile of another model taken out)");
-  assert(src.includes("const poly = strataReadsGguf(b.engine), main = ") && src.includes("tplan = poly ? strataTuneFor(main, "), "strata-poly only");
+  assert(src.includes("const poly = strataReadsGguf(b.engine), main = ") && src.includes("  if (!strataReadsGguf(engine)) return null;\n  const main = ") && src.includes("tplan = strataTunePlanOf("), "strata-poly only");
   const ui = Deno.readTextFileSync(new URL("./prompit_ui_engine.js", import.meta.url));
   assert(v1192Grab(ui, "onStrataTune").includes('post("/api/llama/strata-tune", { skip: val("strata-skip"), bias: val("strata-bias"), reserve: val("strata-reserve"), ram: val("strata-ram") })'), "next version: RAM CACHE's too");
   assert(v1192Grab(ui, "paintStrataNa").includes("paintStrataTune();"), "painted with the provider's other rows");
