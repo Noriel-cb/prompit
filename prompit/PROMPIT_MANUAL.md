@@ -6424,6 +6424,26 @@ apply"):
   - A setting saved before v12.58 as High was the top step; it is read as **XHigh**, once,
     so nothing you had chosen thinks less after the update. Engine profiles the same.
 
+  **The model's own levels (next version).** llama.cpp b12611 and newer works out which
+  levels the loaded model's chat template has, and says so (`/props`,
+  `chat_template_caps.reasoning_effort_levels`). Where it does, PROMPIT sends only those
+  levels, so a level the template refuses is never sent:
+
+  - **Off** sends `none`, as before. **XHigh** sends the model's top level, whatever it is
+    called (`xhigh`, `high`, or `max`).
+  - **High** sends the model's own `high` where it has one, with nothing held back. With
+    no `high` but a level above it, it is that top level held lower, as above.
+  - **Low** and **Medium** send that level where the model has it; otherwise the nearest
+    level above it, or below it when there is none above.
+  - The menu lists only the steps the model has. Qwen 4's template, for one, knows
+    `low`, `high` and `xhigh`, so its menu is Off, Low, High and XHigh. A step you picked
+    earlier is kept as it is, so it comes back on a model that has it; while this model
+    lacks it, the pill's hover and the menu's last line say what is sent instead
+    ("Medium → sent as High: this model has no Medium."). An engine profile's THINKING
+    does the same while the profile's model is the one loaded.
+  - With no such list (an older llama.cpp, Pro-Strata, vLLM), everything above this
+    paragraph applies unchanged, and the menu lists all five.
+
   Before v12.58 the top step was the only one above Medium, and v12.55 renamed it XHIGH on
   such a model; High and XHigh are now two steps on every model. Another endpoint is not
   sent this setting at all.

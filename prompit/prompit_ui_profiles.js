@@ -407,7 +407,28 @@ async function onProfEngine() {
   await profModels($("prof-engine").value === profOpened.engine ? profOpened.model : "");
   if ($("prof-engine").value === "vllm") profFillParsers({ tool: $("prof-tool").value || "none", reasoning: $("prof-reasoning").value || "none" });
   else { profVisionOptions(""); profPaintDecoding(); }
+  profPaintEffort();
 }
+
+/** Next version: THINKING in the editor, for a profile on the model that is loaded now, whose levels llama.cpp lists
+ *  (the server's effortSteps): a step the model lacks is hidden, and when it is the profile's own it stays, saying what it
+ *  is sent as. Any other profile, or no list: all five, as before. The stored value is never changed. Text only. */
+const PROF_EFFORT_LABELS = { none: "off", low: "low", medium: "medium", high: "high", xhigh: "xhigh" };
+function profPaintEffort() {
+  const sel = $("prof-effort");
+  if (!sel) return;
+  const steps = llama.running && llama.effortSteps && typeof llama.effortSteps === "object" && llama.opts
+    && provKind($("prof-engine").value) === (llama.engine || "llama") && $("prof-model").value === llama.opts.model ? llama.effortSteps : null;
+  for (const o of sel.options) {
+    const st = steps && Object.prototype.hasOwnProperty.call(steps, o.value) ? steps[o.value] : null;
+    const lacks = !!st && st.shown === false;
+    o.hidden = lacks && o.value !== sel.value;
+    const to = lacks ? effortWordName(st.word).toLowerCase() : "";
+    o.textContent = (PROF_EFFORT_LABELS[o.value] || o.value) + (to ? " → sent as " + to : "");
+  }
+}
+// The model picked in the editor decides it, so a change of model draws it again.
+document.addEventListener("change", (e) => { if (e.target && e.target.id === "prof-model") profPaintEffort(); });
 
 async function profEdit(name) {
   profEditing = name;
@@ -472,6 +493,7 @@ async function profEdit(name) {
   $("prof-load").value = lc && ["auto", "none", "mmap", "dio"].includes(lc.engine.load) ? lc.engine.load : "auto";
   profStored = { decoding: $("prof-decoding").value, draft: eng.draft || "" };
   profPaintDecoding(eng.draft || "");
+  profPaintEffort();
   $("prof-name").focus();
 }
 
