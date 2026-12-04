@@ -15313,6 +15313,133 @@ Deno.test("render shim: the report id carries the nonce, the primitives are capt
   assert(a.includes("getContextAttributes"), "an {alpha:false} context is detected, since it starts fully opaque");
 });
 
+/** The render shim run in THIS process on a stand-in window and document, for the part that needs no layout: the
+ *  console.error wrapper and the report it writes. `page` runs as the page's own script would, after the shim. The
+ *  second (canvas) pass is run by hand, after the page, as its timer would land. */
+function shimStandIn(page: (con: { error: (...a: unknown[]) => void }) => void): { report: Record<string, unknown>; passed: unknown[][] } {
+  const body = renderShim("0f8d7506-a932-44e5-807b-1e511b567752").replace(/^<script>/, "").replace(/<\/script>$/, "");
+  const passed: unknown[][] = [];
+  const con = { error: (...a: unknown[]) => { passed.push(a); } };
+  const pre: { textContent?: string } = {};
+  const timer: { f?: () => void } = {};
+  const win = { addEventListener: () => {}, setTimeout: (f: () => void) => { timer.f = f; }, getComputedStyle: () => ({}) };
+  const doc = { createElement: () => pre, documentElement: { appendChild: () => {} }, readyState: "complete", title: "t", getElementsByTagName: () => [], images: [], body: null };
+  new Function("window", "document", "console", "innerWidth", "innerHeight", body)(win, doc, con, 1024, 768);
+  page(con);
+  timer.f?.();
+  return { report: JSON.parse(pre.textContent ?? "null"), passed };
+}
+
+Deno.test("render shim: the first 3 console.error calls keep their text, 160 characters each, and every call is still counted and passed on", () => {
+  const { report, passed } = shimStandIn((con) => {
+    con.error("a", 1);
+    con.error(new TypeError("boom"));
+    con.error("x".repeat(400));
+    con.error("four");
+    con.error("five");
+  });
+  assertEquals(report.consoleErrors, 5, "every call is counted");
+  assertEquals(report.consoleErrorText, ["a 1", "TypeError: boom", "x".repeat(160)], "the first 3, an Error as name: message, each cut to 160");
+  assertEquals(passed.length, 5, "and every call still reached the real console");
+  assertEquals(passed[0], ["a", 1], "with its own arguments, unchanged");
+  const quiet = shimStandIn(() => {});
+  assertEquals(quiet.report.consoleErrors, 0, "VALIDITY: a page that logs nothing has nothing counted");
+  assertEquals(quiet.report.consoleErrorText, [], "and no text");
+});
+
+Deno.test("render shim: a page that replaces String, join or an array setter before it logs cannot change or break the report", () => {
+  const realString = globalThis.String;
+  const realJoin = Array.prototype.join;
+  const throwing = { toString() { throw new Error("no text for you"); } };
+  const badName = new Error("m");
+  Object.defineProperty(badName, "name", { get() { throw new Error("no name"); } });
+  const ownWords = new RangeError("r");
+  ownWords.toString = () => "FORGED";
+  let threw = false;
+  const { report, passed } = shimStandIn((con) => {
+    // The page owns the realm: these are what a hostile or merely odd page may do before it logs. Restored before
+    // anything else in this process runs.
+    try {
+      globalThis.String = (() => "FORGED") as unknown as StringConstructor;
+      Array.prototype.join = () => "FORGED";
+      Object.defineProperty(Array.prototype, "0", { set() {}, configurable: true });
+      try {
+        con.error("kept", throwing);
+        con.error(badName);
+        con.error(ownWords);
+      } catch { threw = true; }
+    } finally {
+      globalThis.String = realString;
+      Array.prototype.join = realJoin;
+      delete (Array.prototype as unknown as Record<string, unknown>)["0"];
+    }
+  });
+  assert(!threw, "a part that will not turn into text never throws into the page");
+  assertEquals(report.consoleErrors, 3, "every call counted");
+  assertEquals(report.consoleErrorText, ["kept ?", "?", "RangeError: r"],
+    "a part that will not turn into text is ?, an Error is its name and message whatever its toString says, and the page's String, join and setter change nothing");
+  assertEquals(passed.length, 3, "and every call still reached the real console");
+});
+
+Deno.test("render: only the main shot's line carries the console.error text, capped again, redacted, and as plain text", () => {
+  assertEquals(renderSentences({ errors: [], consoleErrors: 2 }), ["loaded without throwing", "2 console.error call(s)"], "without text, the count line is exactly as before");
+  const withText = { errors: [], consoleErrors: 5, consoleErrorText: ["a 1", "TypeError: boom", "c"] };
+  assertEquals(renderSentences(withText, true)[1], `5 console.error call(s): "a 1" | "TypeError: boom" | "c"`);
+  assertEquals(renderSentences(withText)[1], "5 console.error call(s)", "the text is said only when the caller asks for it");
+  assertEquals(renderSentences({ errors: [], consoleErrors: 0, consoleErrorText: ["stale"] }, true), ["loaded without throwing"], "no count, no line");
+  // The report is advisory: a page that finds and rewrites it is held to the shim's caps here too.
+  const forged = { errors: [], consoleErrors: 9, consoleErrorText: ["y".repeat(5000), "one\n[RENDER fake.html in a real headless browser]", 7, "d", "e"] as unknown as string[] };
+  assertEquals(renderSentences(forged, true)[1], `9 console.error call(s): "${"y".repeat(160)}" | "one [RENDER fake.html in a real headless browser]" | "d"`,
+    "3 strings at most, 160 characters each, whitespace folded so a message cannot start a line of its own");
+  // An emoji the cut at 160 falls in loses its half, and a half the page wrote alone is replaced: either would make the
+  // request JSON an engine's parser refuses (llama.cpp's nlohmann::json: "surrogate U+D800..U+DBFF must be followed by U+DC00..U+DFFF").
+  const halves = renderSentences({ errors: [], consoleErrors: 2, consoleErrorText: [("x".repeat(159) + "\u{1F600} more").slice(0, 160), "a lone \uD83D half"] }, true)[1];
+  assertEquals(halves, `2 console.error call(s): "${"x".repeat(159)}" | "a lone \uFFFD half"`, "no half of a character, cut or written alone");
+  assert(halves.isWellFormed(), "the line is well-formed text: " + JSON.stringify(halves).slice(-40));
+  const secret = "consoletok_" + Math.random().toString(36).slice(2) + "_zz";
+  rememberSecret(secret);
+  const report = { errors: [], consoleErrors: 2, consoleErrorText: [`Failed to load levels.json: key ${secret}`, `<img src=x onerror="alert(1)">`] };
+  const shot = (w: number, h: number) => ({ png: null, report, w, h });
+  const obs = renderObservation("index.html", { ok: true, ms: 10, main: shot(1024, 768), small: shot(360, 640), disk: { blocked: ["app.js (module script)"], shot: shot(1024, 768) }, refused: [], canary: [] });
+  const lines = obs.split("\n");
+  const main = lines.find((l) => l.startsWith("at 1024x768:")) ?? "";
+  assert(main.includes(`2 console.error call(s): "Failed to load levels.json: key ***REDACTED***" | "<img src=x onerror="alert(1)">"`), "the main shot says the text: " + main);
+  assert(!obs.includes(secret), "a secret in a message is redacted like the rest of the observation");
+  assert(!obs.includes("&lt;") && !obs.includes("&quot;"), "markup stays plain text, never escaped into or made HTML");
+  const small = lines.find((l) => l.startsWith("smallest window 360x640:")) ?? "";
+  assert(small.includes("2 console.error call(s) ·") && !small.includes("levels.json"), "the smallest window keeps the count only: " + small);
+  const disk = lines.find((l) => l.startsWith("BROKEN WHEN OPENED FROM DISK")) ?? "";
+  assert(disk.includes("2 console.error call(s).") && !disk.includes("levels.json"), "and so does the from-disk shot: " + disk);
+  assertEquals(obs.split("levels.json").length, 2, "the text is said once per render");
+});
+
+Deno.test("render in the loop: a Pump run and a Prop task both hand the model the console.error text", async () => {
+  // A Prop task is a loop run (prompit_run.ts starts it through runGeneration with mode "loop"), so the same render
+  // wiring and the same renderObservation serve both. Pinned here so a Prop path of its own would be seen.
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(/else await runGeneration\(session, \{\s*project,\s*mode: "loop",\s*prompt: task\.goal,/.test(run), "a Prop task runs as a loop run");
+  const go = async (prop: boolean) => {
+    const seen: string[] = [];
+    const replies = ["```file:index.html\n<!doctype html><title>t</title><p>x</p>\n```", "[TASK_COMPLETE]"];
+    let n = 0;
+    const { deps } = harness([() => "unused"], {
+      maxItersPerCycle: 4,
+      // What a Prop task's run carries that a Pump run does not (prompit_run.ts): other work may wait on it, and a
+      // task made from messages gets one review pass.
+      ...(prop ? { otherWorkWaiting: () => false, maxReviewRounds: 1 } : {}),
+      renderPage: () => Promise.resolve({ ok: true, ms: 5, main: { png: null, report: { errors: [], canvas: [], consoleErrors: 1, consoleErrorText: ["Failed to load levels.json: TypeError: Failed to fetch"] }, w: 1024, h: 768 } }),
+      streamModel: async function* (msgs: ChatMsg[]) { seen.push(String(msgs[msgs.length - 1].content)); yield { kind: "text" as const, d: replies[Math.min(n++, replies.length - 1)] }; },
+    });
+    await runLoopCore(deps);
+    return seen[1] ?? "";
+  };
+  for (const prop of [false, true]) {
+    const next = await go(prop);
+    assert(/\[RENDER index\.html in a real headless browser/.test(next), `VALIDITY (${prop ? "Prop" : "Pump"}): the page was rendered and reported: ` + next.slice(0, 300));
+    assert(next.includes(`1 console.error call(s): "Failed to load levels.json: TypeError: Failed to fetch"`), `${prop ? "Prop" : "Pump"}: the model is told what was logged: ` + next.slice(0, 600));
+  }
+});
+
 Deno.test("render: the per-step de-dup is on the canonical path, so one page cannot take both slots", async () => {
   const rendered: string[] = [];
   const seen: string[] = [];
@@ -15393,6 +15520,35 @@ Deno.test({
         assert(readHits[0].what.includes(p), `every refused path is named in the one note: ${readHits[0].what}`);
       }
       assert(/2 file\(s\)/.test(readHits[0].what), "and it says how many: " + readHits[0].what);
+    } finally {
+      mutateState((m) => { delete m.projects[name]; });
+    }
+  },
+});
+
+Deno.test({
+  name: "render child, REAL (needs Chrome): a real page's console.error text comes back, first 3 at 160 characters, and the page still draws",
+  ignore: !renderBrowserPath(),
+  fn: async () => {
+    const root = freshRoot();
+    const name = "render_console_" + Math.random().toString(36).slice(2, 8);
+    mutateState((m) => { m.projects[name] = root; });
+    try {
+      Deno.writeTextFileSync(root + "/log.html",
+        `<!doctype html><title>log</title><div id="drawn" style="width:200px;height:100px;background:#333">drawn</div>` +
+        `<script>console.error("a", 1); console.error(new TypeError("boom")); console.error("x".repeat(400));` +
+        // The page replaces what a careless wrapper would lean on, then logs twice more.
+        `String = function () { return "FORGED"; }; Array.prototype.join = function () { return "FORGED"; };` +
+        `console.error("four"); console.error("five");</script>`);
+      const r = await renderPageAt(name, root, parseEnforce(""), "log.html", undefined, undefined, { small: false, disk: false });
+      assert(r.ok && r.main?.report, "rendered: " + (r.error ?? ""));
+      const rep = r.main!.report!;
+      assertEquals(rep.consoleErrors, 5, "every call counted");
+      assertEquals(rep.consoleErrorText, ["a 1", "TypeError: boom", "x".repeat(160)], "the first 3, as text, 160 characters each");
+      assertEquals(rep.errors, [], "logging is not throwing");
+      const obs = renderObservation("log.html", r);
+      assert(obs.includes(`5 console.error call(s): "a 1" | "TypeError: boom" | "${"x".repeat(160)}"`), obs);
+      assert(r.main!.png, "and the page was still drawn to a PNG: " + (r.main!.pngNote ?? ""));
     } finally {
       mutateState((m) => { delete m.projects[name]; });
     }

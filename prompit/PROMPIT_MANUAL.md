@@ -3754,7 +3754,8 @@ That is the baseline any change to the policy above is judged against.
 The smoke check proves a page loads against a stand-in DOM. The render child proves what it
 does in a real one. After any loop step that writes an `.html` page that parses, PROMPIT loads
 it in a headless Chrome and hands the model **text**: whether it threw and what, how many
-`console.error` calls, whether each canvas painted anything or stayed blank, which elements
+`console.error` calls and (next version) what the first three said, up to 160 characters each, on
+the 1024×768 line only, whether each canvas painted anything or stayed blank, which elements
 extend past the viewport, which overlap and by how much, where text is clipped, which images
 are broken. Each is a sentence that is true when the page is fine, so a failure reads as what
 is untrue. Two shots are taken, 1024×768 and the smallest window worth supporting, 360×640,
