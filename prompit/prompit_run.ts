@@ -11,7 +11,7 @@ import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state
 import { connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
-import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
+import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
 import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
 import { claimProjectRun, ownsProjectRun, releaseProjectRun, runningProjects, projectRunHeld, projectRuns, readyHeld } from "./prompit_runs.ts";
 import { chatGeneration, type ChatMsg, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures } from "./prompit_chats.ts";
@@ -1082,7 +1082,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
 
     // Step 4: on a small window the tool list is not sent (sendToolSchemas); fences teach the same verbs.
     const toolsCtx = modelContextTokens();
-    const nativeTools = mode === "loop" && isLocal && !!llama.child && llama.caps.tools;
+    // Next version: never on Pro-Strata (engineHoldsToolCalls), whatever the template says; buildRequest checks it again on
+    // every request. Read once here, so the record line below names the engine this run started on.
+    const toolsHeld = engineHoldsToolCalls(engineKindOf(llama.opts));
+    const nativeTools = mode === "loop" && isLocal && !!llama.child && llama.caps.tools && toolsHeld;
     // Per-request figures. The client keeps the running total, because the
     // total has to span turns — and a per-run total reset every message, which
     // is why there was no way to see how much had been used altogether.
@@ -1152,6 +1155,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       samp,
       // Native tool calls (v11.20): loop mode, local engine, and a template
       // that declares tools. Every other run gets fences only, as before.
+      // Next version: and not on Pro-Strata (engineHoldsToolCalls).
       // v12.72: make_image among them only where models may make images (loopToolsFor).
       // AUD: transcribe likewise, only where models may transcribe. EMB: meaning likewise, where models may search by meaning.
       // AUD: and speak, only where models may make speech.
@@ -1305,14 +1309,16 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       const shelfNames = await refreshShelf();
       if (shelfNames.length || shelfProblem) loopAudit(project, "shelf", shelfNames.length ? `served: ${shelfNames.join(", ")}` : `not served: ${shelfProblem}`);
       // Which way the model may act (v11.20): native tool calls are offered
-      // only when the loaded template declares tools under --jinja; fences
+      // only when the loaded template declares tools under --jinja (next
+      // version: and never on Pro-Strata, engineHoldsToolCalls); fences
       // are accepted either way. Said once per run so a compliance change
       // between two runs can be read back to the engine that was loaded.
       // Step 4: what this run's requests were given (nativeTools, sendToolSchemas), so a small window reads as fences only.
       loopAudit(project, "tool-calls", (nativeTools && sendToolSchemas(toolsCtx))
         ? "native tool calls offered (template declares tools); fences still accepted"
         : "fences only" + (nativeTools ? ` (template declares tools, but the context is under ${LOOP_TOOLS_MIN_CTX} tokens: tools-off)`
-          : isLocal && llama.child ? " (template does not declare tools, or no --jinja)" : ""));
+          : isLocal && llama.child ? (toolsHeld ? " (template does not declare tools, or no --jinja)"
+            : " (Pro-Strata reads tool calls without holding the model to their shape, so a call it cannot follow would be lost)") : ""));
 
       const enforce = parseEnforce(projectRules);
       const done = parseDoneChecks(projectRules);

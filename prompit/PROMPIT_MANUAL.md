@@ -3211,8 +3211,11 @@ template declares tools and the engine runs with `--jinja`, the loop offers its 
 tool schemas and accepts the engine's tool calls. Each call is turned into the fenced
 block it stands for and then handled by the same parser and the same guards as a fence
 the model typed, so there is no second way to do anything. A call PROMPIT cannot map is
-reported to the model as an ignored action. Fences still work either way. The audit's
-first lines say which way the run was offered.
+reported to the model as an ignored action. Fences still work either way. Pro-Strata is
+never offered tool schemas, whatever the template says: it reads tool calls without
+holding the model to their shape, and a call its reader cannot follow holds back the rest
+of the reply and is lost, so every model on it writes fences. The audit's first lines say
+which way the run was offered.
 
 **A tool call is shown while it arrives (v12.100).** A call streams its whole file as
 pieces of the call, not as text, and until v12.100 none of it reached the screen: the
