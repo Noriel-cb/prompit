@@ -43657,6 +43657,213 @@ Deno.test("effort v12.55 (REAL stand-in): the name is read when the engine answe
   }
 });
 
+/* --- Next version (the operator's "add support for its supported thinking", 2026-12-04): THINKING offers the loaded
+ *  model's own levels, as llama.cpp b12611 works them out from the template (/props chat_template_caps
+ *  .reasoning_effort_levels and .reasoning_effort_rejected), and never sends a level the template refuses. The lists below
+ *  are stand-ins for the shapes any template can have, not one machine's models. With no list, nothing changes. --- */
+const QWEN4_LV = ["low", "high", "xhigh"] as const;          // a template with its own high below xhigh (Qwen 4's shape)
+const QWEN38_LV = ["low", "medium", "xhigh"] as const;       // one that folds high into xhigh (Qwen3.8 27B's shape)
+const MAX_LV = ["low", "medium", "high", "max"] as const;    // a top level called max
+const NOX_LV = ["minimal", "low", "medium", "high"] as const; // nothing above high
+const ONLYH_LV = ["high"] as const;                            // one level only
+const NOHIGH_LV = ["low", "medium", "max"] as const;         // no high, a higher level
+const MIN_LV = ["minimal"] as const;                           // only the lowest candidate
+const ALL_LV = [QWEN4_LV, QWEN38_LV, MAX_LV, NOX_LV, ONLYH_LV, NOHIGH_LV, MIN_LV];
+
+Deno.test("effort, model's own levels: read from llama.cpp's list, each step sent as one of them (never a refused level), the menu's steps, the budget and the record", () => {
+  const lv = ENG1255.templateEffortLevels;
+  const caps = (levels: unknown, rejected?: unknown) => ({ chat_template_caps: { supports_reasoning_effort: true, reasoning_effort_levels: levels, ...(rejected === undefined ? {} : { reasoning_effort_rejected: rejected }) } });
+  assertEquals(lv(caps(["low", "high", "xhigh"], ["minimal", "medium", "max"])), ["low", "high", "xhigh"], "the engine's list, as given");
+  assertEquals(lv(caps(["xhigh", "low", "high"])), ["low", "high", "xhigh"], "read lowest first, whatever order it came in");
+  assertEquals(lv(caps(["high", "high", "low"])), ["low", "high"], "a name once");
+  assertEquals(lv(caps(["low", "high"], ["high"])), ["low"], "a name the engine also says is refused is dropped");
+  assertEquals(lv(caps(["<img src=x onerror=x()>", "constructor", "__proto__", "LOW", " high", 5, null, {}, "medium"])), ["medium"], "only llama.cpp's own candidate names are kept");
+  assertEquals(lv(caps(["low"], "medium")), ["low"], "a rejected field that is not a list is ignored");
+  for (const none of [caps([]), caps(["junk"]), caps("low,high"), caps(null), { chat_template_caps: { supports_reasoning_effort: true } }, { chat_template: QWEN_TMPL1255 }, {}, null, 7, "x"]) {
+    assertStrictEquals(lv(none), null, "no list: " + JSON.stringify(none));
+  }
+
+  const word = REQ1255.effortWord;
+  const words = (levels: readonly ENG1255.EngineEffortLevel[] | null, top: "high" | "xhigh" = "xhigh") => REASONING_EFFORTS.map((l) => word(l, top, levels));
+  assertEquals(words(QWEN4_LV), ["none", "low", "high", "high", "xhigh"], "Qwen 4's shape: Medium goes as high, High is its own high, XHigh its top");
+  assertEquals(words(QWEN38_LV), ["none", "low", "medium", "xhigh", "xhigh"], "Qwen3.8's shape: as today");
+  assertEquals(words(QWEN38_LV), words(null, "xhigh"), "VALIDITY: identical to what it is sent with no list");
+  assertEquals(words(MAX_LV), ["none", "low", "medium", "high", "max"], "a top called max: XHigh goes as max");
+  assertEquals(words(NOX_LV), ["none", "low", "medium", "high", "high"], "nothing above high: XHigh goes as high");
+  assertEquals(words(ONLYH_LV), ["none", "high", "high", "high", "high"], "one level: Low and Medium go as it");
+  assertEquals(words(NOHIGH_LV), ["none", "low", "medium", "max", "max"], "no high but a higher level: High goes as that top");
+  assertEquals(words(MIN_LV), ["none", "minimal", "minimal", "minimal", "minimal"], "only minimal: everything goes as it, nearest below");
+  // No list: exactly today's words, for both kinds of model.
+  for (const top of ["high", "xhigh"] as const) {
+    assertEquals(words(null, top), REASONING_EFFORTS.map((l) => word(l, top)), "no list, top " + top);
+    assertEquals(words([] as unknown as ENG1255.EngineEffortLevel[], top), REASONING_EFFORTS.map((l) => word(l, top)), "an empty list counts as none, top " + top);
+  }
+  assertEquals(words(null, "high"), ["none", "low", "medium", "high", "high"]);
+  // Never a refused level: every step, on every list, goes as "none" or a listed level, whatever the template's text said.
+  for (const l of ALL_LV) for (const top of ["high", "xhigh"] as const) for (const step of REASONING_EFFORTS) {
+    const w = word(step, top, l);
+    assert(w === "none" ? step === "none" : (l as readonly string[]).includes(w), `${step} on ${l.join(",")} (top ${top}) goes as ${w}`);
+  }
+  // The request itself.
+  const pay = (effort: ST1258.ReasoningEffort, levels: readonly ENG1255.EngineEffortLevel[] | null) => samplingPayload(true, { ...SAMPLING, reasoning_effort: effort }, "xhigh", null, levels).reasoning_effort;
+  assertEquals(REASONING_EFFORTS.map((e) => pay(e, QWEN4_LV)), ["none", "low", "high", "high", "xhigh"], "what the request carries on Qwen 4's shape");
+  assertEquals(REASONING_EFFORTS.map((e) => pay(e, null)), ["none", "low", "medium", "xhigh", "xhigh"], "and with no list, today's");
+  assert(!("reasoning_effort" in samplingPayload(false, SAMPLING, "xhigh", null, QWEN4_LV)), "another endpoint is still sent no such field");
+
+  // The menu's steps, as the server tells the page.
+  const shown = (l: readonly ENG1255.EngineEffortLevel[]) => REASONING_EFFORTS.filter((s) => ENG1255.effortSteps(l)[s].shown);
+  assertEquals(shown(QWEN4_LV), ["none", "low", "high", "xhigh"], "Qwen 4's shape: no Medium");
+  assertEquals(shown(QWEN38_LV), ["none", "low", "medium", "high", "xhigh"], "Qwen3.8's shape: all five, HIGH the top held lower");
+  assertEquals(shown(MAX_LV), ["none", "low", "medium", "high", "xhigh"], "max is XHigh");
+  assertEquals(shown(NOX_LV), ["none", "low", "medium", "high"], "nothing above high: no XHigh");
+  assertEquals(shown(ONLYH_LV), ["none", "high"]);
+  assertEquals(shown(NOHIGH_LV), ["none", "low", "medium", "high", "xhigh"]);
+  assertEquals(shown(MIN_LV), ["none", "low"], "minimal is the Low step's");
+  for (const l of ALL_LV) for (const s of REASONING_EFFORTS) assertStrictEquals(ENG1255.effortSteps(l)[s].word, word(s, "xhigh", l), "the page is told the word that is sent");
+  assertEquals(ENG1255.effortSteps(QWEN4_LV).medium, { word: "high", shown: false }, "a stored Medium: kept, and said to go as high");
+
+  // The small-context warning's "top level with nothing held back" (effortSend.top): HIGH on a high below the top is not it.
+  const atTop = (l: readonly ENG1255.EngineEffortLevel[] | null, top: "high" | "xhigh") => REASONING_EFFORTS.filter((s) => REQ1255.effortSend(s, top, l).top);
+  assertEquals(atTop(QWEN4_LV, "xhigh"), ["xhigh"], "Qwen 4's shape: only XHIGH");
+  assertEquals(atTop(QWEN38_LV, "xhigh"), ["xhigh"], "Qwen3.8's shape: only XHIGH, HIGH being held");
+  assertEquals(atTop(NOX_LV, "high"), ["high", "xhigh"], "nothing above high: both");
+  assertEquals([atTop(null, "xhigh"), atTop(null, "high")], [["xhigh"], ["high", "xhigh"]], "no list: v12.58's rule exactly");
+  // SOURCE PIN, said as such (inside runGeneration): the warning asks it.
+  const runSrc = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(runSrc.includes("ctxTokens > 0 && ctxTokens <= LOOP_EFFORT_WARN_CTX && effortSend(samp.reasoning_effort, llama.effortTop, llama.effortLevels).top) {"), "the warning is for the top level as sent");
+
+  // The budget and the record: HIGH on its own high is not held, and says so; HIGH as a top held lower is as before.
+  const { effortCappedBudget: cap, effortRecord: rec } = REQ1255;
+  assertEquals([cap(10_000, "high", "xhigh", QWEN4_LV), cap(-1, "high", "xhigh", QWEN4_LV)], [10_000, -1], "Qwen 4's own high: no HIGH cap");
+  assertEquals(rec("high", "xhigh", QWEN4_LV), "high", "and the record says high");
+  assertEquals(rec("medium", "xhigh", QWEN4_LV), "high", "a Medium sent as high is recorded as high");
+  assertEquals([cap(10_000, "high", "xhigh", QWEN38_LV), rec("high", "xhigh", QWEN38_LV)], [cap(10_000, "high", "xhigh"), rec("high", "xhigh")], "Qwen3.8's shape keeps v12.58's cap and record");
+  assert(cap(10_000, "high", "xhigh", QWEN38_LV) < 10_000 && rec("high", "xhigh", QWEN38_LV).startsWith("xhigh (HIGH: "), "VALIDITY: that is the held HIGH");
+  assertEquals([cap(10_000, "high", "high", NOHIGH_LV) < 10_000, rec("high", "high", NOHIGH_LV).startsWith("max (HIGH: ")], [true, true], "no high but max: the top held lower, whatever the template's text said");
+  for (const s of ["none", "low", "medium", "xhigh"] as const) assertEquals(cap(10_000, s, "xhigh", NOHIGH_LV), 10_000, "only HIGH is ever held: " + s);
+  // No list: v12.58's numbers exactly.
+  for (const top of ["high", "xhigh"] as const) for (const s of REASONING_EFFORTS) {
+    assertEquals([cap(10_000, s, top, null), rec(s, top, null)], [cap(10_000, s, top), rec(s, top)], `no list: ${s}, top ${top}`);
+  }
+});
+
+Deno.test("effort, model's own levels (REAL stand-in): the list is read when the engine answers, told to the page, sent, recorded, and forgotten when the engine goes; an engine with no list is today's", async () => {
+  const releasePort = claimTestEnginePort(18097);
+  let props: Record<string, unknown> = {};
+  const srv = Deno.serve({ hostname: "127.0.0.1", port: 18097, onListen: () => {} }, (req) => {
+    const path = new URL(req.url).pathname;
+    if (path === "/props") return Response.json({ default_generation_settings: { n_ctx: 32768 }, ...props });
+    if (path === "/v1/models") return Response.json({ data: [] });
+    return new Response("no", { status: 404 });
+  });
+  const saved = { child: llama.child, opts: llama.opts, caps: { ...llama.caps }, starting: llama.starting, keyed: llama.keyed, top: llama.effortTop, levels: llama.effortLevels,
+    reads: llama.hasReasoningEffort, keeps: llama.keepsThinking, stopped: llama.stoppedByOperator, stopping: llama.stopping, lastError: llama.lastError, lastExit: llama.lastExit, restarts: llama.restarts };
+  const restoreTuning = snapshotTuning();
+  const msgs = [{ role: "user", content: "hi" }];
+  const sent = (effort: ST1258.ReasoningEffort) => (buildRequest("local", "m", msgs as never, "sys", 1024, null, { ...SAMPLING, reasoning_effort: effort }).payload as Record<string, unknown>).reasoning_effort;
+  const load = async (p: Record<string, unknown>) => {
+    props = p;
+    llama.child = {} as unknown as typeof llama.child;
+    llama.keyed = false; llama.starting = true;
+    llama.opts = ENG1255.sanitizeOpts({ model: "stand-in.gguf", ctx: 32768, ngl: 999, threads: 8 });
+    llama.caps = { vision: false, thinking: false, thinkingSeen: false, nCtx: 0, tools: false };
+    await ENG1255.probeLlamaCaps(++llama.gen);
+  };
+  // Qwen 4's shape: a template that names 'xhigh' and reads the setting, and llama.cpp's own list for it.
+  const QWEN4_PROPS = { chat_template: QWEN_TMPL1255, chat_template_caps: { supports_reasoning_effort: true, reasoning_effort_levels: [...QWEN4_LV], reasoning_effort_rejected: ["minimal", "medium", "max"] } };
+  try {
+    mutateState((m) => { m.llama_opts = null; });
+    llama.effortLevels = null;
+    await load(QWEN4_PROPS);
+    assertStrictEquals(llama.caps.nCtx, 32768, "VALIDITY: the stand-in answered as a loaded engine");
+    assertEquals(llama.effortLevels, ["low", "high", "xhigh"], "read from the engine's answer");
+    const st = ENG1255.llamaStatus();
+    assertEquals(REASONING_EFFORTS.filter((s) => st.effortSteps![s].shown), ["none", "low", "high", "xhigh"], "the page is told the steps this model has");
+    assertEquals(st.effortSteps!.medium, { word: "high", shown: false }, "and what a stored Medium goes as");
+    assertEquals(REASONING_EFFORTS.map(sent), ["none", "low", "high", "high", "xhigh"], "the request PROMPIT builds carries only the model's levels");
+    assertEquals(RUN1255.runSettings("local", true, "", { ...SAMPLING, reasoning_effort: "high" }, "loop").effort, "high", "the run's record: high, not held");
+    assertEquals(RUN1255.runSettings("local", true, "", { ...SAMPLING, reasoning_effort: "medium" }, "loop").effort, "high", "and a Medium is recorded as what was sent");
+    // An older build: the same template, no list. Everything is as before this change.
+    await load({ chat_template: QWEN_TMPL1255 });
+    assertStrictEquals(llama.effortLevels, null, "no list");
+    assertStrictEquals(ENG1255.llamaStatus().effortSteps, null, "the page is told none, so its menu is today's");
+    assertEquals(REASONING_EFFORTS.map(sent), ["none", "low", "medium", "xhigh", "xhigh"], "today's words");
+    assert(RUN1255.runSettings("local", true, "", { ...SAMPLING, reasoning_effort: "high" }, "loop").effort.startsWith("xhigh (HIGH: "), "and today's held HIGH");
+    // A template that does not read the setting: llama.cpp lists nothing.
+    await load({ chat_template: "{{ messages }}", chat_template_caps: { supports_reasoning_effort: false, reasoning_effort_levels: [], reasoning_effort_rejected: [] } });
+    assertStrictEquals(llama.effortLevels, null, "an empty list is no list");
+    // Forgotten with the engine, by each way it can go.
+    await load(QWEN4_PROPS);
+    assertEquals(llama.effortLevels, ["low", "high", "xhigh"], "VALIDITY: listed again before the stop");
+    llama.child = null;
+    await stopLlama("idle");
+    assertStrictEquals(llama.effortLevels, null, "a stopped engine leaves no list behind");
+    assertStrictEquals(sent("medium"), "medium", "and the next request is today's");
+    for (const gone of ["exited", "lost"]) {
+      const fake = { status: gone === "exited" ? Promise.resolve({ success: true, code: 0, signal: null }) : Promise.reject(new Error("gone")) } as unknown as Deno.ChildProcess;
+      llama.child = fake; llama.effortLevels = [...QWEN4_LV]; llama.stopping = gone === "exited";
+      await ENG1255.superviseLlama(fake, llama.opts!, ++llama.gen);
+      assertStrictEquals(llama.child, null, "VALIDITY: the supervisor saw the engine go (" + gone + ")");
+      assertStrictEquals(llama.effortLevels, null, "an engine that " + gone + " leaves no list behind");
+    }
+    // SOURCE PINS, said as such: a start forgets the list before anything of the new model is read (startLlama cannot be
+    // driven here), each place a template is read reads the list with it, and every place that forgets the top level's
+    // name forgets the list too.
+    const src = Deno.readTextFileSync(new URL("./prompit_engine.ts", import.meta.url));
+    const start = src.indexOf("\n  llama.starting = true;\n");
+    const reset = src.indexOf("\n  llama.effortLevels = null;\n", start), gen = src.indexOf("\n  const gen = ++llama.gen;", start);
+    assert(start > 0 && reset > start && gen > reset, "the start's reset comes before its generation is taken");
+    assertEquals(src.split("llama.effortLevels = templateEffortLevels(props);").length - 1, src.split("llama.effortTop = templateTopEffort(props);").length - 1, "read wherever the top level's name is");
+    assertEquals(src.split("llama.effortLevels = null;").length - 1, src.split('llama.effortTop = "high";').length - 1, "forgotten wherever the top level's name is");
+  } finally {
+    llama.child = saved.child; llama.opts = saved.opts; llama.caps = saved.caps; llama.starting = saved.starting; llama.keyed = saved.keyed;
+    llama.effortTop = saved.top; llama.effortLevels = saved.levels; llama.hasReasoningEffort = saved.reads; llama.keepsThinking = saved.keeps;
+    llama.stoppedByOperator = saved.stopped; llama.stopping = saved.stopping; llama.lastError = saved.lastError; llama.lastExit = saved.lastExit; llama.restarts = saved.restarts;
+    llama.gen++;
+    restoreTuning();
+    await srv.shutdown();
+    releasePort();
+  }
+});
+
+Deno.test("effort, model's own levels (REAL stand-in): through the stream, HIGH on a model's own high keeps XHIGH's budget, and HIGH as a top held lower is held as before", async () => {
+  const releasePort = claimTestEnginePort(18099);
+  const bodies: Record<string, unknown>[] = [];
+  const srv = Deno.serve({ hostname: "127.0.0.1", port: 18099, onListen: () => {} }, async (req) => {
+    if (new URL(req.url).pathname === "/v1/chat/completions") bodies.push(await req.json());
+    const sse = 'data: {"choices":[{"delta":{"content":"ok"}}]}\n\n' + 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n' + "data: [DONE]\n\n";
+    return new Response(sse, { headers: { "content-type": "text/event-stream" } });
+  });
+  const restoreTuning = snapshotTuning();
+  const saved = { top: llama.effortTop, levels: llama.effortLevels, caps: { ...llama.caps }, opts: llama.opts, max: SAMPLING.max_tokens };
+  const ask = async (effort: ST1258.ReasoningEffort) => {
+    const model = makeStreamModel("local", "m", "sys", new AbortController().signal, true, undefined, undefined, false, undefined, { ...SAMPLING, reasoning_effort: effort });
+    for await (const _d of model([{ role: "user", content: "hi" }], undefined, "full")) { /* drained */ }
+    return bodies[bodies.length - 1];
+  };
+  try {
+    mutateState((m) => { m.llama_opts = null; });
+    llama.opts = null; llama.caps = { ...llama.caps, nCtx: 0 }; SAMPLING.max_tokens = 32768;
+    llama.effortTop = "xhigh";
+    llama.effortLevels = [...QWEN4_LV];
+    const xh = await ask("xhigh"), hi = await ask("high"), md = await ask("medium");
+    assert(Number(xh.reasoning_budget_tokens) > 0, "VALIDITY: XHIGH carried a budget");
+    assertEquals([xh.reasoning_effort, hi.reasoning_effort, md.reasoning_effort], ["xhigh", "high", "high"], "Qwen 4's shape: its own words");
+    assertEquals([hi.reasoning_budget_tokens, md.reasoning_budget_tokens], [xh.reasoning_budget_tokens, xh.reasoning_budget_tokens], "its own high is not held");
+    llama.effortLevels = [...QWEN38_LV];
+    const xh2 = await ask("xhigh"), hi2 = await ask("high");
+    assertEquals([xh2.reasoning_effort, hi2.reasoning_effort], ["xhigh", "xhigh"], "Qwen3.8's shape: as before");
+    assertEquals(hi2.reasoning_budget_tokens, REQ1255.effortCappedBudget(Number(xh2.reasoning_budget_tokens), "high", "xhigh"), "HIGH held as before");
+    assert(Number(hi2.reasoning_budget_tokens) < Number(xh2.reasoning_budget_tokens), "VALIDITY: lower");
+  } finally {
+    llama.effortTop = saved.top; llama.effortLevels = saved.levels; llama.caps = saved.caps; llama.opts = saved.opts; SAMPLING.max_tokens = saved.max;
+    forgetLoadFailure();
+    restoreTuning();
+    await srv.shutdown();
+    releasePort();
+  }
+});
+
 Deno.test("page v12.55, re-aimed in v12.58 and again next version: THINKING's five steps are their names only; what HIGH is on a model with nothing between medium and xhigh is said in the pill's hover", () => {
   // v12.55 named the top step XHIGH on such a model and kept the value "high"; v12.58 (the operator's "include the high
   // thinking effort") made HIGH and XHIGH two steps. Next version (the operator's "remove the subtexts for the thinking
@@ -43778,7 +43985,9 @@ Deno.test("page (THINKING pill): what its ? said about the model is its hover; a
     const dom = fakeDom1228();
     dom.byId["eff-menu"] = dom.mk("div"); dom.byId["eff-menu"].hidden = true;
     dom.byId["think"] = dom.mk("select"); dom.byId["think"].value = "medium";
-    new Function("document", "$", "effortSaid", "syncEffortPill", ui.slice(a, ui.indexOf("\n", a) + 1) + v1192Grab(ui, "effortName") + v1192Grab(ui, "toggleEffort") + "\ntoggleEffort({ stopPropagation() {} });")(
+    // Re-aimed next version (the model's own levels): toggleEffort also asks effortStepsNow and effortSentNote, which say
+    // nothing here (no engine status, so no list), so the menu is the five steps as before; their own test is the REAL one.
+    new Function("document", "$", "effortSaid", "syncEffortPill", ui.slice(a, ui.indexOf("\n", a) + 1) + v1192Grab(ui, "effortName") + v1192Grab(ui, "effortStepsNow") + v1192Grab(ui, "effortSentNote") + v1192Grab(ui, "toggleEffort") + "\ntoggleEffort({ stopPropagation() {} });")(
       dom.document, dom.$, said, () => {});
     return dom.byId["eff-menu"].children;
   };
@@ -43788,6 +43997,98 @@ Deno.test("page (THINKING pill): what its ? said about the model is its hover; a
   const warned = run({ warn: '<b onmouseover="x()">' + BUDGET + "</b>" });
   assertEquals([warned.length, warned[5].className, warned[5].textContent], [6, "eff-foot", '<b onmouseover="x()">' + BUDGET + "</b>"], "a warning: the last line, as text");
   assert(!v1192Grab(ui, "toggleEffort").includes("innerHTML = effortSaid") && v1192Grab(ui, "toggleEffort").includes("foot.textContent = effortSaid.warn;"), "set with textContent");
+});
+
+Deno.test({
+  name: "page, model's own levels, REAL (needs Chrome): in both themes THINKING's menu lists only the steps the loaded model has, a stored step it lacks is kept and said to go as another, as text; no list, or SEND not on the engine, is today's menu; a profile's THINKING the same",
+  ignore: !renderBrowserPath(),
+  fn: async () => {
+    // The server's own answer for Qwen 4's shape (effortSteps), with one word no list can hold, to show it is never drawn.
+    const steps = ENG1255.effortSteps(QWEN4_LV);
+    const r = await chatPageRun(`
+var STEPS = ${JSON.stringify(steps)};
+` + String.raw`
+async function body() {
+  var menu = $("eff-menu"), btn = $("eff-btn"), sel = $("think");
+  var open = function () {
+    menu.classList.add("hidden");
+    btn.click();
+    var rows = Array.prototype.map.call(menu.querySelectorAll(".effopt"), function (o) { return o.textContent; });
+    var feet = Array.prototype.map.call(menu.querySelectorAll(".eff-foot"), function (o) { return o.textContent; });
+    var box = menu.getBoundingClientRect();
+    var out = { rows: rows, feet: feet, title: btn.title, pill: $("eff-lv").textContent, value: sel.value, shown: !menu.classList.contains("hidden") && box.height > 0, html: menu.innerHTML.indexOf("<img") >= 0 };
+    menu.classList.add("hidden");
+    return out;
+  };
+  var set = function (o) { llama = Object.assign(llama, o); syncEffortPill(); };
+  OUT.themes = {};
+  for (var t of ["void", "neutral"]) {
+    applyTheme(t);
+    var r = {};
+    $("provider").value = "local";
+    set({ running: true, engine: "llama", hasReasoningEffort: true, effortSteps: STEPS, opts: { model: "q4.gguf" } });
+    sel.value = "medium"; syncEffortPill();
+    r.lacks = open();
+    sel.value = "high"; syncEffortPill();
+    r.has = open();
+    sel.value = "medium";
+    set({ effortSteps: null });
+    r.noList = open();
+    set({ effortSteps: STEPS });
+    $("provider").value = "";
+    syncEffortPill();
+    r.notEngine = open();
+    $("provider").value = "local";
+    set({ running: false });
+    r.stopped = open();
+    set({ running: true, effortSteps: Object.assign({}, STEPS, { medium: { word: "<img src=x onerror=alert(1)>", shown: false } }) });
+    r.junk = open();
+    set({ effortSteps: STEPS });
+    // A profile on the loaded model, and on another.
+    var pm = $("prof-model"), o = document.createElement("option");
+    o.value = "q4.gguf"; o.textContent = "q4.gguf"; pm.appendChild(o);
+    var o2 = document.createElement("option"); o2.value = "other.gguf"; o2.textContent = "other.gguf"; pm.appendChild(o2);
+    $("prof-engine").value = "llama";
+    var pe = $("prof-effort");
+    var prof = function () { profPaintEffort(); return Array.prototype.map.call(pe.options, function (x) { return [x.value, x.textContent, x.hidden]; }); };
+    pm.value = "q4.gguf"; pe.value = "medium";
+    r.profLacks = prof();
+    pe.value = "xhigh";
+    r.profHas = prof();
+    pm.value = "other.gguf"; pm.dispatchEvent(new Event("change", { bubbles: true }));
+    r.profOther = Array.prototype.map.call(pe.options, function (x) { return [x.value, x.textContent, x.hidden]; });
+    r.profValue = pe.value;
+    pm.textContent = "";
+    r.theme = document.documentElement.getAttribute("data-theme") || "void";
+    OUT.themes[t] = r;
+  }
+}
+`);
+    assertEquals(r.errors, [], "no script error");
+    const themes = r.themes as Record<string, Record<string, Record<string, unknown> | unknown[] | string>>;
+    const SENT = "Medium → sent as High: this model has no Medium.";
+    for (const t of ["void", "neutral"]) {
+      const x = themes[t];
+      assertStrictEquals(x.theme, t, "VALIDITY: the theme was applied");
+      assertEquals(x.lacks, { rows: ["OFF", "LOW", "HIGH", "XHIGH"], feet: [SENT], title: (x.lacks as { title: string }).title, pill: "MEDIUM", value: "medium", shown: true, html: false },
+        t + ": no Medium; the stored Medium stays and says what goes out, in the menu's last line");
+      assert(((x.lacks as { title: string }).title).startsWith("Thinking. " + SENT + " "), t + ": and first in the hover: " + (x.lacks as { title: string }).title);
+      assertEquals([(x.has as { rows: string[] }).rows, (x.has as { feet: string[] }).feet], [["OFF", "LOW", "HIGH", "XHIGH"], []], t + ": a step the model has says nothing more");
+      assert(!(x.has as { title: string }).title.includes("this model has no"), t + ": nor in the hover");
+      for (const k of ["noList", "notEngine", "stopped"]) {
+        assertEquals([(x[k] as { rows: string[] }).rows, (x[k] as { feet: string[] }).feet], [["OFF", "LOW", "MEDIUM", "HIGH", "XHIGH"], []], t + ": " + k + ": today's five, nothing said");
+        assert(!(x[k] as { title: string }).title.includes("this model has no"), t + ": " + k + ": hover as today");
+      }
+      assertEquals([(x.junk as { rows: string[] }).rows, (x.junk as { feet: string[] }).feet, (x.junk as { html: boolean }).html], [["OFF", "LOW", "HIGH", "XHIGH"], [], false], t + ": a word that is no level is never shown, and nothing becomes markup");
+      assertEquals(x.profLacks, [["none", "off", false], ["low", "low", false], ["medium", "medium → sent as high", false], ["high", "high", false], ["xhigh", "xhigh", false]],
+        t + ": a profile on the loaded model keeps its own Medium, saying what it goes as");
+      assertEquals(x.profHas, [["none", "off", false], ["low", "low", false], ["medium", "medium → sent as high", true], ["high", "high", false], ["xhigh", "xhigh", false]],
+        t + ": and a Medium it does not hold is hidden");
+      assertEquals(x.profOther, [["none", "off", false], ["low", "low", false], ["medium", "medium", false], ["high", "high", false], ["xhigh", "xhigh", false]],
+        t + ": a profile on another model: all five, as today, drawn again when its model changes");
+      assertStrictEquals(x.profValue, "xhigh", t + ": the profile's value is never changed");
+    }
+  },
 });
 
 /* ---- Prop task templates (next version): TEMPLATES beside WHEN fills the task box and WHEN, and nothing else ---- */
@@ -67470,7 +67771,8 @@ Deno.test("step 5: the loaded model's recommendation is read only for an engine 
 
 Deno.test("step 5: the request and every Prop profile path are wired as described (source pins)", () => {
   const src = serverSource();
-  assert(src.includes("...samplingPayload(true, sampling, llama.effortTop, loadedModelSampling()),"), "the local request passes the loaded model's recommendation");
+  // Re-aimed next version (the model's own levels): the same call, with the loaded model's effort levels after it.
+  assert(src.includes("...samplingPayload(true, sampling, llama.effortTop, loadedModelSampling(), llama.effortLevels),"), "the local request passes the loaded model's recommendation");
   // A Prop profile's sampling is its own: AUTO never replaces it.
   // Re-aimed for the issue desk's sorting turn (PR 3): a fourth path, the profile's own sampling as support's.
   assertEquals(src.split("max_tokens: SAMPLING.max_tokens, sampling_auto: false }").length - 1, 4, "all four profile paths");

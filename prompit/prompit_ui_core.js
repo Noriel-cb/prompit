@@ -141,7 +141,7 @@ let tabs = new Map(), activeId = null;
 let lastByMode = {}, modeOffer = null;
 const MODE_NAME = { oneshot: "Pep", loop: "Pump", butler: "Prop", cli: "Pipe" };
 let llama = { available:false, running:false, starting:false, caps:{vision:false,thinking:false,nCtx:0},
-              hasReasoningEffort:false, effortTop:"high", orphanPid:null, model:null, opts:null, lastError:null,
+              hasReasoningEffort:false, effortTop:"high", effortSteps:null, orphanPid:null, model:null, opts:null, lastError:null,
               engine:"llama", strata:{ frontend:"", engine:"", options:"", supported:false, available:false, problem:"" },
               vllm:{ program:"", modelsDir:"", options:"", supported:false, available:false, problem:"", parsers:{}, budget:false } };
 /** The PROVIDER values that are the one engine PROMPIT starts on its port: llama.cpp ("local"), Unbiased Strata

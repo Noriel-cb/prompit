@@ -9,7 +9,7 @@ import { HOST, DEFAULT_LOCAL_REPLY_TOKENS, PORT, AUDIO_PORT, AUDIO_FALLBACK_PORT
 import { loadPty, systemRoot, unixWallDetect } from "./prompit_sandbox.ts";
 import { statSafe, sha256HexBytes, IS_WIN, joinPath, isFile, isDir, programName } from "./prompit_core.ts";
 import { isInsideRoot } from "./prompit_paths.ts";
-import { state, LOOP_HANDOFF_FLOOR, type SamplingPrefs, type LlamaOpts, mutateState, SKILLS_DIR, appendAlert, roundTo1024, cleanPathInput, ENGINE_LOADS_MAX, type EngineLoad, type SaverFault, type State, type KvChoice, KV_CHOICES, KV_TYPE_BYTES, kvChoiceOf, kvChoiceFor, isKvChoice, STRATA_PROVIDER, VLLM_PROVIDER, VLLM_PARSERS_MAX, STRATA_TUNE, type StrataTune, type StrataTuneKey, strataTuneValue } from "./prompit_state.ts";
+import { state, LOOP_HANDOFF_FLOOR, type SamplingPrefs, type LlamaOpts, mutateState, SKILLS_DIR, appendAlert, roundTo1024, cleanPathInput, ENGINE_LOADS_MAX, type EngineLoad, type SaverFault, type State, type KvChoice, KV_CHOICES, KV_TYPE_BYTES, kvChoiceOf, kvChoiceFor, isKvChoice, STRATA_PROVIDER, VLLM_PROVIDER, VLLM_PARSERS_MAX, STRATA_TUNE, type StrataTune, type StrataTuneKey, strataTuneValue, type ReasoningEffort, REASONING_EFFORTS } from "./prompit_state.ts";
 import { type GgufInfo, type ModelSampling, ggufInfoCached, hasOwnMtp, isMtpHead, mtpHeadFits, mtpHeadMisfit, isDflashDrafter, isVisionEncoder, isImageModel, isAudioOnlyEncoder, isDecisionModel, isEmbeddingModel } from "./prompit_gguf.ts";
 import { json, broadcast } from "./prompit_wire.ts";
 import { redactSecrets, rememberSecret, secretHoldBack, windowsTool, WINDOWS_PROGRAMS, nvidiaSmiProgram } from "./prompit_secrets.ts";
@@ -579,6 +579,10 @@ export interface LlamaStatus {
    *  word SENT for it and what the page says. Back to "high" when another model
    *  is started, until its own template has been read. */
   effortTop: EffortTop;
+  /** Next version: what each THINKING step is sent as on this model, and whether the menu offers it (effortSteps), from
+   *  the levels llama.cpp lists for its template (templateEffortLevels). Null when the engine gives no list: then
+   *  everything goes by effortTop, as before. */
+  effortSteps: Record<ReasoningEffort, { word: "none" | EngineEffortLevel; shown: boolean }> | null;
   /** HIGH's limits where the model has nothing between medium and xhigh (v12.58): the share of XHIGH's thinking and
    *  the most it may use. The server's numbers, so the page's words cannot drift from what is enforced. */
   highThink: { share: number; tokens: number };
@@ -707,6 +711,9 @@ export const llama = {
   hasReasoningEffort: false,
   keepsThinking: false,
   effortTop: "high" as EffortTop,
+  /** The effort levels this model's template has, lowest to highest, from llama.cpp (next version, templateEffortLevels);
+   *  null when the engine gives no list. Back to null with effortTop. */
+  effortLevels: null as EngineEffortLevel[] | null,
   orphanPid: null as number | null,
   /** v12.15: see gpuWarningText. Refreshed at each start and fit check. */
   gpuWarning: null as string | null,
@@ -4511,6 +4518,8 @@ export function llamaStatus(): LlamaStatus {
     jobbed: !!llama.jobLease,
     hasReasoningEffort: llama.hasReasoningEffort,
     effortTop: llama.effortTop,
+    // Next version: what each THINKING step is sent as on this model and whether the menu offers it; null with no list.
+    effortSteps: llama.effortLevels ? effortSteps(llama.effortLevels) : null,
     // v12.58: HIGH's limits on a model with nothing between medium and xhigh, so THINKING's words can say them.
     highThink: { share: HIGH_THINK_SHARE, tokens: HIGH_THINK_TOKENS },
     caps: llama.caps,
@@ -4674,6 +4683,7 @@ export async function startLlama(o: LlamaOpts, how: { freezeOk?: boolean; by?: E
   // read, nothing may send the word the last model used.
   llama.effortTop = "high";
   llama.keepsThinking = false;   // next version: likewise, whether its template keeps earlier thinking
+  llama.effortLevels = null;
   // A manual Start is by definition not part of an automatic crash loop.
   llama.gaveUp = false;
   llama.restarts = 0;
@@ -5427,6 +5437,7 @@ export async function superviseLlama(child: Deno.ChildProcess, o: LlamaOpts, gen
       llama.child = null;
       llama.effortTop = "high";   // v12.55: the model is gone, and its word for the top level with it
       llama.keepsThinking = false;
+      llama.effortLevels = null;
       releaseEngineJob();
       llama.starting = false;
       llama.lastError = redactSecrets(String(exc));
@@ -5445,6 +5456,7 @@ export async function superviseLlama(child: Deno.ChildProcess, o: LlamaOpts, gen
   llama.child = null;
   llama.effortTop = "high";   // v12.55: the model is gone, and its word for the top level with it
   llama.keepsThinking = false;
+  llama.effortLevels = null;
   releaseEngineJob();
   llama.starting = false;
   llama.lastExit = status.code;
@@ -5591,6 +5603,7 @@ export async function stopLlama(reason: "operator" | "idle" | "restart" = "opera
   // "high" again, so it cannot be sent to whatever answers on this port next.
   llama.effortTop = "high";
   llama.keepsThinking = false;
+  llama.effortLevels = null;
   llama.keyed = false;
   extCtxProbedAt = 0;
   if (!child) { broadcastLlama(); return; }
@@ -5715,6 +5728,64 @@ export function templateTopEffort(props: unknown): EffortTop {
   return /(['"])xhigh\1/.test(String(p.chat_template ?? "")) ? "xhigh" : "high";
 }
 
+/** llama.cpp's candidate effort levels, lowest to highest (common/jinja/caps.cpp, b12611): the only names ever taken from
+ *  /props, and the order its list is read in. */
+export const ENGINE_EFFORT_LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"] as const;
+export type EngineEffortLevel = typeof ENGINE_EFFORT_LEVELS[number];
+
+/**
+ * The effort levels this model's template has (next version), from llama.cpp's own answer:
+ * `chat_template_caps.reasoning_effort_levels` (b12611 and newer). llama.cpp renders the template with each candidate
+ * level, keeps the ones that render differently, folds aliases into the highest name, and lists the ones the template
+ * raises on in `reasoning_effort_rejected`. Only llama.cpp's own candidate names are kept, in its candidate order (lowest
+ * first), and a name it also lists as rejected is dropped. Null when there is no list or nothing in it is kept (an older
+ * build, Pro-Strata, vLLM, a template that does not read the setting): then everything goes by `templateTopEffort`, as
+ * before. Pure.
+ */
+export function templateEffortLevels(props: unknown): EngineEffortLevel[] | null {
+  const p = (props && typeof props === "object") ? props as Record<string, unknown> : {};
+  const caps = (p.chat_template_caps && typeof p.chat_template_caps === "object") ? p.chat_template_caps as Record<string, unknown> : null;
+  const listed = caps && Array.isArray(caps.reasoning_effort_levels) ? caps.reasoning_effort_levels as unknown[] : null;
+  if (!listed) return null;
+  const rejected = Array.isArray(caps?.reasoning_effort_rejected) ? caps.reasoning_effort_rejected as unknown[] : [];
+  const kept = ENGINE_EFFORT_LEVELS.filter((l) => listed.includes(l) && !rejected.includes(l));
+  return kept.length ? kept : null;
+}
+
+/** The THINKING step each level of a model belongs to: minimal is only ever a model's lowest, max only its top. */
+const EFFORT_STEP_OF: Record<EngineEffortLevel, ReasoningEffort> = { minimal: "low", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "xhigh" };
+
+/** How a stored THINKING step goes out to a model whose levels are known (next version; `levels` from
+ *  templateEffortLevels, never empty). `word` is always "none" or a listed level, so a level the template refuses is
+ *  never sent:
+ *   - OFF: "none", as before.
+ *   - XHIGH: the model's top level.
+ *   - HIGH: its own high where it has one; where it has none but a higher level, that top level held to HIGH's share
+ *     (`capped`, v12.58's HIGH); otherwise its top.
+ *   - LOW, MEDIUM: the level itself where listed, else the nearest listed level above it, else the nearest below.
+ *  `top`: the word is the model's top level with nothing held back. Pure. */
+export function effortForLevels(level: ReasoningEffort, levels: readonly EngineEffortLevel[]): { word: "none" | EngineEffortLevel; capped: boolean; top: boolean } {
+  const top = levels[levels.length - 1];
+  const rank = (l: EngineEffortLevel) => ENGINE_EFFORT_LEVELS.indexOf(l);
+  if (level === "none") return { word: "none", capped: false, top: false };
+  if (level === "xhigh") return { word: top, capped: false, top: true };
+  if (level === "high" && !levels.includes("high") && rank(top) > rank("high")) return { word: top, capped: true, top: false };
+  const own: EngineEffortLevel = level;
+  const word = levels.includes(own) ? own : (levels.find((l) => rank(l) > rank(own)) ?? top);
+  return { word, capped: false, top: word === top };
+}
+
+/** THINKING's steps on a model whose levels are known (next version): what each is sent as, and whether the menu offers
+ *  it. Offered: OFF, each step that owns the level it is sent as, and HIGH where it is the top level held lower. Pure. */
+export function effortSteps(levels: readonly EngineEffortLevel[]): Record<ReasoningEffort, { word: "none" | EngineEffortLevel; shown: boolean }> {
+  const out = {} as Record<ReasoningEffort, { word: "none" | EngineEffortLevel; shown: boolean }>;
+  for (const step of REASONING_EFFORTS) {
+    const c = effortForLevels(step, levels);
+    out[step] = { word: c.word, shown: c.word === "none" || EFFORT_STEP_OF[c.word] === step || c.capped };
+  }
+  return out;
+}
+
 export async function probeExternalCtx(): Promise<void> {
   if (llama.caps.nCtx > 0 || llama.child) return;
   // vLLM has no /props; an engine PROMPIT did not start is asked as llama.cpp is, and a vLLM one is not asked at all.
@@ -5758,6 +5829,7 @@ export async function probeExternalCtx(): Promise<void> {
         llama.hasReasoningEffort = templateReadsEffort(props);
         llama.effortTop = templateTopEffort(props);
         llama.keepsThinking = templateKeepsThinking(props);
+        llama.effortLevels = templateEffortLevels(props);
         broadcastLlama();
       }
     } finally { clearTimeout(t); }
@@ -5836,6 +5908,7 @@ export async function probeLlamaCaps(gen: number): Promise<void> {
       llama.hasReasoningEffort = templateReadsEffort(props);
       llama.effortTop = templateTopEffort(props);
       llama.keepsThinking = templateKeepsThinking(props);
+      llama.effortLevels = templateEffortLevels(props);
       llama.starting = false;
       markEngineUp(gen);
       // It answered, so nothing logged during load was fatal after all. A
@@ -6015,6 +6088,7 @@ export async function probeVllmReady(gen: number): Promise<void> {
       llama.hasReasoningEffort = false;
       llama.effortTop = "high";
       llama.keepsThinking = false;
+      llama.effortLevels = null;
       llama.starting = false;
       markEngineUp(gen);
       llamaFatal = null;

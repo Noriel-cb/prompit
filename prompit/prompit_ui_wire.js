@@ -101,12 +101,33 @@ function effortHint(said) {
     "On a model with no level of its own between medium and xhigh, High is sent as xhigh with its thinking held to " + effortHighCap() + ", enforced by the engine."]
     .filter(Boolean).join(" ");
 }
+/** Next version: the words for what a step is sent as, the select's own labels plus llama.cpp's two levels that are no
+ *  step of their own. Only these words are ever shown from the server's list. */
+const EFFORT_WORDS = { none: "Off", minimal: "Minimal", low: "Low", medium: "Medium", high: "High", xhigh: "XHigh", max: "Max" };
+function effortWordName(w) { return Object.prototype.hasOwnProperty.call(EFFORT_WORDS, w) ? EFFORT_WORDS[w] : ""; }
+/** The loaded model's steps (next version, the server's effortSteps): what each is sent as and whether the menu offers
+ *  it. Null with no list from the engine, or when SEND does not go to the engine: then the menu is as before. */
+function effortStepsNow() {
+  const s = typeof llama !== "undefined" && llama ? llama.effortSteps : null;
+  const p = $("provider");
+  return s && typeof s === "object" && llama.running && p && isEngineProv(p.value) && engineIsProv(p.value) ? s : null;
+}
+/** "Medium → sent as High: this model has no Medium." for a stored step the loaded model lacks, else "". Text only. */
+function effortSentNote(key) {
+  const s = effortStepsNow(), st = s && Object.prototype.hasOwnProperty.call(s, key) ? s[key] : null;
+  if (!st || st.shown !== false) return "";
+  const from = effortWordName(key), to = effortWordName(st.word);
+  return from && to ? from + " → sent as " + to + ": this model has no " + from + "." : "";
+}
 function syncEffortPill() {
   const sel = $("think"), lv = $("eff-lv");
   if (!sel || !lv) return;
   lv.textContent = effortName(sel.value);
   const btn = $("eff-btn");
   if (btn) btn.title = effortHint(effortSaid);
+  // Next version: what a stored step the loaded model lacks is sent as, first in the hover.
+  const sent = effortSentNote(sel.value);
+  if (btn && sent) btn.title = "Thinking. " + sent + btn.title.slice("Thinking.".length);
   // Dimmed, never disabled: the same rule the popover followed. Sending the
   // setting to a model that ignores it costs nothing; being unable to set it on
   // a model that needs it costs a whole run.
@@ -118,7 +139,10 @@ function toggleEffort(e) {
   if (!menu || !sel) return;
   if (!menu.classList.contains("hidden")) { menu.classList.add("hidden"); return; }
   menu.innerHTML = "";
+  // Next version: only the steps the loaded model has, where llama.cpp lists its levels; the stored step is kept either way.
+  const steps = effortStepsNow();
   for (const key of ["none", "low", "medium", "high", "xhigh"]) {
+    if (steps && steps[key] && steps[key].shown === false) continue;
     const opt = document.createElement("div");
     opt.className = "effopt" + (sel.value === key ? " on" : "");
     const b = document.createElement("b"); b.textContent = effortName(key);
@@ -135,6 +159,13 @@ function toggleEffort(e) {
   }
   // A hover is never seen on a touch screen (the Deck), so a warning about this model is also the menu's last line; in the
   // ordinary state there is none.
+  // Next version: and so is what a stored step the model lacks is sent as, a line of its own.
+  const sentNote = effortSentNote(sel.value);
+  if (sentNote) {
+    const sentFoot = document.createElement("div"); sentFoot.className = "eff-foot";
+    sentFoot.textContent = sentNote;
+    menu.appendChild(sentFoot);
+  }
   if (effortSaid && effortSaid.warn) {
     const foot = document.createElement("div"); foot.className = "eff-foot";
     foot.textContent = effortSaid.warn;
