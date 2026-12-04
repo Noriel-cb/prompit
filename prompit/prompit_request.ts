@@ -9,7 +9,7 @@ import { type ChatMsg, CHARS_PER_TOKEN, keptFigures } from "./prompit_chats.ts";
 import { MAX_TOKENS, EngineError, MAX_LOCAL_REPLY_TOKENS, HIGH_THINK_SHARE, HIGH_THINK_TOKENS, LOOP_MAX_REVIEW_ROUNDS } from "./prompit_config.ts";
 import { type SamplingPrefs, type ReasoningEffort, isReasoningEffort, roundTo1024, state, isEngineProvider, VLLM_PROVIDER, chatKey } from "./prompit_state.ts";
 import { rememberSecret, redactSecrets } from "./prompit_secrets.ts";
-import { SAMPLING, llama, type EffortTop, llamaBase, llamaManaged, LLAMA_KEY, slots2Active, MIN_REPLY_TOKENS, modelContextTokens, CTX_SAFETY_TOKENS, loadedModelSampling, engineKindOf, vllmBudgetSent, VLLM_BUDGET_REFUSED, type TextEngineKind } from "./prompit_engine.ts";
+import { SAMPLING, llama, type EffortTop, llamaBase, llamaManaged, LLAMA_KEY, slots2Active, MIN_REPLY_TOKENS, modelContextTokens, CTX_SAFETY_TOKENS, loadedModelSampling, engineKindOf, vllmBudgetSent, VLLM_BUDGET_REFUSED, type TextEngineKind, type EngineEffortLevel, effortForLevels } from "./prompit_engine.ts";
 import type { ModelSampling } from "./prompit_gguf.ts";
 
 export interface BuiltRequest { provider: "openai" | null; url: string; headers: Record<string, string>; payload: unknown; error: string | null; }
@@ -231,7 +231,7 @@ export function buildRequest(
         // when the running engine actually has the slots.
         ...(slots2Active() ? { id_slot: 0 } : {}),
         // v12.55: THINKING's top step goes out under the name the LOADED model's template gives it.
-        ...samplingPayload(true, sampling, llama.effortTop, loadedModelSampling()),
+        ...samplingPayload(true, sampling, llama.effortTop, loadedModelSampling(), llama.effortLevels),
         ...(tools && tools.length ? { tools, tool_choice: "auto" } : {}),
         // v12.100: Unbiased Strata only, its own timings on every streamed chunk, for its live speed (strataTimingsAsked).
         // llama.cpp's request is unchanged: its speed is in llama-server's own log lines.
@@ -940,25 +940,35 @@ export function restoreSampling(): void {
  *  template names xhigh, high everywhere else, so no template meets a word it does not know. HIGH
  *  is "high" where the template has one; on a template with nothing between medium and xhigh it is
  *  xhigh too, with its thinking held lower (`effortCappedBudget`). OFF, LOW and MEDIUM go out as
- *  stored. Pure. */
-export function effortWord(level: ReasoningEffort, top: EffortTop): ReasoningEffort {
-  return level === "high" || level === "xhigh" ? top : level;
+ *  stored. Next version: where llama.cpp lists the model's own levels (`levels`, templateEffortLevels), the word is
+ *  always one of them, or "none" (`effortForLevels`); with no list, all of the above, unchanged. Pure. */
+export function effortWord(level: ReasoningEffort, top: EffortTop, levels: readonly EngineEffortLevel[] | null = null): ReasoningEffort | EngineEffortLevel {
+  return effortSend(level, top, levels).word;
+}
+
+/** How a stored step goes out (next version): the word, whether its thinking is held to HIGH's share, and whether it is
+ *  the model's top level with nothing held back. With no list, v12.58's rules exactly. Pure. */
+export function effortSend(level: ReasoningEffort, top: EffortTop, levels: readonly EngineEffortLevel[] | null = null): { word: ReasoningEffort | EngineEffortLevel; capped: boolean; top: boolean } {
+  if (levels && levels.length) return effortForLevels(level, levels);
+  const word = level === "high" || level === "xhigh" ? top : level;
+  const capped = level === "high" && top === "xhigh";
+  return { word, capped, top: word === top && !capped };
 }
 
 /** The thinking budget a request carries under THINKING's step (v12.58). `base` is the budget the reply room and the
  *  mode give (`thinkCapFor`; -1 = none set). HIGH on a model whose top level is xhigh is xhigh held to HIGH_THINK_SHARE
  *  of that budget and never more than HIGH_THINK_TOKENS, which is also the limit when the room is not known; every
  *  other step keeps `base`. Applied before the budget note, so the model is told the number the engine enforces. Pure. */
-export function effortCappedBudget(base: number, level: ReasoningEffort, top: EffortTop): number {
-  if (level !== "high" || top !== "xhigh") return base;
+export function effortCappedBudget(base: number, level: ReasoningEffort, top: EffortTop, levels: readonly EngineEffortLevel[] | null = null): number {
+  if (!effortSend(level, top, levels).capped) return base;
   return base >= 0 ? Math.min(HIGH_THINK_TOKENS, Math.floor(base * HIGH_THINK_SHARE)) : HIGH_THINK_TOKENS;
 }
 
 /** The effort as the run's records carry it (v12.58): the word sent, and for HIGH on a model whose top level is xhigh,
  *  that it is HIGH (the same word as XHIGH, held lower), so the record tells the two apart. Pure. */
-export function effortRecord(level: ReasoningEffort, top: EffortTop): string {
-  const sent = effortWord(level, top);
-  return level === "high" && top === "xhigh" ? `${sent} (HIGH: thinking held to ${Math.round(HIGH_THINK_SHARE * 100)}% of XHIGH's, at most ${HIGH_THINK_TOKENS})` : sent;
+export function effortRecord(level: ReasoningEffort, top: EffortTop, levels: readonly EngineEffortLevel[] | null = null): string {
+  const { word: sent, capped } = effortSend(level, top, levels);
+  return capped ? `${sent} (HIGH: thinking held to ${Math.round(HIGH_THINK_SHARE * 100)}% of XHIGH's, at most ${HIGH_THINK_TOKENS})` : sent;
 }
 
 /** Step 5: the sampling a request uses with SAMPLING AUTO: the dials, with each value the model file recommends (`rec`) in
@@ -974,7 +984,7 @@ export function effectiveSampling(s: SamplingPrefs, rec: ModelSampling | null): 
   };
 }
 
-export function samplingPayload(llamaOnly: boolean, s: SamplingPrefs = SAMPLING, top: EffortTop = "high", rec: ModelSampling | null = null): Record<string, unknown> {
+export function samplingPayload(llamaOnly: boolean, s: SamplingPrefs = SAMPLING, top: EffortTop = "high", rec: ModelSampling | null = null, levels: readonly EngineEffortLevel[] | null = null): Record<string, unknown> {
   const e = effectiveSampling(s, rec);
   const out: Record<string, unknown> = { temperature: e.temperature, top_p: e.top_p };
   // Sent ONLY when switched on, so a request from an operator who never
@@ -1022,7 +1032,8 @@ export function samplingPayload(llamaOnly: boolean, s: SamplingPrefs = SAMPLING,
   //      engine). `top` is what the loaded template calls its highest level, and
   //      the stored top step goes out under that name (v12.58: XHIGH, and HIGH
   //      where the template has no high of its own; see `effortWord`).
-  out.reasoning_effort = effortWord(s.reasoning_effort, top);
+  //   5. (next version) Where llama.cpp lists the model's own levels (`levels`), only those go out (`effortForLevels`).
+  out.reasoning_effort = effortWord(s.reasoning_effort, top, levels);
   return out;
 }
 

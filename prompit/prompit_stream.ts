@@ -74,7 +74,7 @@ export function requestBudget(
   // HIGH on a model with nothing between medium and xhigh (v12.58): xhigh, held lower. Before the note, so the
   // model is told the number the engine enforces.
   const modeBudget = thinkCapFor(mode, thinkBase, samp.plan_think_cap ?? 0);
-  const thinkBudget = isLocal && mode !== "off" ? effortCappedBudget(modeBudget, samp.reasoning_effort, llama.effortTop) : modeBudget;
+  const thinkBudget = isLocal && mode !== "off" ? effortCappedBudget(modeBudget, samp.reasoning_effort, llama.effortTop, llama.effortLevels) : modeBudget;
   const think = isLocal && mode !== "off"
     ? { budget: thinkBudget, note: budgetNote(replyCap, thinkBudget, loopMode) }
     : null;

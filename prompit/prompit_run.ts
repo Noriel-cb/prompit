@@ -11,7 +11,7 @@ import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state
 import { connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
-import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortRecord, effectiveSampling, strataTimingsAsked, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
+import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
 import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
 import { claimProjectRun, ownsProjectRun, releaseProjectRun, runningProjects, projectRunHeld, projectRuns, readyHeld } from "./prompit_runs.ts";
 import { chatGeneration, type ChatMsg, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures } from "./prompit_chats.ts";
@@ -572,7 +572,7 @@ export function runSettings(provider: string, isLocal: boolean, modelId: string,
     // v12.55: the word the engine is SENT (xhigh on a model whose top level is called that), not
     // the stored step, so the settings log and the ENGINE line match the request. v12.58: and on
     // such a model HIGH says it is HIGH, held lower, since XHIGH is sent the same word.
-    effort: isLocal ? effortRecord(samp.reasoning_effort, llama.effortTop) : samp.reasoning_effort,
+    effort: isLocal ? effortRecord(samp.reasoning_effort, llama.effortTop, llama.effortLevels) : samp.reasoning_effort,
     writeReserve: samp.write_reserve ?? 0,
     // v12.103: GPU layers and flash attention are llama.cpp's; Strata's engine places the model itself, so its runs record
     // neither rather than a value nothing was given.
@@ -1522,9 +1522,11 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // writes nothing, and hands off. Said out loud rather than corrected,
       // because the operator may want maximum effort and know what it costs.
       // v12.58: the model's top level with nothing held back: XHIGH, or HIGH on a model whose own top level is high.
+      // Next version: where llama.cpp lists the model's levels, only when the step goes out as its top level unheld
+      // (effortSend); with no list this adds nothing.
       if (isLocal && (samp.reasoning_effort === "xhigh" || (samp.reasoning_effort === "high" && llama.effortTop !== "xhigh")) && llama.hasReasoningEffort &&
-          ctxTokens > 0 && ctxTokens <= LOOP_EFFORT_WARN_CTX) {
-        const sent = effortWord(samp.reasoning_effort, llama.effortTop);
+          ctxTokens > 0 && ctxTokens <= LOOP_EFFORT_WARN_CTX && effortSend(samp.reasoning_effort, llama.effortTop, llama.effortLevels).top) {
+        const sent = effortWord(samp.reasoning_effort, llama.effortTop, llama.effortLevels);
         emit({
           event: "NOTICE",
           payload: `THINKING is on ${sent.toUpperCase()} and this model's context is ${ctxTokens} tokens. Reasoning is spent from the same allowance as the reply, so on a window this size a cycle can think its way to the handoff without writing anything. MEDIUM or LOW leaves more of each step for the file. Changing it takes effect on the next message, no restart.`,
