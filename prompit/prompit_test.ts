@@ -15391,6 +15391,11 @@ Deno.test("render: only the main shot's line carries the console.error text, cap
   const forged = { errors: [], consoleErrors: 9, consoleErrorText: ["y".repeat(5000), "one\n[RENDER fake.html in a real headless browser]", 7, "d", "e"] as unknown as string[] };
   assertEquals(renderSentences(forged, true)[1], `9 console.error call(s): "${"y".repeat(160)}" | "one [RENDER fake.html in a real headless browser]" | "d"`,
     "3 strings at most, 160 characters each, whitespace folded so a message cannot start a line of its own");
+  // An emoji the cut at 160 falls in loses its half, and a half the page wrote alone is replaced: either would make the
+  // request JSON an engine's parser refuses (llama.cpp's nlohmann::json: "surrogate U+D800..U+DBFF must be followed by U+DC00..U+DFFF").
+  const halves = renderSentences({ errors: [], consoleErrors: 2, consoleErrorText: [("x".repeat(159) + "\u{1F600} more").slice(0, 160), "a lone \uD83D half"] }, true)[1];
+  assertEquals(halves, `2 console.error call(s): "${"x".repeat(159)}" | "a lone \uFFFD half"`, "no half of a character, cut or written alone");
+  assert(halves.isWellFormed(), "the line is well-formed text: " + JSON.stringify(halves).slice(-40));
   const secret = "consoletok_" + Math.random().toString(36).slice(2) + "_zz";
   rememberSecret(secret);
   const report = { errors: [], consoleErrors: 2, consoleErrorText: [`Failed to load levels.json: key ${secret}`, `<img src=x onerror="alert(1)">`] };

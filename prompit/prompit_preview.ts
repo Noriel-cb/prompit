@@ -393,9 +393,11 @@ export function renderSentences(r: RenderReport, consoleText = false): string[] 
   s.push(r.errors && r.errors.length ? `THREW: ${r.errors.join(" | ")}` : "loaded without throwing");
   if (r.consoleErrors) {
     // The page wrote this text, and the report is advisory (a page can rewrite it), so the shim's caps are applied
-    // again here: 3 strings, 160 characters each, whitespace folded so a message cannot start a line of its own.
+    // again here: 3 strings, 160 characters each, whitespace folded so a message cannot start a line of its own. Never half
+    // of a character made of two UTF-16 units, cut there or written alone by the page: the request that carries it is
+    // JSON llama.cpp's parser refuses ("surrogate U+D800..U+DBFF must be followed by U+DC00..U+DFFF").
     const said = consoleText && Array.isArray(r.consoleErrorText)
-      ? r.consoleErrorText.filter((t): t is string => typeof t === "string").slice(0, 3).map((t) => `"${t.slice(0, 160).replace(/\s+/g, " ")}"`)
+      ? r.consoleErrorText.filter((t): t is string => typeof t === "string").slice(0, 3).map((t) => `"${t.slice(0, 160).replace(/[\uD800-\uDBFF]$/, "").toWellFormed().replace(/\s+/g, " ")}"`)
       : [];
     s.push(`${r.consoleErrors} console.error call(s)` + (said.length ? `: ${said.join(" | ")}` : ""));
   }
