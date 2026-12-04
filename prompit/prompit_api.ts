@@ -930,9 +930,12 @@ export async function llamaRestartEndpoint(req: Request): Promise<Response> {
   const body = await req.json().catch(() => ({} as Record<string, unknown>));
   const opts = sanitizeOpts(body);
   if (!opts.model) return json({ error: "no model selected" }, 400);
-  // v12.94: the question comes before the stop, so CANCEL leaves the engine running.
+  // v12.94: the question comes before the stop, so CANCEL leaves the engine running. Next version: a load the start would
+  // refuse is refused here too, yes or no, before anything is stopped (a 400: there is nothing to answer).
+  const gate = await restartFreezeAsk(opts).catch(() => null);
+  if (gate?.refuse) return json({ error: `${gate.text} Not restarted: the engine keeps running as it was.` }, 400);
   if (body.freeze_ok !== true) {
-    const ask = await restartFreezeAsk(opts);
+    const ask = gate?.text;
     if (ask) return json({ error: `${ask} Not restarted: the engine keeps running as it was.`, needs_yes: true, ask }, 409);
   }
   await stopLlama("restart");

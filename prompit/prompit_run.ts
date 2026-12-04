@@ -12,7 +12,7 @@ import { connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxIte
 import { readOutImageWith, listOutVideoWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
-import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
+import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
 import { claimProjectRun, ownsProjectRun, releaseProjectRun, runningProjects, projectRunHeld, projectRuns, readyHeld } from "./prompit_runs.ts";
 import { chatGeneration, type ChatMsg, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures } from "./prompit_chats.ts";
 import { readPrompit, rulesBlockForModel, modelViewOf, scriptFenceFor, rulesCopyRefusal, parseEnforce, parseDoneChecks, parseTestScript, hasPrompitSection, canaryRefusal, denyWriteRefusal, persistenceRefusal, enforceRefusal, denyReadRefusal, denyReadChangeRefusal, FencedMoves, evaluateDone, projectRulesPath, type EnforceRules, unrunTestsIn, testsRunIn } from "./prompit_rules.ts";
@@ -3159,7 +3159,7 @@ export async function propSwitchEngine(p: LlamaProfile, signal: AbortSignal): Pr
   // so nothing is awaited between "no run uses the engine" and the stop.
   if (swap || want === "vllm" || want === "strata") {
     const ask = await restartFreezeAsk(p.engine).catch(() => null);
-    if (ask) throw new ProfileRefused(`${ask} ${propYesHint(p.engine, p.name)}`);
+    if (ask) throw new ProfileRefused(freezeGateWhy(ask, p.engine, p.name));
   }
   if (!llama.child && await engineAnswering()) {
     throw new ProfileRefused(`profile ${p.name} needs ${p.engine.model} but the engine on the port was not started by PROMPIT, so it cannot be replaced`);
@@ -3593,6 +3593,12 @@ export function propProfileFolderRefusal(project: string, p: LlamaProfile): stri
   if (engineKindOf(p.engine) !== "vllm" || state().project_prefs?.[project]?.provider !== STRATA_PROVIDER) return null;
   return `profile ${p.name} runs on vLLM, and this Prop's folder runs on Pro-Strata (PROVIDER), whose Props never change engines: `
     + `give this Prop a llama.cpp profile, or none.`;
+}
+
+/** Next version: what a Prop's task says of a load RESTART's check stops (restartFreezeAsk): a refusal as it is, since no yes
+ *  loads it, and a question with what the operator must do (propYesHint). */
+export function freezeGateWhy(gate: FreezeGate, o: LlamaOpts, profile: string | null): string {
+  return gate.refuse ? gate.text : `${gate.text} ${propYesHint(o, profile)}`;
 }
 
 /** What a shared-memory question says the operator must do for a load a Prop's task would make. */
@@ -4128,7 +4134,7 @@ async function propTurn(pick: { project: string; st: PropState; task: PropTask }
     if (!why && engineKindOf(target) !== "vllm") {
       const ask = await restartFreezeAsk(target).catch(() => null);
       const name = effectiveProfileName(task, st);
-      if (ask) { why = `${ask} ${propYesHint(target, name ?? null)}`; propAskHeld.set(project, { until: Date.now() + PROP_ASK_HOLD_MS, why }); }
+      if (ask) { why = freezeGateWhy(ask, target, name ?? null); propAskHeld.set(project, { until: Date.now() + PROP_ASK_HOLD_MS, why }); }
     }
     if (!why) propAskHeld.delete(project);
     if (propNoteWait(project, why)) { propRelease(project); propBroadcast(); propWake(); return; }
@@ -5267,7 +5273,7 @@ async function propSwapBack(o: LlamaOpts, signal: AbortSignal): Promise<string> 
   // As a profile's swap: a load that needs the operator's yes is refused before the running engine is stopped for it, and
   // asked before the checks below, so nothing is awaited between "no run uses the engine" and the stop (review).
   const ask = await restartFreezeAsk(o).catch(() => null);
-  if (ask) throw new ProfileRefused(`${ask} ${propYesHint(o, null)}`);
+  if (ask) throw new ProfileRefused(freezeGateWhy(ask, o, null));
   if (!llama.child && await engineAnswering()) {
     throw new ProfileRefused(`this folder runs on ${kind}, and the engine on the port was not started by PROMPIT, so it cannot be replaced`);
   }

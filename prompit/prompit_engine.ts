@@ -1154,7 +1154,13 @@ export function queryFreeVramMib(): Promise<number | null> {
  *  Used around a launch, where the whole point is the change it caused. */
 export function invalidateVramCache(): void { vramCache = null; }
 
+/** Tests only (next version): a card reading in place of nvidia-smi and /sys, so a start on shared memory can be run where
+ *  there is none. Null (the default) reads the machine. */
+let vramReadForTest: { mib: number | null; kind: VramKind; sharedPartMib: number | null } | null = null;
+export function setVramReadForTest(r: typeof vramReadForTest): void { vramReadForTest = r; vramCache = null; }
+
 export async function queryFreeVramUncached(): Promise<number | null> {
+  if (vramReadForTest) { vramKind = vramReadForTest.kind; vramSharedPartFreeMib = vramReadForTest.sharedPartMib; return vramReadForTest.mib; }
   const nv = await readNvidiaFree();
   const amd = nv === null && Deno.build.os === "linux" ? await readAmdFree() : null;
   const best = nv ?? amd?.freeMib ?? null;
@@ -1425,6 +1431,14 @@ export interface FitEstimate {
    *  the load leaves less than the margins below: the fit line warns, and a start asks for a yes first. */
   shared?: boolean;
   freezeRisk?: FreezeRisk;
+  /** Next version, shared memory only, from llama.cpp's own fit tool: what its device rows (model, context, compute) and a
+   *  vision encoder on the card add up to, before PROMPIT's MTP share, its correction and the host part. `overFree` when
+   *  that alone is more than the free figure: a start refuses the load, yes or no (sharedOverFreeText). */
+  llamaNeedMib?: number;
+  overFree?: true;
+  /** Next version, set by fitFixes on shared memory: the largest GPU LAYERS below the one asked that sharedClearNgl found
+   *  to clear the question by llama.cpp's figures. Offered, never applied. */
+  fitNgl?: number;
 }
 
 /** What Windows keeps of the card (v12.24), measured on a Windows VM (a 20 GB NVIDIA card, driver
@@ -2596,22 +2610,41 @@ export function judgeFit(e: FitEstimate, o: LlamaOpts): FitEstimate {
   // v12.94: on shared memory the figure said, and judged, is the one corrected against real loads (sharedTextRealMib).
   const judged = shared && e.ok && e.needMib !== null ? sharedTextFigures(e, o, reserveMib) : e;
   const risk = shared && e.ok ? sharedTextRisk(judged.freeMib, judged.needMib) : null;
+  // Next version: llama.cpp's own need, uncorrected, and whether it alone is over the free figure. Only from its fit tool:
+  // PROMPIT's arithmetic, MTP's share, the +430 and the host part are estimates, and a refusal never rests on an estimate.
+  const llamaNeed = shared && e.ok && e.source === "llama.cpp" && e.needMib !== null ? Math.round(e.needMib - (e.mtpMib ?? 0)) : null;
+  const overFree = llamaNeed !== null && e.freeMib !== null && llamaNeed > e.freeMib;
   return {
     ...judged, allOnCard, reserveMib, verdict: loadVerdict(judged, allOnCard, reserveMib), ...(kvNote ? { kvNote } : {}),
     ...(shared ? { shared: true } : {}), ...(risk ? { freezeRisk: risk } : {}),
+    ...(llamaNeed !== null ? { llamaNeedMib: llamaNeed } : {}), ...(overFree ? { overFree: true as const } : {}),
   };
 }
 
 /** Steam Deck part 2: the words a start says before a load that could freeze a shared-memory machine, or null.
  *  Pure. Plain on purpose: what it needs, what is free, and what happened on the one machine measured. */
-export function freezeAskText(model: string, ctx: number, e: Pick<FitEstimate, "freeMib" | "needMib" | "freezeRisk">): string | null {
+export function freezeAskText(model: string, ctx: number, e: Pick<FitEstimate, "freeMib" | "needMib" | "freezeRisk"> & { source?: FitEstimate["source"] }): string | null {
   if (!e.freezeRisk || e.freeMib === null || e.needMib === null) return null;
   // Two decimals: on 9 GB of shared memory the whole question lies inside one tenth of a GB.
   const gb = (mib: number) => `${(mib / 1024).toFixed(2)} GB`;
   return `${model} at ${ctx.toLocaleString("en-US")} CTX needs about ${gb(e.needMib)} of the ${gb(e.freeMib)} free in this machine's shared graphics memory`
     + (e.freezeRisk === "too_much" ? ", which is too much." : ", which is tight.")
+    // Next version: PROMPIT's arithmetic never refuses (sharedOverFreeText), so its question says whose figure it is.
+    + (e.source === "arithmetic" ? " That figure is PROMPIT's own estimate: llama.cpp's fit tool did not answer." : "")
     + " On a Steam Deck, loads this close to full froze the whole desktop, once until a forced restart."
     + " Lower CTX, turn on KV QUANT, or pick a smaller model to stay clear of it.";
+}
+
+/** Next version: the words a start of a llama.cpp load says when it refuses one over the free shared graphics memory by
+ *  llama.cpp's own figures (judgeFit's `overFree`), or null. No yes loads it: a load over the free memory can only fail or
+ *  stall the whole machine. Pure; two decimals, as freezeAskText. */
+export function sharedOverFreeText(model: string, ctx: number, ngl: number, e: Pick<FitEstimate, "freeMib" | "llamaNeedMib" | "overFree">): string | null {
+  if (e.overFree !== true || e.freeMib === null || e.llamaNeedMib === undefined) return null;
+  const gb = (mib: number) => `${(mib / 1024).toFixed(2)} GB`;
+  return `${model} at ${ctx.toLocaleString("en-US")} CTX with ${ngl} GPU LAYERS needs about ${gb(e.llamaNeedMib)} by llama.cpp's own figures,`
+    + ` more than the ${gb(e.freeMib)} free in this machine's shared graphics memory.`
+    + " A load over the free memory can only fail or stall the whole machine, so it was not loaded."
+    + " Lower GPU LAYERS or CTX, turn on KV QUANT, or pick a smaller model: the fit line on the ENGINE panel offers settings that fit.";
 }
 
 /** Under WSL (next version), how far beyond the free memory a load with some layers left to the CPU may go before a start
@@ -2663,27 +2696,39 @@ export function vllmFreezeAsk(o: LlamaOpts): string | null {
   return freezeYes.has(freezeYesKey(o, "f16")) ? null : vllmFreezeAskText(o.model);
 }
 
+/** Next version: what a start of these settings would say before it loads. `refuse`: no yes loads it (a llama.cpp load
+ *  over the free shared memory, sharedOverFreeText), so a caller never adds "answer yes" to it. Otherwise a question. */
+export interface FreezeGate { text: string; refuse: boolean }
+
 /** v12.94: RESTART's question, asked BEFORE it stops the running engine, on the free figure the fit line shows (what a
  *  model has once this engine is out of the way). Null when there is nothing to ask, or a yes was already given for these
- *  settings. CANCEL then leaves the engine running; it used to leave it stopped. */
-export async function restartFreezeAsk(o: LlamaOpts): Promise<string | null> {
-  // Strata: always asked on shared memory, as the start asks (strataFreezeAskText).
+ *  settings. CANCEL then leaves the engine running; it used to leave it stopped. Next version: a refusal comes back as one
+ *  (`refuse`), whatever yes was given, as the start refuses it. */
+export async function restartFreezeAsk(o: LlamaOpts): Promise<FreezeGate | null> {
+  const ask = (text: string | null): FreezeGate | null => text ? { text, refuse: false } : null;
+  // Strata: asked on shared memory unless the launch keeps a reserve of at least Auto's (strataSharedAsk), as the start asks.
   if (engineKindOf(o) === "strata") {
     if (vramKind !== "amd-shared") return null;
-    await strataKvFormatsFor();   // v12.114: so the key is the cache the start will pass
-    await strataModelPlanFor(o);  // next version: and Pro-Strata's own plan for the model, where the build gives one
-    return freezeYes.has(freezeYesKey(o, kvPassedFor(o))) ? null : strataFreezeAskText(o.model, strataReadsGguf(state().strata_engine ?? "") ? strataCacheSaid(kvPassedFor(o)) : "");
+    const formats = await strataKvFormatsFor();   // v12.114: so the key is the cache the start will pass
+    const mp = await strataModelPlanFor(o, state(), formats);  // next version: and Pro-Strata's own plan for the model, where the build gives one
+    if (freezeYes.has(freezeYesKey(o, kvPassedFor(o)))) return null;
+    const engine = state().strata_engine ?? "";
+    const reserve = strataReserveOf(strataTunePlanOf(o, engine, formats, mp.plan), strataTuneOfOpts(o));
+    return ask(strataSharedAsk(o.model, reserve, await vramForModelsMib().catch(() => null), strataReadsGguf(engine) ? kvPassedFor(o) : null).ask);
   }
   // vLLM likewise (next version).
-  if (engineKindOf(o) === "vllm") return vllmFreezeAsk(o);
+  if (engineKindOf(o) === "vllm") return ask(vllmFreezeAsk(o));
   const free = await vramForModelsMib();
   // Next version: under WSL, a load its estimate says cannot fit the card is asked about too (wslLoadAskText), as the
   // start asks it. Shared memory keeps its own question and only it.
   const shared = vramKind === "amd-shared";
   if (free === null || !(shared || await isWsl())) return null;
   const est = (await llamaCppFitFor(o, free).catch(() => null)) ?? judgeFit(estimateFit(o, free), o);
-  const ask = shared ? freezeAskText(o.model, o.ctx, est) : wslLoadAskText(o.model, o.ctx, o.ngl, est);
-  return ask && !freezeYes.has(freezeYesKey(o, kvCacheFor(o))) ? ask : null;
+  // Next version: over the free shared memory by llama.cpp's own figures: refused, whatever yes was given.
+  const refuse = shared ? sharedOverFreeText(o.model, o.ctx, o.ngl, est) : null;
+  if (refuse) return { text: refuse, refuse: true };
+  const q = shared ? freezeAskText(o.model, o.ctx, est) : wslLoadAskText(o.model, o.ctx, o.ngl, est);
+  return q && !freezeYes.has(freezeYesKey(o, kvCacheFor(o))) ? ask(q) : null;
 }
 
 /** llama.cpp's own figures for these settings, judged, with the vision rule applied (v12.67): the
@@ -2756,9 +2801,56 @@ export async function sharedClearCtx(est: FitEstimate, o: LlamaOpts, free: numbe
   return undefined;
 }
 
+/** Next version: GPU LAYERS on shared memory, the largest below the one asked at which llama.cpp's own figures clear the
+ *  question (fitFromPrint gives no freezeRisk), or undefined. The first guess comes from llama.cpp's per-layer share (its
+ *  device model row over the layers on the card); each guess is asked of the tool, and the next is worked out from the
+ *  slope measured between the figures, three tool runs at most. Never 0, never at or above the layers asked, never for a
+ *  model whose layer count could not be read. The figures at the layers asked are the fit line's own (a cached run). */
+export async function sharedClearNgl(est: FitEstimate, o: LlamaOpts, free: number | null, print: (o: LlamaOpts, kv?: KvChoice) => Promise<FitPrint | null>): Promise<number | undefined> {
+  const layers = o.model ? ggufInfoCached(joinPath(modelsDir(), o.model))?.blockCount ?? 0 : 0;
+  const onCard = Math.min(o.ngl, layers);
+  if (!(layers > 0) || onCard <= 1 || est.needMib === null || est.freeMib === null) return undefined;
+  const p0 = await print(o).catch(() => null);
+  const rowMib = p0 ? p0.devices.reduce((s, d) => s + d.model, 0) : 0;
+  if (!(rowMib > 0)) return undefined;
+  // What has to come off for the question to clear: the room the warning wants left (SHARED_TEXT_TIGHT_LEFT_MIB).
+  const over = (need: number, freeMib: number) => need - (freeMib - SHARED_TEXT_TIGHT_LEFT_MIB);
+  const drop = (need: number, freeMib: number, perLayer: number) => Math.max(1, Math.ceil(over(need, freeMib) / perLayer));
+  const tried = new Set<number>();
+  let best: number | undefined;
+  let ngl = onCard - drop(est.needMib, est.freeMib, rowMib / onCard);
+  let atNgl = onCard, atNeed = est.needMib;
+  for (let i = 0; i < 3; i++) {
+    if (ngl < 1 || ngl >= onCard || tried.has(ngl) || (best !== undefined && ngl <= best)) break;
+    tried.add(ngl);
+    const on: LlamaOpts = { ...o, ngl };
+    const p = await print(on).catch(() => null);
+    const q = p ? fitFromPrint(p, free, on) : null;
+    if (!q || !q.ok || q.needMib === null || q.freeMib === null) break;
+    const perLayer = (atNeed - q.needMib) / (atNgl - ngl);
+    if (!q.freezeRisk) {
+      best = ngl;
+      // Cleared: one layer more may clear too. Asked only where the slope measured says it would.
+      if (!(perLayer > 0) || over(q.needMib + perLayer, q.freeMib) > 0) break;
+      atNgl = ngl; atNeed = q.needMib; ngl = Math.min(onCard - 1, ngl + Math.floor(-over(q.needMib, q.freeMib) / perLayer));
+      continue;
+    }
+    if (!(perLayer > 0)) break;
+    atNgl = ngl; atNeed = q.needMib; ngl = ngl - drop(q.needMib, q.freeMib, perLayer);
+  }
+  return best;
+}
+
 export async function fitFixes(est: FitEstimate, o: LlamaOpts, free: number | null, print: (o: LlamaOpts, kv?: KvChoice) => Promise<FitPrint | null> = llamaCppFitPrint): Promise<FitEstimate> {
-  if (!est.ok || !(est.verdict === "tight" || est.verdict === "wont_load" || est.measuredSpilled === true)) return est;
+  // Next version: on shared memory, a load the question or the refusal covers is offered its fixes whatever its verdict,
+  // "spills" (some layers on the CPU) included.
+  const sharedRisk = est.shared === true && (est.freezeRisk !== undefined || est.overFree === true);
+  if (!est.ok || !(est.verdict === "tight" || est.verdict === "wont_load" || est.measuredSpilled === true || sharedRisk)) return est;
   const out: FitEstimate = { ...est };
+  if (sharedRisk) {
+    const ngl = await sharedClearNgl(est, o, free, print);
+    if (ngl !== undefined) out.fitNgl = ngl;
+  }
   const ctxTrain = o.model ? ggufInfoCached(joinPath(modelsDir(), o.model))?.ctxTrain ?? null : null;
   const ctx = fitCtxFor(est, o.ctx, ctxTrain);
   if (ctx !== null && ctx < o.ctx) out.fitCtx = est.shared ? await sharedClearCtx(est, o, free, ctx, print) : ctx;
@@ -3702,13 +3794,50 @@ export function strataSpawnEnv(): Record<string, string> {
   return { ...ENGINE_ENV_BLANKS, LLAMA_API_KEY: LLAMA_KEY, ...engineConfigEnv(), AMD_OPT_FLUSH: "0" };
 }
 
-/** Said before a Strata load on shared graphics memory (Steam Deck), always: PROMPIT has no measure of what Strata takes.
- *  Next version: with `cache`, the sentence naming the cache that will run (strataCacheSaid). */
-export function strataFreezeAskText(model: string, cache = ""): string {
-  return `PROMPIT cannot tell how much of this machine's shared graphics memory Pro-Strata will take for ${model}.`
+/** Said before a Strata load on shared graphics memory (Steam Deck) that keeps no reserve of at least Auto's
+ *  (strataSharedAsk). Next version: with `cache`, the sentence naming the cache that will run (strataCacheSaid); and the
+ *  figures: the free shared memory (left out when it could not be read) and the reserve the launch passes, or the
+ *  engine's own when it passes none. */
+export function strataFreezeAskText(model: string, cache = "", freeMib: number | null = null, reserveMib: number | null = null): string {
+  const gb = (mib: number) => `${(mib / 1024).toFixed(2)} GB`;
+  return (freeMib !== null ? `${gb(freeMib)} is free in this machine's shared graphics memory, and` : "In this machine's shared graphics memory,")
+    + ` Pro-Strata's load of ${model} keeps ${reserveMib !== null ? `a reserve of ${gb(reserveMib)}` : "the engine's own reserve"} free beside it,`
+    + ` less than the ${gb(STRATA_SHARED_RESERVE_MIB)} that lets PROMPIT load it without asking.`
     + (cache ? " " + cache : "")
     + " On a Steam Deck, loads that came close to full froze the whole desktop, once until a forced restart."
     + " Close other programs before you load it.";
+}
+
+/** Next version: the VRAM reserve a Pro-Strata launch passes (`--vram-reserve-mib N` in its tuning flags) and whether it is
+ *  Auto's, or null when it passes none (a build that does not list the flag, a model the front end hands to strata on
+ *  Auto, an engine other than strata-poly: `plan` null). The one owner START and RESTART read. Pure. */
+export function strataReserveOf(plan: Pick<StrataTunePlan, "flags"> | null, tune: Pick<StrataTune, "reserve">): { mib: number; auto: boolean } | null {
+  if (!plan) return null;
+  const at = plan.flags.lastIndexOf("--vram-reserve-mib");
+  const mib = at >= 0 ? Number(plan.flags[at + 1]) : NaN;
+  return Number.isFinite(mib) && mib >= 0 ? { mib, auto: tune.reserve === null } : null;
+}
+
+/** Next version: the Pro-Strata tuning a start of these settings passes, for strata-poly only (PROMPIT passes another
+ *  engine nothing): one owner for START and RESTART. Pure but for the header cache and the last card reading. */
+export function strataTunePlanOf(o: LlamaOpts, engine: string, formats: StrataKvFormats, plan: StrataModelPlan | null): StrataTunePlan | null {
+  if (!strataReadsGguf(engine)) return null;
+  const main = o.model ? ggufInfoCached(joinPath(modelsDir(), o.model)) : null;
+  return strataTuneFor(main, strataTuneOfOpts(o), formats, vramKind === "amd-shared", plan);
+}
+
+/** Next version: on shared graphics memory, a Pro-Strata load is asked about only when it keeps no reserve of at least
+ *  Auto's (STRATA_SHARED_RESERVE_MIB); otherwise `line` says what it keeps, for the engine log and the chat, and nothing
+ *  is asked. The free figure is said where it was read; the rule does not depend on it. Pure. */
+export function strataSharedAsk(model: string, reserve: { mib: number; auto: boolean } | null, freeMib: number | null, kv: KvChoice | null): { ask: string | null; line: string | null } {
+  const cache = strataCacheSaid(kv);
+  if (!reserve || reserve.mib < STRATA_SHARED_RESERVE_MIB) return { ask: strataFreezeAskText(model, cache, freeMib, reserve?.mib ?? null), line: null };
+  const gb = (mib: number) => `${(mib / 1024).toFixed(2)} GB`;
+  return {
+    ask: null,
+    line: `Pro-Strata on shared graphics memory: ${freeMib !== null ? `${gb(freeMib)} free, ` : ""}a reserve of ${gb(reserve.mib)} kept free (VRAM RESERVE, ${reserve.auto ? "Auto" : "set"}), so it loads without asking.`
+      + (cache ? " " + cache : ""),
+  };
 }
 
 /** Next version: the cache a Strata load will run, said in the Deck's question by its size against f16 (as KV QUANT's menu
@@ -4730,7 +4859,7 @@ export async function startLlama(o: LlamaOpts, how: { freezeOk?: boolean; by?: E
     // PROMPIT's own flags first, then the operator's options, as strataArgs adds them after the model and threads.
     // v12.115: the ENGINE panel's Pro-Strata settings, for strata-poly only (PROMPIT passes another engine nothing).
     const poly = strataReadsGguf(b.engine), main = o.model ? ggufInfoCached(joinPath(modelsDir(), o.model)) : null;
-    tplan = poly ? strataTuneFor(main, strataTuneOfOpts(o), formats, vramKind === "amd-shared", mp.plan) : null;
+    tplan = strataTunePlanOf(o, b.engine, formats, mp.plan);
     // v12.115: an expert profile of another model is not handed to this one, which would write its counts over it.
     const routed = mp.plan ? mp.plan.engine === "strata" : !!main?.arch && STRATA_ROUTED_ARCHS.includes(main.arch);
     const pg = poly && !routed ? strataProfileGuard(chk.args, main) : { args: chk.args, notes: [] };
@@ -4841,10 +4970,25 @@ export async function startLlama(o: LlamaOpts, how: { freezeOk?: boolean; by?: E
   // figures the fit line shows. The operator's yes (START, answered) loads it and covers later automatic starts of
   // the same settings; nothing else loads it.
   if (vramKind === "amd-shared" && (strata || vllm || llamaFreeBeforeStart !== null)) {
-    // Strata and vLLM: always asked, as PROMPIT has no figure for what they take (strataFreezeAskText, vllmFreezeAskText).
+    // vLLM: always asked, as PROMPIT has no figure for what it takes (vllmFreezeAskText). Strata: asked unless the launch
+    // keeps a reserve of at least Auto's (next version, strataSharedAsk), which is said instead.
     const est = strata || vllm ? null : (await llamaCppFitFor(o, llamaFreeBeforeStart).catch(() => null)) ?? judgeFit(estimateFit(o, llamaFreeBeforeStart), o);
     if (llama.gen !== gen) return { ok: false, error: "cancelled" };
-    const ask = est ? freezeAskText(o.model, o.ctx, est) : vllm ? vllmFreezeAskText(o.model) : strataFreezeAskText(o.model, strataCacheSaid(splan?.kv ?? null));
+    // Next version: a llama.cpp load over the free shared memory by llama.cpp's own figures is refused, yes or no: nothing
+    // is kept, the settings before this start stay the engine's (as below), and the page gets no question to answer.
+    const refuse = est ? sharedOverFreeText(o.model, o.ctx, o.ngl, est) : null;
+    if (refuse) {
+      llama.opts = optsBefore;
+      engineStartedBy = byBefore;
+      if (ownBefore) operatorOpts[engineKindOf(o)] = ownBefore; else delete operatorOpts[engineKindOf(o)];
+      return fail(refuse);
+    }
+    const sq = strata ? strataSharedAsk(o.model, strataReserveOf(tplan, strataTuneOfOpts(o)), llamaFreeBeforeStart, splan?.kv ?? null) : null;
+    if (sq?.line) {
+      broadcast({ event: "LLAMA_LOG", severity: "info", is_error: false, payload: sq.line });
+      broadcast({ event: "NOTICE", payload: sq.line });
+    }
+    const ask = est ? freezeAskText(o.model, o.ctx, est) : vllm ? vllmFreezeAskText(o.model) : sq?.ask ?? null;
     if (ask) {
       const key = freezeYesKey(o, splan ? splan.kv ?? "f16" : vllm ? "f16" : kvCacheFor(o));
       if (how.freezeOk) {

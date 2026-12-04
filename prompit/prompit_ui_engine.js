@@ -1020,32 +1020,42 @@ async function doFit() {
 /* v12.69 (W3, W4): the fit line's two presses, offered by the server (fitFixes) for a load too tight for the card or one
    measured spilling. Each changes one setting through the path its own control takes, and nothing else: the engine is
    not started or restarted, and the restart hint says a restart applies it. */
-let fitFixWant = { ctx: 0, kvFlash: false };
+let fitFixWant = { ctx: 0, kvFlash: false, ngl: 0 };
 /** The presses an estimate offers, and the words that go with KV QUANT's: what llama.cpp's figures say with it on.
  *  Pure, so a test reads what the operator would be offered. */
 function fitFixesOf(d) {
   if (!d || !d.ok) return { text: "", fixes: null };
   const ctx = Number(d.fitCtx) > 0 ? Number(d.fitCtx) : 0;
   const kv = d.kvFix && Number(d.kvFix.needMib) > 0 ? { flash: !!d.kvFix.flash } : null;
+  // Next version, shared memory: the largest GPU LAYERS at which llama.cpp's figures clear the question.
+  const ngl = Number.isInteger(d.fitNgl) && d.fitNgl > 0 ? d.fitNgl : 0;
   const text = kv ? " With KV QUANT on (CTX kept), llama.cpp's figures say ~" + (Number(d.kvFix.needMib) / 1024).toFixed(1) + " GB"
     + (d.kvFix.verdict === "fits" ? ", which fits." : d.shared ? ", still close to full shared memory." : ", still close to what Windows keeps.") : "";
-  return { text, fixes: ctx || kv ? { ctx, kv } : null };
+  return { text, fixes: ctx || kv || ngl ? { ctx, kv, ngl } : null };
 }
 function paintFitFixes(fx) {
   const box = $("fit-fix");
   if (!box) return;
-  fitFixWant = { ctx: fx && fx.ctx > 0 ? fx.ctx : 0, kvFlash: !!(fx && fx.kv && fx.kv.flash) };
-  const ctx = $("fit-fix-ctx"), kv = $("fit-fix-kv");
+  fitFixWant = { ctx: fx && fx.ctx > 0 ? fx.ctx : 0, kvFlash: !!(fx && fx.kv && fx.kv.flash), ngl: fx && fx.ngl > 0 ? fx.ngl : 0 };
+  const ctx = $("fit-fix-ctx"), kv = $("fit-fix-kv"), ngl = $("fit-fix-ngl");
   ctx.classList.toggle("hidden", !fitFixWant.ctx);
   ctx.textContent = fitFixWant.ctx ? "CTX " + fitFixWant.ctx.toLocaleString() : "";
   kv.classList.toggle("hidden", !(fx && fx.kv));
   kv.textContent = fx && fx.kv ? (fx.kv.flash ? "FLASH ATTN + KV QUANT ON" : "KV QUANT ON") : "";
-  box.classList.toggle("hidden", !(fitFixWant.ctx || (fx && fx.kv)));
+  ngl.classList.toggle("hidden", !fitFixWant.ngl);
+  ngl.textContent = fitFixWant.ngl ? "GPU LAYERS " + fitFixWant.ngl : "";
+  box.classList.toggle("hidden", !(fitFixWant.ctx || (fx && fx.kv) || fitFixWant.ngl));
 }
 /** CTX to the figure the fit line offered. */
 function fitFixCtx() {
   if (!(fitFixWant.ctx > 0)) return;
   setSliderTokens("ctx", fitFixWant.ctx);
+  onOptsChanged();
+}
+/** Next version: GPU LAYERS to the figure the fit line offered (shared memory). Nothing is started or restarted. */
+function fitFixNgl() {
+  if (!(fitFixWant.ngl > 0)) return;
+  $("ngl").value = String(fitFixWant.ngl);
   onOptsChanged();
 }
 /** KV QUANT on (and FLASH ATTN, which it needs), CTX kept: KV QUANT's own endpoint, as a pick in its menu on the ENGINE
@@ -1075,7 +1085,7 @@ function fitNote(d, ctxTokens) {
     const gb2 = (mib) => (mib / 1024).toFixed(2) + " GB";   // the whole question lies inside one tenth of a GB here
     return { text: "~" + gb2(d.needMib) + " needed of " + gb2(d.freeMib) + " free in shared memory — "
       + (d.freezeRisk === "too_much" ? "too much" : "tight") + ": on a Steam Deck, loads this close to full froze the whole desktop, once until a forced restart. "
-      + "START will ask before loading it. Lower CTX, turn on KV QUANT, or pick a smaller model.", cls: "effnote" };
+      + (d.overFree ? "START will not load it" : "START will ask before loading it") + ". Lower CTX, turn on KV QUANT, or pick a smaller model.", cls: "effnote" };
   }
   // v12.67: MTP and the image encoder do not both fit, so the start keeps the encoder on the CPU (the server's rule).
   const cpu = d.visionCpu ? " Vision runs on the CPU for this load: MTP and the image encoder do not both fit (text speed was unchanged in the measurements; images take much longer to read)." : "";

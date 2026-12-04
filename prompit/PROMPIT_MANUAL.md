@@ -391,8 +391,14 @@ lists it greyed out and says why.
   past the cap, PROMPIT's notice now names the engine that ran it and that engine's fix
   (update Pro-Strata, update llama.cpp, or check vLLM's reasoning parser) instead of always
   saying to update llama.cpp. It also no longer fires for a vLLM that was never sent a cap.
-- **On shared graphics memory (Steam Deck)** PROMPIT always asks before a Strata load, since
-  it cannot judge whether the load fits.
+- **On shared graphics memory (Steam Deck)** PROMPIT asks before a Strata load only when the
+  load keeps less than 2 GB of the shared memory free beside its cache: **VRAM RESERVE** set
+  below 2048 MiB, a model Pro-Strata hands to strata on Auto, a build without
+  `--vram-reserve-mib`, or an engine other than strata-poly. The question names the free shared
+  memory, the reserve (or "the engine's own") and the cache. With a reserve of 2 GB or more
+  (Auto's 2048 MiB for a model strata-poly runs itself, or a value you set) it loads without
+  asking, and one line in the engine log and the chat names the free memory, the reserve and
+  whether it is Auto's or yours, and the cache.
 - **STOP** waits up to 20 seconds, because the front end gives its engine 10 seconds to quit.
   If the engine is still running after its front end has stopped, PROMPIT ends it and says
   so. The same happens when you close PROMPIT, and when you press **END ORPHANED ENGINE**
@@ -6538,7 +6544,21 @@ the engine, so **CANCEL** leaves the engine running. Answer yes and it loads; th
 covers runs and Props that start the engine on their own with exactly the same settings, until
 PROMPIT restarts. They never load a setting nobody said yes to: they stop and say why. To stay
 clear of it, lower **CTX**, turn on **KV QUANT**, or pick a smaller model. PROMPIT does not
-move layers to the CPU for you. NVIDIA cards, and Windows, are not affected.
+move layers to the CPU for you. NVIDIA cards, and Windows, are not affected. When llama.cpp's
+fit tool did not answer and the figure is PROMPIT's own estimate, the question says so.
+
+**A llama.cpp load over the free shared memory is refused (next version).** When llama.cpp's own
+fit tool says a load needs more than the free shared memory (its model, context and compute
+rows, plus a vision encoder on the card; PROMPIT's MTP share and its correction left out),
+**START** does not load it and asks nothing: no yes can load it, since a load over the free
+memory can only fail or stall the whole machine. The fit line says **START will not load it**.
+**RESTART**, a profile's switch to another engine and a Prop's swap back refuse it the same way,
+before the running engine is stopped; a Prop's own start of the engine, and a profile's switch
+within llama.cpp, are refused by the start itself. A load PROMPIT's own estimate puts over (no fit tool)
+is asked about as before, never refused. To fit it, the fit line offers presses: **CTX** and
+**KV QUANT** as before, and **GPU LAYERS N**, the most layers at which llama.cpp's figures clear
+the question (asked of the fit tool three times at most, so on figures far from a straight line it
+may offer fewer than would fit). A press changes the setting only; it applies at the next start.
 
 **A load too big for the card, under WSL (next version).** Under WSL (Linux inside Windows), the
 graphics driver lends Windows' own memory to whatever does not fit on the card, and only then

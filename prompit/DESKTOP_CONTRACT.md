@@ -5419,3 +5419,12 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
     both watchdogs (`deploy/watchdog.ps1`, `deploy/watchdog.sh`) check the lock's port and command line and never
     restart beside a held port.
   - **For the shell:** nothing to change.
+- **Next version (cloud thread "Engine: Refuse shared-memory loads that cannot fit", not merged): ON AMD SHARED MEMORY, A
+  LLAMA.CPP LOAD OVER THE FREE FIGURE IS REFUSED.**
+  - **What the desktop will see:** on Linux with an AMD shared-memory chip (`amd-shared`), START and RESTART answer 400 with
+    the reason (no `needs_yes`, no **Load it anyway?**) for a llama.cpp load whose own fit figures are over the free shared
+    memory; RESTART refuses it before it stops the engine. `POST /api/llama/fit` may carry `llamaNeedMib`, `overFree` and
+    `fitNgl`, and the page shows a **GPU LAYERS N** press beside **CTX** and **KV QUANT**. A Pro-Strata load with a reserve of
+    2 GB or more starts without the question. Windows, NVIDIA and WSL are unchanged.
+  - **For the shell:** nothing to change. No new route, port, permission, state field, shipped file or network destination.
+  - **Not verified** on a Steam Deck or inside the desktop app (cloud Linux, stand-in fit figures).
