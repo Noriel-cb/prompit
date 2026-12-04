@@ -232,7 +232,9 @@ export function buildRequest(
         ...(slots2Active() ? { id_slot: 0 } : {}),
         // v12.55: THINKING's top step goes out under the name the LOADED model's template gives it.
         ...samplingPayload(true, sampling, llama.effortTop, loadedModelSampling(), llama.effortLevels),
-        ...(tools && tools.length ? { tools, tool_choice: "auto" } : {}),
+        // Next version: never to Pro-Strata, read off the engine running as this request goes out (engineHoldsToolCalls), so
+        // an engine restarted under a run as Pro-Strata is not handed the list the run was given at its start.
+        ...(tools && tools.length && engineHoldsToolCalls(engineKindOf(llama.opts)) ? { tools, tool_choice: "auto" } : {}),
         // v12.100: Unbiased Strata only, its own timings on every streamed chunk, for its live speed (strataTimingsAsked).
         // llama.cpp's request is unchanged: its speed is in llama-server's own log lines.
         ...(strataTimingsAsked() ? { timings_per_token: true } : {}),
@@ -695,6 +697,15 @@ export function readTimings(t: Record<string, any> | undefined | null): EngineTi
   const g = half(t.predicted_n, t.predicted_ms, (n) => Math.max(0, n - 1));
   if (!p && !g) return null;
   return { ...(p ? { prompt: p } : {}), ...(g ? { gen: { n: g.n, steps: Math.max(0, g.n - 1), ms: g.ms } } : {}) };
+}
+
+/** Next version: whether an engine may be offered tool schemas. llama.cpp's grammar holds a tool call it has started to the
+ *  call's shape, so its calls are read whole. Pro-Strata reads tool calls without holding the model to their shape (its
+ *  front end parses only and never constrains sampling); when a call stops matching its reader, the rest of the reply is
+ *  held back and the call is lost. So Pro-Strata is never offered them, for every model it runs, and the model writes
+ *  fences. The engine's kind alone decides, never the model. vLLM is as it was. Pure. */
+export function engineHoldsToolCalls(kind: TextEngineKind): boolean {
+  return kind !== "strata";
 }
 
 /** v12.100: whether a request goes to Unbiased Strata, PROMPIT's own child on the engine port: the one engine asked for

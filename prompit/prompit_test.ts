@@ -67635,12 +67635,98 @@ Deno.test("step 4: below 16k tokens of context no tool list is sent, fences only
   assert(PROTOCOL_LOOP_VIEW.includes(F + "view"), "view: the vision piece");
   assert(renderSkillIndex([{ name: "x", description: "d", origin: "global" } as never]).includes(F + "skill"), "skill: the skills index");
   const src = serverSource();
-  for (const use of ["const toolsCtx = modelContextTokens();", "const nativeTools = mode === \"loop\" && isLocal && !!llama.child && llama.caps.tools;",
+  for (const use of ["const toolsCtx = modelContextTokens();", "const nativeTools = mode === \"loop\" && isLocal && !!llama.child && llama.caps.tools && toolsHeld;",
     "const offeredTools = nativeTools && sendToolSchemas(toolsCtx) ? loopToolsFor(!!imgProfile, !!audioSetup, !!(embedSetup && root), !!vidProfile, !!speechSetup) : undefined;", "      offeredTools,\n",
     'if (nativeTools && !sendToolSchemas(toolsCtx)) loopAudit(project, "tools-off",',
     'loopAudit(project, "tool-calls", (nativeTools && sendToolSchemas(toolsCtx))', '"fences only" + (nativeTools ? ` (template declares tools, but the context is under ${LOOP_TOOLS_MIN_CTX} tokens: tools-off)`', "```image:", "```video:", "```transcribe / ", "```speak / ", "```meaning / ", "Call ONE per step with ```tool / <name> /"]) {
     assert(src.includes(use), "missing: " + use);
   }
+});
+
+import { DEFAULT_LLAMA_OPTS as NT_DEFAULT_OPTS, STRATA_ROUTED_ARCHS as NT_ROUTED_ARCHS } from "./prompit_engine.ts";
+/** Next version: one real Pump run, or a Prop's (`task`), on a stand-in engine PROMPIT takes for its own running child
+ *  (`opts`), whose template declares tools under --jinja (caps.tools) on a 32k window. Every request body the engine was
+ *  sent, and the run record's tool-calls line. The engine answers [TASK_COMPLETE] every time. */
+async function ntRun(tab: string, provider: string, opts: Record<string, unknown>, task: Record<string, unknown> | null) {
+  let out = { bodies: [] as Record<string, unknown>[], line: [] as string[] };
+  await withSnapProject(async (project) => {
+    const release = claimTestEnginePort(18141);
+    const bodies: Record<string, unknown>[] = [];
+    const ctl = new AbortController();
+    const srv = Deno.serve({ hostname: "127.0.0.1", port: 18141, onListen: () => {} }, async (req) => {
+      if (new URL(req.url).pathname !== "/v1/chat/completions") return new Response("{}", { status: 404 });
+      bodies.push(await req.json());
+      if (bodies.length > 8) { ctl.abort(); return new Response("", { status: 503 }); }
+      const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: "[TASK_COMPLETE]" } }] })}\n\n` +
+        `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n` + "data: [DONE]\n\n";
+      return new Response(sse, { headers: { "content-type": "text/event-stream" } });
+    });
+    const saved = { caps: { ...llama.caps }, opts: llama.opts, child: llama.child };
+    const session = { socket: null as unknown as WebSocket, tabRuns: new Map<string, AbortController>([[tab, ctl]]), send: () => {} };
+    if (task) CP_RUN.propRuns.set(project, { project, taskId: 7, goal: "nt goal", src: "watch", started: Date.now(), controller: ctl, ...task });
+    try {
+      llama.caps = { ...llama.caps, nCtx: 32768, tools: true }; llama.opts = opts as never; llama.child = {} as never;
+      await CP_RUN.runGeneration(session as never, { project, mode: "loop", prompt: "nt goal", provider }, ctl, tab);
+    } finally {
+      CP_RUN.propRuns.delete(project);
+      llama.caps = saved.caps; llama.opts = saved.opts; llama.child = saved.child;
+      await srv.shutdown();
+      release();
+    }
+    out = { bodies, line: rw1Audit(auditOf1253(project), "tool-calls") };
+  });
+  return out;
+}
+
+Deno.test({
+  name: "native tool calls: Pro-Strata is never offered tool schemas, in a Pump run or a Prop's, for any model, and the record says why; llama.cpp and vLLM are as before",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const STRATA_LINE = "fences only (Pro-Strata reads tool calls without holding the model to their shape, so a call it cannot follow would be lost)";
+    const OFFERED = "native tool calls offered (template declares tools); fences still accepted";
+    const base = { ...NT_DEFAULT_OPTS, ctx: 32768 };
+    const offered = (b: Record<string, unknown>) => Array.isArray(b.tools) && (b.tools as unknown[]).length > 0 && b.tool_choice === "auto";
+    // Stand-ins: a model the front end routes to `strata`, and one strata-poly runs. The engine's kind decides, not the model.
+    for (const model of ["routed-" + NT_ROUTED_ARCHS[0] + ".gguf", "poly-moe-a3b.gguf"]) {
+      for (const prop of [false, true]) {
+        const r = await ntRun(prop ? CP_PROP_TAB : "nt-pump", "strata", { ...base, model, engine: "strata" }, prop ? {} : null);
+        const who = `${prop ? "a Prop's task" : "Pump"} on Pro-Strata, ${model}`;
+        assert(r.bodies.length > 0, "VALIDITY: the run asked the engine: " + who);
+        for (const b of r.bodies) assert(!("tools" in b) && !("tool_choice" in b), `${who}: no tools, no tool_choice: ${Object.keys(b)}`);
+        assert(r.bodies.every((b) => b.timings_per_token === true), "VALIDITY: the requests went out as Pro-Strata's: " + who);
+        assertEquals(r.line, [STRATA_LINE], who);
+      }
+    }
+    // llama.cpp with --jinja and a template that declares tools: offered as before, in Pump and in a Prop's task.
+    for (const prop of [false, true]) {
+      const r = await ntRun(prop ? CP_PROP_TAB : "nt-pump", "local", { ...base, model: "m.gguf" }, prop ? {} : null);
+      assert(r.bodies.length > 0 && r.bodies.every(offered), "llama.cpp keeps its tool list: " + r.bodies.map((b) => Object.keys(b)).join(" | "));
+      assertEquals(r.line, [OFFERED], "llama.cpp's record line is unchanged");
+    }
+    // vLLM with a tool parser: as before.
+    const v = await ntRun("nt-pump", VLLM_PROV, { ...base, model: "Qwen3-8B", engine: "vllm", parsers: { tool: "hermes", reasoning: "qwen3" } }, null);
+    assert(v.bodies.length > 0 && v.bodies.every(offered), "vLLM keeps its tool list: " + v.bodies.map((b) => Object.keys(b)).join(" | "));
+    assertEquals(v.line, [OFFERED], "vLLM's record line is unchanged");
+    // Per request: a list a run was given at its start is not sent once the running engine is Pro-Strata (a restart under
+    // the run), and is sent to llama.cpp and vLLM. Pep's requests carry none, as before.
+    const keep = { child: llama.child, opts: llama.opts };
+    const tools = [{ type: "function", function: { name: "write_file", parameters: {} } }];
+    try {
+      llama.child = {} as never;
+      const sent = (provider: string, engine: Record<string, unknown>, t?: unknown[]) => {
+        llama.opts = { ...base, ...engine } as never;
+        return buildRequestFix(provider, "", [{ role: "user", content: "hi" }] as never, "SYS", 4096, null, SAMPLING, t).payload as Record<string, unknown>;
+      };
+      for (const provider of ["strata", "local"]) {
+        const p = sent(provider, { model: "x.gguf", engine: "strata" }, tools);
+        assert(!("tools" in p) && !("tool_choice" in p), `${provider} on a running Pro-Strata: none sent`);
+      }
+      assert(offered(sent("local", { model: "m.gguf" }, tools)), "llama.cpp: sent");
+      assert(offered(sent(VLLM_PROV, { model: "Qwen3-8B", engine: "vllm" }, tools)), "vLLM: sent");
+      assert(!("tools" in sent("local", { model: "m.gguf" })), "no list given, none sent");
+    } finally { llama.child = keep.child; llama.opts = keep.opts; }
+    assertEquals((["llama", "strata", "vllm"] as const).map(engineHoldsToolCalls), [true, false, true]);
+  },
 });
 
 /* ------------------------------ step 5: SAMPLING AUTO ------------------------------ */
@@ -68390,7 +68476,7 @@ Deno.test("video fix F13: /api/video/status carries encoder_warning, and VDO's l
 
 import * as RUNFIX from "./prompit_run.ts";
 import { parseActions as parseActionsFix, nextLineFileAt as nextLineFileAtFix } from "./prompit_actions.ts";
-import { buildRequest as buildRequestFix } from "./prompit_request.ts";
+import { buildRequest as buildRequestFix, engineHoldsToolCalls } from "./prompit_request.ts";
 import { waitForEngine as waitForEngineFix } from "./prompit_loop.ts";
 
 Deno.test("video fix F4: LTX's sizes are the sizes sd-cli makes; a stored or asked 1280x720 is 1280x736, the nearest a shape asks for is what it was, Wan is left alone", () => {
