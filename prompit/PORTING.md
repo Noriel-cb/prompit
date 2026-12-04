@@ -3,7 +3,7 @@
 This guide is for anyone, person or agent, who wants PROMPIT to run an inference engine it does not ship with. It
 states what PROMPIT asks of an engine. How an engine works inside is up to you.
 
-It was last checked against **PROMPIT v12.134**. It names symbols and tests, never line numbers. It is updated with
+It was last checked against **PROMPIT v0.1.111**. It names symbols and tests, never line numbers. It is updated with
 every change to PROMPIT that alters what it says. If this file and the code ever disagree, the code is right: fix
 this file in the same change.
 
@@ -125,7 +125,7 @@ The line always ends with the safety flags (`engineSafetyArgs`), each only if li
 
 | Route | When | What PROMPIT reads |
 |---|---|---|
-| `GET /props` | Every 750 ms after start, up to 10 min | Ready = 2xx and a body with no `error` key (`propsReady`). While loading, answer 503 with an `error`. From the ready body: `default_generation_settings.n_ctx` (or `n_ctx`), `chat_template`, and optionally `chat_template_caps.supports_reasoning_effort` and `.supports_preserve_reasoning`. |
+| `GET /props` | Every 750 ms after start, up to 10 min | Ready = 2xx and a body with no `error` key (`propsReady`). While loading, answer 503 with an `error`. From the ready body: `default_generation_settings.n_ctx` (or `n_ctx`), `chat_template`, and optionally `chat_template_caps.supports_reasoning_effort`, `.supports_preserve_reasoning`, `.reasoning_effort_levels` and `.reasoning_effort_rejected`. |
 | `GET /v1/models` | Once at ready (5 s) | Vision, if the JSON holds `"multimodal": true`, `"vision": true`, or `modalities` naming `image`. |
 | `POST /v1/chat/completions` | Every request | Streamed (see below). |
 | `POST /v1/chat/completions` with `stream: false` | With SUBAGENTS on: digests of an `@` attachment too large to fit | `choices[0].message.content`. Sent with `reasoning_effort: "none"`, `temperature`, `max_tokens`, and `id_slot: 1` on the two-slot layout. |
@@ -137,8 +137,9 @@ The text engine is asked nothing else: no `/health`, `/slots`, `/tokenize` or `/
 - Always sent:
   - `model`, `messages` (system first), `stream: true`, `stream_options: {include_usage: true}`, `max_tokens`.
   - `temperature` and `top_p`; `top_k`, `min_p`, `dry_multiplier` and `presence_penalty` when set.
-  - `reasoning_effort`. `none` means thinking off. The top level is sent as the word the template uses (`high` or
-    `xhigh`).
+  - `reasoning_effort`. `none` means thinking off. Where `/props` gives `chat_template_caps.reasoning_effort_levels`
+    (minus `reasoning_effort_rejected`), PROMPIT sends only levels from that list (`templateEffortLevels`,
+    `effortForLevels`). Otherwise the top level is sent as the word the template uses (`high` or `xhigh`).
 - Sent when they apply:
   - `tools` with `tool_choice: "auto"`.
   - `id_slot`.
@@ -163,7 +164,8 @@ The text engine is asked nothing else: no `/health`, `/slots`, `/tokenize` or `/
   figures.
 - A chunk carrying `error.message` ends the request with that message.
 
-**Tools** are offered only when the template mentions `tools` and `--help` lists `--jinja`.
+**Tools** are offered only when the template mentions `tools` and `--help` lists `--jinja`, and never to Pro-Strata
+(`engineHoldsToolCalls` in `prompit_request.ts`, which parses tool calls without grammar constraints).
 
 **Thinking** is detected when the template mentions `<think>`, `thinking`, `reasoning_content` or `reasoning`.
 
@@ -210,7 +212,8 @@ after the timestamp:
 - `warn`, `warning` or `deprecated` show amber.
 - Which stream a line came from decides nothing.
 
-So print a level letter on every line. A healthy line that says "no error" without one shows red.
+So print a level letter on every line. (Phrases like `no error` or `0 errors` are ignored by the fallback, but a
+level letter is unambiguous.)
 
 **Certain load failures** (`FATAL_LOAD_PATTERNS`) are read as fatal and stop automatic restarts.
 

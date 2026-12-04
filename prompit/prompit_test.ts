@@ -7087,7 +7087,7 @@ Deno.test("the protocol text sent to the model is byte-identical across the dedu
     // ("<exact whole lines, found once in the file>" became "<whole lines copied, not typed, found once>").
     // Re-pinned next version (an empty ranged patch is refused): the ranged form's placeholder no longer teaches that an
     // empty body deletes ("<new lines for 12-14; none deletes them>" became "<new lines for 12-14, never empty>"). -6.
-    // Re-pinned next version (the safe delete taught in the example, VOLKS's pick "Keep both, raise the cap (+19)"): the
+    // Re-pinned next version (the safe delete taught in the example, the operator's pick "Keep both, raise the cap (+19)"): the
     // quoted form's "<new lines>" became "<new lines; none deletes them>". +19.
     ["loop", PROTOCOL_LOOP, 4143, "371f4c885d40f5588500ec63f138a1c7128e62e3468af9d7a75428998c517dd2"],
     ["loop: view piece (a vision engine only)", PROTOCOL_LOOP_VIEW, 176, "a610bc50ee055433981de034a0739f0c272ff06394e37b3581876424cf1cd2e1"],
@@ -21649,7 +21649,7 @@ Deno.test("protocol v12.5: everything PROMPIT itself writes into a system prompt
   // v12.6: the Discord pieces are PROMPIT's words too; one destination name stands for the operator's.
   const total = opening.length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true }).length + rulesWords + skillWords;
   assert(rulesWords > 200 && skillWords > 200, `VALIDITY: the wrappers were measured (${rulesWords}, ${skillWords})`);
-  // The Pump cap rose from 6,000 to 6,050 next version, for the safe delete taught in the example (VOLKS's pick). Chat keeps 6,000.
+  // The Pump cap rose from 6,000 to 6,050 next version, for the safe delete taught in the example (the operator's pick). Chat keeps 6,000.
   assert(total <= 6050, `PROMPIT's own words in a Pump system prompt: ${total} characters, over the cap of 6,050`);
   assert(PROTOCOL_PEP.length + opening.length + rulesWords <= 6000, "and in Chat");
 });
@@ -31911,7 +31911,7 @@ Deno.test("next version: the quoted hunk is taught as copied, not typed, in both
   assertEquals(NEW.length, OLD.length, "the same length");
   // Re-pinned next version: 4130 -> 4124, the ranged placeholder's "never empty" (an empty ranged patch is refused).
   // Re-pinned next version: 4124 -> 4143, the quoted placeholder's "; none deletes them" (the safe delete taught in the
-  // example; VOLKS's pick "Keep both, raise the cap (+19)").
+  // example; the operator's pick "Keep both, raise the cap (+19)").
   assertEquals(PROTOCOL_LOOP.length, 4143, "the protocol is no longer than before");
   // The example still parses as the verb it teaches: a text patch whose old text is the placeholder.
   const ex = PROTOCOL_LOOP.split("\n");
@@ -45254,8 +45254,8 @@ Deno.test("v12.58: HIGH and XHIGH: the word sent, the thinking held, the record"
   assertEquals(ENG1255.llamaStatus().highThink, { share: SH, tokens: TK });
   // SOURCE PINS, said as such (inside runGeneration and the engine's own module state):
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
-  assert(run.includes('if (isLocal && (samp.reasoning_effort === "xhigh" || (samp.reasoning_effort === "high" && llama.effortTop !== "xhigh")) && llama.hasReasoningEffort &&'),
-    "the small-context warning is for the top level with nothing held: XHIGH, or HIGH where it is the model's own high");
+  assert(run.includes('if (isLocal && (samp.reasoning_effort === "xhigh" || samp.reasoning_effort === "high") && llama.hasReasoningEffort &&'),
+    "the small-context warning is for the top level with nothing held: XHIGH, or HIGH where effortSend says it is the unheld top");
   const eng = Deno.readTextFileSync(new URL("./prompit_engine.ts", import.meta.url));
   assert(eng.includes('temperature: 0.30, top_p: 0.95, top_k: 20, reasoning_effort: "xhigh", write_reserve: 0,'), "the shipped step is the top one, as the shipped \"high\" was");
 });

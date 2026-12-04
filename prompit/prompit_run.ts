@@ -1529,8 +1529,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // because the operator may want maximum effort and know what it costs.
       // v12.58: the model's top level with nothing held back: XHIGH, or HIGH on a model whose own top level is high.
       // Next version: where llama.cpp lists the model's levels, only when the step goes out as its top level unheld
-      // (effortSend); with no list this adds nothing.
-      if (isLocal && (samp.reasoning_effort === "xhigh" || (samp.reasoning_effort === "high" && llama.effortTop !== "xhigh")) && llama.hasReasoningEffort &&
+      // (effortSend); with no list this adds nothing. Keeping high/xhigh here avoids warning on a model whose top is medium,
+      // while letting effortSend alone decide whether high is the unheld top (even when xhigh is rejected in the template).
+      if (isLocal && (samp.reasoning_effort === "xhigh" || samp.reasoning_effort === "high") && llama.hasReasoningEffort &&
           ctxTokens > 0 && ctxTokens <= LOOP_EFFORT_WARN_CTX && effortSend(samp.reasoning_effort, llama.effortTop, llama.effortLevels).top) {
         const sent = effortWord(samp.reasoning_effort, llama.effortTop, llama.effortLevels);
         emit({

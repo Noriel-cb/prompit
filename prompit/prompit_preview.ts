@@ -329,7 +329,7 @@ export function renderShim(nonce: string): string {
   // After 3, a call costs a count only.
   "var E=Error,S=String,SL=Function.prototype.call.bind(String.prototype.slice),DP=Object.defineProperty,T=R.consoleErrorText;" +
   "var ce=console.error;console.error=function(){R.consoleErrors++;" +
-  "if(T.length<3){try{var t='';for(var i=0;i<arguments.length&&t.length<=160;i++){var a=arguments[i],p;try{p=a instanceof E?S(a.name)+': '+S(a.message):S(a);}catch(e){p='?';}t+=(i?' ':'')+p;}DP(T,T.length,{value:SL(t,0,160),enumerable:true,writable:true,configurable:true});}catch(e){}}" +
+  "if(T.length<3){try{var t='';for(var i=0;i<arguments.length&&t.length<160;i++){var a=arguments[i],p;try{p=a instanceof E?S(a.name)+': '+S(a.message):S(a);}catch(e){p='?';}t+=(i?' ':'')+p;}DP(T,T.length,{value:SL(t,0,160),enumerable:true,writable:true,configurable:true});}catch(e){}}" +
   "try{ce.apply(console,arguments);}catch(e){}};" +
   "function desc(el){var t=el.tagName.toLowerCase();if(el.id)t+='#'+el.id;else if(typeof el.className==='string'&&el.className.trim())t+='.'+el.className.trim().split(/\s+/)[0];var r=el.getBoundingClientRect();return t+' ('+RND(r.width)+'x'+RND(r.height)+' at '+RND(r.left)+','+RND(r.top)+')';}" +
   "function visible(el){var s=GCS(el);if(s.display==='none'||s.visibility==='hidden'||parseFloat(s.opacity)===0)return false;var r=el.getBoundingClientRect();return r.width>0&&r.height>0;}" +

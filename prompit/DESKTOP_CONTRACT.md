@@ -5419,12 +5419,20 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
     both watchdogs (`deploy/watchdog.ps1`, `deploy/watchdog.sh`) check the lock's port and command line and never
     restart beside a held port.
   - **For the shell:** nothing to change.
-- **Next version (cloud thread "Engine: Refuse shared-memory loads that cannot fit", not merged): ON AMD SHARED MEMORY, A
-  LLAMA.CPP LOAD OVER THE FREE FIGURE IS REFUSED.**
-  - **What the desktop will see:** on Linux with an AMD shared-memory chip (`amd-shared`), START and RESTART answer 400 with
-    the reason (no `needs_yes`, no **Load it anyway?**) for a llama.cpp load whose own fit figures are over the free shared
-    memory; RESTART refuses it before it stops the engine. `POST /api/llama/fit` may carry `llamaNeedMib`, `overFree` and
-    `fitNgl`, and the page shows a **GPU LAYERS N** press beside **CTX** and **KV QUANT**. A Pro-Strata load with a reserve of
-    2 GB or more starts without the question. Windows, NVIDIA and WSL are unchanged.
-  - **For the shell:** nothing to change. No new route, port, permission, state field, shipped file or network destination.
-  - **Not verified** on a Steam Deck or inside the desktop app (cloud Linux, stand-in fit figures).
+- **v0.1.111: PRs #15–#22 and the review's fixes. No new route for the shell to handle, no new port, permission,
+  shipped file or network destination. The courier's code changes (`DISCORD_USER_AGENT` 0.1.111).**
+  - **Shared memory (Linux `amd-shared`):** START and RESTART answer 400 (no `needs_yes`, no **Load it anyway?**)
+    for a llama.cpp load whose own fit figures exceed the free shared memory; RESTART refuses before stopping the
+    running engine. `POST /api/llama/fit` may carry `llamaNeedMib`, `overFree` and `fitNgl`, and the ENGINE panel
+    offers a **GPU LAYERS N** press beside **CTX** and **KV QUANT**. A Pro-Strata load with a reserve of 2 GB or
+    more starts without asking. Windows, NVIDIA and WSL are unchanged.
+  - **Engine & requests:** THINKING reads `chat_template_caps.reasoning_effort_levels` (minus
+    `reasoning_effort_rejected`) from `/props`, sends only supported levels, and lists only the loaded model's steps
+    in the menu and profile editor. Pro-Strata is never offered native tool schemas (`engineHoldsToolCalls`); runs
+    on it use fences.
+  - **Pump, menus & perf:** empty ranged patches are refused and the safe quoted delete is taught in the prompt;
+    picker menus stay open while runs scroll chat, steps or shell; headless render reports carry the first 3
+    `console.error` messages (160 chars, surrogate-safe) on the main shot; GGUF headers scan through a 128 KiB
+    window, `verify()` hashes 8 files concurrently, and WebSocket clients more than 64 MiB behind are closed with
+    code 4008.
+  - **For the shell:** nothing to change.
