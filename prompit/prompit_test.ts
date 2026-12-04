@@ -71232,6 +71232,10 @@ Deno.test("Shared memory refusal: GPU LAYERS offered is the largest that clears,
     // Only one layer would clear it below... never 0.
     const tiny = await fix(shapeOf(250, 20, 8000) as never);
     assert(!("fitNgl" in tiny.out), "fixed rows alone over: none offered, never 0");
+    // Only 0 layers would clear it (fixed rows that leave room for none): none offered, never GPU LAYERS 0.
+    const only0 = await fix(shapeOf(250, 20, 7500) as never);
+    assert(only0.est.freezeRisk !== undefined && await clears(shapeOf(250, 20, 7500) as never, 0) && !(await clears(shapeOf(250, 20, 7500) as never, 1)), "VALIDITY: only 0 clears");
+    assert(!("fitNgl" in only0.out) && only0.runs <= 3, "never 0: " + JSON.stringify(only0.out.fitNgl));
     // No layer count (a header that cannot be read): absent, and the tool is not asked for it.
     const noHeader = await fix(shapeOf(250, 20, 200) as never, o(99, "plain.gguf"));
     assert(noHeader.est.freezeRisk !== undefined && !("fitNgl" in noHeader.out) && noHeader.runs === 0, "no layer count: none");
@@ -71339,6 +71343,63 @@ Deno.test("Shared memory refusal, the page: an over-free answer says START will 
   assert(html.includes('<button class="btn sm hidden" id="fit-fix-ngl" onclick="fitFixNgl()" title="Set GPU LAYERS to the most that fit in shared memory by llama.cpp\'s figures. Applies at the next start."></button></div>'), "its press, in the fit line's box");
   const scripts = pageFiles().map((f) => Deno.readTextFileSync(new URL("./" + f, import.meta.url))).join("\n");
   assertEquals(scripts.split("fitFixNgl(").length - 1, 1, "the scripts only define it: only the operator presses it");
+});
+
+Deno.test({
+  name: "Shared memory refusal, the page, REAL (needs Chrome): in both themes an over-free answer says START will not load it and shows GPU LAYERS N; the press moves the slider and its number and starts nothing; an answer without it keeps today's line and no press",
+  ignore: !renderBrowserPath(),
+  fn: async () => {
+    // The fit line's two answers on shared memory, as the test above draws them: asked about (too much), and over the free figure.
+    const asked = { ok: true, source: "llama.cpp", freeMib: 8704, needMib: 9442, spillMib: 0, maxCtxOnGpu: 0, verdict: "wont_load", reserveMib: 350, shared: true, freezeRisk: "too_much" };
+    const over = { ...asked, overFree: true, llamaNeedMib: 9012, fitNgl: 27 };
+    const r = await chatPageRun(`
+var OVER = ${JSON.stringify(over)}, ASKED = ${JSON.stringify(asked)};
+` + String.raw`
+async function body() {
+  var note = $("fit-note"), box = $("fit-fix"), press = $("fit-fix-ngl"), ngl = $("ngl"), mdl = $("mdl");
+  $("provider").value = "local";
+  var o = document.createElement("option"); o.value = "t.gguf"; o.textContent = "t.gguf"; mdl.appendChild(o); mdl.value = "t.gguf";
+  if ($("engine-panel").classList.contains("hidden")) toggleEngine();
+  var look = function () {
+    var b = press.getBoundingClientRect();
+    return { line: note.textContent, box: !box.classList.contains("hidden"), press: !press.classList.contains("hidden") && b.width > 0 && b.height > 0,
+      label: press.textContent, ngl: ngl.value, shown: $("ngl-val").textContent };
+  };
+  OUT.themes = {};
+  for (var t of ["void", "neutral"]) {
+    applyTheme(t);
+    var r = {};
+    ngl.value = "99"; $("ngl-val").textContent = "99";
+    ANSWERS["/api/llama/fit"] = { ok: true, data: OVER };
+    await doFit();
+    r.over = look();
+    posts.length = 0;
+    press.click();
+    r.pressed = look();
+    r.posted = posts.map(function (p) { return p.path; });
+    ANSWERS["/api/llama/fit"] = { ok: true, data: ASKED };
+    await doFit();
+    r.asked = look();
+    r.panel = !$("engine-panel").classList.contains("hidden");
+    r.theme = document.documentElement.getAttribute("data-theme") || "void";
+    OUT.themes[t] = r;
+  }
+}
+`);
+    assertEquals(r.errors, [], "no script error");
+    const themes = r.themes as Record<string, { over: Record<string, unknown>; pressed: Record<string, unknown>; asked: Record<string, unknown>; posted: string[]; panel: boolean; theme: string }>;
+    for (const t of ["void", "neutral"]) {
+      const x = themes[t];
+      assertEquals([x.theme, x.panel], [t, true], "VALIDITY: the theme was applied and the ENGINE panel is open");
+      const line = x.over.line as string;
+      assert(line.includes("START will not load it.") && !line.includes("START will ask"), t + ": " + line);
+      assertEquals([x.over.box, x.over.press, x.over.label, x.over.ngl], [true, true, "GPU LAYERS 27", "99"], t + ": the press is drawn, and nothing moved yet");
+      assertEquals([x.pressed.ngl, x.pressed.shown], ["27", "27"], t + ": the press moves the slider and the number beside it");
+      assert(!x.posted.some((p) => /\/api\/llama\/(start|restart|stop)/.test(p)), t + ": nothing started or stopped: " + JSON.stringify(x.posted));
+      assertStrictEquals(x.asked.line, line.replace("START will not load it", "START will ask before loading it"), t + ": without it, today's line");
+      assertEquals([x.asked.box, x.asked.press], [false, false], t + ": and no press");
+    }
+  },
 });
 
 Deno.test("v12.94: a machine-wide notice with a name is said once a page, however often its socket reconnects", () => {
