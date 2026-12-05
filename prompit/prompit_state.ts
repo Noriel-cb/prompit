@@ -558,9 +558,9 @@ export interface State {
   /** AUD: true only when the operator unticked "Pump and Prop may transcribe" under AUD. Absent: they may, once the
    *  audio model is set up, as images_off is for pictures. */
   audio_off?: boolean;
-  /** AUD: true only when the operator ticked "Pump and Prop may make speech" under AUD. OFF until ticked, unlike the other
-   *  "may" switches: absent, or anything but true, and no run is offered the speak tool (audioSpeechForModels). */
-  speech_on?: boolean;
+  /** AUD: true only when the operator unticked "Pump and Prop may make speech" under AUD. Absent: they may, once the
+   *  audio model is set up and its encoder can speak, as images_off, videos_off and audio_off are. */
+  speech_off?: boolean;
   /** v12.76: the decision model's settings, the engine settings' DCN type (DecisionSetup). Kept RAW and sanitised at every
    *  read (decisionSetup in prompit_decision.ts, by sanitizeDecisionSetup, which sits above this file), as image_setup is.
    *  Absent: no decision model is set up, so nothing is routed. */
@@ -1079,8 +1079,8 @@ export function readStateFromDisk(): State {
         // AUD: the audio setup and its tick, named here (§4.2 #16) and only when set; sanitised at every read.
         ...(data.audio_setup && typeof data.audio_setup === "object" ? { audio_setup: data.audio_setup } : {}),
         ...(data.audio_off === true ? { audio_off: true } : {}),
-        // AUD: "Pump and Prop may make speech", kept only when ticked (true); anything else is off.
-        ...(data.speech_on === true ? { speech_on: true } : {}),
+        // AUD: "Pump and Prop may make speech", opt-out like images_off / videos_off / audio_off: kept only when unticked (true).
+        ...(data.speech_off === true ? { speech_off: true } : {}),
         // EMB: likewise the embedding setup and its tick.
         ...(data.embed_setup && typeof data.embed_setup === "object" ? { embed_setup: data.embed_setup } : {}),
         ...(data.embed_off === true ? { embed_off: true } : {}),

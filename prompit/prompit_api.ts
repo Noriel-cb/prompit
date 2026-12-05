@@ -1157,9 +1157,9 @@ export function audioStatusEndpoint(): Response {
     // Why it cannot, in the server's own words (null when it can): the page's greyed rows show it.
     speak_why: audioSpeakWhy(),
     models_may: !!audioForModels(),
-    // "Pump and Prop may make speech": ticked only when stored as true (off until then), and whether a run is offered
-    // the speak tool now (ticked, set up, and the encoder can speak).
-    speech_on: state().speech_on === true,
+    // "Pump and Prop may make speech": opt-out like transcribe, images and videos (on once a speaking encoder is set up,
+    // until unticked as `speech_off: true`).
+    speech_on: state().speech_off !== true,
     speech_may: !!audioSpeechForModels(),
     speech_chars: AUDIO_SPEECH_CHARS,
     speech_max_mb: AUDIO_SPEECH_MAX_BYTES / 1048576,
@@ -1201,14 +1201,14 @@ export async function audioSettingsEndpoint(req: Request): Promise<Response> {
       if (audioFileKind(p.abs) !== key) return json({ error: `${f} is not ${what}: its header says it is another kind of file` }, 400);
     }
   }
-  const before = !!audioForModels();
+  const before = !!audioForModels(), beforeSpeech = !!audioSpeechForModels();
   mutateState((s) => {
     if (setSetup) s.audio_setup = next;
     if (setOn) { if (body.on === false) s.audio_off = true; else delete s.audio_off; }
-    // OFF until ticked: kept only as true, so anything but `speech: true` is off.
-    if (setSpeech) { if (body.speech === true) s.speech_on = true; else delete s.speech_on; }
+    // Opt-out like audio_off / images_off / videos_off: stored only when unticked (`speech: false`).
+    if (setSpeech) { if (body.speech === false) s.speech_off = true; else delete s.speech_off; }
   });
-  const after = !!audioForModels();
+  const after = !!audioForModels(), afterSpeech = !!audioSpeechForModels();
   if (setSetup) audioSetupSaved(next);
   const said: string[] = [];
   if (setSetup) {
@@ -1216,10 +1216,12 @@ export async function audioSettingsEndpoint(req: Request): Promise<Response> {
     if (changed.length) said.push(`AUD setup: ${changed.join(", ")}`);
   }
   if (setOn) said.push(body.on === false ? "Pump and Prop may not transcribe (unticked)" : "Pump and Prop may transcribe once the audio model is set up (ticked)");
-  if (setSpeech) said.push(body.speech === true ? "Pump and Prop may make speech files once the audio model can speak (ticked)" : "Pump and Prop may not make speech files (unticked)");
+  if (setSpeech) said.push(body.speech === false ? "Pump and Prop may not make speech files (unticked)" : "Pump and Prop may make speech files once the audio model can speak (ticked)");
   if (said.length) loopAudit("_profiles", "audio-settings", said.join("; "));
   if (!before && after) appendAlert("audio-tool", "_profiles", `Pump and Prop may now transcribe audio files with ${next.model} (engine settings, AUD)`, "info");
   else if (before && !after) loopAudit("_profiles", "audio-settings", `Pump and Prop transcribe nothing now: ${audioSetupProblem() ?? "unticked"}`);
+  if (!beforeSpeech && afterSpeech) appendAlert("speech-tool", "_profiles", `Pump and Prop may now make speech files with ${next.model} (engine settings, AUD)`, "info");
+  else if (beforeSpeech && !afterSpeech) loopAudit("_profiles", "audio-settings", `Pump and Prop make no speech now: ${audioSetupProblem() ?? audioSpeakWhy() ?? "unticked"}`);
   return audioStatusEndpoint();
 }
 

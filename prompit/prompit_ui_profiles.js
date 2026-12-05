@@ -1103,8 +1103,8 @@ function audPaintSettings(d) {
   $("eaud-speak").checked = s.speakReplies === true;
   audPaintSpeakRows(audSpeakWhy(d));
   $("eaud-on").checked = d.on !== false;
-  // OFF until ticked: only a stored true shows it on.
-  $("eaud-speech").checked = d.speech_on === true;
+  // Opt-out like transcribe, images and videos: on once a speaking encoder is set up, until unticked.
+  $("eaud-speech").checked = d.speech_on !== false;
   if ("loaded" in d) audLoadedNow = d.loaded || null;
   audPaintNote();
   paintTypeDots();
@@ -1252,14 +1252,14 @@ async function audToggleOn() {
   }
   await audSave({ on: box.checked }, "whether Pump and Prop may transcribe");
 }
-/** "Pump and Prop may make speech": off until ticked. Greyed while the setup cannot speak (the change is put back and
- *  nothing is saved); turning it ON asks first, as the transcribe tick does; turning it off does not. */
+/** "Pump and Prop may make speech": opt-out like transcribe, images and videos. Greyed while the setup cannot speak
+ *  (the change is put back and nothing is saved); turning it ON asks first, as the transcribe tick does; turning it off does not. */
 async function audToggleSpeech() {
   const box = $("eaud-speech");
-  if (audSpeakWhy(audShown || {})) { box.checked = !!(audShown && audShown.speech_on === true); return; }
+  if (audSpeakWhy(audShown || {})) { box.checked = !(audShown && audShown.speech_on === false); return; }
   if (box.checked) {
     const ok = await prompitConfirm("Let Pump and Prop make speech?",
-      "A model in a Pump or Prop run can then ask PROMPIT to read a .txt or .md file in its project aloud with the audio model. The speech is written beside it as a .wav through the same refusals as a file; one already there is never written over. The text goes only to the local audio model.",
+      "Once a speaking audio model is set up, a model in a Pump or Prop run can ask PROMPIT to generate a .wav speech file from text or from a .txt/.md script in its project. The speech is written through the same refusals as a file; one already there is never written over. The text goes only to the local audio model.",
       "Let them", false);
     if (!ok) { box.checked = false; return; }
   }

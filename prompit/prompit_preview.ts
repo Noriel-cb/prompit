@@ -710,6 +710,8 @@ export const PREVIEW_MIME: Record<string, string> = {
   ico: "image/x-icon", txt: "text/plain", wasm: "application/wasm", map: "application/json",
   // v12.85: a video the video engine made, played in the Preview (served with byte ranges, so it can be scrubbed).
   webm: "video/webm",
+  // AUD: speech and audio files, played in the Preview (served with byte ranges, so they can be scrubbed).
+  wav: "audio/wav", mp3: "audio/mpeg", flac: "audio/flac",
 };
 
 /** v12.85: the one byte range a request for a video asks for, PURE: `bytes=a-b`, `bytes=a-` or `bytes=-n`, held to the
@@ -958,11 +960,10 @@ export function serveProjectPreview(boundProject: string, pathname: string, isHe
       return new Response(html, { headers });
     }
     const headers = previewHeaders({ "content-type": ct });
-    // v12.85: a video answers byte ranges, so the player can seek. Its length is the OPENED file's (review, 31 October
-    // 2026: a length read before the open is stale when the file is replaced in between, and the body would not match
-    // it); the video engine's worker renames a finished file into place, so the open file is never rewritten. HEAD
-    // opens nothing, as below.
-    if (ct === "video/webm") {
+    // v12.85 / AUD: videos and audio answer byte ranges, so the player can seek. Its length is the OPENED file's (review,
+    // 31 October 2026: a length read before the open is stale when the file is replaced in between, and the body would not
+    // match it); the worker renames a finished file into place, so the open file is never rewritten. HEAD opens nothing.
+    if (ct === "video/webm" || ct.startsWith("audio/")) {
       headers["accept-ranges"] = "bytes";
       if (isHead) return new Response(null, { headers: { ...headers, "content-length": String(statSafe(target)?.size ?? 0) } });
       const file = Deno.openSync(target, { read: true });

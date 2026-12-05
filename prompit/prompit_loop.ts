@@ -731,7 +731,7 @@ export const LOOP_DRAFT_BLOCKS = 5;
 const CODE_FILE_RE = /\.(js|mjs|ts|mts)$/i;
 const CODECHECK_MAX_FILES_PER_STEP = 3;
 
-const ACTION_FENCE_RE = /^(file|patch|continue|image|video):|^(read|search|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|speak|meaning)/i;
+const ACTION_FENCE_RE = /^(file|patch|continue|image|video|speech):|^(read|search|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|speak|meaning)/i;
 /** ACTION_FENCE_RE, or a ```<language>:<path> block (v12.73), which parseActions reads as a file block too. */
 const isActionFence = (info: string): boolean => ACTION_FENCE_RE.test(info) || labelledFileInfo(info) !== null;
 /** A fence line that may open a block whose path is on the NEXT line (v12.101): ```file, ```file:, ```write_file, or a
@@ -2680,18 +2680,48 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
         }
       }
 
-      // SPEECH FILES (AUD): ONE per step, made by PROMPIT with the audio model, only once the operator ticked "Pump and
-      // Prop may make speech" and the model can speak, through this run's read and write guards and the sandboxed worker
-      // (deps.speak). A WAV already there is never written over for a model. Absent: refused by name, nothing spoken.
+      // SPEECH FILES (AUD): ONE per step across ```speech:<path.wav> and legacy ```speak, made by PROMPIT with the audio
+      // model through this run's read and write guards and the sandboxed worker (deps.makeSpeech / deps.speak). A WAV
+      // already there is never written over for a model. Absent: refused by name, nothing spoken.
+      for (const [bi, b] of plan.badSpeech.entries()) say("badSpeech", bi, "refused", `[speech NOT made: ${b}. Put the path on the fence line, as \`\`\`speech:audio/narration.wav.]`);
+      if (plan.speech.length) {
+        if (!deps.makeSpeech) {
+          obs.push("[speech REFUSED: PROMPIT makes no speech in this run (AUD is not set up with a speaking audio model, or \"Pump and Prop may make speech\" is unticked).]");
+          acts.rest("speech", 0, "refused", obs[obs.length - 1]);
+        } else {
+          const ask = plan.speech[0];
+          if (plan.speech.length > 1) { obs.push(`[speech: one per step; not made this step: ${plan.speech.slice(1).map((x) => x.rel).join(", ")}.]`); acts.rest("speech", 1, "not run", obs[obs.length - 1]); }
+          let r: Awaited<ReturnType<NonNullable<LoopDeps["makeSpeech"]>>>;
+          try { r = await deps.makeSpeech(ask); } catch (e) { r = { ok: false, rel: ask.rel, error: (e as Error).message }; }
+          if (r.ok && r.out) {
+            speechThisStep.push(r.out);
+            filesWritten++; wroteThisStep++; noteWritten(r.out); deps.onFileWritten(r.out);
+            ledger.delete(r.out);
+            placedThisRun.add(fileOpKey(r.out));
+            // The text itself is never logged: who, source/target, characters, pieces, length and size.
+            const fromTag = r.rel && r.rel !== r.out ? `${r.rel} -> ${r.out}` : r.out;
+            deps.audit("speech", `${fromTag}: ${r.chars ?? 0} characters, ${r.pieces ?? 0} piece(s), ${Math.round(r.seconds ?? 0)} s, ${r.bytes ?? 0} bytes${r.voice ? `, ${r.voice} voice` : ""} (the run)`);
+            acts.done("speech", 0);
+            obs.push(`[speech written: ${r.out} (${Math.round(r.seconds ?? 0)} s, ${kb(r.bytes ?? 0)}, ${r.chars ?? 0} characters${r.rel && r.rel !== r.out ? ` from ${r.rel}` : ""}${r.voice ? `, ${r.voice} voice` : ""}). It is audio: do not read it, view it or render it.]`);
+          } else {
+            deps.audit("speech-refused", `${r.rel}: ${r.error ?? "unknown"} (the run)`);
+            say("speech", 0, "refused", `[speech NOT made: ${r.rel}: ${redactSecrets(r.error ?? "unknown")}]`);
+          }
+        }
+      }
       if (plan.speaks.length) {
-        if (!deps.speak) {
-          obs.push("[speak REFUSED: PROMPIT makes no speech in this run (the operator has not ticked \"Pump and Prop may make speech\" under AUD, or the audio model cannot speak).]");
+        const speakFn = deps.speak ?? (deps.makeSpeech ? (rel: string) => deps.makeSpeech!({ rel }) : null);
+        if (!speakFn) {
+          obs.push("[speak REFUSED: PROMPIT makes no speech in this run (AUD is not set up with a speaking audio model, or \"Pump and Prop may make speech\" is unticked).]");
           acts.rest("speaks", 0, "refused", obs[obs.length - 1]);
+        } else if (speechThisStep.length) {
+          obs.push(`[speak: one per step; not spoken this step: ${plan.speaks.join(", ")}.]`);
+          acts.rest("speaks", 0, "not run", obs[obs.length - 1]);
         } else {
           const rel = plan.speaks[0];
           if (plan.speaks.length > 1) { obs.push(`[speak: one per step; not spoken this step: ${plan.speaks.slice(1).join(", ")}.]`); acts.rest("speaks", 1, "not run", obs[obs.length - 1]); }
           let r: Awaited<ReturnType<NonNullable<LoopDeps["speak"]>>>;
-          try { r = await deps.speak(rel); } catch (e) { r = { ok: false, rel, error: (e as Error).message }; }
+          try { r = await speakFn(rel); } catch (e) { r = { ok: false, rel, error: (e as Error).message }; }
           if (r.ok && r.out) {
             speechThisStep.push(r.out);
             filesWritten++; wroteThisStep++; noteWritten(r.out); deps.onFileWritten(r.out);

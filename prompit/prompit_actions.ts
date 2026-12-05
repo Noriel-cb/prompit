@@ -69,8 +69,8 @@ export const LOOP_TOOLS: unknown[] = [
   { type: "function", function: { name: "make_video", description: "Make one video from a prompt (no < or >) and write it at path (.webm). Size and length (seconds) from the VIDEOS list in the opening; it takes many minutes. Optional, when the VIDEOS note offers them: start and end, PNG frames in the project.", parameters: { type: "object", properties: { path: { type: "string" }, prompt: { type: "string" }, size: { type: "string" }, seconds: { type: "number" }, start: { type: "string" }, end: { type: "string" } }, required: ["path", "prompt"] } } },
   // AUD: offered only when the operator lets models transcribe (the run filters it out otherwise).
   { type: "function", function: { name: "transcribe", description: "Transcribe one audio file (.wav .mp3 .flac) in the project; the transcript is written beside it as <name>.transcript.txt and shown to you.", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } },
-  // AUD: offered only when the operator ticked "Pump and Prop may make speech" and the audio model can speak.
-  { type: "function", function: { name: "speak", description: "Read one text file (.txt .md) in the project aloud with the audio model; the speech is written beside it as <name>.wav.", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } },
+  // AUD: offered when the audio model is set up, its encoder can speak, and the operator has not unticked "Pump and Prop may make speech".
+  { type: "function", function: { name: "make_speech", description: "Make one speech audio file (.wav) with the audio model from inline text or from a .txt/.md script in the project, and write it at path (.wav). Optional: text (words to speak directly), from (a .txt/.md file in the project to narrate instead of inline text), voice (female or male), language (code or auto).", parameters: { type: "object", properties: { path: { type: "string" }, text: { type: "string" }, from: { type: "string" }, voice: { type: "string" }, language: { type: "string" } }, required: ["path"] } } },
   // EMB: offered only when the operator lets models search by meaning (the run filters it out otherwise).
   { type: "function", function: { name: "meaning", description: "Find the passages in the project (and the operator's extra folders) closest in MEANING to a question, even when the words differ; returns path:lines, a score and the passage. Use search for an exact text.", parameters: { type: "object", properties: { question: { type: "string" }, count: { type: "integer" } }, required: ["question"] } } },
   { type: "function", function: { name: "task_complete", description: "Declare the task finished and verified. PROMPIT runs the finish line itself.", parameters: { type: "object", properties: {} } } },
@@ -93,11 +93,11 @@ export function withRenderTool(tools: unknown[] | undefined, render: boolean): v
 /** v12.72: the tools a run is offered. make_image only where the operator lets models make images (v12.73: IMAGE in the engine settings), so
  *  a run without it is offered exactly the tools v12.71 offered. AUD: transcribe likewise, only where models may transcribe.
  *  EMB: and meaning, only where models may search by meaning. v12.85: and make_video, only where models may make videos.
- *  AUD: and speak, only where the operator ticked "Pump and Prop may make speech" and the audio model can speak. */
+ *  AUD: and make_speech, only where the audio model can speak and models may make speech. */
 export function loopToolsFor(images: boolean, audio = false, meaning = false, videos = false, speech = false): unknown[] {
   return LOOP_TOOLS.filter((t) => {
     const name = (t as { function?: { name?: string } }).function?.name;
-    return (images || name !== "make_image") && (audio || name !== "transcribe") && (meaning || name !== "meaning") && (videos || name !== "make_video") && (speech || name !== "speak");
+    return (images || name !== "make_image") && (audio || name !== "transcribe") && (meaning || name !== "meaning") && (videos || name !== "make_video") && (speech || name !== "make_speech");
   });
 }
 
@@ -141,7 +141,36 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
     case "patch_lines": { const p = path("path"), from = int("from"), to = int("to"), c = str("content"); if (!p || from === null || to === null || c === null) return { error: "patch_lines needs path, from, to, content" }; if (fenceUnsafe(c)) return { error: "patch_lines: the content contains a code fence, which this form cannot carry — send it as a file: block, or as patch_text" }; const f = fenceFor(c); return { text: `${f}patch:${p}:${from}-${to}\n${c}\n${f}` }; }
     case "patch_text": { const p = path("path"), find = str("find"), rep = str("replace"); if (!p || !find || rep === null) return { error: "patch_text needs path, find, replace" }; if (fenceUnsafe(find + rep)) return { error: "patch_text: the find or replace text contains a code fence, which this form cannot carry — send the whole file as a file: block" }; const f = fenceFor(find + rep); return { text: `${f}patch:${p}\n${HUNK_OPEN}\n${find}\n${HUNK_MID}\n${rep}\n${HUNK_CLOSE}\n${f}` }; }
     case "read_file": { const p = path("path"); if (!p) return { error: "read_file needs path" }; const from = int("from"), to = int("to"); return { text: `${f3}read\n${p}${from !== null && to !== null ? `:${from}-${to}` : ""}\n${f3}` }; }
-    case "outline": case "sandbox": case "view": case "delete": case "transcribe": case "render": case "speak": { const p = path("path"); if (!p) return { error: `${name} needs path` }; return { text: `${f3}${name}\n${p}\n${f3}` }; }
+    case "outline": case "sandbox": case "view": case "delete": case "transcribe": case "render": { const p = path("path"); if (!p) return { error: `${name} needs path` }; return { text: `${f3}${name}\n${p}\n${f3}` }; }
+    case "speak": {
+      if (a.text === undefined && a.from === undefined && a.voice === undefined && a.language === undefined) {
+        const p = path("path"); if (!p) return { error: "speak needs path" };
+        return { text: `${f3}speak\n${p}\n${f3}` };
+      }
+      return toolCallToFence("make_speech", argsJson);
+    }
+    case "make_speech": {
+      const p = path("path");
+      if (!p) return { error: "make_speech needs path" };
+      const text = str("text");
+      const from = a.from === undefined || a.from === null || a.from === "" ? null : path("from");
+      if (a.from !== undefined && a.from !== null && a.from !== "" && !from) return { error: "make_speech: from is the path of a .txt or .md file in the project" };
+      const rawVoice = str("voice"), voice = rawVoice && rawVoice.trim() ? rawVoice.trim().toLowerCase() : null;
+      if (voice && voice !== "female" && voice !== "male") return { error: "make_speech: voice must be female or male" };
+      const rawLang = str("language"), lang = rawLang && rawLang.trim() ? rawLang.trim().toLowerCase() : null;
+      if (lang && !/^(auto|en|ar|zh|da|nl|fi|fr|de|el|he|it|ja|ko|pl|pt|es|sv|tr)$/.test(lang)) return { error: "make_speech: language must be auto or a supported 2-letter code (such as en)" };
+      // Shorthand: make_speech({ path: "notes/script.md" }) with no text/from narrates beside itself.
+      if ((!text || !text.trim()) && !from && /\.(txt|md)$/i.test(p) && !voice && !lang) {
+        return { text: `${f3}speak\n${p}\n${f3}` };
+      }
+      if (from && text && text.trim()) return { error: "make_speech: give either text or from, not both" };
+      if (!from && (!text || !text.trim())) return { error: "make_speech needs text (or from, a .txt/.md file in the project)" };
+      if (from && !/\.(txt|md)$/i.test(from)) return { error: "make_speech: from must be a .txt or .md file in the project" };
+      if (text && fenceUnsafe(text)) return { error: "make_speech: the text contains a code fence, which this form cannot carry" };
+      const body = from ? `from: ${from}` : text!.trim();
+      const f = fenceFor(body);
+      return { text: `${f}speech:${p}${voice ? " " + voice : ""}${lang ? " " + lang : ""}\n${body}\n${f}` };
+    }
     case "list": { const p = path("path") ?? "."; return { text: `${f3}list\n${p}\n${f3}` }; }
     case "search": { const t = str("text"); if (!t || !t.trim()) return { error: "search needs text" }; if (fenceUnsafe(t)) return { error: "search: the text contains a code fence, which this form cannot carry" }; const f = fenceFor(t); return { text: `${f}search\n${t}\n${f}` }; }
     case "meaning": { const t = str("question"); if (!t || !t.trim()) return { error: "meaning needs a question" }; if (fenceUnsafe(t)) return { error: "meaning: the question contains a code fence, which this form cannot carry" }; const k = int("count"); const f = fenceFor(t); return { text: `${f}meaning${k !== null && k > 0 ? `:${k}` : ""}\n${t}\n${f}` }; }
@@ -851,9 +880,14 @@ export interface ActionPlan {
   /** `transcribe` (AUD): audio files to transcribe, one path per line, as `view` takes them. Parsed in every mode so the
    *  count is honest; transcribed only where the operator lets models transcribe, one per step. */
   transcribes: string[];
-  /** `speak` (AUD): text files to speak into a WAV beside them, one path per line, as `transcribe` takes them. Parsed in
-   *  every mode so the count is honest; spoken only where the operator lets models make speech, one per step. */
+  /** `speak` (AUD): legacy text files to speak into a WAV beside them, one path per line, as `transcribe` takes them.
+   *  Parsed in every mode so the count is honest; spoken only where models may make speech, one per step. */
   speaks: string[];
+  /** `speech:<path.wav> [female|male] [lang]` (AUD): speech WAVs to make directly from inline text or `from: <file>`,
+   *  coherent with `image:` and `video:`. Parsed in every mode; made only where models may make speech, one per step. */
+  speech: { rel: string; text?: string; from?: string | null; voice?: string | null; language?: string | null }[];
+  /** Speech blocks with no path on the fence line, kept so the model can be told. */
+  badSpeech: string[];
   /** `tool` (v11.22): operator-registered tools by name, with arguments. */
   tools: { name: string; args: string }[];
   /** `skill` requests: the name of a saved instruction block to load. Parsed
@@ -904,7 +938,7 @@ export interface ActionPlan {
 
 /** Next version: the lists of an ActionPlan that hold items, each with its block lines (ActionPlan.at). */
 export type PlanAtKind = "files" | "continues" | "labelledFiles" | "patches" | "badPatches" | "searches" | "meanings" | "runs" |
-  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "transcribes" | "speaks" | "tools" |
+  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
   "skills" | "lists" | "fileOps" | "badFileOps" | "sandboxes" | "rejectedRuns";
 export type PlanAt = Record<PlanAtKind, number[]>;
 
@@ -1066,7 +1100,7 @@ export function nextLineFileAt(lines: string[], i: number): string | null {
 /** The words PROMPIT's verbs are read by (v12.73). Each verb's regex matches its word as the START of a fence's label
  *  (```runner is read as run), so none of them is ever a language label. A test reads the verb regexes in this file and
  *  fails on a word missing here. */
-export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
+export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
 /** v12.74: tags that OPEN a line outside every fence and are named after a PROMPIT verb (`<render index.html>`,
  *  `<read a.js>`): an action in a form PROMPIT does not read, so nothing ran from it. Gemma 4 26B wrote `<render
  *  index.html>` after each page of a Pump run on the Windows VM (27 October 2026) and a made-up result under it, as if
@@ -1074,7 +1108,7 @@ export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", 
  *  reply, and nothing else matched (scratchpad v1274/scan-tags-1274.ts). The native tool-call tags are
  *  FOREIGN_TOOL_RE's, with their own note. Fenced bodies are left out as usedForeignToolSyntax leaves them: a file may
  *  hold anything. PURE: each tag as written (80 characters at most), at most three. */
-const VERB_TAG_RE = new RegExp("^\\s*<(" + [...FENCE_VERB_WORDS, "write", "read_file", "write_file", "make_image", "make_video"].join("|") + ")(?=[\\s:/>])[^>\\n]{0,200}>", "i");
+const VERB_TAG_RE = new RegExp("^\\s*<(" + [...FENCE_VERB_WORDS, "write", "read_file", "write_file", "make_image", "make_video", "make_speech"].join("|") + ")(?=[\\s:/>])[^>\\n]{0,200}>", "i");
 export function inventedVerbTags(text: string): string[] {
   const out: string[] = [];
   for (const line of String(text ?? "").replace(/```[\s\S]*?(?:```|$)/g, "").split("\n")) {
@@ -1373,7 +1407,7 @@ export function parseActions(rawText: string): ActionPlan {
   const at: PlanAt = {
     files: [...longs.fileAt], continues: [...longs.continueAt], labelledFiles: [...longs.labelledAt], patches: [], badPatches: [],
     searches: [], meanings: [], runs: [], reads: [], checks: [], outlines: [], views: [], renders: [], images: [], badImages: [],
-    videos: [], badVideos: [], transcribes: [], speaks: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
+    videos: [], badVideos: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
   };
   const lineStarts: number[] = [0];
   for (let k = 0; k < text.length; k++) if (text.charCodeAt(k) === 10) lineStarts.push(k + 1);
@@ -1639,6 +1673,31 @@ export function parseActions(rawText: string): ActionPlan {
     if (head) { videos.push({ rel: head, size, seconds, prompt: d.rest.trim(), ...(start ? { start } : {}), ...(end ? { end } : {}) }); at.videos.push(lineOf(m.index)); }
     else { badVideos.push("video: (no path on the fence line)"); at.badVideos.push(lineOf(m.index)); }
   }
+  // `speech:<path.wav> [female|male] [lang]` (AUD): coherent with `image:` and `video:`. Optional voice and language
+  // trailing tokens in either order, optional `from: <script.txt|md>` directive at top of body, else inline words.
+  const speech: ActionPlan["speech"] = [];
+  const badSpeech: string[] = [];
+  const speechRe = /^[ \t]*`{3,}speech:([^`\n]*)\n([\s\S]*?)```/gm;
+  while ((m = speechRe.exec(text)) !== null) {
+    let head = m[1].trim(), voice: string | null = null, language: string | null = null;
+    for (let i = 0; i < 2; i++) {
+      const vc: RegExpExecArray | null = voice === null ? /^(.*\S)\s+[[(<]?(female|male)[\])>]?$/i.exec(head) : null;
+      if (vc) { voice = vc[2].toLowerCase(); head = vc[1].trim(); continue; }
+      const lg: RegExpExecArray | null = language === null ? /^(.*\S)\s+[[(<]?(auto|en|ar|zh|da|nl|fi|fr|de|el|he|it|ja|ko|pl|pt|es|sv|tr)[\])>]?$/i.exec(head) : null;
+      if (lg) { language = lg[2].toLowerCase(); head = lg[1].trim(); continue; }
+      break;
+    }
+    const d = mediaDirectives(m[2].replace(/\n$/, ""), ["from"]);
+    const from = d.lines.find((x) => x.key === "from")?.value ?? null;
+    const body = d.rest.trim();
+    if (head) {
+      speech.push({ rel: head, ...(body ? { text: body } : {}), ...(from ? { from } : {}), ...(voice ? { voice } : {}), ...(language ? { language } : {}) });
+      at.speech.push(lineOf(m.index));
+    } else {
+      badSpeech.push("speech: (no path on the fence line)");
+      at.badSpeech.push(lineOf(m.index));
+    }
+  }
   // An UNLABELLED fence whose body opens with a verb ALONE on its line, or
   // with a `file:`/`patch:`/`continue:` header (v11.73). Nothing here is
   // executed: this is only the report that the block did nothing, so a lost
@@ -1753,16 +1812,17 @@ export function parseActions(rawText: string): ActionPlan {
   sift(images, at.images, (x) => slip("image", x.rel, false));
   sift(transcribes, at.transcribes, (x) => slip("transcribe", x, false));
   sift(speaks, at.speaks, (x) => slip("speak", x, false));
+  sift(speech, at.speech, (x) => slip("speech", x.rel, false));
   sift(lists, at.lists, (x) => slip("list", x, false));
   sift(sandboxes, at.sandboxes, (x) => slip("sandbox", x, false));
   sift(fileOps, at.fileOps, (x) => slip(x.kind, x.from, false) && (x.to ? slip(x.kind, x.to, false) : true));
   const actionCount = files.length + continues.length + patches.length + badPatches.length + searches.length +
     runs.length + reads.length + outlines.length + skillReqs.length + checks.length + sandboxes.length +
     rejectedRuns.length + lists.length + fileOps.length + badFileOps.length + renders.length + images.length + badImages.length +
-    videos.length + badVideos.length + labelledFiles.length + transcribes.length + speaks.length + meanings.length;
+    videos.length + badVideos.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
   return {
     files, patches, badPatches, badPatchKinds, looseActions, malformed, searches, meanings, runs, reads, outlines, views, tools: toolReqs, skills: skillReqs, checks, sandboxes,
-    renders, images, badImages, videos, badVideos, transcribes, speaks, lists, fileOps, badFileOps,
+    renders, images, badImages, videos, badVideos, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
     truncatedFile, truncatedBody, continues, taskComplete, actionCount, rejectedRuns, mappedRuns,
     nextLinePaths: longs.nextLine, labelledFiles, at, truncatedAt: longs.truncatedAt,
   };

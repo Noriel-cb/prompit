@@ -301,11 +301,11 @@ export function audioForModels(): AudioOpts | null {
   return audioSetupProblem(d) ? null : d;
 }
 
-/** The setup Pump and Prop runs are offered the speak tool with, or null. OFF until the operator ticks "Pump and Prop may
- *  make speech" (stored as `speech_on: true` only; absent or anything else is off), and then only while the setup is
- *  complete and its encoder can speak. Read at each run's start. */
+/** The setup Pump and Prop runs are offered the make_speech tool with, or null: the setup is not complete, its encoder
+ *  cannot speak, or the operator unticked "Pump and Prop may make speech" (opt-out, stored as `speech_off: true`, as
+ *  audio_off / images_off / videos_off are). Read at each run's start. */
 export function audioSpeechForModels(): AudioOpts | null {
-  if (state().speech_on !== true) return null;
+  if (state().speech_off === true) return null;
   const d = audioDraft();
   return audioSetupProblem(d) || !audioCanSpeak(d) ? null : d;
 }
@@ -316,6 +316,23 @@ export function audioSpeechForModels(): AudioOpts | null {
 export function audioFormatOfName(rel: string): AudioFormat | null {
   const m = /\.(wav|mp3|flac)$/i.exec(String(rel ?? ""));
   return m ? m[1].toLowerCase() as AudioFormat : null;
+}
+
+/** Whether these first bytes (e.g. fileHead's 8 KB slice) are a WAV, FLAC or MP3 audio file, by their magic bytes. PURE. */
+export function audioHeadKind(b: Uint8Array | null): AudioFormat | null {
+  if (!b || b.length < 4) return null;
+  const ascii = (at: number, n: number) => at + n <= b.length ? String.fromCharCode(...b.subarray(at, at + n)) : "";
+  if (b.length >= 12 && ascii(0, 4) === "RIFF" && ascii(8, 4) === "WAVE") return "wav";
+  if (b.length >= 8 && ascii(0, 4) === "fLaC" && (b[4] & 0x7f) === 0) return "flac";
+  if (b.length >= 10 && ascii(0, 3) === "ID3") return "mp3";
+  const limit = Math.min(b.length, 4096);
+  for (let at = 0; at < limit; at++) {
+    const f = mp3FrameAt(b, at);
+    if (!f) continue;
+    if (at + f.len + 4 <= b.length && !mp3FrameAt(b, at + f.len)) continue;
+    return "mp3";
+  }
+  return null;
 }
 
 /** MPEG audio layer III: bitrates in kbit/s by version, sample rates by version. */
@@ -981,8 +998,8 @@ export async function transcribeFile(root: string, rel: string, o: AudioOpts, wh
 }
 
 /* ---- a speech file: a text file spoken into a WAV beside it ----
- * The operator's SPEAK on an open .txt or .md, and Pump's and Prop's speak tool (only once the operator ticked "Pump and
- * Prop may make speech"). The text is read through safeTarget under the caller's read refusals and the sensitive-file
+ * The operator's SPEAK on an open .txt or .md, and Pump's and Prop's make_speech / speak tool (opt-out once a speaking
+ * encoder is set up: "Pump and Prop may make speech"). The text is read through safeTarget under the caller's read refusals and the sensitive-file
  * list, cleaned as a reply read aloud is (speakClean), cut into pieces at sentence ends, and each piece spoken by the
  * local audio model's /tts, one at a time in AUD's queue. The pieces must be WAVs of one format; their sound is joined
  * into ONE WAV in a folder of PROMPIT's own outside every project, and the sandboxed worker copies it in beside the text
@@ -1043,7 +1060,7 @@ export function speechPieces(text: string, max = AUDIO_SPEAK_CHARS): string[] {
 /** A WAV's format chunk and sound, by its own chunks: the format's body as written (16 bytes or more), its tag,
  *  channels, rate and bits, the bytes one frame takes (wavFrameBytes), and where the sound is. Null when it is not a WAV
  *  PROMPIT can join: no fmt or data chunk, a frame of no whole number of bytes, a rate out of range. Bounded to 64
- *  chunks. A data size the stream did not know (0xFFFFFFFF, or past the end) is what is there. PURE. */
+ *  chunks. A data size the stream did not know (0, 0xFFFFFFFF, or past the end) is what is there. PURE. */
 export function wavParts(b: Uint8Array): { fmt: Uint8Array; tag: number; channels: number; rate: number; bits: number; frame: number; data: Uint8Array } | null {
   if (!isWav(b)) return null;
   const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
@@ -1061,12 +1078,60 @@ export function wavParts(b: Uint8Array): { fmt: Uint8Array; tag: number; channel
       const tag = f.getUint16(0, true), channels = f.getUint16(2, true), rate = f.getUint32(4, true), bits = f.getUint16(14, true);
       const frame = wavFrameBytes(tag, channels, bits);
       if (!Number.isInteger(frame) || frame < 1 || !(rate >= 1 && rate <= 384000)) return null;
-      const len = size === 0xffffffff || body + size > b.length ? b.length - body : size;
+      const len = size === 0 || size === 0xffffffff || body + size > b.length ? b.length - body : size;
       return { fmt, tag, channels, rate, bits, frame, data: b.subarray(body, body + len - (len % frame)) };
     }
     off = body + size + (size & 1);
   }
   return null;
+}
+
+/** A standard 16-byte PCM fmt chunk body (format tag 1, 16-bit signed little-endian). PURE. */
+export function pcm16Fmt(channels: number, rate: number): Uint8Array<ArrayBuffer> {
+  const fmt = new Uint8Array(16);
+  const dv = new DataView(fmt.buffer);
+  const blockAlign = channels * 2;
+  dv.setUint16(0, 1, true);
+  dv.setUint16(2, channels, true);
+  dv.setUint32(4, rate, true);
+  dv.setUint32(8, rate * blockAlign, true);
+  dv.setUint16(12, blockAlign, true);
+  dv.setUint16(14, 16, true);
+  return fmt;
+}
+
+/** Convert 32-bit IEEE float PCM bytes (little-endian) to clamped 16-bit signed PCM bytes so saved WAVs play everywhere
+ *  (Windows Media Player, video editors, browsers) without needing a fact chunk or float-WAV support. PURE. */
+export function float32ToPcm16(data: Uint8Array): Uint8Array<ArrayBuffer> {
+  const samples = Math.floor(data.length / 4);
+  const out = new Uint8Array(samples * 2);
+  const src = new DataView(data.buffer, data.byteOffset, samples * 4);
+  const dst = new DataView(out.buffer);
+  for (let i = 0; i < samples; i++) {
+    const f = src.getFloat32(i * 4, true);
+    const clamped = Number.isFinite(f) ? Math.max(-1, Math.min(1, f)) : 0;
+    const s = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+    dst.setInt16(i * 2, Math.max(-32768, Math.min(32767, s)), true);
+  }
+  return out;
+}
+
+/** wavParts with 32-bit IEEE float normalized to standard 16-bit PCM. PURE. */
+export function normalizeWavParts(b: Uint8Array): ReturnType<typeof wavParts> {
+  const p = wavParts(b);
+  if (!p) return null;
+  if (p.tag === 3 && p.bits === 32) {
+    return {
+      fmt: pcm16Fmt(p.channels, p.rate),
+      tag: 1,
+      channels: p.channels,
+      rate: p.rate,
+      bits: 16,
+      frame: p.channels * 2,
+      data: float32ToPcm16(p.data),
+    };
+  }
+  return p;
 }
 
 /** A WAV header for one fmt chunk (as written) and `dataBytes` of sound: RIFF, WAVE, fmt, data, each size right and an
@@ -1088,10 +1153,10 @@ export function wavHeader(fmt: Uint8Array, dataBytes: number): Uint8Array<ArrayB
   return head;
 }
 
-/** Pieces of speech joined into one WAV as they come: each must be a WAV (wavParts) of the first one's format (tag,
- *  channels, rate, bits), and the whole is held to `maxBytes` and `maxSeconds`. Each piece's sound goes to `sink`; the
- *  header for what was added is `header()`. `add` says why a piece is refused, or null. Speech files and their tests
- *  join through this one. */
+/** Pieces of speech joined into one WAV as they come: each must be a WAV (normalizeWavParts, converting 32-bit float to
+ *  16-bit PCM) of the first one's format (tag, channels, rate, bits), and the whole is held to `maxBytes` and `maxSeconds`.
+ *  Each piece's sound goes to `sink`; the header for what was added is `header()`. `add` says why a piece is refused, or
+ *  null. Speech files and their tests join through this one. */
 export class WavJoiner {
   private first: NonNullable<ReturnType<typeof wavParts>> | null = null;
   dataBytes = 0;
@@ -1099,7 +1164,7 @@ export class WavJoiner {
   get seconds(): number { return this.first ? this.dataBytes / (this.first.rate * this.first.frame) : 0; }
   get fmt(): Uint8Array | null { return this.first ? this.first.fmt : null; }
   add(piece: Uint8Array): string | null {
-    const p = wavParts(piece);
+    const p = normalizeWavParts(piece);
     if (!p) return "a piece of the speech was not a WAV PROMPIT can join (no format or sound chunk, or a format of no whole bytes per frame)";
     const f = this.first;
     if (f && (p.tag !== f.tag || p.channels !== f.channels || p.rate !== f.rate || p.bits !== f.bits)) {
@@ -1124,7 +1189,7 @@ export function joinWavs(pieces: Uint8Array[], maxBytes = AUDIO_SPEECH_MAX_BYTES
   const j = new WavJoiner((d) => parts.push(d), maxBytes, maxSeconds);
   for (const p of pieces) { const why = j.add(p); if (why) return { ok: false, error: why }; }
   const head = j.header();
-  if (!head) return { ok: false, error: "no speech was made" };
+  if (!head || j.dataBytes === 0) return { ok: false, error: "no speech was made" };
   const wav = new Uint8Array(head.length + j.dataBytes + (j.dataBytes & 1));
   wav.set(head, 0);
   let off = head.length;
@@ -1132,12 +1197,39 @@ export function joinWavs(pieces: Uint8Array[], maxBytes = AUDIO_SPEECH_MAX_BYTES
   return { ok: true, wav, seconds: j.seconds };
 }
 
-/** What a caller hands speakFile. */
+/** A request to make one speech .wav file: either direct inline `text`, or a `.txt`/`.md` script in the project (`from`,
+ *  or legacy `rel` naming the `.txt`/`.md` file itself), with optional allowlisted `voice` and `language` overrides. */
+export interface SpeechAsk {
+  rel: string;
+  text?: string;
+  from?: string | null;
+  voice?: string | null;
+  language?: string | null;
+}
+
+/** Validate an optional per-call voice override ("female" | "male"). PURE. */
+export function speechVoiceOverride(raw: string | null | undefined, dflt: AudioOpts["voice"]): AudioOpts["voice"] | { error: string } {
+  if (raw === undefined || raw === null || !raw.trim()) return dflt;
+  const v = raw.trim().toLowerCase();
+  if (v === "female" || v === "male") return v;
+  return { error: `voice "${raw.trim().slice(0, 40)}" is not supported: choose female or male` };
+}
+
+/** Validate an optional per-call language override ("auto" or an AUDIO_LANGUAGES code/name). PURE. */
+export function speechLanguageOverride(raw: string | null | undefined, dflt: string): string | { error: string } {
+  if (raw === undefined || raw === null || !raw.trim()) return dflt;
+  const s = raw.trim().toLowerCase();
+  if (s === "auto") return "auto";
+  for (const [code, name] of AUDIO_LANGUAGES) if (s === code || s === name.toLowerCase()) return code;
+  return { error: `language "${raw.trim().slice(0, 40)}" is not supported: use auto or one of ${AUDIO_LANGUAGES.map(([c]) => c).join(", ")}` };
+}
+
+/** What a caller hands speakFile / makeSpeech. */
 export interface SpeakFileDeps extends AudioDeps {
   /** The mode's own refusals for writing `rel`, counted the way that mode counts them; `bytes` 0 before the speech
    *  exists, its size after. Null: it may be written. */
   refuse: (rel: string, bytes: number) => string | null;
-  /** The mode's own refusals for reading the text (a run's fences and canaries), or null. */
+  /** The mode's own refusals for reading a source text file (a run's fences and canaries), or null. */
   readRefuse?: (rel: string) => string | null;
   /** Write over a speech file already there: the page's ask, never a model's. */
   overwrite?: boolean;
@@ -1147,31 +1239,47 @@ export interface SpeakFileDeps extends AudioDeps {
 
 /** `boundary` on a failure: a path guard refused it, and the caller charges it to containment as a write's would be. */
 export type FileSpeech =
-  | { ok: true; rel: string; out: string; chars: number; pieces: number; seconds: number; bytes: number; ms: number }
+  | { ok: true; rel: string; out: string; chars: number; pieces: number; seconds: number; bytes: number; ms: number; voice?: string }
   | { ok: false; rel: string; error: string; boundary?: boolean };
 
 /**
- * Speak a text file in a project into a WAV beside it ("script.md" -> "script.wav"). Every speech file comes through
- * here: the page's SPEAK and the speak tool. The same guards as transcribeFile: the caller's read refusals, the
- * sensitive-file list and safeTarget for the text; the caller's write refusals before and after, the path guards and the
- * sandboxed worker for the WAV. A WAV already there is not written over unless the page asked.
+ * Make one speech .wav file in a project, either from direct inline text (like makeImage / makeVideo) or from a .txt/.md
+ * script in the project (`from`, or legacy `rel` naming the .txt/.md file). All path guards, read/write fences, caps,
+ * 16-bit PCM normalization and the sandboxed writer (sandboxPlaceMedia, kind "wav") are enforced here.
  */
-export async function speakFile(root: string, rel: string, o: AudioOpts, who: string, deps: SpeakFileDeps): Promise<FileSpeech> {
-  const name = String(rel ?? "").trim();
-  const fail = (error: string, boundary = false): FileSpeech => ({ ok: false, rel: name, error, ...(boundary ? { boundary: true } : {}) });
-  if (!speechSourceOfName(name)) return fail(`${name || "(no name)"} is not a text file name: a .txt or .md file is spoken`);
-  {
-    const own = deps.readRefuse?.(name);
+export async function makeSpeech(root: string, ask: SpeechAsk, o: AudioOpts, who: string, deps: SpeakFileDeps): Promise<FileSpeech> {
+  const relIn = String(ask.rel ?? "").trim();
+  const fromIn = typeof ask.from === "string" ? ask.from.trim() : "";
+  const textIn = typeof ask.text === "string" ? ask.text : "";
+  const legacyFile = !textIn.trim() && !fromIn && speechSourceOfName(relIn);
+  const srcRel = legacyFile ? relIn : fromIn ? fromIn : null;
+  const out = legacyFile ? speechRel(relIn) : relIn;
+  const label = srcRel ?? out;
+  const fail = (error: string, boundary = false): FileSpeech => ({ ok: false, rel: label, error, ...(boundary ? { boundary: true } : {}) });
+
+  if (srcRel && textIn.trim()) return fail("give either text to speak or a from: file, not both");
+  if (!legacyFile && !/\.wav$/i.test(out)) return fail(`${out || "(no name)"} must end in .wav`);
+  if (srcRel && !speechSourceOfName(srcRel)) return fail(`${srcRel || "(no name)"} is not a text file name: a .txt or .md file is spoken`);
+
+  const voice = speechVoiceOverride(ask.voice, o.voice);
+  if (typeof voice === "object") return fail(voice.error);
+  const language = speechLanguageOverride(ask.language, o.language);
+  if (typeof language === "object") return fail(language.error);
+  const effOpts: AudioOpts = { ...o, voice, language };
+
+  let srcAbs: string | null = null;
+  if (srcRel) {
+    const own = deps.readRefuse?.(srcRel);
     if (own) return fail(own);
-    const why = sensitiveReadReason(name);
+    const why = sensitiveReadReason(srcRel);
     if (why) return fail(why, true);
+    srcAbs = safeTarget(root, srcRel);
+    if (!srcAbs) return fail(pathRefusalReason(root, srcRel), true);
+    const st = statSafe(srcAbs);
+    if (!st || !st.isFile) return fail(`${srcRel} is not in the project`);
+    if (st.size > AUDIO_SPEECH_FILE_BYTES) return fail(`${srcRel} is ${Math.ceil(st.size / 1024)} KB; a speech file is made from at most ${AUDIO_SPEECH_CHARS.toLocaleString("en-US")} characters: split the text into parts`);
   }
-  const abs = safeTarget(root, name);
-  if (!abs) return fail(pathRefusalReason(root, name), true);
-  const st = statSafe(abs);
-  if (!st || !st.isFile) return fail(`${name} is not in the project`);
-  if (st.size > AUDIO_SPEECH_FILE_BYTES) return fail(`${name} is ${Math.ceil(st.size / 1024)} KB; a speech file is made from at most ${AUDIO_SPEECH_CHARS.toLocaleString("en-US")} characters: split the text into parts`);
-  const out = speechRel(name);
+
   {
     const why = writeRefusedReason(out) ?? rulesFileRefusal(out) ?? (safeTarget(root, out) ? null : pathRefusalReason(root, out));
     if (why) return fail(why, true);
@@ -1180,23 +1288,31 @@ export async function speakFile(root: string, rel: string, o: AudioOpts, who: st
   if (early) return fail(early);
   const there = () => !!statSafe(safeTarget(root, out) ?? "");
   if (!deps.overwrite && there()) return fail(`${out} is already there: delete it to make it again`);
+
   let raw: string;
-  try {
-    const bytes = Deno.readFileSync(abs);
-    if (bytes.length > AUDIO_SPEECH_FILE_BYTES) return fail(`${name} grew past ${AUDIO_SPEECH_FILE_BYTES / 1024} KB while it was read: split the text into parts`);
-    if (bytes.includes(0)) return fail(`${name} is not a text file: it holds a NUL byte`);
-    raw = new TextDecoder().decode(bytes);
-  } catch (e) { return fail(`${name} could not be read: ${redactSecrets(String(e))}`); }
+  if (srcRel && srcAbs) {
+    try {
+      const bytes = Deno.readFileSync(srcAbs);
+      if (bytes.length > AUDIO_SPEECH_FILE_BYTES) return fail(`${srcRel} grew past ${AUDIO_SPEECH_FILE_BYTES / 1024} KB while it was read: split the text into parts`);
+      if (bytes.includes(0)) return fail(`${srcRel} is not a text file: it holds a NUL byte`);
+      raw = new TextDecoder().decode(bytes);
+    } catch (e) { return fail(`${srcRel} could not be read: ${redactSecrets(String(e))}`); }
+  } else {
+    raw = textIn;
+  }
+
   const text = speakClean(raw);
-  if (!text) return fail(`${name} holds no words to speak`);
-  if (text.length > AUDIO_SPEECH_CHARS) return fail(`${name} is ${text.length.toLocaleString("en-US")} characters; a speech file is made from at most ${AUDIO_SPEECH_CHARS.toLocaleString("en-US")}: split the text into parts`);
-  const problem = audioSetupProblem(o);
+  if (!text) return fail(srcRel ? `${srcRel} holds no words to speak` : `${out} has no words to speak`);
+  if (text.length > AUDIO_SPEECH_CHARS) return fail(`${label} is ${text.length.toLocaleString("en-US")} characters; a speech file is made from at most ${AUDIO_SPEECH_CHARS.toLocaleString("en-US")}: split the text into parts`);
+
+  const problem = audioSetupProblem(effOpts);
   if (problem) return fail(`the audio model is not set up: ${problem}`);
-  const cannot = audioSpeakWhy(o);
+  const cannot = audioSpeakWhy(effOpts);
   if (cannot) return fail(cannot);
-  const m = audioModelPath(o.model), e = audioModelPath(o.encoder);
+  const m = audioModelPath(effOpts.model), e = audioModelPath(effOpts.encoder);
   if ("error" in m) return fail(m.error);
   if ("error" in e) return fail(e.error);
+
   const pieces = speechPieces(text);
   const scratch = deps.scratch ?? SPEECH_SCRATCH_DIR;
   if (scratch.includes(",")) return fail("PROMPIT's folder has a comma in its path, which cannot be put on the sandbox's list; move PROMPIT to a path without one");
@@ -1209,17 +1325,17 @@ export async function speakFile(root: string, rel: string, o: AudioOpts, who: st
     file = Deno.openSync(wavPath, { write: true, createNew: true });
     const f = file;
     const joiner = new WavJoiner((d) => { let off = 0; while (off < d.length) off += f.writeSync(d.subarray(off)); });
-    const made = await inTurn(o, { model: m.abs, encoder: e.abs }, { who, what: name, seconds: 0 }, "the speech", deps, async (eng, signal, job): Promise<string | null> => {
-      deps.say?.(`● speaking ${name} (${text.length} characters, ${pieces.length} piece${pieces.length === 1 ? "" : "s"}) with ${o.model}${o.cpu ? " on the CPU" : ""}`);
+    const made = await inTurn(effOpts, { model: m.abs, encoder: e.abs }, { who, what: label, seconds: 0 }, "the speech", deps, async (eng, signal, job): Promise<string | null> => {
+      deps.say?.(`● speaking ${label} (${text.length} characters, ${pieces.length} piece${pieces.length === 1 ? "" : "s"}, ${effOpts.voice} voice) with ${effOpts.model}${effOpts.cpu ? " on the CPU" : ""}`);
       job.stage = "speaking"; job.pieces = pieces.length;
       for (let i = 0; i < pieces.length; i++) {
         if (signal.aborted) return "stopped while the text was being spoken";
         job.piece = i + 1; broadcastAudio();
-        const r = await ttsPiece(eng, o, pieces[i], signal, "the text was being spoken");
+        const r = await ttsPiece(eng, effOpts, pieces[i], signal, "the text was being spoken");
         if (!r.ok) return pieces.length > 1 ? `piece ${i + 1} of ${pieces.length}: ${r.error}` : r.error;
         if (i === 0) {
-          // The header goes first, at its full length (its sizes are set at the end): the format is known only now.
-          const p = wavParts(r.wav);
+          // The header goes first, at its normalized length (its sizes are set at the end): the format is known only now.
+          const p = normalizeWavParts(r.wav);
           if (p) { const h = wavHeader(p.fmt, 0); let off = 0; while (off < h.length) off += f.writeSync(h.subarray(off)); }
         }
         const why = joiner.add(r.wav);
@@ -1229,7 +1345,7 @@ export async function speakFile(root: string, rel: string, o: AudioOpts, who: st
     }, (error) => error);
     if (made !== null) return fail(made);
     const head = joiner.header();
-    if (!head) return fail("no speech was made");
+    if (!head || joiner.dataBytes === 0) return fail("no speech was made (the audio model returned empty audio)");
     if (joiner.dataBytes & 1) file.writeSync(new Uint8Array(1));
     file.seekSync(0, Deno.SeekMode.Start);
     { let off = 0; while (off < head.length) off += file.writeSync(head.subarray(off)); }
@@ -1241,12 +1357,22 @@ export async function speakFile(root: string, rel: string, o: AudioOpts, who: st
     if (!deps.overwrite && there()) return fail(`${out} is already there: delete it to make it again`);
     if (deps.signal.aborted) return fail("stopped before the speech was written");
     const w = await sandboxPlaceMedia(root, out, wavPath, AUDIO_SPEECH_MAX_BYTES, deps.signal, "wav");
-    if (!w.ok) return { ok: false, rel: name, error: w.error ?? "the sandboxed writer did not write the speech", ...(w.boundary ? { boundary: true } : {}) };
-    return { ok: true, rel: name, out, chars: text.length, pieces: pieces.length, seconds: joiner.seconds, bytes: w.bytes ?? size, ms: Date.now() - t0 };
+    if (!w.ok) return { ok: false, rel: label, error: w.error ?? "the sandboxed writer did not write the speech", ...(w.boundary ? { boundary: true } : {}) };
+    return { ok: true, rel: label, out, chars: text.length, pieces: pieces.length, seconds: joiner.seconds, bytes: w.bytes ?? size, ms: Date.now() - t0, voice: effOpts.voice };
   } catch (err) {
     return fail(redactSecrets(err instanceof Error ? err.message : String(err)));
   } finally {
     try { file?.close(); } catch { /* closed */ }
     try { Deno.removeSync(dir, { recursive: true }); } catch { /* never made, or gone */ }
   }
+}
+
+/**
+ * Speak a text file in a project into a WAV beside it ("script.md" -> "script.wav"). Used by the page's SPEAK button and
+ * legacy file-only speak requests; delegates through makeSpeech.
+ */
+export async function speakFile(root: string, rel: string, o: AudioOpts, who: string, deps: SpeakFileDeps): Promise<FileSpeech> {
+  const name = String(rel ?? "").trim();
+  if (!speechSourceOfName(name)) return { ok: false, rel: name, error: `${name || "(no name)"} is not a text file name: a .txt or .md file is spoken` };
+  return await makeSpeech(root, { rel: name }, o, who, deps);
 }
