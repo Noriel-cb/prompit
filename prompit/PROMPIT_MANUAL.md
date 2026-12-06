@@ -3959,8 +3959,9 @@ then waiting for a seal. A library leaves RECOMMENDED once all its files are in 
   old when this list was made. A newer version arrives only with a newer PROMPIT.
 - **DOMPurify moved from 3.4.17 to 3.5.0** for two security fixes (CVE-2026-144292 and
   CVE-2026-140391, both bypasses of its `SAFE_FOR_TEMPLATES` option). A 3.4.17 copy already
-  on the shelf stays there and is still served: to take 3.5.0, remove `purify.min.js` from
-  the shelf folder, press its arrow again, then press SEAL.
+  on the shelf is kept as it is, and DOMPurify shows under RECOMMENDED again with a line
+  saying so: to take 3.5.0, remove `purify.min.js` from the shelf folder, press its arrow
+  again, then press SEAL.
 - Each download is in the install's audit log (`library-download`, or
   `library-download-failed` with the reason; a fingerprint that does not match is named
   `FINGERPRINT MISMATCH`, and raises a `library-mismatch` alert as well).
@@ -7201,9 +7202,12 @@ PROMPIT starts (text, AUD, DCN and EMB) now:
 **Engine versions with the fixes PROMPIT needs.** Use llama.cpp **b12611 or newer**
 (b12556 is the first build with the fix for CVE-2026-133710, a heap overflow a
 crafted `hrm_text` model file can reach, and b12611 adds more checks there;
-b11972 was the first with the fixes for CVE-2026-126974 and CVE-2026-126975), vLLM **0.33.0 or
-newer** (older copies have published flaws, CVE-2026-130684 among them, that a
-crafted model folder can reach), and sd-cli **master-764 or newer**
+b11972 was the first with the fixes for CVE-2026-126974 and CVE-2026-126975), vLLM **0.34.0 or
+newer** (0.34.0 is the first with the fix for CVE-2026-145037, a chat template a caller could
+pass to `/v1/systemone`; older copies have other published flaws, CVE-2026-130684 among them,
+that a crafted model folder can reach. 0.34.0 renamed the `musespark1x` tool and reasoning
+parser to `musespark`, which PROMPIT does not offer yet: leave those two at none there), and
+sd-cli **master-764 or newer**
 (CVE-2026-70660). PROMPIT does not check which version you installed.
 
 On Windows, PROMPIT starts the system programs it uses (`cmd`, `explorer`,
