@@ -18,6 +18,8 @@
 // How the pins were made (4 November 2026, in the cloud): for each package, the newest stable version no newer than its
 // `latest` tag and published on or before 21 October 2026 (at least 14 days old); the tarball downloaded from the
 // registry, checked against the registry's own `integrity`, and opened to hash the files below.
+// DOMPurify was moved to 3.5.0 on 6 December 2026, the same way (published 22 November, 14 days old; 3.5.0 is the first
+// with the fixes for CVE-2026-144292 and CVE-2026-140391; its purify.min.js matches the GitHub tag's byte for byte).
 
 import { joinPath, lstatSafe, sha256HexBytes } from "./prompit_core.ts";
 import { SCRIPT_DIR } from "./prompit_config.ts";
@@ -43,14 +45,14 @@ export const LIBFETCH_SCRIPT = "prompit_libfetch.ts";
 
 export const LIBRARY_CATALOG: readonly LibEntry[] = [
   {
-    id: "dompurify", label: "DOMPurify", version: "3.4.17", published: "2026-10-12",
+    id: "dompurify", label: "DOMPurify", version: "3.5.0", published: "2026-11-22",
     purpose: "Cleans HTML before a page shows it. Use it with marked.",
     licence: "MPL-2.0 or Apache-2.0",
     pkg: "dompurify", repo: "https://github.com/cure53/DOMPurify",
-    tarball: "https://registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz", tarSize: 335573, tarBytes: 1635328,
-    sha512: "B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==",
+    tarball: "https://registry.npmjs.org/dompurify/-/dompurify-3.5.0.tgz", tarSize: 337941, tarBytes: 1648640,
+    sha512: "LYC0ZkE8P1V42JsRYTwMdme/2ET8SpOc5AA2eOFjP/IadvRd2fwiT4TVz5vkfy0XUx12aS2UaRkTnfVPNOv9vw==",
     files: [
-      { member: "package/dist/purify.min.js", name: "purify.min.js", size: 29828, sha256: "cd37898f9782adf54820c413191b5691803f0f137c799d6edcfd38523b4c2c31" },
+      { member: "package/dist/purify.min.js", name: "purify.min.js", size: 30839, sha256: "f69a46022ab1f53e969c8ebbca98172c8995785a9b3be72ea4a12d25b1a1bf67" },
     ],
   },
   {
