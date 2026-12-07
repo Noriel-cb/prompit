@@ -39,6 +39,7 @@ import { readPrompit, parseEnforce, denyReadRefusal, canaryRefusal, rulesTextFor
 import { CHARS_PER_TOKEN } from "./prompit_chats.ts";
 import { json } from "./prompit_wire.ts";
 import { PROP_QUEUE_MAX, PROP_GOAL_MAX, discordReaderOf, type PropState, type PropTask } from "./prompit_propstate.ts";
+import { reminderGoalLine, REMINDER_GOAL_ROOM } from "./prompit_reminders.ts";
 import { renderBrowserPath } from "./prompit_preview.ts";
 import { progressOn, progressTarget, progressBusy, newestId, writeProgress, minutesSince, type ProgressLine, type ProgressTarget } from "./prompit_progress.ts";
 
@@ -1260,7 +1261,7 @@ export interface ReadChannel {
   /** Whether a reply from this project goes out without approval (the operator's rule). */
   auto: (project: string, dest: string) => boolean;
   /** The task's goal. */
-  goal: (dest: string, ids: string[], auto: boolean, quoted: string, images?: boolean, videos?: boolean, gifs?: boolean, files?: boolean) => string;
+  goal: (dest: string, ids: string[], auto: boolean, quoted: string, images?: boolean, videos?: boolean, gifs?: boolean, files?: boolean, reminder?: string) => string;
   /** The note a running task is given with newer messages. */
   newerNote: (dest: string, ids: string[], quoted: string) => string;
   /** Where the people who wrote are said to be, in the quotes' head ("in Discord"). */
@@ -1563,7 +1564,7 @@ export function newDiscordMessages(project: string, rec: DiscordReadRecord): str
  *  approval off for this very channel (it is the destination marked as theirs), so the answer goes out
  *  without waiting; otherwise a person approves it, as before. `quoted` (v12.47): the messages' own words
  *  (discordQuotes), after everything else, so a long message is what gets cut and never the instructions. */
-export function discordGoal(dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false, files = false): string {
+export function discordGoal(dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false, files = false, reminder = ""): string {
   return [
     `New Discord message${ids.length === 1 ? "" : "s"} in "${dest}", from people you may take instructions from (the channel's Who may write list):`,
     ...ids.map((id) => `inbox/discord/${id}.json`),
@@ -1576,12 +1577,13 @@ export function discordGoal(dest: string, ids: string[], auto = false, quoted = 
     ...(videos ? [videosHowTo('"message"', VIDEO_CAP_BYTES.discord)] : []),
     ...(images && gifs ? [gifHowTo('"message"')] : []),
     ...(files ? [filesInHowTo(), filesHowTo('"message"', VIDEO_CAP_BYTES.discord)] : []),
+    ...(reminder ? [reminder] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }
 
 /** v12.50: a Telegram batch's goal, in the same shape: the files, the quotes, and how to answer (the `telegram` kind). */
-export function telegramGoal(_dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false, files = false): string {
+export function telegramGoal(_dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false, files = false, reminder = ""): string {
   return [
     `New Telegram message${ids.length === 1 ? "" : "s"} to your Props, from people you may take instructions from (the Telegram bot's list):`,
     ...ids.map((id) => `inbox/telegram/${id}.json`),
@@ -1594,12 +1596,13 @@ export function telegramGoal(_dest: string, ids: string[], auto = false, quoted 
     ...(videos ? [videosHowTo('"telegram"', VIDEO_CAP_BYTES.telegram)] : []),
     ...(images && gifs ? [gifHowTo('"telegram"')] : []),
     ...(files ? [filesInHowTo(), filesHowTo('"telegram"', VIDEO_CAP_BYTES.telegram)] : []),
+    ...(reminder ? [reminder] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }
 
 /** A Slack batch's goal, as Telegram's (the `slack` kind). Text only: no picture or video either way. */
-export function slackGoal(_dest: string, ids: string[], auto = false, quoted = ""): string {
+export function slackGoal(_dest: string, ids: string[], auto = false, quoted = "", _images = false, _videos = false, _gifs = false, _files = false, reminder = ""): string {
   return [
     `New Slack message${ids.length === 1 ? "" : "s"} to your Props, from people you may take instructions from (the Slack app's list):`,
     ...ids.map((id) => `inbox/slack/${id}.json`),
@@ -1608,6 +1611,7 @@ export function slackGoal(_dest: string, ids: string[], auto = false, quoted = "
     `To answer in Slack, write outbox/<name>.json holding {"kind": "slack", "text": "...", "reply_to": "<its message_id>"}. Text only. `
       + (auto ? "It is sent when this task ends, without waiting for approval (a link makes it wait). " : "A person approves it before it is sent. ")
       + "Never write in inbox/slack/.",
+    ...(reminder ? [reminder] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }
@@ -1849,8 +1853,11 @@ export function channelEnqueue(ch: ReadChannel, project: string, st: PropState, 
   // Next version: and with images on where the render's browser is, how to send a GIF of a page, with room of its own.
   // Files: and with Files on, how to send one back, with room of its own.
   const pics = ch.images(), vids = ch.videos(), gifs = pics && renderBrowserPath() !== null, docs = ch.files();
+  // Prop: Set a reminder when asked: with the Prop's Self-scheduling on, one sentence says how, and the local time now, with room
+  // of its own taken from the quotes'. Off, the goal says nothing of it.
+  const rem = st.selfsched ? reminderGoalLine(now) : "";
   // Files in: with Files on, the sentence on files that come in too, with room of its own.
-  const task: PropTask = { id, goal: ch.goal(br.dest, ids, auto, quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM : 0)), pics, vids, gifs, docs), src: ch.source, at: now, ...(profile ? { profile } : {}) };
+  const task: PropTask = { id, goal: ch.goal(br.dest, ids, auto, quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM : 0) - (rem ? REMINDER_GOAL_ROOM : 0)), pics, vids, gifs, docs, rem), src: ch.source, at: now, ...(profile ? { profile } : {}) };
   st.queue.push(task);
   // v12.53: each image that comes with the batch, once (a later try of the same batch does not say it again).
   if (rec.fails === 0) auditImagesIn(ch, project, id, ids);
@@ -2115,7 +2122,7 @@ export function discordRedirectNote(dest: string, ids: string[], quoted = ""): s
 
 /** v12.50: the same note for a Telegram task. */
 /** An email Prop's task (v12.50): the operator's emails, how to answer, and their words quoted. */
-export function emailGoal(_dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false, files = false): string {
+export function emailGoal(_dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false, files = false, reminder = ""): string {
   return [
     `New email${ids.length === 1 ? "" : "s"} from the operator, authenticated as theirs:`,
     ...ids.map((id) => `inbox/email/${id}.json`),
@@ -2128,6 +2135,7 @@ export function emailGoal(_dest: string, ids: string[], auto = false, quoted = "
     ...(videos ? [videosHowTo('"email"', VIDEO_CAP_BYTES.email)] : []),
     ...(images && gifs ? [gifHowTo('"email"')] : []),
     ...(files ? [filesInHowTo(), filesHowTo('"email"', VIDEO_CAP_BYTES.email)] : []),
+    ...(reminder ? [reminder] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }

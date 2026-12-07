@@ -5,7 +5,7 @@
 // from prompit_server.ts: the layering only points DOWN, so module init can
 // never meet a binding in its temporal dead zone.
 
-import { AVATARS, AVATAR_INKS, loopDirFor, state, chatKey, CONNECTOR_NAME_RE, DISCORD_ID_RE } from "./prompit_state.ts";
+import { AVATARS, AVATAR_INKS, loopDirFor, state, chatKey, CONNECTOR_NAME_RE, DISCORD_ID_RE, TELEGRAM_ID_RE, SLACK_ID_RE, EMAIL_ADDRESS_RE } from "./prompit_state.ts";
 import { joinPath, waitHolds, isFile } from "./prompit_core.ts";
 import { loopAudit } from "./prompit_record.ts";
 
@@ -125,6 +125,85 @@ export interface PropState {
    *  answers at once or hands it to the task (prompit_run.ts, propQuickAnswer). Off until the operator ticks it; only
    *  `true` is kept. */
   quick?: true;
+  /** SELF-SCHEDULING (Prop: Set a reminder when asked): this Prop's channel tasks may set a reminder for the person who
+   *  asked (prompit_reminders.ts). Off until the operator ticks it; only `true` is kept. */
+  selfsched?: true;
+  /** The reminders this Prop's tasks set, rebuilt field by field on load (sanitizeReminder), at most REMINDER_PROP_MAX.
+   *  Optional on the type so a state built in code need not carry it; loadProp always fills it. */
+  reminders?: PropReminder[];
+}
+
+/** One reminder a Prop's task set for the person who asked (prompit_reminders.ts). The Prop wrote only `text` and the time;
+ *  who it goes to and where (`via`, `place`, `person`) are PROMPIT's own record of the message it was asked in. */
+export interface PropReminder {
+  id: number;
+  /** The words, as the Prop wrote them; PROMPIT's fixed head goes in front when it is sent. */
+  text: string;
+  /** When it is next due, epoch ms. */
+  due: number;
+  /** "HH:MM", local, for one that repeats every day; absent for a one-time reminder. */
+  daily?: string;
+  via: ReminderVia;
+  /** Discord: the destination's nickname; Telegram: "telegram"; Slack: "slack"; Email: the operator's address. */
+  place: string;
+  /** The asker: their Discord, Telegram or Slack ID, or their (the operator's own) email address. */
+  person: string;
+  person_name: string;
+  /** The asking message's ID, as PROMPIT filed it in the project's inbox. */
+  ask: string;
+  on: boolean;
+  /** Who let it go: the operator in OUTBOX, or the connector's reply rule when it was set. */
+  by: "operator" | "rule";
+  /** When it was asked for, epoch ms. */
+  asked: number;
+  /** The due time a send waits for the operator at (set by rule, approval on when it came due); absent otherwise. */
+  waiting?: number;
+}
+export type ReminderVia = "discord" | "telegram" | "slack" | "email";
+
+/** The most reminders one Prop keeps, and one person may have with one Prop. Their own counts, apart from the schedules. */
+export const REMINDER_PROP_MAX = 20;
+export const REMINDER_PERSON_MAX = 5;
+/** A reminder's words: at most this many characters (a message's own limit, OUTBOX_TEXT_MAX). */
+export const REMINDER_TEXT_MAX = 1_900;
+
+/** "HH:MM" in range (one or two hour digits), normalised, or null: never a silent 08:00 (propTimeOf's fallback). */
+export function strictTimeOf(raw: unknown): string | null {
+  const m = /^([0-9]{1,2}):([0-9]{2})$/.exec(typeof raw === "string" ? raw : "");
+  if (!m) return null;
+  const hh = Number(m[1]), mm = Number(m[2]);
+  if (!(hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59)) return null;
+  return String(hh).padStart(2, "0") + ":" + String(mm).padStart(2, "0");
+}
+
+/** A stored reminder, rebuilt field by field, or null when any field is not one (a hand-edited file injects nothing). PURE. */
+export function sanitizeReminder(raw: unknown): PropReminder | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const text = typeof o.text === "string" ? o.text : "";
+  // deno-lint-ignore no-control-regex
+  if (!text.trim() || text.length > REMINDER_TEXT_MAX || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return null;
+  const id = Number(o.id), due = Number(o.due), asked = Number(o.asked);
+  if (!Number.isSafeInteger(id) || id < 1 || !Number.isSafeInteger(due) || due <= 0 || !Number.isSafeInteger(asked) || asked < 0) return null;
+  const via = o.via === "discord" || o.via === "telegram" || o.via === "slack" || o.via === "email" ? o.via : null;
+  if (!via) return null;
+  const place = typeof o.place === "string" ? o.place : "", person = typeof o.person === "string" ? o.person : "";
+  const placeOk = via === "discord" ? CONNECTOR_NAME_RE.test(place) : via === "telegram" ? place === "telegram" : via === "slack" ? place === "slack" : EMAIL_ADDRESS_RE.test(place);
+  const personOk = via === "discord" ? DISCORD_ID_RE.test(person) : via === "telegram" ? TELEGRAM_ID_RE.test(person) : via === "slack" ? SLACK_ID_RE.test(person) : EMAIL_ADDRESS_RE.test(person) && person === place;
+  if (!placeOk || !personOk) return null;
+  const ask = typeof o.ask === "string" && /^[A-Za-z0-9]{1,24}$/.test(o.ask) ? o.ask : null;
+  if (!ask) return null;
+  const by = o.by === "operator" || o.by === "rule" ? o.by : null;
+  if (!by) return null;
+  const daily = o.daily === undefined ? undefined : strictTimeOf(o.daily);
+  if (daily === null) return null;
+  // deno-lint-ignore no-control-regex
+  const person_name = (typeof o.person_name === "string" ? o.person_name : "").replace(/[\x00-\x1f\x7f]/g, "").slice(0, 64) || "?";
+  const waiting = Number(o.waiting);
+  return {
+    id, text, due, ...(daily ? { daily } : {}), via, place, person, person_name, ask, on: o.on === true, by, asked,
+    ...(Number.isSafeInteger(waiting) && waiting > 0 ? { waiting } : {}),
+  };
 }
 
 export const PROFILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$/;
@@ -251,10 +330,24 @@ export function loadProp(project: string): PropState | null {
       ...(typeof j.inboxSeen === "string" && /^[0-9a-f]{64}$/.test(j.inboxSeen) ? { inboxSeen: j.inboxSeen } : {}),
       // v12.70: on only when it says so in so many words.
       ...(j.quick === true ? { quick: true as const } : {}),
+      // Self-scheduling likewise; and the reminders, each rebuilt, a reminder's ID taken once.
+      ...(j.selfsched === true ? { selfsched: true as const } : {}),
+      reminders: loadReminders(j.reminders),
     };
   } catch {
     return null;
   }
+}
+
+/** The stored reminders, each through sanitizeReminder, an ID kept once, at most REMINDER_PROP_MAX. */
+function loadReminders(raw: unknown): PropReminder[] {
+  const out: PropReminder[] = [];
+  for (const r of Array.isArray(raw) ? raw : []) {
+    const rem = sanitizeReminder(r);
+    if (rem && !out.some((x) => x.id === rem.id)) out.push(rem);
+    if (out.length >= REMINDER_PROP_MAX) break;
+  }
+  return out;
 }
 
 /* ---- schedules, the daily ceiling, and failure backoff -------------------
