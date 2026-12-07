@@ -364,6 +364,7 @@ const GUARD_WORDS: Record<string, string> = {
   "speak": "The model asked to read aloud a text file it is not allowed to read.",
   "image": "The model asked to make a picture from a file it is not allowed to read.",
   "video": "The model asked to make a video from a file it is not allowed to read.",
+  "record": "The model asked to record a page with a sound file it is not allowed to read.",
 };
 
 /** One entry per kind PROMPIT raises: the title, what it means, what to do,

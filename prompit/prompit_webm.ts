@@ -148,7 +148,6 @@ export function writeWebm(o: WebmInput): Uint8Array {
   const frameMs = 1000 / o.fps;
   const lastV = o.video[o.video.length - 1];
   const sound = o.sound;
-  const lastA = sound ? sound.pieces[sound.pieces.length - 1] : null;
   // The video lasts its frames; the sound was cut to it before it got here, and its last 20 ms piece may run past by less.
   const durMs = lastV.t / 1000 + frameMs;
   const info = el(ID.Info, el(ID.TimestampScale, uint(1_000_000)), el(ID.MuxingApp, ascii(WEBM_APP)), el(ID.WritingApp, ascii(WEBM_APP)), el(ID.Duration, f64(durMs)));

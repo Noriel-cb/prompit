@@ -70412,8 +70412,18 @@ Deno.test("record: what stops a recording, each with its reason: the write refus
     assertEquals([why(late), late.s.placed.length], ["over max-file-bytes: 10", 0], "refused again with the size, before it is placed");
     const fencedSound = await run(spec({ sound: "clips/voice.wav" }), {}, { readRefuse: (rel) => `${rel} is under deny-read: clips/**` });
     assertEquals([why(fencedSound), fencedSound.s.renders.length], ["sound: clips/voice.wav is under deny-read: clips/**", 0]);
+    // A credential file is never opened, even when it is a plain WAV in the project; a link is not a file in the project.
+    Deno.writeFileSync(joinPath(root, ".env.wav"), plainWav1300(1));
     const secret = await run(spec({ sound: ".env.wav" }));
-    assert(!secret.r.ok && secret.r.error.startsWith("sound: ") && secret.s.renders.length === 0, why(secret));
+    assert(!secret.r.ok && secret.r.error.startsWith("sound: .env.wav holds credentials, so PROMPIT does not open it") && secret.s.renders.length === 0, why(secret));
+    let linked = false;
+    try { Deno.symlinkSync("voice.wav", joinPath(root, "clips/link.wav")); linked = true; } catch { /* Windows without the privilege (os error 1314) */ }
+    if (linked) {
+      const link = await run(spec({ sound: "clips/link.wav" }));
+      // safeTarget refuses any link on the way (the lstat check behind it is the same belt transcribe wears).
+      assertEquals([why(link), link.s.renders.length], ["sound: `clips/link.wav` resolves outside the project root, a symlink or junction on the way to it points elsewhere.", 0], "a link inside the project to a plain WAV in it is not read either");
+    }
+    assert((await run(spec({ rel: "out/ok.webm", sound: "clips/voice.wav" }))).r.ok, "VALIDITY: the same WAV by its own name is recorded");
     const missing = await run(spec({ sound: "clips/none.wav" }));
     assertEquals(why(missing), "sound: clips/none.wav is not a file in the project");
     const odd = await run(spec({ sound: "clips/odd.wav" }));
