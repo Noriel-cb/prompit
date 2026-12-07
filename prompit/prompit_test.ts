@@ -52845,7 +52845,7 @@ Deno.test("reminder: the request's shape: words, the message it was asked in, an
     ["minute 0", { in_minutes: 0 }], ["one past the most", { in_minutes: REMINDER_MINUTES_MAX + 1 }], ["a fraction", { in_minutes: 1.5 }], ["words", { in_minutes: "5" }],
     ["no such day", { at: "2027-02-30 10:00" }], ["no such hour", { at: "2027-03-04 24:00" }], ["another spelling", { at: "2027-03-04T09:30" }],
     ["daily 24:00", { daily: "24:00" }], ["daily 12:60", { daily: "12:60" }], ["daily words", { daily: "noon" }], ["daily 0830", { daily: "0830" }],
-    ["an image", { in_minutes: 5, image: "a.png" }], ["a video", { in_minutes: 5, video: "a.webm" }], ["a file", { in_minutes: 5, file: "a.txt" }],
+    ["an image", { in_minutes: 5, image: "a.png" }], ["a video", { in_minutes: 5, video: "a.webm" }], ["a file", { in_minutes: 5, file: "a.txt" }], ["a GIF", { in_minutes: 5, gif: "a.gif" }],
     ["no message", { in_minutes: 5, reply_to: "" }], ["a name for a message", { in_minutes: 5, reply_to: "Ann" }], ["no words", { in_minutes: 5, text: " " }],
   ] as [string, Record<string, unknown>][]) assert("error" in p(o), why);
   // A person or a place in the request is not read: the item has no field for either.
@@ -53142,6 +53142,19 @@ Deno.test("reminder: the goal's sentence is there only while Self-scheduling is 
     assert(goalWith(true, "51").includes('"kind": "reminder"'), "on: told");
     assert(!goalWith(false, "52").includes("reminder"), "off: the goal says nothing of it");
   });
+});
+
+// Review (hub, merge check of main a9398a5): each channel's goal is pinned on its own, with every other piece on, so a goal
+// that loses the sentence (or cuts it) fails here, not only Telegram's queue.
+Deno.test("reminder: each channel's goal (Discord, Telegram, Slack, Email) carries the sentence it is given, whole and before the quotes, with every other piece on; none without it", () => {
+  const line = REM.reminderGoalLine(new Date(2027, 2, 4, 9, 0).getTime());
+  const quoted = "the quoted words";
+  for (const [name, goal] of [["Discord", SUP.discordGoal], ["Telegram", SUP.telegramGoal], ["Slack", SUP.slackGoal], ["Email", SUP.emailGoal]] as const) {
+    const on = goal("home", ["41"], false, quoted, true, true, true, true, line);
+    assert(on.includes(line), `${name}: told, whole`);
+    assert(on.indexOf(line) < on.indexOf(quoted), `${name}: before the quotes, so the quotes are what a long goal loses`);
+    assert(!goal("home", ["41"], false, quoted, true, true, true, true).includes('"kind": "reminder"'), `${name}: not told without it`);
+  }
 });
 
 Deno.test("reminder: who and where are judged against today's connector settings at the step and when due: Discord's Who may write and the channel the Prop reads, Email's own addresses", async () => {
