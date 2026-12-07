@@ -53266,7 +53266,7 @@ Deno.test("schedule ask: held, never in outbox/; kept OFF and unapproved, with a
     assertEquals(alerts(), 0);
     const raw = schReq({ every_hours: 6, reply_to: "41", goal: "check the feed" });
     schHold(remTask(P, "telegram", ["41"], 13), raw);
-    await finishHeldRem(P, 13, "done_verified");
+    assertEquals(await finishHeldRem(P, 13, "done_verified"), null, "an ask is not a held reply: nothing said of replies");
     const s = loadProp(P)!.schedules;
     assertEquals(s.map((x) => [x.goal, x.kind, x.hours, x.on, x.unapproved, x.asked?.by, x.profile]), [["check the feed", "every", 6, false, true, "Tom in Telegram", undefined]]);
     assertEquals([heldItemsRem(P).length, REM.scheduleTicket(P, sha256HexSync(raw)), exists(joinPath(root, "outbox/s.json"))], [0, null, false], "not held, no record, never in outbox/");

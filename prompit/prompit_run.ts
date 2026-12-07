@@ -3427,7 +3427,8 @@ export async function finishHeldOutbox(project: string, taskId: number, stop: st
   const asks = await settleScheduleAsks(project, taskId, heldItems(project).filter((h) => h.task === taskId), stop === "done_verified" || stop === "done_unverified", stop, Math.max(since, redirectedAt));
   if (asks.size) propBroadcast();
   const mine = heldItems(project).filter((h) => h.task === taskId && h.at >= since);
-  if (!mine.length) return asks.size ? { held: asks.size, released: 0, kept: 0 } : null;
+  // Schedule asks are not replies: a task that held nothing else says nothing of held replies.
+  if (!mine.length) return null;
   const root = projectRoot(project);
   // v12.41: held before the task was last given a newer Discord message, so it answers what that message replaced. It is
   // never released by the task's ending: the operator decides it in OUTBOX. A reply the model wrote again afterwards is
