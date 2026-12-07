@@ -68153,7 +68153,8 @@ Deno.test("office in: no new sentence anywhere: the protocol and every channel g
   const goals = [SUP.discordGoal("d", ids, true, "Q", true, true, true, true), SUP.telegramGoal("d", ids, false, "Q", true, true, true, true), SUP.emailGoal("d", ["e1"], true, "Q", true, true, true, true)];
   // SHA-256 of each, measured on the code this change started from (main a9398a5).
   assertEquals(await Promise.all(protos.map(hex)), ["04e79215c2ba5ee7e07c14e1ea36e91b29622a794c40c51ab2307e55b98774ae", "ed756292adc60b37dee16b7f736c9aee6fdc6cacf72cb575e0b8a2c5ac109c78", "e4a3325e4398650c263db4513ddf37cb4ca5df8176d25dbdf6f45cb37392d4e6", "aa2152a48d1ed9991a134df0cc2be3be7c8857ac52c58afe6bef41fffe4c6e45"], "the protocol");
-  assertEquals(await Promise.all(goals.map(hex)), ["7bfdf2b7e7f437e7f3b9beb72139a8189bc1d0b07bf75f902bac4a71b6eed7aa", "c61f0a96b0edeb5daa15bb8f7034fd516c9f0f15de6bc73941d5505b7f3a8b16", "f5f90bf3c41844bc0ac8afb4cceee441cf6b034bdbdad6a843ea1e30a4dfc80f"], "the goals, every switch on");
+  // Re-measured (PR 29, Prop: Send a folder as a zip): its Files sentence changes the goals with every switch on.
+  assertEquals(await Promise.all(goals.map(hex)), ["97357870acd21974fd4898011ed61e606977d9a02ac888507ea404111a1931a6", "9f899b87a77acafafb6e636af3b8837225017f0c867f5c75e2a65ced219fe060", "f39cc1e4919b5b910b28d060c067a743713459dfa97ca873b4a23bc7af415ed7"], "the goals, every switch on");
   for (const t of [...protos, ...goals]) assert(!/Word|PowerPoint|docx|pptx/.test(t), t);
 });
 
