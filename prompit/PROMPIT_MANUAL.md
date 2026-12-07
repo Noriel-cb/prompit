@@ -8472,7 +8472,7 @@ which checks them again before sending (Discord as an attachment, Telegram as a 
 an attachment to your own addresses only), at most 10 a day per connector. A file goes the way its
 reply goes: where replies go without your approval, so does the file; otherwise it waits in OUTBOX,
 whose row says **with a file** (or **with a page**) and whose APPROVE window shows the whole text. A
-file whose text holds an outside address always waits for you. Press **update code** under DEPLOY,
+file whose text holds an outside address always waits for you, and so does every page. Press **update code** under DEPLOY,
 Courier, once before ticking Files: an older courier does not know files, so PROMPIT refuses the
 tick and the approval until it is updated. A page (`.html`, `.htm`) never goes as written: it goes
 as a **locked page**, PROMPIT's own outer page with no script, holding the Prop's page in a frame
@@ -8512,6 +8512,13 @@ shows each text file's text, and the approval is for that exact list of files: i
 before you press it, it is refused. A text file holding an outside address makes the request wait.
 A courier that knows files but not folders would send the words alone, so PROMPIT refuses the tick
 and the approval until **update code** under DEPLOY, Courier, brings it up to date.
+
+**A page always waits for you.** Whatever your rule for replies, a request that names a page
+(`.html` or `.htm`), packed or not, waits in OUTBOX until you approve it, is never held for a task's end, and the
+courier refuses to send one without your approval on its own as well. The lock's policy says
+`webrtc 'block'`, but Chrome and Edge do not honour that word, so in those browsers a script in a
+locked page can still open a peer-to-peer connection to a server and send whatever the page holds,
+once someone opens it. The APPROVE window for a page says so above its text.
 
 ## 9g. Sealed rules and the record a task leaves
 
