@@ -8557,6 +8557,20 @@ On Discord the file comes from Discord's attachment address, so the first time F
 courier needs a restart. A file is untrusted input, like a picture or a message's words: text in it
 can try to instruct the model, and a file can hold far more text than a message.
 
+**Word and PowerPoint files people send.** Under the same tick and the same rules, a `.docx` or
+`.pptx` (20 MB at most) is read by the courier for its words, and only the words reach the Prop:
+they are kept as a text file (`<message id>-f1.txt`), with one line under the quote that says it is
+the text of a Word or PowerPoint file and that pictures, layout, comments and notes are not in it.
+A Word heading starts with `#`; a deck's slides are marked `Slide 1`, `Slide 2` in its own order.
+Only the text in the document's runs is read: field codes, deleted text, comments, headers,
+footnotes, speaker notes, macros and anything the file links to are never read, run or followed.
+Hidden text in a Word file is read like the rest, and text inside pictures, charts and SmartArt is
+not read at all. A file that is damaged, encrypted, packed in a way that is not read, or unpacks to
+more than it says is not taken, with a line that says why, and the message is delivered all the
+same. The `file-in` audit line says the file came from a Word or PowerPoint file, with that file's
+size and the start of its SHA-256. A document is untrusted input like a message's words. The
+older `.doc`, `.ppt`, files with macros (`.docm`, `.pptm`) and Excel files stay named and dropped.
+
 ## 9g. Sealed rules and the record a task leaves
 
 **Sealing.** `prompit_sign.ts seal <project> <key>` signs the project's PROMPIT.md

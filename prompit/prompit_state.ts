@@ -2003,6 +2003,9 @@ export const CONNECTOR_FILE_IN_MAX_BYTES = 4 * 1024 * 1024;
 export const CONNECTOR_FILES_IN_PER_MESSAGE = 4;
 export const CONNECTOR_FILES_IN_PER_DAY = 40;
 export const FILE_IN_EXTS = ["txt", "md", "csv", "json"] as const;
+/** Word and PowerPoint files in: the largest .docx or .pptx the courier reads for its words (courier/office.ts
+ *  OFFICE_IN_MAX_BYTES; pinned by a test). Only the words are written, as a text file within CONNECTOR_FILE_IN_MAX_BYTES. */
+export const CONNECTOR_OFFICE_IN_MAX_BYTES = 20 * 1024 * 1024;
 
 /** v12.70, `progress` (the operator, 24 October 2026: "I can't even see or know if the agent received the message or is
  *  working on it already"). One switch per connector, Discord and Telegram (and Slack, 26 November 2026), absent = off. On, the courier reacts with a
