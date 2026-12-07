@@ -41643,7 +41643,8 @@ Deno.test("support v12.53: the sentence a goal gains about images fits the room 
   assert(batch >= 5, "VALIDITY: the batch size was found: " + batch);
   // Re-aimed in v12.85: and the videos' room beside it (its own test below). Re-aimed next version (GIF): and the GIFs'.
   // Re-aimed (files out): and the files' room beside them (its own test).
-  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM : 0)), pics, vids, gifs, docs)"), "the queue takes the room from the quotes (SOURCE PIN)");
+  // Re-aimed (files in): and the room of the sentence on files that come in, under the same switch (its own test).
+  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM : 0)), pics, vids, gifs, docs)"), "the queue takes the room from the quotes (SOURCE PIN)");
   const ids = (len: number) => Array.from({ length: batch }, (_, i) => String(10 ** (len - 1) + i));
   for (const [name, goal, idLen] of [["discord", SUP.discordGoal, 20], ["telegram", SUP.telegramGoal, 20], ["email", SUP.emailGoal, 15]] as const) {
     const withPics = "Q".repeat(2_400 - SUP.IMAGES_HOWTO_ROOM), without = "Q".repeat(2_400);
@@ -67330,6 +67331,197 @@ Deno.test({
       }
     });
   },
+});
+
+/* ---- Files in: text files that come with a message ----------------------------------------------------------------- */
+import { CONNECTOR_FILE_IN_MAX_BYTES as FIN_MAX7, CONNECTOR_FILES_IN_PER_MESSAGE as FIN_PER7, CONNECTOR_FILES_IN_PER_DAY as FIN_DAY7, FILE_IN_EXTS as FIN_EXTS7 } from "./prompit_state.ts";
+
+Deno.test("files in: PROMPIT and the courier agree on the limits and kinds; a file's name is never a message's or a picture's to any inbox scanner", async () => {
+  assertEquals([FIN_MAX7, FIN_PER7, FIN_DAY7, [...FIN_EXTS7]], [CIMG1253.FILE_IN_MAX_BYTES, CIMG1253.FILES_IN_PER_MESSAGE, CIMG1253.FILES_IN_PER_DAY, [...CIMG1253.FILE_IN_EXTS]]);
+  assertEquals([FIN_MAX7, FIN_PER7, FIN_DAY7], [4 * 1024 * 1024, 4, 40], "the numbers the brief gave");
+  // The names the courier writes, for every kind of message stem there is.
+  const stems = ["1234567890123456789", "12345678901234567890", "41", "7001", "e12", "12"];
+  const names = stems.flatMap((s) => [1, 2, 3, 4].flatMap((n) => (["txt", "md", "csv", "json"] as const).map((e) => CIMG1253.fileInName(s, n, e))));
+  assertEquals(names.length, 96, "VALIDITY: every name");
+  const support = Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url));
+  const scanners: RegExp[] = [
+    /^\d{17,20}(\.\d+)?\.json$/, /^e\d{1,15}(\.\d+)?\.json$/, /^(\d{17,20}|e\d{1,15})\.json$/, /^\d{1,20}\.json$/, /^e\d{1,15}\.json$/, /^\d{17,20}\.json$/, /^(\d{1,15})\.json$/,
+    ...[SUP.DISCORD_CH, SUP.TELEGRAM_CH, SUP.SLACK_CH, SUP.EMAIL_CH].map((c) => c.fileRe),
+  ];
+  // VALIDITY: the message patterns in prompit_support.ts are among those tried.
+  for (const lit of ["/^\\d{17,20}(\\.\\d+)?\\.json$/", "/^e\\d{1,15}(\\.\\d+)?\\.json$/", "/^(\\d{17,20}|e\\d{1,15})\\.json$/"]) assert(support.includes(lit), "a pattern of prompit_support.ts: " + lit);
+  for (const name of names) {
+    for (const re of scanners) assert(!re.test(name), `${name} would be taken for a message by ${re}`);
+    for (const s of stems) assert(!IMG1253.inboxImageRe(s).test(name), `${name} would be taken for a picture of ${s}`);
+  }
+  assert(SUP.DISCORD_CH.fileRe.test("1234567890123456789.json") && IMG1253.inboxImageRe("41").test("41-1.png"), "VALIDITY: the scanners take what they are for");
+  // And the courier's own writer writes exactly such a name, once.
+  const d = tmp1253("finname");
+  try {
+    const r = await CIMG1253.takeFiles(d, "41", [{ ext: "json", get: () => Promise.resolve({ bytes: new TextEncoder().encode("{}") }) }], 0);
+    assertEquals([r.files, ls1253(d)], [["41-f1.json"], ["41-f1.json"]]);
+  } finally { Deno.removeSync(d, { recursive: true }); }
+});
+
+Deno.test("files in: every helper that follows a message's pictures follows its text files: checked again, carried and named for the inbox, listed apart with their notes, dropped, swept when orphaned, moved when settled", () => {
+  const src = tmp1253("finsrc"), dst = tmp1253("findst"), settled = tmp1253("finset");
+  try {
+    Deno.writeFileSync(joinPath(src, "e12-1.png"), pic1253("png", 300));
+    Deno.writeTextFileSync(joinPath(src, "e12-f1.csv"), "a,b\n1,2\n");
+    Deno.writeTextFileSync(joinPath(src, "e12-f2.md"), "# plan\n");
+    Deno.writeFileSync(joinPath(src, "e12-f3.txt"), Uint8Array.from([0x61, 0x00]));          // a NUL byte: not text
+    Deno.writeFileSync(joinPath(src, "e12-f4.json"), Uint8Array.from([0xff, 0xfe, 0x7b]));     // not UTF-8
+    Deno.writeTextFileSync(joinPath(src, "e13-f1.txt"), "another message's");
+    Deno.writeFileSync(joinPath(src, "e14-f1.txt"), new Uint8Array(0));
+    Deno.writeFileSync(joinPath(src, "e15-f1.txt"), new Uint8Array(FIN_MAX7 + 1).fill(0x61));
+    Deno.writeFileSync(joinPath(src, "e15-f2.txt"), new Uint8Array(FIN_MAX7).fill(0x61));
+    const o = { images: ["e12-1.png"], files: ["e12-f1.csv", "e12-f2.md", "e12-f3.txt", "e12-f4.json", "e13-f1.txt", "../e12-f1.csv", "e12-f5.txt", "e12-1.png", "e12-f1.CSV", 7, "e12-f1.csv"], file_notes: ["file 5 not taken: it is not UTF-8 text", "a\u0000b"] };
+    assertEquals(IMG1253.messageFiles(src, "e12", o), ["e12-f1.csv", "e12-f2.md"], "only the message's own, real text, once");
+    assertEquals([IMG1253.messageFiles(src, "e14", { files: ["e14-f1.txt"] }), IMG1253.messageFiles(src, "e15", { files: ["e15-f1.txt", "e15-f2.txt"] })], [[], ["e15-f2.txt"]], "empty, and one byte past the size, are not; exactly the size is");
+    assertEquals([IMG1253.messageFiles(src, "e12", {}), IMG1253.messageFiles(src, "../e12", { files: ["e12-f1.csv"] })], [[], []]);
+    assertEquals(IMG1253.messageImages(src, "e12", o), ["e12-1.png"], "VALIDITY: the picture beside them is still the picture");
+    if (Deno.build.os !== "windows") {
+      Deno.symlinkSync(joinPath(src, "e12-f1.csv"), joinPath(src, "e16-f1.csv"));
+      assertEquals(IMG1253.messageFiles(src, "e16", { files: ["e16-f1.csv"] }), [], "a link is not a plain file");
+      Deno.removeSync(joinPath(src, "e16-f1.csv"));
+    }
+    // Carried with a route, named for the message's file THERE, never over one already there.
+    Deno.writeTextFileSync(joinPath(dst, "12-f2.md"), "already here");
+    const carried = IMG1253.carryImages(src, "e12", dst, "12", IMG1253.messageAttachments(src, "e12", o));
+    assertEquals(carried, ["12-1.png", "12-f1.csv", "12-f2.md"]);
+    assertEquals([Deno.readTextFileSync(joinPath(dst, "12-f1.csv")), Deno.readTextFileSync(joinPath(dst, "12-f2.md"))], ["a,b\n1,2\n", "already here"]);
+    Deno.writeFileSync(joinPath(src, "e17-f1.txt"), Uint8Array.from([0xff]));
+    assertEquals(IMG1253.carryImages(src, "e17", dst, "17", ["e17-f1.txt", "../x.txt"]), [], "a file that is no longer text is not carried even when handed in");
+    assertEquals(ls1253(dst).filter((n) => n.endsWith(".tmp")), []);
+    // Listed apart from the pictures, with the courier's notes on the files, cleaned.
+    assertEquals(IMG1253.routedImageFields(carried, o), { images: ["12-1.png"], files: ["12-f1.csv", "12-f2.md"], file_notes: ["file 5 not taken: it is not UTF-8 text", "a b"] });
+    assertEquals(IMG1253.routedImageFields(["12-1.png"], { images: ["x"] }), { images: ["12-1.png"] }, "VALIDITY: pictures alone, as before");
+    // Moved with a settled message.
+    IMG1253.moveImagesOf(dst, settled, "12");
+    assertEquals([ls1253(settled), ls1253(dst)], [["12-1.png", "12-f1.csv", "12-f2.md"], []]);
+    // Dropped with the message: only that message's.
+    IMG1253.dropImagesOf(src, "e12");
+    assert(!ls1253(src).some((n) => n.startsWith("e12-")) && ls1253(src).includes("e13-f1.txt"), "all of e12's went, e13's stays: " + ls1253(src).join(" "));
+    // Swept once old with no message beside it; a message's own stays.
+    Deno.writeTextFileSync(joinPath(src, "e13.json"), "{}");
+    Deno.writeTextFileSync(joinPath(src, "e20-f1.txt"), "orphan");
+    Deno.writeTextFileSync(joinPath(src, "notes.txt"), "not the courier's");
+    const now = Date.now();
+    assertEquals(IMG1253.sweepOrphanImages(src, now), 0, "young: perhaps half of a message still arriving");
+    const swept = IMG1253.sweepOrphanImages(src, now + IMG1253.ORPHAN_IMAGE_MS + 1000);
+    assert(!ls1253(src).includes("e20-f1.txt") && ls1253(src).includes("e13-f1.txt") && ls1253(src).includes("notes.txt"), `old and alone goes; a message's own and a stranger name stay (${swept}): ` + ls1253(src).join(" "));
+  } finally { for (const d of [src, dst, settled]) Deno.removeSync(d, { recursive: true }); }
+});
+
+Deno.test("files in: a Telegram message's text file goes with it into its Prop's inbox, checked again; a command's is cleared; the task is told where it is under the quote, the goal says how to read it, QUICK ANSWERS is not tried, and the record has one file-in line", async () => {
+  await withTelegram1250(({ A, rootA, courier, drop, deps, stA }) => {
+    const now = Date.now();
+    const inDir = joinPath(courier, TG1250.TELEGRAM_IN), inbox = joinPath(rootA, "inbox/telegram");
+    const csv = new TextEncoder().encode("name,score\nann,3\n");
+    SUP.channelFirstLook(SUP.TELEGRAM_CH, A, now);
+    drop("7811", "@pip sum these", { files: ["7811-f1.csv", "7811-f2.txt", "../../evil.txt"], file_notes: ["file 3 not taken: it is not UTF-8 text"] });
+    Deno.writeFileSync(joinPath(inDir, "7811-f1.csv"), csv);
+    Deno.writeFileSync(joinPath(inDir, "7811-f2.txt"), Uint8Array.from([0x61, 0x00]));
+    drop("7812", "/props", { files: ["7812-f1.txt"] });
+    Deno.writeTextFileSync(joinPath(inDir, "7812-f1.txt"), "a command's");
+    drop("7813", "@pip nothing came", { files: ["7813-f1.txt"] });
+    assertEquals(TG1250.telegramIntake(courier, deps, now), { routed: 2, commands: 1, dropped: 0 });
+    assertEquals(ls1253(inbox), ["7811-f1.csv", "7811.json", "7813.json"], "only the file that is text, beside its message; nothing of the command's");
+    assert(!("files" in JSON.parse(Deno.readTextFileSync(joinPath(inbox, "7813.json")))), "the courier's own list stays behind");
+    Deno.removeSync(joinPath(inbox, "7813.json"));
+    const m = JSON.parse(Deno.readTextFileSync(joinPath(inbox, "7811.json")));
+    assertEquals([m.text, m.files, m.file_notes, "images" in m], ["sum these", ["7811-f1.csv"], ["file 3 not taken: it is not UTF-8 text"], false], "the names beside it now, never the courier's own list");
+    assert(same1253(Deno.readFileSync(joinPath(inbox, "7811-f1.csv")), csv));
+    assertEquals(ls1253(inDir), [], "the courier's folder is cleared of every message and every file");
+    assert(writeRefused1230("inbox/telegram/7811-f1.csv") !== null, "no model writes there");
+    const st = stA as unknown as Parameters<typeof SUP.channelEnqueue>[2];
+    assert(SUP.channelEnqueue(SUP.TELEGRAM_CH, A, st, { busy: false, running: false }, now), "VALIDITY: queued");
+    const task = (st as unknown as { queue: { id: number; goal: string }[] }).queue[0];
+    assert(task.goal.includes("> sum these\n> [a file came with it: inbox/telegram/7811-f1.csv]\n> [file 3 not taken: it is not UTF-8 text]"), "under its quote, in PROMPIT's brackets: " + task.goal);
+    assert(task.goal.includes(SUP.filesInHowTo()) && task.goal.includes("read it with the read verb"), task.goal);
+    assert(!task.goal.includes("name,score"), "PROMPIT quotes no file's words: the Prop reads it");
+    const audit = auditOf1253(A);
+    assert(audit.includes(`file-in\t#${task.id}: inbox/telegram/7811-f1.csv (1 KB, sha256 ${sha256HexBytes(csv).slice(0, 16)}) came with Telegram message 7811`), "one line for the file in, with the hash of its bytes: " + audit.slice(-500));
+    assertEquals(audit.split("file-in").length - 1, 1, "once");
+    // QUICK ANSWERS: a call with no tools cannot read it, so the batch goes to the task.
+    const q = SUP.quickInput(SUP.TELEGRAM_CH, A, task.id);
+    assert("skip" in q && /came with a file/.test(q.skip), JSON.stringify(q));
+    // Settled: the file goes with its message.
+    assertEquals(SUP.moveSettled(SUP.TELEGRAM_CH, A, task.id, ["7811"]), 1);
+    assertEquals([ls1253(inbox), ls1253(joinPath(inbox, "settled"))], [["settled"], ["7811-f1.csv", "7811.json"]]);
+  }, { files: true });
+});
+
+Deno.test("files in: an email's text files are named again for its file in the inbox (e12 is 12.json, so 12-f1.md); a hall's go to the Prop the message was for, and the hall's copy carries no courier list", async () => {
+  await withEmail1250(({ A, rootA, rootB, courier, drop }) => {
+    const inDir = joinPath(courier, EM1250.EMAIL_IN);
+    drop("e12", "@pip the plan", { files: ["e12-f1.md"], file_notes: ["file 2 not taken: its character set is windows-1252, not UTF-8"] });
+    Deno.writeTextFileSync(joinPath(inDir, "e12-f1.md"), "# Plan\n");
+    drop("e13", "from a stranger", { author: "eve@example.com", files: ["e13-f1.txt"] });
+    Deno.writeTextFileSync(joinPath(inDir, "e13-f1.txt"), "eve's");
+    assertEquals(EM1250.emailIntake(courier), { routed: 1, dropped: 1 });
+    assertEquals(ls1253(joinPath(rootA, "inbox/email")), ["12-f1.md", "12.json"]);
+    const m = JSON.parse(Deno.readTextFileSync(joinPath(rootA, "inbox/email/12.json")));
+    assertEquals([m.files, m.file_notes], [["12-f1.md"], ["file 2 not taken: its character set is windows-1252, not UTF-8"]]);
+    assertEquals([ls1253(inDir), ls1253(joinPath(rootB, "inbox/email"))], [[], []], "the courier's folder is cleared, and the other Prop got nothing");
+    assert(SUP.quotesOf(SUP.EMAIL_CH, A, ["12"]).includes("> [a file came with it: inbox/email/12-f1.md]"));
+  }, { files: true });
+  await withHall1244(({ A, rootA, rootB, courier, drop, deps }) => {
+    const hallIn = joinPath(courier, HALL1244.HALL_IN);
+    const id = ids1244(Date.now())(1);
+    drop(id, "@pip read this", { files: [id + "-f1.txt", id + "-f2.json"], file_notes: ["1 more not taken: at most 4 files a message"] });
+    Deno.writeTextFileSync(joinPath(hallIn, id + "-f1.txt"), "notes");
+    Deno.writeTextFileSync(joinPath(hallIn, id + "-f2.json"), '{"a":1}');
+    assertEquals(HALL1244.hallIntake(courier, deps, Date.now()).routed, 1);
+    assertEquals(ls1253(joinPath(rootA, "inbox/discord")), [id + "-f1.txt", id + "-f2.json", id + ".json"]);
+    const m = JSON.parse(Deno.readTextFileSync(joinPath(rootA, `inbox/discord/${id}.json`)));
+    assertEquals([m.files, m.file_notes], [[id + "-f1.txt", id + "-f2.json"], ["1 more not taken: at most 4 files a message"]]);
+    assertEquals([ls1253(hallIn), ls1253(joinPath(rootB, "inbox/discord"))], [[], []]);
+    assert(SUP.quotesOf(SUP.DISCORD_CH, A, [id]).includes(`> [2 files came with it: inbox/discord/${id}-f1.txt, inbox/discord/${id}-f2.json]`));
+    // A list of names the courier wrote, with none of its files there, is never copied into the Prop's inbox.
+    const id2 = ids1244(Date.now())(2);
+    drop(id2, "@pip and this", { files: [id2 + "-f1.txt", "../../secret.txt"] });
+    assertEquals(HALL1244.hallIntake(courier, deps, Date.now()).routed, 1);
+    assert(!("files" in JSON.parse(Deno.readTextFileSync(joinPath(rootA, `inbox/discord/${id2}.json`)))), "the courier's own list stays behind");
+  });
+});
+
+Deno.test("files in: the goal's sentence on files that come in is there only while Files is on, and fits the room of its own the quotes give up for it", () => {
+  const s = SUP.filesInHowTo();
+  assert(s.length <= SUP.FILES_IN_HOWTO_ROOM, `${s.length} characters, room for ${SUP.FILES_IN_HOWTO_ROOM}`);
+  assert(s.includes("named under its quote") && s.includes("read verb"), s);
+  const src = Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url));
+  assert(src.includes("(docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM : 0)"), "the queue takes its room from the quotes (SOURCE PIN)");
+  const batch = Number(/export const DISCORD_TASK_BATCH = (\d+)/.exec(src)?.[1] ?? 0);
+  assert(batch >= 5, "VALIDITY: the batch size was found: " + batch);
+  const ids = Array.from({ length: batch }, (_, i) => String(10 ** 19 + i));
+  for (const [name, goal] of [["discord", SUP.discordGoal], ["telegram", SUP.telegramGoal], ["email", SUP.emailGoal]] as const) {
+    // Re-aimed (GIF merged first): the goals take a gifs switch before files, and every switch on gives up its room.
+    const quotes = "Q".repeat(2_400 - SUP.IMAGES_HOWTO_ROOM - SUP.VIDEOS_HOWTO_ROOM - SUP.GIF_HOWTO_ROOM - SUP.FILES_HOWTO_ROOM - SUP.FILES_IN_HOWTO_ROOM);
+    const all = goal("d".repeat(32), ids, true, quotes, true, true, true, true);
+    assert(all.includes(s) && all.endsWith(quotes) && all.length <= GOAL_MAX1253, `${name}: ${all.length} of ${GOAL_MAX1253}`);
+    assert(!goal("d", ids, true, "", true, true, true, false).includes(s), name + ": nothing about files in while Files is off");
+  }
+  assert(!SUP.slackGoal("d", ["1"], true, "").includes(s), "Slack stays text only");
+});
+
+Deno.test("files in: Discord's attachment host is on the courier's run line under Files as under Images: a Prop channel or a hall, Discord on; never for a support channel alone; and the record says so", () => {
+  const rootA = tmp1253("finplan");
+  try {
+    const key = (n: string) => "key:" + n;
+    const butler = { name: "work", kind: "bot", channel: ch1230(1), read: { mode: "butler", project: "key:A", allow_from: [ch1230(9)] } };
+    const support = { name: "help", kind: "bot", channel: ch1230(2), read: { mode: "support", project: "key:A" } };
+    const hall = { name: "hall", kind: "bot", channel: ch1230(3), read: { mode: "hall", project: "key:A", allow_from: [ch1230(9)], members: [{ project: "key:A", address: "pip" }] } };
+    const plan = (discord: Record<string, unknown>) => DEP1250.connectorsPlan(sanitizeConnectors({ discord: { enabled: true, mine_daily_cap: 5, ...discord }, grants: {} })!, { A: rootA }, key);
+    const host = DEP1250.DISCORD_IMAGE_NET_HOST;
+    assertEquals([plan({ destinations: [butler], files: true }).net.includes(host), plan({ destinations: [hall], files: true }).net.includes(host)], [true, true], "Files on, Images off: the host");
+    assertEquals(plan({ destinations: [butler] }).net.includes(host), false, "VALIDITY: both off, no host");
+    assertEquals(plan({ destinations: [support], files: true }).net.includes(host), false, "a support channel alone: strangers, no host");
+    assertEquals(plan({ enabled: false, destinations: [butler], files: true }).net.includes(host), false, "Discord off: no host");
+    assertEquals(courierRunLine(plan({ destinations: [butler], files: true })).includes("," + host), true, "in the courier's permission line");
+    const dep = Deno.readTextFileSync(new URL("./prompit_deploy.ts", import.meta.url));
+    assert(dep.includes('filesSwitched("Discord", wasFiles, next.discord.enabled && next.discord.files === true, plan.net.includes(DISCORD_IMAGE_NET_HOST));'), "Discord's record names the new address (SOURCE PIN)");
+  } finally { Deno.removeSync(rootA, { recursive: true }); }
 });
 
 Deno.test("files (page): each connector's window has a Files switch titled Files with no sentence under it, right after Videos; it opens on what is saved, counts as a change, and Save sends it; OUTBOX says with a file or with a page and the approval names the hash it showed", () => {

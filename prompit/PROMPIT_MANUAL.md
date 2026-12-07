@@ -8528,6 +8528,24 @@ courier refuses to send one without your approval on its own as well. The lock's
 locked page can still open a peer-to-peer connection to a server and send whatever the page holds,
 once someone opens it. The APPROVE window for a page says so above its text.
 
+**Text files people send.** The same **Files** tick also lets text files in. A `.txt`, `.md`,
+`.csv` or `.json` file that comes with a message is kept beside it in the Prop's `inbox/<app>/`
+when it is real text (UTF-8, no NUL byte, not empty), 4 MB at most, 4 a message and 40 a day per
+connector, counted apart from pictures. It is taken only from people who may already instruct that
+Prop, exactly as a picture is: a Discord channel's **Who may write** (a Prop channel or a hall),
+Telegram's list, your own authenticated email. A support channel, an issue desk and Slack never
+take one. PROMPIT names the file itself (`<message id>-f1.csv`); the sender's name decides only
+which of the four it is. The Prop is told where each file is under the message's quote and reads
+it with the read verb; PROMPIT never quotes a file's words. A message that came with a file is not
+tried as a quick answer. Each file handed to a task leaves one `file-in` line in the audit, with its
+size and the start of its SHA-256. Anything else that comes with a message is named and dropped, as
+before, and so is a file that is too large, not text, or past the counts, with one line under the
+quote that says why. Email keeps a text file only when its character set is UTF-8 or US-ASCII, and
+an email larger than the courier reads is not read at all, so a file in one is smaller than 4 MB.
+On Discord the file comes from Discord's attachment address, so the first time Files is on the
+courier needs a restart. A file is untrusted input, like a picture or a message's words: text in it
+can try to instruct the model, and a file can hold far more text than a message.
+
 ## 9g. Sealed rules and the record a task leaves
 
 **Sealing.** `prompit_sign.ts seal <project> <key>` signs the project's PROMPIT.md

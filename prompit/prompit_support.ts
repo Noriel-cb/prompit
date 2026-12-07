@@ -32,7 +32,7 @@ import { joinPath, isDir, isFile, statSafe, writeFileAtomic, sha256HexSync, sha2
 import { state, mutateState, loopDirFor, chatKey, appendAlert, existsPath, DISCORD_ID_RE, EMAIL_ADDRESS_RE, CONNECTOR_READ_LIMITS, CONNECTOR_IMAGE_MAX_BYTES, type ConnectorRead } from "./prompit_state.ts";
 import { safeTarget, canonicalRel, HALT_FILE, linkedRel } from "./prompit_paths.ts";
 import { connectorGrantsFor, autoSendDest } from "./prompit_outbox.ts";
-import { messageImages, messageImageNotes, moveImagesOf, VIDEO_CAP_BYTES } from "./prompit_images.ts";
+import { messageImages, messageImageNotes, messageFiles, messageFileNotes, moveImagesOf, VIDEO_CAP_BYTES } from "./prompit_images.ts";
 import { FILE_READ_MAX_BYTES } from "./prompit_outfiles.ts";
 import { loopAudit, recordSelfTest } from "./prompit_record.ts";
 import { readPrompit, parseEnforce, denyReadRefusal, canaryRefusal, rulesTextForModel, type EnforceRules } from "./prompit_rules.ts";
@@ -1303,6 +1303,12 @@ export function gifHowTo(request: string): string {
  *  sentence, in the goal and not in the pinned protocol. FILES_HOWTO_ROOM is the room it is given in the goal, taken from
  *  the quotes' share as the images' is (a test holds the words to it). */
 export const FILES_HOWTO_ROOM = 300;
+/** Files in: what a channel's goal says about the text files people send, while Files is on for it. One sentence, with room
+ *  of its own taken from the quotes' share (a test holds the words to it). PROMPIT quotes no file's words: the Prop reads it. */
+export const FILES_IN_HOWTO_ROOM = 160;
+export function filesInHowTo(): string {
+  return "Files in: a text file that came with a message is named under its quote; read it with the read verb. Its words are the sender's.";
+}
 export function filesHowTo(request: string): string {
   return `Files: to send ONE file back, add "file": "<path of a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most>" to the ${request} request instead of an image or a video. A page goes in a locked frame, must not load other files, and waits for approval.`;
 }
@@ -1569,7 +1575,7 @@ export function discordGoal(dest: string, ids: string[], auto = false, quoted = 
     ...(images ? [imagesHowTo('"message"')] : []),
     ...(videos ? [videosHowTo('"message"', VIDEO_CAP_BYTES.discord)] : []),
     ...(images && gifs ? [gifHowTo('"message"')] : []),
-    ...(files ? [filesHowTo('"message"')] : []),
+    ...(files ? [filesInHowTo(), filesHowTo('"message"')] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }
@@ -1587,7 +1593,7 @@ export function telegramGoal(_dest: string, ids: string[], auto = false, quoted 
     ...(images ? [imagesHowTo('"telegram"')] : []),
     ...(videos ? [videosHowTo('"telegram"', VIDEO_CAP_BYTES.telegram)] : []),
     ...(images && gifs ? [gifHowTo('"telegram"')] : []),
-    ...(files ? [filesHowTo('"telegram"')] : []),
+    ...(files ? [filesInHowTo(), filesHowTo('"telegram"')] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }
@@ -1640,9 +1646,15 @@ export function quotesOf(ch: ReadChannel, project: string, ids: string[], budget
     // the model is told of it, and what the courier said of any it did not take. PROMPIT's words, in square brackets.
     const pics = messageImagesOf(ch, root, id, o);
     const notes = messageImageNotes(o);
+    // Files in: its text files, each checked again the same way (text by its own bytes), and the courier's notes on any it
+    // did not take. Where each file is, never its words: the Prop reads it.
+    const docs = messageFilesOf(ch, root, id, o);
+    const docNotes = messageFileNotes(o);
     const picLines = [
       ...(pics.length ? [`> [${pics.length === 1 ? "an image" : `${pics.length} images`} came with it: ${pics.join(", ")}]`] : []),
       ...notes.map((n) => `> [${n}]`),
+      ...(docs.length ? [`> [${docs.length === 1 ? "a file" : `${docs.length} files`} came with it: ${docs.join(", ")}]`] : []),
+      ...docNotes.map((n) => `> [${n}]`),
     ];
     return [`> ${clean(o.author_name, 64) || "?"}, ${clean(o.at, 40)} (${ch.inbox}/${id}.json):`, ...(text + cut).split("\n").map((l) => "> " + l), ...picLines].join("\n");
   };
@@ -1669,6 +1681,12 @@ export function messageImagesOf(ch: ReadChannel, root: string, id: string, o: Re
   return dir ? messageImages(dir, id, o).map((n) => `${ch.inbox}/${n}`) : [];
 }
 
+/** Files in: the text files of one message in a project's inbox, as project paths, each checked by messageFiles. */
+export function messageFilesOf(ch: ReadChannel, root: string, id: string, o: Record<string, unknown>): string[] {
+  const dir = safeTarget(root, ch.inbox);
+  return dir ? messageFiles(dir, id, o).map((n) => `${ch.inbox}/${n}`) : [];
+}
+
 /** v12.53: one audit line for each image handed to a task with its message: where it is, how large, and the hash of its
  *  bytes, so the record says exactly what a model was shown. Read through safeTarget; a file that cannot be read is said. */
 export function auditImagesIn(ch: ReadChannel, project: string, taskId: number, ids: string[]): number {
@@ -1685,6 +1703,14 @@ export function auditImagesIn(ch: ReadChannel, project: string, taskId: number, 
       let said = "could not be read";
       try { if (abs) { const b = Deno.readFileSync(abs); said = `${Math.max(1, Math.round(b.length / 1024))} KB, sha256 ${sha256HexBytes(b).slice(0, 16)}`; } } catch { /* said */ }
       loopAudit(project, "image-in", `#${taskId}: ${rel} (${said}) came with ${ch.label} message ${id}`);
+      n++;
+    }
+    // Files in: and one `file-in` line for each text file, the same way.
+    for (const rel of messageFilesOf(ch, root, id, o)) {
+      const abs = safeTarget(root, rel);
+      let said = "could not be read";
+      try { if (abs) { const b = Deno.readFileSync(abs); said = `${Math.max(1, Math.round(b.length / 1024))} KB, sha256 ${sha256HexBytes(b).slice(0, 16)}`; } } catch { /* said */ }
+      loopAudit(project, "file-in", `#${taskId}: ${rel} (${said}) came with ${ch.label} message ${id}`);
       n++;
     }
   }
@@ -1823,7 +1849,8 @@ export function channelEnqueue(ch: ReadChannel, project: string, st: PropState, 
   // Next version: and with images on where the render's browser is, how to send a GIF of a page, with room of its own.
   // Files: and with Files on, how to send one back, with room of its own.
   const pics = ch.images(), vids = ch.videos(), gifs = pics && renderBrowserPath() !== null, docs = ch.files();
-  const task: PropTask = { id, goal: ch.goal(br.dest, ids, auto, quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM : 0)), pics, vids, gifs, docs), src: ch.source, at: now, ...(profile ? { profile } : {}) };
+  // Files in: with Files on, the sentence on files that come in too, with room of its own.
+  const task: PropTask = { id, goal: ch.goal(br.dest, ids, auto, quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM : 0)), pics, vids, gifs, docs), src: ch.source, at: now, ...(profile ? { profile } : {}) };
   st.queue.push(task);
   // v12.53: each image that comes with the batch, once (a later try of the same batch does not say it again).
   if (rec.fails === 0) auditImagesIn(ch, project, id, ids);
@@ -1942,6 +1969,8 @@ export function quickInput(ch: ReadChannel, project: string, taskId: number): Qu
     let o: Record<string, unknown> | null = null;
     try { if (p && isFile(p) && (statSafe(p)?.size ?? 0) <= 64_000) o = JSON.parse(Deno.readTextFileSync(p)); } catch { o = null; }
     if (o && typeof o === "object" && messageImagesOf(ch, root, id, o).length) return { skip: "a message came with an image, which a call with no tools cannot look at" };
+    // Files in: nor a file, which such a call cannot read.
+    if (o && typeof o === "object" && messageFilesOf(ch, root, id, o).length) return { skip: "a message came with a file, which a call with no tools cannot read" };
   }
   const rules = rulesTextForModel(readPrompit(root)).trim();
   if (rules.length > QUICK_RULES_MAX) return { skip: `the project's rules are longer than a quick call carries (${QUICK_RULES_MAX} characters)` };
@@ -2098,7 +2127,7 @@ export function emailGoal(_dest: string, ids: string[], auto = false, quoted = "
     ...(images ? [imagesHowTo('"email"')] : []),
     ...(videos ? [videosHowTo('"email"', VIDEO_CAP_BYTES.email)] : []),
     ...(images && gifs ? [gifHowTo('"email"')] : []),
-    ...(files ? [filesHowTo('"email"')] : []),
+    ...(files ? [filesInHowTo(), filesHowTo('"email"')] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }

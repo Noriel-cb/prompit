@@ -85,7 +85,12 @@ export type ImageFetch = (url: string, init: RequestInit) => Promise<Response>;
 /** Download one image: at most IMAGE_MAX_BYTES, in IMAGE_FETCH_TIMEOUT_MS, never following a redirect (the address was
  *  checked; where it points next was not). The reason on failure names no address: Discord's carries a signature and
  *  Telegram's carries the bot's token. */
-export async function fetchImage(url: string, doFetch: ImageFetch = fetch): Promise<{ bytes: Uint8Array } | { error: string }> {
+export function fetchImage(url: string, doFetch: ImageFetch = fetch): Promise<{ bytes: Uint8Array } | { error: string }> {
+  return fetchCapped(url, IMAGE_MAX_BYTES, doFetch);
+}
+
+/** Download one file the way fetchImage does, at most `cap` bytes (Files in: FILE_IN_MAX_BYTES). */
+export async function fetchCapped(url: string, cap: number, doFetch: ImageFetch = fetch): Promise<{ bytes: Uint8Array } | { error: string }> {
   let res: Response;
   try {
     res = await doFetch(url, { method: "GET", redirect: "error", signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS) });
@@ -94,9 +99,9 @@ export async function fetchImage(url: string, doFetch: ImageFetch = fetch): Prom
   }
   if (res.status !== 200) { try { await res.body?.cancel(); } catch { /* already closed */ } return { error: `it could not be downloaded (the server answered ${res.status})` }; }
   let bytes: Uint8Array | null;
-  try { bytes = await readCapped(res, IMAGE_MAX_BYTES); }
+  try { bytes = await readCapped(res, cap); }
   catch { return { error: "it could not be downloaded" }; }
-  if (!bytes) return { error: `it is larger than ${mb(IMAGE_MAX_BYTES)}` };
+  if (!bytes) return { error: `it is larger than ${mb(cap)}` };
   return { bytes };
 }
 
@@ -155,6 +160,76 @@ export async function takeImages(dir: string, stem: string, candidates: ImageCan
   return { images, notes, taken };
 }
 
+/* ---- Files in: text files that come with a message -------------------------------------------------------------------
+ *
+ * With a connector's Files switch on (VOLKS, 7 December 2026), everything a picture does on the way in, a text file does
+ * too: only with a message from someone who may already give that Prop instructions, named by the courier
+ * (<message id>-f<n>.<ext>, never by its sender), read up to the cap and no further, written once and never over a file.
+ * A file is taken when its sender's name ends in .txt, .md, .csv or .json and its bytes are real text: valid UTF-8, no NUL
+ * byte, not empty. The sender's name decides only which of the four the saved file is called; it is never a path, and no
+ * model is shown it. Anything else stays named and dropped, as before. The limits are the pictures', counted apart. */
+
+/** The largest text file taken in (PROMPIT's CONNECTOR_FILE_IN_MAX_BYTES; pinned by a test). */
+export const FILE_IN_MAX_BYTES = 4 * 1024 * 1024;
+/** Text files taken from one message at most; the rest are said (PROMPIT's CONNECTOR_FILES_IN_PER_MESSAGE; pinned). */
+export const FILES_IN_PER_MESSAGE = 4;
+/** Text files a connector takes in a day at most, apart from pictures (PROMPIT's CONNECTOR_FILES_IN_PER_DAY; pinned). */
+export const FILES_IN_PER_DAY = 40;
+/** What a file taken in may be called (PROMPIT's FILE_IN_EXTS; pinned). */
+export const FILE_IN_EXTS = ["txt", "md", "csv", "json"] as const;
+export type FileInExt = typeof FILE_IN_EXTS[number];
+
+/** The one of the four a sender's file name ends in, lower case, or null. Only its last extension is read: a name with a
+ *  path in it is never a path here. */
+export function fileInExt(name: unknown): FileInExt | null {
+  if (typeof name !== "string" || name.length > 1000) return null;
+  const e = /\.([A-Za-z]{2,4})$/.exec(name)?.[1]?.toLowerCase() ?? "";
+  return (FILE_IN_EXTS as readonly string[]).includes(e) ? e as FileInExt : null;
+}
+
+/** A file's name on disk: the message's own file name without ".json", then -f1 to -f4, then which of the four it is. */
+export function fileInName(stem: string, n: number, ext: FileInExt): string {
+  return `${stem}-f${n}.${ext}`;
+}
+
+/** Whether bytes are text a Prop may be handed: not empty, within the size, no NUL byte, valid UTF-8 (a fatal decode). */
+export function fileInVerdict(bytes: Uint8Array): { ok: true } | { error: string } {
+  if (bytes.length === 0) return { error: "it is empty" };
+  if (bytes.length > FILE_IN_MAX_BYTES) return { error: `it is larger than ${mb(FILE_IN_MAX_BYTES)}` };
+  if (bytes.includes(0)) return { error: "it holds a NUL byte, so it is not text" };
+  try { new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return { error: "it is not UTF-8 text" }; }
+  return { ok: true };
+}
+
+/** One text file a message came with, before it is fetched: which of the four its name says, where its bytes are, and the
+ *  size its sender's side stated, when it did. */
+export interface FileCandidate { ext: FileInExt; get: () => Promise<{ bytes: Uint8Array } | { error: string }>; declared?: number }
+
+/** Take a message's text files as takeImages takes its pictures: the first FILES_IN_PER_MESSAGE, each fetched, checked and
+ *  written as <stem>-f<n>.<ext> in `dir`, until the day's count is used up. One note for each not taken, by its place among
+ *  the message's text files. Never throws: the message is delivered all the same. */
+export async function takeFiles(dir: string, stem: string, candidates: FileCandidate[], takenToday: number): Promise<{ files: string[]; notes: string[]; taken: number }> {
+  const files: string[] = [], notes: string[] = [];
+  let taken = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const n = i + 1;
+    if (n > FILES_IN_PER_MESSAGE) { notes.push(`${candidates.length - FILES_IN_PER_MESSAGE} more not taken: at most ${FILES_IN_PER_MESSAGE} files a message`); break; }
+    if (takenToday + taken >= FILES_IN_PER_DAY) { notes.push(`file ${n} and any after it not taken: today's limit of ${FILES_IN_PER_DAY} files is reached`); break; }
+    const c = candidates[i];
+    if (typeof c.declared === "number" && c.declared > FILE_IN_MAX_BYTES) { notes.push(`file ${n} not taken: it is larger than ${mb(FILE_IN_MAX_BYTES)}`); continue; }
+    let got: { bytes: Uint8Array } | { error: string };
+    try { got = await c.get(); } catch { got = { error: "it could not be downloaded" }; }
+    if ("error" in got) { notes.push(`file ${n} not taken: ${got.error}`); continue; }
+    const v = fileInVerdict(got.bytes);
+    if ("error" in v) { notes.push(`file ${n} not taken: ${v.error}`); continue; }
+    const name = fileInName(stem, n, c.ext);
+    const w = writeNewBytes(dir, name, got.bytes);
+    if (w === "written" || w === "exists") { files.push(name); if (w === "written") taken++; }
+    else notes.push(`file ${n} not taken: it could not be written here`);
+  }
+  return { files, notes, taken };
+}
+
 /* ---- Discord ------------------------------------------------------------------------------------------------------- */
 
 /** The one host a Discord attachment is downloaded from (the courier's run line carries it only while Discord images are
@@ -180,12 +255,14 @@ export const DISCORD_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "ima
 /** A Discord message's attachments as candidates: each with a usable address; the others are left to the names list
  *  the message already carries. `skipNonImages` (an issue desk, where anyone may post): one Discord says is something
  *  other than the four image types keeps its place but is never downloaded. */
-export function discordCandidates(attachments: unknown, doFetch: ImageFetch = fetch, skipNonImages = false): ImageCandidate[] {
+export function discordCandidates(attachments: unknown, doFetch: ImageFetch = fetch, skipNonImages = false, leaveFiles = false): ImageCandidate[] {
   const out: ImageCandidate[] = [];
   for (const x of Array.isArray(attachments) ? attachments : []) {
     const a = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
     const url = discordImageUrl(a.url);
     if (!url) continue;
+    // Files in: with Files on, a text file is one of the message's files (discordFileCandidates), not a picture that fails.
+    if (leaveFiles && fileInExt(a.filename)) continue;
     const size = Number(a.size);
     const said = typeof a.content_type === "string" ? a.content_type.split(";")[0].trim().toLowerCase() : "";
     if (skipNonImages && said && !DISCORD_IMAGE_TYPES.includes(said)) {
@@ -193,6 +270,21 @@ export function discordCandidates(attachments: unknown, doFetch: ImageFetch = fe
       continue;
     }
     out.push({ get: () => fetchImage(url, doFetch), ...(Number.isFinite(size) && size >= 0 ? { declared: size } : {}) });
+  }
+  return out;
+}
+
+/** Files in: a Discord message's text files as candidates, from its own `attachments` only, each through discordImageUrl's
+ *  checks (https, exactly the CDN host, the attachments path; never a link in the text or an embed). */
+export function discordFileCandidates(attachments: unknown, doFetch: ImageFetch = fetch): FileCandidate[] {
+  const out: FileCandidate[] = [];
+  for (const x of Array.isArray(attachments) ? attachments : []) {
+    const a = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+    const ext = fileInExt(a.filename);
+    const url = discordImageUrl(a.url);
+    if (!ext || !url) continue;
+    const size = Number(a.size);
+    out.push({ ext, get: () => fetchCapped(url, FILE_IN_MAX_BYTES, doFetch), ...(Number.isFinite(size) && size >= 0 ? { declared: size } : {}) });
   }
   return out;
 }
@@ -221,6 +313,17 @@ export function telegramImageRef(m: Record<string, unknown>): { file_id: string;
     return { file_id: d.file_id, ...(Number.isFinite(s) ? { declared: s } : {}) };
   }
   return null;
+}
+
+/** Files in: the text file a Telegram message carries as a document, or null: its sender's name ends in one of the four.
+ *  What it really is is decided by its bytes, after the download. */
+export function telegramFileRef(m: Record<string, unknown>): { file_id: string; ext: FileInExt; declared?: number } | null {
+  const d = m.document && typeof m.document === "object" && !Array.isArray(m.document) ? m.document as Record<string, unknown> : null;
+  if (!d || typeof d.file_id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(d.file_id)) return null;
+  const ext = fileInExt(d.file_name);
+  if (!ext) return null;
+  const s = Number(d.file_size);
+  return { file_id: d.file_id, ext, ...(Number.isFinite(s) && d.file_size !== undefined && d.file_size !== null ? { declared: s } : {}) };
 }
 
 /* ---- sending -------------------------------------------------------------------------------------------------------- */
