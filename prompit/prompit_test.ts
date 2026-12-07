@@ -53769,6 +53769,19 @@ Deno.test("schedule ask: the run settles a task's asks before its release, takes
   assert(!/schedules\.reduce\(\(n, \w+\) => Math\.max\(n, \w+\.id\), 0\) \+ 1/.test(desk + run), "no other rule");
 });
 
+// Review (hub, page code of Prop: Set a reminder when asked): APPROVE on a REMINDER row names who, where and when from
+// PROMPIT's own record of it, handed in by the row. Nothing else pinned that hand-off: without it, every reminder's APPROVE
+// would stop at "has no record of PROMPIT's".
+Deno.test("reminder: the page's APPROVE hands decideOutbox PROMPIT's record of the reminder, from an OUTBOX row and from a held row, and the approval names it (SOURCE PIN)", () => {
+  const ws = Deno.readTextFileSync(new URL("./prompit_ui_workspace.js", import.meta.url));
+  assert(ws.includes('decideOutbox(p.name, "approve", p.item, p.sha256, t, p.video, p.reminder)'), "an OUTBOX row's APPROVE hands its record");
+  assert(ws.includes('decideOutbox(h.key, "approve", h.item, h.sha256, t, h.video, h.reminder)'), "a held row's APPROVE hands its record");
+  const at = ws.indexOf("async function decideOutbox(");
+  const d = ws.slice(at, ws.indexOf("\n}\n", at));
+  assert(d.startsWith("async function decideOutbox(name, decision, item, sha, owner, video, rem) {"), "decideOutbox takes the record");
+  assert(d.includes('if (decision === "approve" && item.kind === "reminder") {') && d.includes("if (!rem) { prompitAlert(") && d.includes('"For " + rem.person_name + " in " + (REMINDER_VIA[rem.via] || rem.via)') && d.includes('"Due " + rem.due_words'), "and the approval names who, where and when from it");
+});
+
 /* ---- v12.70: quick answers ------------------------------------------------------------------------------------------- */
 import * as RUN1270 from "./prompit_run.ts";
 import { propSetQuick as propSetQuick1270 } from "./prompit_propdesk.ts";
