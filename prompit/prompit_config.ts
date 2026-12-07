@@ -344,6 +344,11 @@ export const HIGH_THINK_TOKENS = 8192;
  *  the loop does; it is also that setting's top. */
 export const LOOP_MAX_REVIEW_ROUNDS = 2;
 
+/** CRITICAL PASSES when nothing (or nothing valid) chooses it: 0, no review pass, so the setting is opt-in (the operator,
+ *  8 December 2026: two passes sometimes take more time). Every fallback reads this, never LOOP_MAX_REVIEW_ROUNDS, so a
+ *  bad value can never raise the count. */
+export const CRITICAL_PASSES_DEFAULT = 0;
+
 /** Where per-project chat transcripts live — beside the server, never inside a
  *  project, so conversation text cannot land in the user's git history. */
 export const CHAT_DIR = joinPath(SCRIPT_DIR, ".prompit_chats");

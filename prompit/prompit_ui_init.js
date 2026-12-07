@@ -388,8 +388,8 @@ async function init() {
       // which are exactly the behaviour PROMPIT had before they existed.
       put("plancap", String(st.data.sampling.plan_think_cap ?? 0));
       put("renderview", st.data.sampling.auto_view_render ? "1" : "0");
-      // Next version: CRITICAL PASSES, absent from a state file written before it: 2, like the server.
-      put("critpass", String(st.data.sampling.critical_passes ?? 2));
+      // CRITICAL PASSES, absent from a state file written before it: 0, like the server (opt-in since 8 December 2026).
+      put("critpass", String(st.data.sampling.critical_passes ?? 0));
       // Step 5: absent from a state file written before SAMPLING AUTO: on, like the server.
       if (!moved.includes("auto")) samplingAuto = st.data.sampling.sampling_auto !== false;
       applySamplingAuto();
