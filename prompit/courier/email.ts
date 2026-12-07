@@ -30,8 +30,9 @@
 
 import { NOTIFY_LINK_RE, SUPPORT_IN_DIR, receiptPath, stampClaim, scrubAddresses, keepsDay, newEpoch, DISCORD_CLAIM_STALE_MS, REMINDER_SEND_RE, parseReminderSend, type ReminderSend } from "./discord.ts";
 import { connDeadlines, connectTimedOut, connectWithin, IMAP_LIMITS, SMTP_LIMITS, smtpSend, type Approved, type NetLimits, type SmtpConfig } from "./outbox.ts";
-import { takeImages, takeFiles, fileInExt, FILE_IN_MAX_BYTES, type FileInExt, approvedImage, ruledImage, namesImage, base64Bytes, base64Lines, mb, IMAGE_MAX_BYTES, type FrozenImage,
+import { takeImages, takeFiles, fileInKind, fileInCap, type FileInExt, approvedImage, ruledImage, namesImage, base64Bytes, base64Lines, mb, IMAGE_MAX_BYTES, type FrozenImage,
   approvedVideo, namesVideo, fileMime, EMAIL_VIDEO_MAX_BYTES, type FrozenVideo, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, type FrozenDoc } from "./images.ts";
+import type { OfficeKind } from "./office.ts";
 
 /** The courier's own folders: instructions in, support answers out (prompit_email.ts EMAIL_IN, EMAIL_OUT; pinned). */
 export const EMAIL_IN_DIR = "email-in";
@@ -529,28 +530,31 @@ function looksLikeImage(type: string, filename: string): boolean {
 /** Files in: a text attachment of a message: the `omitted` line it was given, which of the four its name says, and its
  *  bytes when asked for, or why not. Kept only when the part names UTF-8 or US-ASCII as its charset, or none; transfer-
  *  decoded as mail writes a file (base64 within the cap, decided before decoding; quoted-printable; or as it is). Nothing
- *  is decoded unless the courier takes it: only from the operator's own mail, with Files on. */
-export interface MailFile { note: string; ext: FileInExt; get: () => { bytes: Uint8Array } | { error: string } }
+ *  is decoded unless the courier takes it: only from the operator's own mail, with Files on. A .docx or .pptx (`office`)
+ *  is decoded the same way up to its own cap, whatever character set the part names, and only its words are kept. */
+export interface MailFile { note: string; ext: FileInExt; office?: OfficeKind; get: () => { bytes: Uint8Array } | { error: string } }
 /** At most this many text parts are listed for one message (four are taken; the rest are said). */
 export const MAIL_FILES_LISTED = 8;
 
-function mailFile(note: string, ext: FileInExt, body: Uint8Array, cte: string, charset: string): MailFile {
+function mailFile(note: string, kind: { ext: FileInExt; office?: OfficeKind }, body: Uint8Array, cte: string, charset: string): MailFile {
+  // A Word or PowerPoint file is read for its words (images.ts takeFiles), up to its own cap; a character set is the text's.
+  const cap = fileInCap(kind);
   return {
-    note, ext,
+    note, ...kind,
     get: () => {
       const cs = charset.trim().replace(/^["']|["']$/g, "").toLowerCase();
-      if (cs && cs !== "utf-8" && cs !== "utf8" && cs !== "us-ascii") return { error: `its character set is ${cs.replace(/[^a-z0-9._-]/g, "_").slice(0, 30)}, not UTF-8` };
+      if (!kind.office && cs && cs !== "utf-8" && cs !== "utf8" && cs !== "us-ascii") return { error: `its character set is ${cs.replace(/[^a-z0-9._-]/g, "_").slice(0, 30)}, not UTF-8` };
       const enc = cte.trim().toLowerCase();
-      const too = { error: `it is larger than ${mb(FILE_IN_MAX_BYTES)}, or not encoded the way mail encodes a file` };
+      const too = { error: `it is larger than ${mb(cap)}, or not encoded the way mail encodes a file` };
       // An empty file is written as no base64 at all: its own bytes (none), so the note says it is empty.
-      if (enc === "base64") { const t = latin1(body); if (!t.trim()) return { bytes: new Uint8Array(0) }; const b = base64Bytes(t, FILE_IN_MAX_BYTES); return b ? { bytes: b } : too; }
+      if (enc === "base64") { const t = latin1(body); if (!t.trim()) return { bytes: new Uint8Array(0) }; const b = base64Bytes(t, cap); return b ? { bytes: b } : too; }
       if (enc === "quoted-printable") {
         // Decoded is never longer than written, so a body within three times the cap is all that is decoded.
-        if (body.length > FILE_IN_MAX_BYTES * 3 + 4096) return too;
+        if (body.length > cap * 3 + 4096) return too;
         const b = transferDecode(body, cte);
-        return b.length > FILE_IN_MAX_BYTES ? too : { bytes: b };
+        return b.length > cap ? too : { bytes: b };
       }
-      if (enc === "7bit" || enc === "8bit" || enc === "binary" || enc === "") return body.length > FILE_IN_MAX_BYTES ? too : { bytes: body.slice() };
+      if (enc === "7bit" || enc === "8bit" || enc === "binary" || enc === "") return body.length > cap ? too : { bytes: body.slice() };
       return too;
     },
   };
@@ -588,8 +592,8 @@ export function messageText(raw: Uint8Array, depth = 0): { text: string; html: b
   if (/^attachment/i.test(disp.trim()) || (filename && !type.startsWith("multipart/"))) {
     const note = `attachment omitted: ${filename.slice(0, 120) || "(no name)"}`;
     const isImage = !type.startsWith("multipart/") && looksLikeImage(type, filename);
-    const ext = !type.startsWith("multipart/") && !isImage ? fileInExt(filename) : null;
-    return { text: "", html: false, omitted: [note], images: isImage ? [mailImage(note, body, cte)] : [], files: ext ? [mailFile(note, ext, body, cte, param(ct, "charset"))] : [] };
+    const kind = !type.startsWith("multipart/") && !isImage ? fileInKind(filename) : null;
+    return { text: "", html: false, omitted: [note], images: isImage ? [mailImage(note, body, cte)] : [], files: kind ? [mailFile(note, kind, body, cte, param(ct, "charset"))] : [] };
   }
   if (type.startsWith("multipart/") && depth < 6) {
     const boundary = param(ct, "boundary");
@@ -1114,7 +1118,7 @@ export async function emailPass(
             pics = { ...(took.images.length ? { images: took.images } : {}), ...(took.notes.length ? { image_notes: took.notes } : {}) };
           }
           if (settings.files && p.files.length) {
-            const took = await takeFiles(dir + EMAIL_IN_DIR, id, p.files.map((f) => ({ ext: f.ext, get: () => Promise.resolve(f.get()) })), st.files_in ?? 0);
+            const took = await takeFiles(dir + EMAIL_IN_DIR, id, p.files.map((f) => ({ ext: f.ext, ...(f.office ? { office: f.office } : {}), get: () => Promise.resolve(f.get()) })), st.files_in ?? 0);
             st.files_in = (st.files_in ?? 0) + took.taken;
             for (const name of took.files) taken(p.files[Number(/-f(\d+)\.[a-z]+$/.exec(name)?.[1] ?? "0") - 1]?.note);
             pics = { ...pics, ...(took.files.length ? { files: took.files } : {}), ...(took.notes.length ? { file_notes: took.notes } : {}) };

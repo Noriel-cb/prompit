@@ -52,7 +52,7 @@ export const GOTIFY_PORT = 8090;
 
 export const DEPLOY_GOTIFY_DEFAULT = "C:\\Gotify";
 
-export const COURIER_FILES = ["courier.ts", "outbox.ts", "discord.ts", "setup.ts", "telegram.ts", "email.ts", "images.ts", "slack.ts", "README.md", "courier.json.example", "courier.bat"];
+export const COURIER_FILES = ["courier.ts", "outbox.ts", "discord.ts", "setup.ts", "telegram.ts", "email.ts", "images.ts", "slack.ts", "office.ts", "README.md", "courier.json.example", "courier.bat"];
 
 /** The secrets the courier's entry window (courier/setup.ts, v12.50) sets: exactly its SECRET_FIELDS (a
  *  test holds the two lists equal), plus `webhook:<nickname>` for a webhook destination. */
@@ -1445,7 +1445,7 @@ export function courierStateAge(dir: string): number | null {
 }
 
 /** The courier's code files (v12.29): what an update copies, and what is compared. */
-export const COURIER_CODE_FILES = ["courier.ts", "discord.ts", "outbox.ts", "setup.ts", "telegram.ts", "email.ts", "images.ts", "slack.ts"];
+export const COURIER_CODE_FILES = ["courier.ts", "discord.ts", "outbox.ts", "setup.ts", "telegram.ts", "email.ts", "images.ts", "slack.ts", "office.ts"];
 
 /** SHA-256 over the courier's code files in `dir`, in a fixed order, or null if one is missing
  *  (v12.29). The courier reports the same digest of the code it is RUNNING (its `code_sha`), so
