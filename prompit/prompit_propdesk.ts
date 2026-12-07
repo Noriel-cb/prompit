@@ -12,7 +12,7 @@ import { hallIntake, hallReceipts, HALL_IN, forgetCommandsRan, type HallDeps } f
 import { telegramIntake, telegramReceipts, TELEGRAM_IN, slackIntake, slackReceipts, SLACK_IN } from "./prompit_telegram.ts";
 import { emailIntake, EMAIL_IN } from "./prompit_email.ts";
 import { llama, modelsDir, fitVerdict, stopLlama, startLlama, crashRestartHeld, LLAMA_LOAD_TIMEOUT_MS, engineParked, engineLastStartBy, engineKindOf, vllmStartPlan, vllmParsersOf, strataUnsupported, strataBinaries } from "./prompit_engine.ts";
-import { propNextRun, scheduleDue, PROP_QUEUE_MAX, type PropTask, type PropSchedule, loadProp, PROP_GOAL_MAX, avatarById, PROP_NAME_MAX, sanitizeInk, PROP_CEILING_DEFAULT_M, PARTNER_TURN_CYCLES_MAX, type PropState, PROP_CEILING_MAX_M, PROP_CEILING_MIN_M, ceilingWords, PROP_SCHED_MAX, sanitizeSchedule } from "./prompit_propstate.ts";
+import { propNextRun, nextScheduleId, scheduleDue, PROP_QUEUE_MAX, type PropTask, type PropSchedule, loadProp, PROP_GOAL_MAX, avatarById, PROP_NAME_MAX, sanitizeInk, PROP_CEILING_DEFAULT_M, PARTNER_TURN_CYCLES_MAX, type PropState, PROP_CEILING_MAX_M, PROP_CEILING_MIN_M, ceilingWords, PROP_SCHED_MAX, sanitizeSchedule } from "./prompit_propstate.ts";
 import { loopAudit, recordSelfTest, verifyAuditChain, verifyAlertChain } from "./prompit_record.ts";
 import { PORT, LOOP_DIR } from "./prompit_config.ts";
 import { joinPath, sha256HexSync, isDir, ensureParentDir, statSafe, isFile, notInFuture, keepsDay, waitHolds } from "./prompit_core.ts";
@@ -91,18 +91,37 @@ const slackNoPropSaid = new Set<string>();
  *  The queue used to take one more each time the schedule came due, so a Prop held for a week came back to seven copies of
  *  one daily job, where the manual says a missed run fires once. Pure but for the audit line and the number it takes. */
 export function queueDueSchedule(project: string, st: PropState, sch: PropSchedule, now: number): "queued" | "full" | "already" {
+  // Prop: Ask for a scheduled task: a one-time schedule held back is said once, by afterScheduleFired, not at each pass.
+  const say = sch.kind !== "once";
   if (st.queue.length >= PROP_QUEUE_MAX) {
-    loopAudit(project, "butler-sched", `skipped "${sch.goal}": the queue is full`);
+    if (say) loopAudit(project, "butler-sched", `skipped "${sch.goal}": the queue is full`);
     return "full";
   }
   if (st.queue.some((t) => t.src === "sched" && t.sched === sch.id)) {
-    loopAudit(project, "butler-sched", `skipped "${sch.goal}": a task from this schedule is already queued`);
+    if (say) loopAudit(project, "butler-sched", `skipped "${sch.goal}": a task from this schedule is already queued`);
     return "already";
   }
   const task: PropTask = { id: st.seq++, goal: sch.goal, src: "sched", at: now, sched: sch.id, ...(sch.profile ? { profile: sch.profile } : {}) };
   st.queue.push(task);
   loopAudit(project, "butler-sched", `#${task.id} fired: ${sch.goal}`);
   return "queued";
+}
+
+/** Prop: Ask for a scheduled task: after a schedule came due, what queueDueSchedule answered (`fired`). A one-time one is
+ *  removed only in the save that queues its task ("already": its task is in the queue). Held back by a full queue it stays,
+ *  still due, and is tried at each pass; said once (one audit line, one alert) until it is queued. A repeating schedule keeps
+ *  its own rule (skipped, then its next time). */
+export function afterScheduleFired(project: string, st: PropState, sch: PropSchedule, fired: "queued" | "full" | "already"): void {
+  if (sch.kind !== "once") return;
+  if (fired !== "full") {
+    st.schedules = st.schedules.filter((x) => x !== sch);
+    loopAudit(project, "butler-sched", `#${sch.id} ${fired === "queued" ? "is queued" : "already has its task in the queue"}: it was one-time, so it is removed: ${redactSecrets(sch.goal).slice(0, 80)}`);
+    return;
+  }
+  if (sch.held) return;
+  sch.held = true;
+  loopAudit(project, "butler-sched", `#${sch.id} is due but the queue is full: being one-time, it stays and runs once there is room: ${redactSecrets(sch.goal).slice(0, 80)}`);
+  appendAlert("schedule-held", project, `${st.name}'s one-time scheduled task #${sch.id} is due, but the Prop's queue is full. It runs once there is room`, "warn");
 }
 
 export function propSchedulerTick(): void {
@@ -202,7 +221,7 @@ export function propSchedulerTick(): void {
       // and every 30 seconds after that.
       sch.next = propNextRun(sch, now);
       changed = true;
-      queueDueSchedule(row.project, row.st, sch, now);
+      afterScheduleFired(row.project, row.st, sch, queueDueSchedule(row.project, row.st, sch, now));
     }
     // Prop: Set a reminder when asked: the reminders that are due, judged again and handed to the courier, on this same save.
     try { if (remindersDue(row.project, row.st, deployDirs().courier, now)) changed = true; }
@@ -1382,8 +1401,9 @@ export async function propAddSchedule(req: Request): Promise<Response> {
   if (st.schedules.length >= PROP_SCHED_MAX) {
     return json({ error: `that Prop already has ${PROP_SCHED_MAX} schedules` }, 409);
   }
-  const id = st.schedules.reduce((n, sc) => Math.max(n, sc.id), 0) + 1;
-  const sch = sanitizeSchedule({ ...body, id, next: 0, fails: 0 }, id);
+  const id = nextScheduleId(project, st);
+  // Prop: Ask for a scheduled task: the desk's own form makes the schedules it always made: never "asked by the Prop", never one-time.
+  const sch = sanitizeSchedule({ ...body, id, next: 0, fails: 0, asked: undefined, unapproved: undefined, kind: body.kind === "every" ? "every" : "daily" }, id);
   if (!sch) return json({ error: "a schedule needs a task to run" }, 400);
   st.schedules.push(sch);
   { const bad = await savedOrAnswer(project, st); if (bad) return bad; }
@@ -1399,6 +1419,8 @@ export async function propToggleSchedule(req: Request): Promise<Response> {
   if (!project || !st) return json({ error: "no Prop for that project" }, 404);
   const sch = st.schedules.find((x) => x.id === Number(body.id));
   if (!sch) return json({ error: "no such schedule" }, 404);
+  // Prop: Ask for a scheduled task: one the Prop asked for is switched on only by APPROVE, after its whole goal is read.
+  if (sch.unapproved) return json({ error: "this schedule was asked for by the Prop and is not approved: read its whole goal, then press APPROVE" }, 409);
   sch.on = body.on === undefined ? !sch.on : !!body.on;
   // Switching one back on clears the failure count: the operator has looked at
   // it, and holding three old failures against its next run would disable it
@@ -1406,6 +1428,27 @@ export async function propToggleSchedule(req: Request): Promise<Response> {
   if (sch.on) { sch.fails = 0; sch.next = propNextRun(sch); }
   { const bad = await savedOrAnswer(project, st); if (bad) return bad; }
   loopAudit(project, "butler-sched", `${sch.on ? "enabled" : "disabled"}: ${sch.goal}`);
+  propBroadcast();
+  return json({ ok: true, schedule: sch });
+}
+
+/** Prop: Ask for a scheduled task. APPROVE in ACTIVE TASKS: only for a schedule the Prop asked for that waits, and only for
+ *  the goal the page showed (`goal_sha256`, the hash the status gave with it): a goal that is not that one is refused. It is
+ *  switched on, and its next run is worked out from now (a one-time one keeps its time: past it, it fires at the next pass). */
+export async function propApproveSchedule(req: Request): Promise<Response> {
+  const body = await req.json().catch(() => ({} as Record<string, unknown>));
+  const project = propProjectFrom(body);
+  const st = project ? loadProp(project) : null;
+  if (!project || !st) return json({ error: "no Prop for that project" }, 404);
+  const sch = st.schedules.find((x) => x.id === Number(body.id));
+  if (!sch || !sch.unapproved) return json({ error: "no such schedule waiting for approval" }, 404);
+  if (typeof body.goal_sha256 !== "string" || body.goal_sha256 !== sha256HexSync(sch.goal)) return json({ error: "that is not the goal shown: look at ACTIVE TASKS again, read the goal, then approve" }, 409);
+  delete sch.unapproved;
+  sch.on = true;
+  sch.fails = 0;
+  sch.next = propNextRun(sch, Date.now());
+  { const bad = await savedOrAnswer(project, st); if (bad) return bad; }
+  loopAudit(project, "butler-sched", `approved: #${sch.id}, asked by the Prop (${sch.asked?.by ?? "?"}): ${redactSecrets(sch.goal).slice(0, 160)}`);
   propBroadcast();
   return json({ ok: true, schedule: sch });
 }

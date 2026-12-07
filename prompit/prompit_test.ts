@@ -15423,7 +15423,8 @@ Deno.test("render in the loop: a Pump run and a Prop task both hand the model th
   // A Prop task is a loop run (prompit_run.ts starts it through runGeneration with mode "loop"), so the same render
   // wiring and the same renderObservation serve both. Pinned here so a Prop path of its own would be seen.
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
-  assert(/else await runGeneration\(session, \{\s*project,\s*mode: "loop",\s*prompt: task\.goal,/.test(run), "a Prop task runs as a loop run");
+  // Re-aimed (Prop: Ask for a scheduled task): a typed task's prompt is its goal and, while Self-scheduling is on, one sentence.
+  assert(/else await runGeneration\(session, \{\s*project,\s*mode: "loop",\s*(?:\/\/[^\n]*\n\s*)*prompt: task\.src === "typed" \? typedTaskPrompt\(project, task\.goal\) : task\.goal,/.test(run), "a Prop task runs as a loop run");
   const go = async (prop: boolean) => {
     const seen: string[] = [];
     const replies = ["```file:index.html\n<!doctype html><title>t</title><p>x</p>\n```", "[TASK_COMPLETE]"];
@@ -16011,7 +16012,8 @@ Deno.test("partner: the turn cap is stored, bounds the run, and PROMPIT hands ov
     // Re-aimed next version: asked of the run's own Prop, as several may run at once.
     assert(/otherWorkWaiting: \(\) => propWorkWaiting\(\) \|\| propRunPaired\(project\),/.test(src), "a paired butler gets no critical pass (v11.39)");
     // Re-aimed next version: one claim and one task in flight per Prop (propRelease, propRuns, propRunOf, propWorking).
-    assert(/if \(st\.partner && task\.src === "watch"\) \{\n    await saveProp\(project, st\);\n    if \(partnerExchangeOver\(project, st\)\) \{ propRelease\(project\);/.test(src), "a WATCH turn queued for a DONE runs nothing; a typed task always runs");
+    // Re-aimed (Prop: Ask for a scheduled task, R3): the early return also clears the schedule ID the task carried.
+    assert(/if \(st\.partner && task\.src === "watch"\) \{\n    await saveProp\(project, st\);\n    if \(partnerExchangeOver\(project, st\)\) \{ schedInFlight\.delete\(project\); propRelease\(project\);/.test(src), "a WATCH turn queued for a DONE runs nothing; a typed task always runs");
     assertEquals(partnerHandoverNote("Ada", "done", 3, { learned: [], files: [], next: [], blocked: [] }).split("\n")[0], "Ada (written by PROMPIT: ended its turn without writing to you):");
   } finally {
     for (const p of made) { try { stopPropWatch(p); } catch { /* none */ } try { Deno.removeSync(propFile(p)); } catch { /* gone */ } try { Deno.removeSync(loopDirFor(p), { recursive: true }); } catch { /* gone */ } }
@@ -41652,7 +41654,8 @@ Deno.test("support v12.53: the sentence a goal gains about images fits the room 
   // Re-aimed (files in): and the room of the sentence on files that come in, under the same switch (its own test).
   // Re-aimed (Word and PowerPoint files): the Word and PowerPoint sentence takes its room beside the files' two.
   // Re-aimed (Prop: Set a reminder when asked): and the reminder sentence's room beside them (its own test).
-  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM + OFFICE_HOWTO_ROOM : 0) - (rem ? REMINDER_GOAL_ROOM : 0)), pics, vids, gifs, docs, rem)"), "the queue takes the room from the quotes (SOURCE PIN)");
+  // Re-aimed (Prop: Ask for a scheduled task): and the schedule sentence's room, when a May command person wrote in the batch.
+  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM + OFFICE_HOWTO_ROOM : 0) - (rem ? REMINDER_GOAL_ROOM : 0) - (asks ? SCHEDULE_ASK_ROOM : 0)), pics, vids, gifs, docs, rem)"), "the queue takes the room from the quotes (SOURCE PIN)");
   const ids = (len: number) => Array.from({ length: batch }, (_, i) => String(10 ** (len - 1) + i));
   for (const [name, goal, idLen] of [["discord", SUP.discordGoal, 20], ["telegram", SUP.telegramGoal, 20], ["email", SUP.emailGoal, 15]] as const) {
     const withPics = "Q".repeat(2_400 - SUP.IMAGES_HOWTO_ROOM), without = "Q".repeat(2_400);
@@ -53292,7 +53295,491 @@ Deno.test("reminder: the run hands the check the task's own handed messages, and
   // Both the hold and the check take the task's grants (remGrants, outside the check, whose closure keeps under 5,000 characters).
   assert(run.includes("const remGrants = (t: ReminderTask | null) => reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), t);"), "the grants");
   assert(run.includes("reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), reminderTask()), isOutboxRequest") && run.includes("const grants = remGrants(remTask);"), "both the hold and the check take the task's grants");
-  assert(run.includes("const remTake = (t: ReminderTask | null, rel: string) => (item: ReminderItem, raw: string, isHeld: boolean) => takeReminderAsk(t!, rel, item, raw, isHeld);") && run.includes("fileAnswer(wants, dgot), remTake(remTask, rel));"), "and the check takes what it passed");
+  // Re-aimed (Prop: Ask for a scheduled task): the schedule request's taker follows the reminder's.
+  assert(run.includes("const remTake = (t: ReminderTask | null, rel: string) => (item: ReminderItem, raw: string, isHeld: boolean) => takeReminderAsk(t!, rel, item, raw, isHeld);") && run.includes("fileAnswer(wants, dgot), remTake(remTask, rel), schTake(remTask, rel));"), "and the check takes what it passed");
+});
+
+/* ---- Prop: Ask for a scheduled task -----------------------------------------------------------------------------------
+ * A Prop task the operator typed, or one started by a message from someone on that connector's May command list, asks for a
+ * schedule: never in outbox/, kept OFF and unapproved only when its task ends cleanly, inside the counts, with an alert; it
+ * runs only after APPROVE in ACTIVE TASKS names the goal the page showed. */
+import { schedInFlight as schedInFlightSch } from "./prompit_propstate.ts";
+import { PROP_GOAL_MAX as GOAL_MAX_SCH, SCHEDULE_ASK_UNAPPROVED_MAX, sanitizeSchedule as sanitizeSch, scheduleDue as scheduleDueSch, propNextRun as nextRunSch, type PropSchedule as PropScheduleSch } from "./prompit_propstate.ts";
+import { SCHEDULE_NOT_HERE } from "./prompit_outbox.ts";
+import { propApproveSchedule as approveSch, propToggleSchedule as toggleSch, propAddSchedule as addSch, queueDueSchedule as queueDueSch, afterScheduleFired as afterFiredSch } from "./prompit_propdesk.ts";
+
+const schReq = (o: Record<string, unknown>) => JSON.stringify({ kind: "schedule", goal: "tidy the notes folder", ...o });
+/** The step's check of one schedule request, as the run makes it (prompit_run.ts checkOutbox). */
+function schCheck(t: REM.ReminderTask, raw: string, held = true, now = Date.now(), rel = "outbox/s.json") {
+  const g = REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(t.project)), t, () => now);
+  // Merge of main (GIF, files): their two checks sit before the reminder's, so two more stand-ins.
+  return outboxRequestCheck(rel, raw, g, 5, held, undefined, undefined, undefined, undefined, undefined, undefined, (item, r, h) => REM.takeScheduleAsk(t, rel, item, r, h, now));
+}
+/** Held at the step (divertHeldWrites) and checked, as one step of task `t` does. Answers the note. */
+function schHold(t: REM.ReminderTask, raw: string, rel = "outbox/s.json"): string {
+  const g = REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(t.project)), t);
+  const v = divertRem(t.project, t.task, [{ rel, content: raw }], new Set(), g, isOutboxRequest, canonicalRel, new Set());
+  assert(v.get(0)?.ok && v.get(0)?.held, "held: " + JSON.stringify([...v.values()]));
+  return schCheck(t, raw, true, Date.now(), rel).note;
+}
+const schMay = (ids: string[]) => mutateState((m) => { m.connectors!.telegram!.may_command = ids; m.connectors!.slack!.may_command = ids.length ? [SUSER_REM] : []; });
+/** A schedule as settleScheduleAsks keeps one (asked, unapproved, off) unless `o` says otherwise. Answers its id. */
+async function schPut(P: string, o: Partial<PropScheduleSch> = {}): Promise<number> {
+  const st = loadProp(P)!;
+  const id = st.schedules.reduce((n, x) => Math.max(n, x.id), 0) + 1;
+  st.schedules.push({ id, goal: "goal " + id, kind: "daily", at: "08:00", hours: 24, on: false, next: Date.now() + 9e7, fails: 0, asked: { by: "Tom in Telegram", at: 1 }, unapproved: true, ...o });
+  assertEquals(await saveProp(P, st), null, "VALIDITY: saved");
+  return id;
+}
+const schPost = async (f: (r: Request) => Promise<Response>, body: unknown) => { const r = await f(new Request("http://x/", { method: "POST", body: JSON.stringify(body) })); return { status: r.status, body: await r.json() }; };
+
+Deno.test("schedule ask: the shape: a goal whole and exactly one time; hour 0 and 169, a goal over the cap, a profile, an image are refused", () => {
+  const p = (o: Record<string, unknown>) => parseOutboxItem(schReq(o));
+  assertEquals(p({ daily: "7:05" }), { item: { kind: "schedule", goal: "tidy the notes folder", daily: "07:05" } });
+  assertEquals(p({ every_hours: 1 }), { item: { kind: "schedule", goal: "tidy the notes folder", every_hours: 1 } });
+  assertEquals(p({ every_hours: 168, reply_to: "41" }), { item: { kind: "schedule", goal: "tidy the notes folder", reply_to: "41", every_hours: 168 } });
+  assertEquals(p({ at: "2027-03-04 09:30" }), { item: { kind: "schedule", goal: "tidy the notes folder", at: "2027-03-04 09:30" } });
+  assertEquals(p({ in_minutes: 90 }), { item: { kind: "schedule", goal: "tidy the notes folder", in_minutes: 90 } });
+  const whole = "x".repeat(GOAL_MAX_SCH);
+  assertEquals(p({ daily: "08:00", goal: whole }), { item: { kind: "schedule", goal: whole, daily: "08:00" } }, "the most, whole");
+  for (const [why, o] of [
+    ["hour 0", { every_hours: 0 }], ["hour 169", { every_hours: 169 }], ["a fraction of an hour", { every_hours: 1.5 }], ["hours in words", { every_hours: "6" }],
+    ["a goal over the cap", { daily: "08:00", goal: whole + "y" }], ["no goal", { daily: "08:00", goal: "  " }], ["a goal that is not words", { daily: "08:00", goal: 5 }],
+    ["a control character", { daily: "08:00", goal: "a\u0007b" }], ["a profile", { daily: "08:00", profile: "fast" }],
+    ["an image", { daily: "08:00", image: "a.png" }], ["a video", { daily: "08:00", video: "a.webm" }], ["a file", { daily: "08:00", file: "a.txt" }],
+    // Merge of main (GIF, folders, Word and PowerPoint): none of these either, as a reminder.
+    ["a GIF", { daily: "08:00", gif: "a.html" }], ["a folder", { daily: "08:00", folder: "notes" }], ["a Word file", { daily: "08:00", as: "docx" }],
+    ["no time", {}], ["two times", { daily: "08:00", every_hours: 6 }], ["minute 0", { in_minutes: 0 }], ["no such day", { at: "2027-02-30 10:00" }],
+    ["daily 24:00", { daily: "24:00" }], ["a name for a message", { daily: "08:00", reply_to: "Ann" }],
+  ] as [string, Record<string, unknown>][]) assert("error" in p(o), why);
+  assert(/longer than \d+ characters .* never cut/.test((p({ daily: "08:00", goal: whole + "y" }) as { error: string }).error), "said, not cut");
+  // When it falls is worked out from the step.
+  const now = new Date(2027, 2, 4, 9, 0).getTime();
+  const when = (o: Record<string, unknown>) => { const x = p(o); assert("item" in x && x.item.kind === "schedule", JSON.stringify(x)); return REM.scheduleAskWhen(x.item, now); };
+  assertEquals(when({ every_hours: 6 }), { kind: "every", at: "08:00", hours: 6, next: now + 6 * 3_600_000 });
+  assertEquals(when({ daily: "08:00" }), { kind: "daily", at: "08:00", hours: 24, next: new Date(2027, 2, 5, 8, 0).getTime() });
+  assertEquals(when({ in_minutes: 30 }), { kind: "once", at: "08:00", hours: 24, next: now + 30 * 60_000 });
+  assertEquals(when({ at: "2027-03-04 10:00" }), { kind: "once", at: "08:00", hours: 24, next: new Date(2027, 2, 4, 10, 0).getTime() });
+  assert("error" in when({ at: "2027-03-04 09:00" }) && "error" in when({ at: "2028-03-05 09:00" }), "past, and past 366 days");
+});
+
+Deno.test("schedule ask: who: a typed task, or a person on the connector's May command list; one who may only write, a place with no list, and every other source are refused; the switch off refuses it", async () => {
+  await withRem(({ P }) => {
+    const typed = schCheck(remTask(P, "typed", []), schReq({ daily: "08:00" })).note;
+    assert(typed.includes("asked by a task you typed (#7)") && typed.includes("switched OFF until the operator"), typed);
+    // Telegram: Tom may write, not command.
+    const tg = () => schCheck(remTask(P, "telegram", ["41"]), schReq({ daily: "08:00", reply_to: "41" })).note;
+    assert(tg().includes("will NOT be set: the person is not on Telegram's May command list"), tg());
+    const sl = () => schCheck(remTask(P, "slack", ["7"]), schReq({ daily: "08:00", reply_to: "7" })).note;
+    assert(sl().includes("not on Slack's May command list"), sl());
+    schMay([TUSER_REM]);
+    assert(tg().includes("asked by Tom in Telegram"), tg());
+    assert(sl().includes(`asked by ${SUSER_REM} in Slack`), sl());
+    // From a chat it names the message it was asked in, one handed to this very task.
+    assert(/reply_to is needed/.test(schCheck(remTask(P, "telegram", ["41"]), schReq({ daily: "08:00" })).note));
+    assert(/reply_to is not one of the messages handed to this task/.test(schCheck(remTask(P, "telegram", ["41"]), schReq({ daily: "08:00", reply_to: "42" })).note));
+    // No list: a Prop channel in Discord, and Email.
+    const dc = schCheck(remTask(P, "discord", [DMSG_REM]), schReq({ daily: "08:00", reply_to: DMSG_REM })).note;
+    assert(dc.includes('"pipchan" has no May command list'), dc);
+    const em = schCheck(remTask(P, "email", ["3"]), schReq({ daily: "08:00", reply_to: "e3" })).note;
+    assert(em.includes("Email has no May command list"), em);
+    // A hall's own list decides it there.
+    const hall = (may: string[]) => REM.mayCommandRefusal({ discord: { destinations: [{ name: "h", kind: "bot", read: { mode: "hall", may_command: may } }] } } as unknown as Parameters<typeof REM.mayCommandRefusal>[0], { via: "discord", place: "h", person: DUSER_REM });
+    assertEquals([hall([DUSER_REM]), hall([])], [null, "the person is not on that hall's May command list"]);
+    // Each refused source, a task a schedule fired ("sched") among them: refused, told nothing of schedules, no record kept.
+    for (const src of ["sched", "watch", "support", "issues", "image", "video", "partner", ""]) {
+      const r = schCheck(remTask(P, src, ["41"]), schReq({ daily: "08:00", reply_to: "41" }));
+      assert(r.note.includes("will NOT be set") && r.note.includes(SCHEDULE_NOT_HERE), `${src}: ${r.note}`);
+      assert(!schCheck(remTask(P, src, ["41"]), "{").note.includes('"schedule"'), `${src}: told nothing of schedules`);
+      const raw = schReq({ daily: "08:00", reply_to: "41", goal: "src " + src });
+      const took = REM.takeScheduleAsk(remTask(P, src, ["41"]), "outbox/s.json", JSON.parse(raw), raw, true);
+      assert(took.note.includes(SCHEDULE_NOT_HERE) && REM.scheduleTicket(P, sha256HexSync(raw)) === null, `${src}: ${took.note}`);
+    }
+    assert(schCheck(remTask(P, "typed", []), "{").note.includes('"schedule"'), "VALIDITY: a typed task is told of it");
+    // Not held (a write that did not come through this task's step hold): refused, no record.
+    const raw = schReq({ daily: "09:00" });
+    assert(schCheck(remTask(P, "typed", []), raw, false).note.includes("only by a write of this task's own"));
+    assertEquals(REM.scheduleTicket(P, sha256HexSync(raw)), null);
+  });
+  await withRem(({ P }) => {
+    schMay([TUSER_REM]);
+    for (const [src, handed, reply] of [["typed", [], undefined], ["telegram", ["41"], "41"]] as [string, string[], string | undefined][]) {
+      const off = schCheck(remTask(P, src, handed), schReq({ daily: "08:00", ...(reply ? { reply_to: reply } : {}) })).note;
+      assert(off.includes("will NOT be set") && off.includes(SCHEDULE_NOT_HERE), `${src}: ${off}`);
+      assertEquals(REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(P)), remTask(P, src, handed)).schedule, undefined);
+    }
+  }, { off: true });
+});
+
+Deno.test("schedule ask: a chat ask's person is judged for reach before the May command list; a task with no schedule grant is refused at the step; switched off while the task works, the ask is dropped at its end", async () => {
+  for (const [why, change, words] of [
+    ["the connector", () => mutateState((m) => { m.connectors!.telegram!.enabled = false; }), "Telegram is switched off"],
+    ["the Prop's place", () => mutateState((m) => { m.connectors!.telegram!.members = []; }), "no longer one of Telegram's Props"],
+    ["the person", () => mutateState((m) => { m.connectors!.telegram!.allow_ids = []; }), "no longer on Telegram's list"],
+  ] as [string, () => void, string][]) {
+    await withRem(({ P }) => {
+      schMay([TUSER_REM]);
+      const ask = () => REM.takeScheduleAsk(remTask(P, "telegram", ["41"]), "outbox/s.json", JSON.parse(schReq({ daily: "08:00", reply_to: "41" })), schReq({ daily: "08:00", reply_to: "41" }), true).note;
+      assert(ask().includes("asked by Tom in Telegram"), `${why}: VALIDITY: ${ask()}`);
+      change();
+      assert(ask().includes("will NOT be set") && ask().includes(words), `${why}: ${ask()}`);
+    });
+  }
+  await withRem(async ({ P }) => {
+    schMay([TUSER_REM]);
+    const it = parseOutboxItem(schReq({ daily: "08:00" }));
+    assert("item" in it, "VALIDITY");
+    // The grants of any run that may not ask (no schedule grant): refused by the grant verdict itself.
+    assertEquals(outboxGrantVerdict(it.item, connectorGrantsFor(state().connectors, chatKey(P))), SCHEDULE_NOT_HERE);
+    assertEquals(outboxGrantVerdict(it.item, REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(P)), remTask(P, "sched", []))), SCHEDULE_NOT_HERE);
+    // Switched off while the task works: the ask passed its step, and is dropped at the end, said.
+    const raw = schReq({ daily: "09:00", goal: "switched off since" });
+    assert(/kept when this task ends cleanly/.test(schHold(remTask(P, "typed", [], 31), raw)));
+    const st = loadProp(P)!; delete st.selfsched; await saveProp(P, st);
+    await finishHeldRem(P, 31, "done_verified");
+    assertEquals([loadProp(P)!.schedules.length, heldItemsRem(P).length], [0, 0]);
+    assert(remAudit(P).some((l) => l.includes("task #31's ask") && l.includes("Self-scheduling is off")), remAudit(P).slice(-2).join("\n"));
+  });
+});
+
+Deno.test("schedule ask: held, never in outbox/; kept OFF and unapproved, with an alert, only when its task ends cleanly; a failed or stopped task stores nothing", async () => {
+  await withRem(async ({ P, root }) => {
+    schMay([TUSER_REM]);
+    for (const [task, stop] of [[12, "halted"], [14, "error"]] as [number, string][]) {
+      const raw = schReq({ daily: "08:00", reply_to: "41", goal: "ended " + stop });
+      assert(/kept when this task ends cleanly/.test(schHold(remTask(P, "telegram", ["41"], task), raw)));
+      assertEquals(heldItemsRem(P).filter((h) => h.task === task).length, 1, "VALIDITY: held");
+      await finishHeldRem(P, task, stop);
+      assertEquals([loadProp(P)!.schedules.length, heldItemsRem(P).filter((h) => h.task === task).length, REM.scheduleTicket(P, sha256HexSync(raw))], [0, 0, null], stop);
+      assert(remAudit(P).some((l) => l.includes(`task #${task}'s ask for a scheduled task`) && l.includes(`did not end cleanly (${stop})`)), remAudit(P).slice(-2).join("\n"));
+    }
+    const alerts = () => readAlerts(1000).filter((l) => l.kind === "prop-schedule-ask" && l.project === P).length;
+    assertEquals(alerts(), 0);
+    const raw = schReq({ every_hours: 6, reply_to: "41", goal: "check the feed" });
+    schHold(remTask(P, "telegram", ["41"], 13), raw);
+    assertEquals(await finishHeldRem(P, 13, "done_verified"), null, "an ask is not a held reply: nothing said of replies");
+    const s = loadProp(P)!.schedules;
+    assertEquals(s.map((x) => [x.goal, x.kind, x.hours, x.on, x.unapproved, x.asked?.by, x.profile]), [["check the feed", "every", 6, false, true, "Tom in Telegram", undefined]]);
+    assertEquals([heldItemsRem(P).length, REM.scheduleTicket(P, sha256HexSync(raw)), exists(joinPath(root, "outbox/s.json"))], [0, null, false], "not held, no record, never in outbox/");
+    assertEquals(alerts(), 1, "one alert for the ask");
+    assert(remAudit(P).some((l) => l.includes("asked by the Prop (Tom in Telegram, task #13)") && l.includes("kept OFF until you approve it")), remAudit(P).slice(-2).join("\n"));
+    // A typed task's, likewise.
+    schHold(remTask(P, "typed", [], 15), schReq({ in_minutes: 60, goal: "one time" }));
+    await finishHeldRem(P, 15, "done_unverified");
+    const once = loadProp(P)!.schedules.find((x) => x.goal === "one time")!;
+    assertEquals([once.kind, once.on, once.unapproved, once.asked?.by], ["once", false, true, "a task you typed (#15)"]);
+    assertEquals(alerts(), 2);
+    // Held before the task was given a newer message (`since`), or with a record of another task's step: dropped, said.
+    const early = schReq({ daily: "10:00", goal: "replaced since" });
+    schHold(remTask(P, "typed", [], 21), early);
+    await finishHeldRem(P, 21, "done_verified", Date.now() + 60_000);
+    const other = schReq({ daily: "11:00", goal: "another task's record" });
+    schCheck(remTask(P, "typed", [], 22), other);
+    const g23 = REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(P)), remTask(P, "typed", [], 23));
+    divertRem(P, 23, [{ rel: "outbox/s.json", content: other }], new Set(), g23, isOutboxRequest, canonicalRel, new Set());
+    await finishHeldRem(P, 23, "done_verified");
+    assertEquals([loadProp(P)!.schedules.length, heldItemsRem(P).length, alerts()], [2, 0, 2], "neither kept");
+    for (const n of [21, 23]) assert(remAudit(P).some((l) => l.includes(`task #${n}'s ask`) && l.includes("no record of it from this task's step")), `#${n}: ` + remAudit(P).slice(-3).join("\n"));
+  });
+});
+
+Deno.test("schedule ask: unapproved it is never queued: scheduleDue's three answers, after a restart, and with on forced; ON/OFF refuses it; the 4th waiting ask and the 13th schedule are refused", async () => {
+  const now = Date.now();
+  const base: PropScheduleSch = { id: 1, goal: "g", kind: "every", at: "08:00", hours: 6, on: false, next: 0, fails: 0, asked: { by: "x", at: 1 }, unapproved: true };
+  for (const next of [now - 3_600_000, now + 60_000, now + 9e9]) {
+    assertEquals(scheduleDueSch({ ...base, next }, now), "wait");
+    assertEquals(scheduleDueSch({ ...base, next, on: true }, now), "wait", "on forced");
+  }
+  assertEquals([scheduleDueSch({ ...base, next: now - 1, unapproved: undefined, on: true }, now), scheduleDueSch({ ...base, next: now + 9e9, unapproved: undefined, on: true }, now)], ["fire", "recompute"], "VALIDITY: approved, the same ones are due");
+  // Read back from a file (a restart): still unapproved and off, whatever the file says of `on`; with no profile.
+  assertEquals(sanitizeSch({ ...base, on: true, profile: "fast", next: now - 1 }, 1), { ...base, next: now - 1 });
+  assertEquals(sanitizeSch({ ...base, kind: "once", asked: undefined, unapproved: undefined, next: now }, 1), null, "a one-time one exists only as asked");
+  await withRem(async ({ P }) => {
+    const id = await schPut(P, { next: now - 3_600_000 });
+    const st = loadProp(P)!;
+    assertEquals([st.schedules[0].unapproved, st.schedules[0].on], [true, false], "after a restart");
+    const t = await schPost(toggleSch, { project: P, id });
+    assertEquals(t.status, 409);
+    assert(/not approved/.test(t.body.error), t.body.error);
+    assertEquals(loadProp(P)!.schedules[0].on, false);
+    // The 4th waiting ask.
+    await schPut(P); await schPut(P);
+    assertEquals(loadProp(P)!.schedules.filter((x) => x.unapproved).length, SCHEDULE_ASK_UNAPPROVED_MAX);
+    const fourth = schCheck(remTask(P, "typed", []), schReq({ daily: "08:00" })).note;
+    assert(fourth.includes(`this Prop has 3 scheduled tasks waiting for the operator's approval already, the most it may (${SCHEDULE_ASK_UNAPPROVED_MAX})`), fourth);
+    // And the 13th schedule: the operator's own fill the rest.
+    const full = loadProp(P)!;
+    full.schedules = full.schedules.slice(0, 1);
+    for (let i = 2; i <= PROP_SCHED_MAX_REM; i++) full.schedules.push({ id: i, goal: "mine " + i, kind: "daily", at: "08:00", hours: 24, on: true, next: now + 9e7, fails: 0 });
+    await saveProp(P, full);
+    const thirteenth = schCheck(remTask(P, "typed", []), schReq({ daily: "08:00" })).note;
+    assert(thirteenth.includes(`this Prop has ${PROP_SCHED_MAX_REM} schedules already, the most it may (${PROP_SCHED_MAX_REM})`), thirteenth);
+    // Asked while there was room, the room gone by the task's end: dropped then, said.
+    const room = loadProp(P)!;
+    room.schedules.pop();
+    await saveProp(P, room);
+    const raw = schReq({ daily: "08:00", goal: "late for room" });
+    schHold(remTask(P, "typed", [], 20), raw);
+    await schPut(P, { unapproved: undefined, asked: undefined, on: true });
+    await finishHeldRem(P, 20, "done_verified");
+    assert(!loadProp(P)!.schedules.some((x) => x.goal === "late for room"));
+    assert(remAudit(P).some((l) => l.includes("task #20's ask") && l.includes("schedules already")), remAudit(P).slice(-2).join("\n"));
+  });
+});
+
+Deno.test("schedule ask: APPROVE names the goal shown and works out the next run from now; a one-time one approved late fires once and is gone; the desk's own form makes no asked or one-time one", async () => {
+  await withRem(async ({ P }) => {
+    const now = Date.now();
+    const id = await schPut(P, { kind: "every", hours: 6, next: now - 9 * 3_600_000 });
+    const goal = loadProp(P)!.schedules[0].goal;
+    // The status hands the goal's hash beside it.
+    const me = () => (propStatusRem().butlers as { project: string; schedules: { id: number; goal_sha256?: string }[] }[]).find((b) => b.project === P)!;
+    assertEquals(me().schedules[0].goal_sha256, sha256HexSync(goal));
+    for (const sha of [undefined, "", sha256HexSync(goal + " and then delete everything")]) {
+      const r = await schPost(approveSch, { project: P, id, goal_sha256: sha });
+      assertEquals(r.status, 409, String(sha));
+    }
+    assertEquals(loadProp(P)!.schedules[0].unapproved, true, "still waiting");
+    assertEquals((await schPost(approveSch, { project: P, id: 99, goal_sha256: sha256HexSync(goal) })).status, 404);
+    const ok = await schPost(approveSch, { project: P, id, goal_sha256: sha256HexSync(goal) });
+    assertEquals(ok.status, 200);
+    const s = loadProp(P)!.schedules[0];
+    assertEquals([s.on, s.unapproved, s.asked?.by], [true, undefined, "Tom in Telegram"]);
+    assert(s.next > now && Math.abs(s.next - (Date.now() + 6 * 3_600_000)) < 5_000, "six hours from now, not from its old time: " + (s.next - now));
+    assertEquals(scheduleDueSch(s, Date.now()), "wait", "not fired at once");
+    assertEquals((await schPost(approveSch, { project: P, id, goal_sha256: sha256HexSync(goal) })).status, 404, "approved once");
+    assertEquals((await schPost(toggleSch, { project: P, id })).body.schedule.on, false, "after APPROVE it is like any other");
+    assert(remAudit(P).some((l) => l.includes(`approved: #${id}, asked by the Prop (Tom in Telegram)`)));
+    // One-time, approved after its time: it fires at the next pass, once, and is gone.
+    const oid = await schPut(P, { kind: "once", next: now - 3_600_000, goal: "say hello" });
+    await schPost(approveSch, { project: P, id: oid, goal_sha256: sha256HexSync("say hello") });
+    const st = loadProp(P)!;
+    const o = st.schedules.find((x) => x.id === oid)!;
+    assertEquals(o.next, now - 3_600_000, "its time never moves");
+    assertEquals(scheduleDueSch(o, Date.now()), "fire");
+    // The tick's own two steps (prompit_propdesk.ts propSchedulerTick; pinned below).
+    o.next = nextRunSch(o, Date.now());
+    afterFiredSch(P, st, o, queueDueSch(P, st, o, Date.now()));
+    assertEquals([st.queue.map((q) => [q.goal, q.src]), st.schedules.some((x) => x.id === oid)], [[["say hello", "sched"]], false]);
+    assert(remAudit(P).some((l) => l.includes(`#${oid} is queued: it was one-time, so it is removed`)));
+    // One-time, approved before its time: it waits for it.
+    const eid = await schPut(P, { kind: "once", next: now + 3_600_000, goal: "later" });
+    await schPost(approveSch, { project: P, id: eid, goal_sha256: sha256HexSync("later") });
+    assertEquals(scheduleDueSch(loadProp(P)!.schedules.find((x) => x.id === eid)!, Date.now()), "wait");
+    // An every/daily one is not removed when it fires.
+    const ev = loadProp(P)!.schedules[0];
+    assertEquals(ev.kind, "every", "VALIDITY");
+    const kept = loadProp(P)!;
+    afterFiredSch(P, kept, kept.schedules.find((x) => x.id === ev.id)!, "queued");
+    assert(kept.schedules.some((x) => x.id === ev.id), "an every one stays");
+    // The desk's own form: never asked, never one-time, never unapproved.
+    const add = await schPost(addSch, { project: P, goal: "desk", kind: "once", at: "08:00", asked: { by: "me", at: 1 }, unapproved: true, next: 5 });
+    assertEquals([add.body.schedule?.kind ?? loadProp(P)!.schedules.at(-1)!.kind, loadProp(P)!.schedules.at(-1)!.asked, loadProp(P)!.schedules.at(-1)!.unapproved], ["daily", undefined, undefined], JSON.stringify(add));
+  });
+});
+
+Deno.test("schedule ask: never in the protocol prompt, the same with Self-scheduling on and off for a typed task and each connector; the sentence fits its room; OUTBOX never approves a schedule request", async () => {
+  const now = new Date(2027, 2, 4, 9, 0).getTime();
+  for (const chat of [true, false]) {
+    const l = REM.scheduleAskLine(chat, now);
+    assert(l.length <= REM.SCHEDULE_ASK_ROOM, `${l.length} > ${REM.SCHEDULE_ASK_ROOM}`);
+    assert(l.includes('"kind": "schedule"') && l.includes('"every_hours"') && l.includes('"in_minutes"') && l.includes('"daily"') && l.includes('"at"') && l.includes("approves it"), l);
+    assertEquals(l.includes('"reply_to"'), chat);
+    assertEquals(l.includes(REM.dueWords(now)), !chat, "a typed task is given the local time; a chat task has it in the reminder sentence");
+  }
+  // The protocol is composed from the connector grants alone (runGeneration's protoPieces, pinned below): built the same way
+  // here with every connector on, it is byte-identical with the switch on and off, whatever the task.
+  const composed = (P: string) => {
+    const g = connectorGrantsFor(state().connectors, chatKey(P));
+    const names = g.enabled ? g.allowed.filter((n) => g.destinations.some((d) => d.name === n)) : [];
+    const mine = g.destinations.find((d) => d.mine)?.name;
+    return composeLoopProtocol({ view: true, outbox: true, message: names, notify: !!mine && names.includes(mine), auto: autoSendDest(g) ?? undefined, ...(g.telegram ? { telegram: { auto: g.telegram.auto } } : {}), ...(g.email ? { email: { auto: g.email.auto, mine: g.email.mine } } : {}), tests: false });
+  };
+  let on = "";
+  await withRem(({ P }) => {
+    schMay([TUSER_REM]);
+    on = composed(P);
+    assert(on.includes("telegram") && on.includes("pipchan"), "VALIDITY: every connector's lines are in it");
+    for (const src of ["typed", "discord", "telegram", "slack", "email"]) assertEquals(REM.scheduleAskerOf(remTask(P, src, src === "typed" ? [] : [HANDED_REM[src][0]])) !== null, src === "typed" || src === "telegram" || src === "slack", src);
+  });
+  await withRem(({ P }) => { schMay([TUSER_REM]); assertEquals(composed(P), on, "byte-identical with the switch off"); }, { off: true });
+  assert(!on.includes('"schedule"') && !on.includes("scheduled task"), "nothing of it in the protocol");
+  const proto = Deno.readTextFileSync(new URL("./prompit_protocol.ts", import.meta.url));
+  assert(!/schedul|selfsched|remind/i.test(proto), "prompit_protocol.ts says nothing of either");
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  const pieces = run.slice(run.indexOf("const protoPieces = {"), run.indexOf("composeLoopProtocol(protoPieces)"));
+  assert(pieces.length > 200 && !/schedul|selfsched|remind/i.test(pieces), "and runGeneration hands it nothing of either");
+  await withRem(async ({ P, root }) => {
+    assertEquals(REM.scheduleAskerOf(remTask(P, "typed", [])), "typed");
+    assertEquals(REM.scheduleAskerOf(remTask(P, "telegram", ["41"])), null, "Tom may only write");
+    assertEquals(REM.scheduleAskerOf(remTask(P, "sched", [])), null);
+    schMay([TUSER_REM]);
+    assertEquals(REM.scheduleAskerOf(remTask(P, "telegram", ["41"])), "chat");
+    assertEquals(REM.scheduleAskerOf(remTask(P, "telegram", [])), null, "nothing handed");
+    // One in outbox/ (written outside a task that may ask): shown blocked; APPROVE refused, REJECT drops it.
+    Deno.mkdirSync(joinPath(root, "outbox"), { recursive: true });
+    const raw = schReq({ daily: "08:00" });
+    Deno.writeTextFileSync(joinPath(root, "outbox/s.json"), raw);
+    const rows = (await outboxListEndpoint(new URL("http://x/api/outbox?project=" + encodeURIComponent(P))).json()).pending as { name: string; blocked?: string; auto?: true }[];
+    const row = rows.find((x) => x.name === "s.json")!;
+    assertEquals([row.blocked, row.auto], [REM.SCHEDULE_ROW_BLOCKED, undefined]);
+    const decide = async (decision: string) => await (await outboxDecideEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ project: P, name: "s.json", decision, request_sha256: sha256HexSync(raw) }) }))).json();
+    const refused = (await decide("approve")).error ?? "";
+    assert(refused.includes(REM.SCHEDULE_ROW_BLOCKED), refused);
+    assertEquals([exists(joinPath(root, "outbox/s.json")), loadProp(P)!.schedules.length], [true, 0]);
+    assertEquals(await decide("reject"), { ok: true });
+    assertEquals(exists(joinPath(root, "outbox/s.json")), false);
+  }, { off: false });
+  await withRem(({ P }) => { assertEquals(REM.scheduleAskerOf(remTask(P, "typed", [])), null, "the switch off"); }, { off: true });
+});
+
+Deno.test("schedule ask: a typed task is given the sentence under the operator's words, a chat task in its goal when a May command person wrote in the batch; neither with the switch off, nor for a batch of people who may only write", async () => {
+  await withRem(async ({ P }) => {
+    const now = new Date(2027, 2, 4, 9, 0).getTime();
+    assertEquals(REM.typedTaskPrompt(P, "tidy up", now), "tidy up\n\n" + REM.scheduleAskLine(false, now));
+    const st = loadProp(P)!; delete st.selfsched; await saveProp(P, st);
+    assertEquals(REM.typedTaskPrompt(P, "tidy up", now), "tidy up", "off: the operator's words alone");
+  });
+  const quoted: Record<string, number> = {};
+  for (const [why, may, selfsched, has] of [["May command", true, true, true], ["may only write", false, true, false], ["switch off", true, false, false]] as [string, boolean, boolean, boolean][]) {
+    await withProgress1270(({ T, rootT }) => {
+      const st = mkSt1270() as unknown as PropStateRem;
+      if (selfsched) st.selfsched = true;
+      Deno.mkdirSync(joinPath(rootT, "inbox/telegram"), { recursive: true });
+      for (const n of ["61", "62", "63"]) Deno.writeTextFileSync(joinPath(rootT, `inbox/telegram/${n}.json`), JSON.stringify({ from: "telegram", message_id: n, author_id: ME1270, author_name: "Ann", at: "t", text: "every morning check the feed " + "x".repeat(850) }));
+      assertEquals(SUP.channelEnqueue(SUP.TELEGRAM_CH, T, st as unknown as Parameters<typeof SUP.channelEnqueue>[2], { busy: false, running: false }), true, "VALIDITY: queued");
+      const goal = st.queue[0].goal;
+      assertEquals(goal.includes(REM.scheduleAskLine(true)), has, `${why}: ${goal.slice(0, 1500)}`);
+      assertEquals(goal.includes('"kind": "reminder"'), selfsched, `${why}: the reminder sentence`);
+      assert(goal.length <= GOAL_MAX_SCH && goal.includes("every morning check the feed"), `${why}: the quote keeps its room`);
+      quoted[why] = goal.split("every morning check the feed").length - 1;
+    }, { tg: { may_command: may ? [ME1270] : [] } });
+  }
+  // Its room is taken from the quotes' share, as the reminder sentence's is: a batch whose two newest fit the share without
+  // it keeps only the newest with it (whole messages are quoted or named).
+  assertEquals([quoted["may only write"], quoted["May command"]], [2, 1], JSON.stringify(quoted));
+});
+
+Deno.test("schedule ask: a one-time one held back by a full queue stays, said once, across passes and a restart; it runs once when there is room and is gone; a repeating one keeps its own rule", async () => {
+  await withRem(async ({ P }) => {
+    const now = Date.now();
+    const id = await schPut(P, { kind: "once", next: now - 60_000, goal: "say hello", unapproved: undefined, on: true });
+    const daily = await schPut(P, { kind: "daily", at: "08:00", next: now - 60_000, goal: "daily one", unapproved: undefined, asked: undefined, on: true });
+    const full = loadProp(P)!;
+    full.queue = Array.from({ length: QUEUE_MAX1239 }, (_, i) => ({ id: 100 + i, goal: "g", src: "typed", at: 0 })) as typeof full.queue;
+    await saveProp(P, full);
+    // The tick's own steps for each due schedule (pinned below).
+    const pass = (st: PropStateRem, t: number) => {
+      for (const sch of st.schedules) {
+        if (scheduleDueSch(sch, t) !== "fire") continue;
+        sch.next = nextRunSch(sch, t);
+        afterFiredSch(P, st, sch, queueDueSch(P, st, sch, t));
+      }
+    };
+    const said = () => remAudit(P).filter((l) => l.includes(`#${id} is due but the queue is full`)).length;
+    const alerts = () => readAlerts(1000).filter((l) => l.kind === "schedule-held" && l.project === P).length;
+    let st = loadProp(P)!;
+    for (let i = 0; i < 3; i++) pass(st, now + i * 30_000);
+    assertEquals([st.schedules.some((x) => x.id === id), said(), alerts()], [true, 1, 1], "kept, said once");
+    assert(!remAudit(P).some((l) => l.includes('skipped "say hello"')), "no line at each pass");
+    const d = st.schedules.find((x) => x.id === daily)!;
+    assert(d.next > now && remAudit(P).some((l) => l.includes('skipped "daily one": the queue is full')), "the repeating one: skipped, then its next time");
+    await saveProp(P, st);
+    st = loadProp(P)!;
+    assertEquals(st.schedules.find((x) => x.id === id)?.held, true, "a restart keeps it, and that it was said");
+    pass(st, now + 120_000);
+    assertEquals([said(), alerts()], [1, 1], "nothing more after the restart");
+    st.queue = [];
+    pass(st, now + 150_000);
+    assertEquals([st.queue.map((q) => q.goal), st.schedules.some((x) => x.id === id)], [["say hello"], false], "runs once, then gone");
+    pass(st, now + 180_000);
+    assertEquals(st.queue.filter((q) => q.goal === "say hello").length, 1, "once");
+  });
+});
+
+Deno.test("schedule ask: a schedule's ID is never given out again while a task carries it, queued or running; \"already\" for a one-time one's own task removes it and queues nothing more", async () => {
+  await withRem(async ({ P }) => {
+    const now = Date.now();
+    const pass = (st: PropStateRem, t: number) => {
+      for (const sch of st.schedules) {
+        if (scheduleDueSch(sch, t) !== "fire") continue;
+        sch.next = nextRunSch(sch, t);
+        afterFiredSch(P, st, sch, queueDueSch(P, st, sch, t));
+      }
+    };
+    for (const where of ["queued", "running"] as const) {
+      const id = await schPut(P, { kind: "once", next: now - 60_000, goal: "once " + where, unapproved: undefined, on: true });
+      let st = loadProp(P)!;
+      st.queue = [];
+      pass(st, now);
+      assertEquals([st.schedules.some((x) => x.id === id), st.queue.map((q) => q.sched)], [false, [id]], `${where}: fired and removed, its task waits`);
+      if (where === "running") { st.queue = []; schedInFlightSch.set(P, id); }
+      await saveProp(P, st);
+      try {
+        // A Prop's ask and the operator's form, each made first once: each gets an ID no task carries.
+        const ask = async () => {
+          schHold(remTask(P, "typed", [], 40 + (where === "queued" ? 0 : 1)), schReq({ in_minutes: 5, goal: "asked " + where }));
+          await finishHeldRem(P, 40 + (where === "queued" ? 0 : 1), "done_verified");
+          return loadProp(P)!.schedules.find((x) => x.goal === "asked " + where)!.id;
+        };
+        const desk = async () => (await schPost(addSch, { project: P, goal: "desk " + where, kind: "every", hours: 1 })).body.schedule.id as number;
+        let askId: number, deskId: number;
+        if (where === "queued") { askId = await ask(); deskId = await desk(); } else { deskId = await desk(); askId = await ask(); }
+        assert(deskId !== id && askId !== id && askId !== deskId, `${where}: ${id} ${deskId} ${askId}`);
+        // Approved and due, the new one-time one runs (it is not answered "already").
+        st = loadProp(P)!;
+        const asked = st.schedules.find((x) => x.id === askId)!;
+        delete asked.unapproved; asked.on = true; asked.next = now - 1;
+        const before = st.queue.length;
+        pass(st, now);
+        assertEquals([st.queue.length - before, st.queue.at(-1)?.goal, st.schedules.some((x) => x.id === askId)], [1, "asked " + where, false], where);
+        st.schedules = []; st.queue = [];
+        await saveProp(P, st);
+      } finally { schedInFlightSch.delete(P); }
+    }
+    // "already": its own task waits in the queue (a save lost after the queue took it): removed, nothing queued again.
+    const own = await schPut(P, { kind: "once", next: now - 60_000, goal: "own", unapproved: undefined, on: true });
+    const st = loadProp(P)!;
+    st.queue = [{ id: 900, goal: "own", src: "sched", at: now, sched: own }];
+    pass(st, now);
+    assertEquals([st.schedules.some((x) => x.id === own), st.queue.length], [false, 1]);
+  });
+});
+
+Deno.test("schedule ask: the run settles a task's asks before its release, takes them at the step, and the tick removes a one-time one after it fires (SOURCE PIN)", () => {
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  const fin = run.slice(run.indexOf("export async function finishHeldOutbox("), run.indexOf("loopAudit(project, \"outbox-released\""));
+  const settle = fin.indexOf("const asks = await settleScheduleAsks(project, taskId, heldItems(project).filter((h) => h.task === taskId), stop === \"done_verified\" || stop === \"done_unverified\", stop, Math.max(since, redirectedAt));");
+  assert(settle > 0 && settle < fin.indexOf("const mine = heldItems(project)"), "settled first, whatever the ending");
+  // Re-aimed (Prop: Ask for a scheduled task, merge of main): taken through schTake, beside remTake, outside the check's closure.
+  assert(run.includes("const schTake = (t: ReminderTask | null, rel: string) => (item: ScheduleItem, raw: string, isHeld: boolean) => takeScheduleAsk(t!, rel, item, raw, isHeld);") && run.includes("remTake(remTask, rel), schTake(remTask, rel));"), "taken at the step");
+  // Only a task the operator typed is given the sentence under its words; what is stored, listed and audited stays the goal.
+  assert(run.includes("prompt: task.src === \"typed\" ? typedTaskPrompt(project, task.goal) : task.goal,"), "the typed task's prompt");
+  assertEquals((run.match(/typedTaskPrompt\(/g) ?? []).length, 1, "and nowhere else");
+  assert(run.includes("loopAudit(project, \"butler-task\", `#${task.id} (${task.src}): ${task.goal}`);"), "the butler-task line keeps the operator's words");
+  const desk = Deno.readTextFileSync(new URL("./prompit_propdesk.ts", import.meta.url));
+  const tick = desk.slice(desk.indexOf("export function propSchedulerTick("), desk.indexOf("export function propSchedulerTick(") + 12000);
+  assert(tick.includes("sch.next = propNextRun(sch, now);\n      changed = true;\n      afterScheduleFired(row.project, row.st, sch, queueDueSchedule(row.project, row.st, sch, now));"), "the tick");
+  // R3: the task taken from the queue carries its schedule's ID until its run is over; both makers use the one rule.
+  assert(run.includes("if (typeof task.sched === \"number\") schedInFlight.set(project, task.sched); else schedInFlight.delete(project);"), "set at the take");
+  assert(run.includes("    } finally {\n    propRuns.delete(project);\n    schedInFlight.delete(project);"), "cleared when the run is over");
+  assertEquals((run.match(/schedInFlight\.delete\(project\)/g) ?? []).length, 4, "and at each early return after the take");
+  assert(desk.includes("const id = nextScheduleId(project, st);"), "the operator's form");
+  assert(Deno.readTextFileSync(new URL("./prompit_reminders.ts", import.meta.url)).includes("const id = nextScheduleId(project, st);"), "a Prop's ask");
+  assert(!/schedules\.reduce\(\(n, \w+\) => Math\.max\(n, \w+\.id\), 0\) \+ 1/.test(desk + run), "no other rule");
+});
+
+// Review (hub, page code of Prop: Set a reminder when asked): APPROVE on a REMINDER row names who, where and when from
+// PROMPIT's own record of it, handed in by the row. Nothing else pinned that hand-off: without it, every reminder's APPROVE
+// would stop at "has no record of PROMPIT's".
+Deno.test("reminder: the page's APPROVE hands decideOutbox PROMPIT's record of the reminder, from an OUTBOX row and from a held row, and the approval names it (SOURCE PIN)", () => {
+  const ws = Deno.readTextFileSync(new URL("./prompit_ui_workspace.js", import.meta.url));
+  assert(ws.includes('decideOutbox(p.name, "approve", p.item, p.sha256, t, p.video, p.reminder)'), "an OUTBOX row's APPROVE hands its record");
+  assert(ws.includes('decideOutbox(h.key, "approve", h.item, h.sha256, t, h.video, h.reminder)'), "a held row's APPROVE hands its record");
+  const at = ws.indexOf("async function decideOutbox(");
+  const d = ws.slice(at, ws.indexOf("\n}\n", at));
+  assert(d.startsWith("async function decideOutbox(name, decision, item, sha, owner, video, rem) {"), "decideOutbox takes the record");
+  assert(d.includes('if (decision === "approve" && item.kind === "reminder") {') && d.includes("if (!rem) { prompitAlert(") && d.includes('"For " + rem.person_name + " in " + (REMINDER_VIA[rem.via] || rem.via)') && d.includes('"Due " + rem.due_words'), "and the approval names who, where and when from it");
 });
 
 /* ---- v12.70: quick answers ------------------------------------------------------------------------------------------- */
@@ -61040,7 +61527,8 @@ Deno.test("Prop v12.75 (addendum g3-R2): a Prop queue that could not be saved sa
   // A task is taken off the queue and the queue saved before it runs; when that save fails the task is not started (a pin: the tick runs a real task).
   const tick = g3Between(g3Src("prompit_run.ts"), "export async function propTick(", "export const PROP_ENGINE_GRACE_MS");
   // Re-aimed next version: one claim and one task in flight per Prop (propRelease, propRuns, propRunOf, propWorking).
-  assert(tick.includes("if (await saveProp(project, st) !== null) { propRelease(project); propBroadcast(); return; }"), "SOURCE PIN: the task waits in its queue when the queue could not be saved");
+  // Re-aimed (Prop: Ask for a scheduled task, R3): the early return also clears the schedule ID the task carried.
+  assert(tick.includes("if (await saveProp(project, st) !== null) { schedInFlight.delete(project); propRelease(project); propBroadcast(); return; }"), "SOURCE PIN: the task waits in its queue when the queue could not be saved");
 });
 
 Deno.test("Prop v12.75 (addendum g3-R3): a schedule that comes due while its last task is still queued does not queue another; a full queue still skips it; the tick uses that one step", async () => {
@@ -61063,7 +61551,8 @@ Deno.test("Prop v12.75 (addendum g3-R3): a schedule that comes due while its las
     assert(lines.some((l) => l.includes("already queued")) && lines.some((l) => l.includes("the queue is full")), "both skips are said: " + lines.join(" | "));
   });
   const tick = g3Between(g3Src("prompit_propdesk.ts"), "export function propSchedulerTick(", "export function supportCourierPass(");
-  assert(tick.includes("queueDueSchedule(row.project, row.st, sch, now);") && !tick.includes("row.st.queue.push(task)"), "SOURCE PIN: the tick queues through it and nowhere else");
+  // Re-aimed (Prop: Ask for a scheduled task): the tick hands what queueDueSchedule answered to afterScheduleFired.
+  assert(tick.includes("afterScheduleFired(row.project, row.st, sch, queueDueSchedule(row.project, row.st, sch, now));") && !tick.includes("row.st.queue.push(task)"), "SOURCE PIN: the tick queues through it and nowhere else");
 });
 
 Deno.test("Prop v12.75 (addendum g3-R4): a Prop made again on a folder whose Prop was removed numbers its tasks past every record on disk, and a record is never written over another", async () => {
@@ -69713,7 +70202,8 @@ Deno.test("gif: a run records once a step and 6 at most, only where its render w
   assert(run.includes("const gifGot = wants.gif !== null ? await recordGifFor(rel, content, wants.gif, step) : { error: \"it could not be recorded\" };")
     // Re-aimed (merged with files out): the file's answer follows it.
     // Re-aimed (Prop: Set a reminder when asked): a reminder's taker follows the files' answer.
-    && run.includes("(page) => page === wants.gif ? gifGot : { error: \"it could not be recorded\" }, fileAnswer(wants, dgot), remTake(remTask, rel));"), "the check is handed the recording of the page it asked for");
+    // Re-aimed (Prop: Ask for a scheduled task): and a schedule request's taker follows the reminder's.
+    && run.includes("(page) => page === wants.gif ? gifGot : { error: \"it could not be recorded\" }, fileAnswer(wants, dgot), remTake(remTask, rel), schTake(remTask, rel));"), "the check is handed the recording of the page it asked for");
   assert(Deno.readTextFileSync(new URL("./prompit_loop.ts", import.meta.url)).includes("const v = await deps.checkOutbox(rel, content, `${cycle}.${it}`);"), "the loop names the step");
 });
 
@@ -80530,7 +81020,8 @@ Deno.test("vLLM Props: a wake of vLLM goes through step 1's start, with every ch
   assert(tick.includes("woke = await propWakeEngine(controller.signal, provider, propSwapBackTo(project, st, task));"));   // re-aimed next version: or a swap back
   // Re-aimed (review): the run and its side calls ask the task's engine (propTaskProvider), its folder's when it has no
   // text profile; the engine-switch review test drives what a profile's task asks.
-  assert(tick.includes("        prompt: task.goal,\n        // Next version (review): the profile's engine, which the switch above put on; else the folder's.\n        provider: propTaskProvider(project, profile),\n"), "the run asks the Prop's engine");
+  // Re-aimed (Prop: Ask for a scheduled task): a typed task's prompt (typedTaskPrompt).
+  assert(tick.includes("        prompt: task.src === \"typed\" ? typedTaskPrompt(project, task.goal) : task.goal,\n        // Next version (review): the profile's engine, which the switch above put on; else the folder's.\n        provider: propTaskProvider(project, profile),\n"), "the run asks the Prop's engine");
   assert(!run.includes('makeStreamModel("local"'), "no side call names llama.cpp outright");
   assertStrictEquals(run.split("makeStreamModel(propTaskProvider(project, profile), ").length - 1, 3, "the quick answer, a support turn, the sorting turn");
 });

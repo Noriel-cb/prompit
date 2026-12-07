@@ -30,7 +30,7 @@ import { safeTarget, pathRefusalReason, isInsideRoot, writeRefusedReason, PROMPI
 import { hallPendingRows, hallAnswerDecide } from "./prompit_hall.ts";
 import { telegramPendingRows, telegramAnswerDecide, slackPendingRows, slackAnswerDecide } from "./prompit_telegram.ts";
 import { deployDirs } from "./prompit_deploy.ts";
-import { judgeReminderRows, reminderWaitingRows, reminderSendDecide, approveReminderRequest, dropReminderTicket } from "./prompit_reminders.ts";
+import { judgeReminderRows, reminderWaitingRows, reminderSendDecide, approveReminderRequest, dropReminderTicket, SCHEDULE_ROW_BLOCKED } from "./prompit_reminders.ts";
 import { loadProp } from "./prompit_propstate.ts";
 import { gifRecordingFor, courierKnowsGifs, sweepGifRecordings, GIF_OLD_COURIER } from "./prompit_gif.ts";
 
@@ -395,6 +395,8 @@ export async function outboxDecideEndpoint(req: Request): Promise<Response> {
   const reqParsed = reqRaw === null ? null : parseOutboxItem(reqRaw);
   const isReminder = !!reqParsed && "item" in reqParsed && reqParsed.item.kind === "reminder";
   if (isReminder && decision === "approve" && held && running === Number(held[1])) return json({ error: "it is held until the task that wrote it ends" }, 400);
+  // Prop: Ask for a scheduled task: a schedule request is never approved here (judgeReminderRows says why); REJECT drops it.
+  if (decision === "approve" && reqParsed && "item" in reqParsed && reqParsed.item.kind === "schedule") return json({ error: `cannot approve: ${SCHEDULE_ROW_BLOCKED}` }, 400);
   // v12.44: an answer to a hall's command (its key starts with "hall/") is decided in the courier's hall-out/.
   const r = name.startsWith("reminder/") ? await reminderSendDecide(project, deployDirs().courier, name, decision)
     : isReminder && decision === "approve" ? await approveReminderRequest(project, reqSrc!, shownRequest, () => {
