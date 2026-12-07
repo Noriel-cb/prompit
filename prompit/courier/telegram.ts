@@ -17,7 +17,7 @@
 
 import { NOTIFY_LINK_RE, receiptPath, stampClaim, scrubAddresses, keepsDay, RETRY_AFTER_MAX_MS, DISCORD_CLAIM_STALE_MS, FORMAT_CHARS_RE,
   RECEIPT_EMOJI, RECEIPT_RETRY_MS, rateLimitHolds, statusPass, newEpoch, type StatusBook } from "./discord.ts";
-import { takeImages, fetchImage, telegramImageRef, approvedImage, ruledImage, namesImage, imageForm, TELEGRAM_FILE_PATH_RE, type ImageFetch, type FrozenImage,
+import { takeImages, takeFiles, fetchCapped, telegramFileRef, FILE_IN_MAX_BYTES, IMAGE_MAX_BYTES, telegramImageRef, approvedImage, ruledImage, namesImage, imageForm, TELEGRAM_FILE_PATH_RE, type ImageFetch, type FrozenImage,
   approvedVideo, namesVideo, TELEGRAM_VIDEO_MAX_BYTES, type FrozenVideo, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, type FrozenDoc } from "./images.ts";
 
 export const TELEGRAM_API = "https://api.telegram.org";
@@ -220,6 +220,8 @@ export interface TelegramState {
   videos?: number;
   /** Files: files sent today (the day's limit is FILES_PER_DAY). Absent in a state from before: none. */
   files?: number;
+  /** Files in: text files taken in today, apart from images (the limit is FILES_IN_PER_DAY). Absent: none. */
+  files_in?: number;
   retry_at: string | null; retries: Record<string, number>;
   last_ok: string | null; last_error: string | null;
   /** v12.70: the status lines sent in Telegram (discord.ts, statusPass); why the receipt could not be given, and when it
@@ -320,7 +322,7 @@ export async function telegramPass(
   const today = localDay(now);
   // A day stamped later than today (the clock moved back since) keeps its counts, relabelled as today (keepsDay).
   const st: TelegramState = keepsDay(st0.day, today) ? { ...st0, day: today, refs: { ...st0.refs }, seen: [...st0.seen], retries: { ...st0.retries } }
-    : { ...st0, day: today, sent: 0, failed: 0, auto: 0, ignored: 0, images: 0, videos: 0, files: 0, refs: { ...st0.refs }, seen: [...st0.seen], retries: {} };
+    : { ...st0, day: today, sent: 0, failed: 0, auto: 0, ignored: 0, images: 0, videos: 0, files: 0, files_in: 0, refs: { ...st0.refs }, seen: [...st0.seen], retries: {} };
   const upload = io.upload ?? telegramUpload;
   const messages: { title: string; message: string; priority: number }[] = [];
   const tokenState = !token ? "missing" : telegramTokenProblem(token) ? "not a token" : "pasted";
@@ -404,7 +406,10 @@ export async function telegramPass(
       // v12.53: with images on, a photo (or a file sent as an image) from someone on the list is a message too, its caption
       // its text. Off, it is ignored as every message without text always was. A stranger never reaches this line.
       const pic = settings.images ? telegramImageRef(m) : null;
-      if (typeof m.text !== "string" && !pic) { st.ignored++; next = Math.max(next, uid + 1); continue; }
+      // Files in: with Files on, a text document is a message too, as a photo is (one with no caption goes where a photo
+      // without one goes). A document already taken as a picture is not a file as well.
+      const doc = settings.files && !pic ? telegramFileRef(m) : null;
+      if (typeof m.text !== "string" && !pic && !doc) { st.ignored++; next = Math.max(next, uid + 1); continue; }
       const chatId = Number(chat.id), msgId = Number(m.message_id);
       const rep = m.reply_to_message && typeof m.reply_to_message === "object" ? Number((m.reply_to_message as Record<string, unknown>).message_id) : NaN;
       const said = typeof m.text === "string" ? m.text : typeof m.caption === "string" ? m.caption : "";
@@ -450,20 +455,28 @@ export async function telegramPass(
           // The image first, then the message's own file, which is what PROMPIT acts on. Telegram is asked where the file is
           // (getFile), and it is fetched from Telegram's own host: the path it answered is checked before it goes into an
           // address, which holds the bot's token and is never in a note or an error.
+          const download = async (fileId: string, cap: number) => {
+            const f = await call("getFile", token, { file_id: fileId });
+            const res = f.status === 200 && f.body && typeof f.body === "object" ? (f.body as Record<string, unknown>).result as Record<string, unknown> | undefined : undefined;
+            const path = res && typeof res.file_path === "string" ? res.file_path : "";
+            if (!TELEGRAM_FILE_PATH_RE.test(path) || path.includes("..")) return { error: "Telegram did not say where it is" };
+            return await fetchCapped(`${TELEGRAM_API}/file/bot${token}/${path}`, cap, io.fetch);
+          };
           if (pic) {
             const took = await takeImages(inDir, id, [{
               ...(pic.declared !== undefined ? { declared: pic.declared } : {}),
-              get: async () => {
-                const f = await call("getFile", token, { file_id: pic.file_id });
-                const res = f.status === 200 && f.body && typeof f.body === "object" ? (f.body as Record<string, unknown>).result as Record<string, unknown> | undefined : undefined;
-                const path = res && typeof res.file_path === "string" ? res.file_path : "";
-                if (!TELEGRAM_FILE_PATH_RE.test(path) || path.includes("..")) return { error: "Telegram did not say where it is" };
-                return await fetchImage(`${TELEGRAM_API}/file/bot${token}/${path}`, io.fetch);
-              },
+              get: () => download(pic.file_id, IMAGE_MAX_BYTES),
             }], st.images);
             st.images += took.taken;
             if (took.images.length) file.images = took.images;
             if (took.notes.length) file.image_notes = took.notes;
+          }
+          // Files in: the document, by the same getFile, path check and host, read up to its own cap.
+          if (doc) {
+            const took = await takeFiles(inDir, id, [{ ext: doc.ext, ...(doc.declared !== undefined ? { declared: doc.declared } : {}), get: () => download(doc.file_id, FILE_IN_MAX_BYTES) }], st.files_in ?? 0);
+            st.files_in = (st.files_in ?? 0) + took.taken;
+            if (took.files.length) file.files = took.files;
+            if (took.notes.length) file.file_notes = took.notes;
           }
           const tmp = p + "." + crypto.randomUUID().slice(0, 8) + ".tmp";
           Deno.writeTextFileSync(tmp, JSON.stringify(file, null, 2) + "\n");
