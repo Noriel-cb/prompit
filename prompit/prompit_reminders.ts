@@ -516,8 +516,21 @@ export function reminderGoalLine(now = Date.now()): string {
 
 /** The records of schedule asks, under each Prop's loop folder, beside the reminders'. */
 export const SCHEDULE_ASKS_DIR = "schedule-asks";
-/** The room the protocol's schedule sentence has (prompit_protocol.ts PROTOCOL_LOOP_SCHEDULE; a test holds it). */
-export const SCHEDULE_ASK_ROOM = 360;
+/** The room the schedule sentence has (scheduleAskLine; a test holds it): in a chat task's goal it is taken from the quotes'
+ *  share, as the reminder sentence's is. It is never in the protocol prompt, which stays the same with the switch on or off. */
+export const SCHEDULE_ASK_ROOM = 340;
+
+/** How to ask for a scheduled task, as the task is told it: in a chat task's goal (`chat`: it names the asking message), or
+ *  under the words of a task the operator typed (with the local time now, which a chat task's reminder sentence gives). */
+export function scheduleAskLine(chat: boolean, now = Date.now()): string {
+  return `To ask the operator for a scheduled task, write outbox/<name>.json holding {"kind": "schedule", "goal": "..."${chat ? ', "reply_to": "<the asking message_id>"' : ""}, and one of "daily": "HH:MM", "every_hours": N, "at": "YYYY-MM-DD HH:MM" or "in_minutes": N}. It stays off until the operator reads the goal and approves it.${chat ? "" : ` Local time now: ${dueWords(now)}.`}`;
+}
+
+/** What the model is given as a task the operator typed: the operator's words, and under them, while the Prop's
+ *  Self-scheduling is on, how to ask for a scheduled task. The stored goal stays the operator's words only. */
+export function typedTaskPrompt(project: string, goal: string, now = Date.now()): string {
+  return loadProp(project)?.selfsched ? `${goal}\n\n${scheduleAskLine(false, now)}` : goal;
+}
 
 /** Why this person may not ask for a scheduled task there, or null: they must be on that connector's May command list. A
  *  connector with no such list (a Prop channel in Discord, Email) has no one who may. */
@@ -678,17 +691,23 @@ export async function settleScheduleAsks(project: string, taskId: number, held: 
   return took;
 }
 
-/** Whether a Prop task may ask for a scheduled task, as its protocol says it: "typed" (a task the operator typed), "chat" (a
+/** Whether a Prop task may ask for a scheduled task, as it is told: "typed" (a task the operator typed), "chat" (a
  *  message handed to it is from someone on that connector's May command list), or null (it is told nothing). */
 export function scheduleAskerOf(t: ReminderTask | null): "typed" | "chat" | null {
   if (!t || !loadProp(t.project)?.selfsched) return null;
   if (t.src === "typed") return "typed";
+  return chatMayAsk(t) ? "chat" : null;
+}
+
+/** Whether a message handed to this chat task is from someone who may ask for a scheduled task there (May command, and still
+ *  reachable). The Prop's switch is the caller's to check. */
+export function chatMayAsk(t: ReminderTask): boolean {
   const via = reminderViaOf(t.src);
-  if (!via) return null;
+  if (!via) return false;
   const conn = state().connectors;
   for (const id of t.handed) {
     const o = originOf(t.project, via, [id], id);
-    if (!("error" in o) && !reachRefusal(conn, t.project, o) && !mayCommandRefusal(conn, o)) return "chat";
+    if (!("error" in o) && !reachRefusal(conn, t.project, o) && !mayCommandRefusal(conn, o)) return true;
   }
-  return null;
+  return false;
 }

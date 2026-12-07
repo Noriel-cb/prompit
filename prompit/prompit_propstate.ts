@@ -379,6 +379,8 @@ export interface PropSchedule {
   asked?: { by: string; at: number };
   /** And not yet approved by the operator: kept off, never due, until APPROVE (only with `asked`). */
   unapproved?: true;
+  /** A one-time one due while the queue was full: said once (prompit_propdesk.ts, afterScheduleFired); it stays until queued. */
+  held?: true;
 }
 
 export const PROP_SCHED_MAX = 12;
@@ -485,6 +487,7 @@ export function sanitizeSchedule(raw: unknown, id: number): PropSchedule | null 
   const at2 = a ? Number(a.at) : NaN;
   if (by && Number.isSafeInteger(at2) && at2 >= 0) sch.asked = { by, at: at2 };
   if (kind === "once" && (!sch.asked || !(sch.next > 0))) return null;
+  if (kind === "once" && o.held === true) sch.held = true;
   if (sch.asked && o.unapproved === true) { sch.unapproved = true; sch.on = false; delete sch.profile; }
   if (!sch.next) sch.next = propNextRun(sch);
   return sch;

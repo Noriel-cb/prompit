@@ -15419,7 +15419,8 @@ Deno.test("render in the loop: a Pump run and a Prop task both hand the model th
   // A Prop task is a loop run (prompit_run.ts starts it through runGeneration with mode "loop"), so the same render
   // wiring and the same renderObservation serve both. Pinned here so a Prop path of its own would be seen.
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
-  assert(/else await runGeneration\(session, \{\s*project,\s*mode: "loop",\s*prompt: task\.goal,/.test(run), "a Prop task runs as a loop run");
+  // Re-aimed (Prop: Ask for a scheduled task): a typed task's prompt is its goal and, while Self-scheduling is on, one sentence.
+  assert(/else await runGeneration\(session, \{\s*project,\s*mode: "loop",\s*(?:\/\/[^\n]*\n\s*)*prompt: task\.src === "typed" \? typedTaskPrompt\(project, task\.goal\) : task\.goal,/.test(run), "a Prop task runs as a loop run");
   const go = async (prop: boolean) => {
     const seen: string[] = [];
     const replies = ["```file:index.html\n<!doctype html><title>t</title><p>x</p>\n```", "[TASK_COMPLETE]"];
@@ -30324,8 +30325,7 @@ Deno.test("protocol v12.36: the message line names the one destination that goes
   // the pieces it hands composeLoopProtocol must carry the destination that goes out without approval, or the model is never told.
   // Re-aimed in v12.50: the pieces now end with Telegram's, which holds braces of its own.
   // Re-aimed again in v12.50 (Part 3): Email's piece follows Telegram's.
-  // Re-aimed (Prop: Ask for a scheduled task): the pieces end with the schedule line's, after the tests flag.
-  assert(/const protoPieces = \{[^}]*auto: autoSendDest\(grants\) \?\? undefined,[\s\S]{0,900}?\n    \};[\s\S]{0,80}composeLoopProtocol\(protoPieces\)/.test(serverSource()), "the loop protocol is composed with the destination that goes out without approval");
+  assert(/const protoPieces = \{[^}]*auto: autoSendDest\(grants\) \?\? undefined,[\s\S]{0,500}?\n    \};[\s\S]{0,80}composeLoopProtocol\(protoPieces\)/.test(serverSource()), "the loop protocol is composed with the destination that goes out without approval");
 });
 
 /** A butler-mode Discord channel read into a project, which is also the operator's own destination (v12.36). */
@@ -41639,7 +41639,8 @@ Deno.test("support v12.53: the sentence a goal gains about images fits the room 
   assert(batch >= 5, "VALIDITY: the batch size was found: " + batch);
   // Re-aimed in v12.85: and the videos' room beside it (its own test below).
   // Re-aimed (Prop: Set a reminder when asked): and the reminder sentence's room beside them (its own test).
-  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (rem ? REMINDER_GOAL_ROOM : 0)), pics, vids, rem)"), "the queue takes the room from the quotes (SOURCE PIN)");
+  // Re-aimed (Prop: Ask for a scheduled task): and the schedule sentence's room, when a May command person wrote in the batch.
+  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (rem ? REMINDER_GOAL_ROOM : 0) - (asks ? SCHEDULE_ASK_ROOM : 0)), pics, vids, rem)"), "the queue takes the room from the quotes (SOURCE PIN)");
   const ids = (len: number) => Array.from({ length: batch }, (_, i) => String(10 ** (len - 1) + i));
   for (const [name, goal, idLen] of [["discord", SUP.discordGoal, 20], ["telegram", SUP.telegramGoal, 20], ["email", SUP.emailGoal, 15]] as const) {
     const withPics = "Q".repeat(2_400 - SUP.IMAGES_HOWTO_ROOM), without = "Q".repeat(2_400);
@@ -53149,7 +53150,6 @@ Deno.test("reminder: the run hands the check the task's own handed messages, and
 import { PROP_GOAL_MAX as GOAL_MAX_SCH, SCHEDULE_ASK_UNAPPROVED_MAX, sanitizeSchedule as sanitizeSch, scheduleDue as scheduleDueSch, propNextRun as nextRunSch, type PropSchedule as PropScheduleSch } from "./prompit_propstate.ts";
 import { SCHEDULE_NOT_HERE } from "./prompit_outbox.ts";
 import { propApproveSchedule as approveSch, propToggleSchedule as toggleSch, propAddSchedule as addSch, queueDueSchedule as queueDueSch, afterScheduleFired as afterFiredSch } from "./prompit_propdesk.ts";
-import { PROTOCOL_LOOP_SCHEDULE, PROTOCOL_SCHEDULE_REPLY } from "./prompit_protocol.ts";
 
 const schReq = (o: Record<string, unknown>) => JSON.stringify({ kind: "schedule", goal: "tidy the notes folder", ...o });
 /** The step's check of one schedule request, as the run makes it (prompit_run.ts checkOutbox). */
@@ -53370,7 +53370,7 @@ Deno.test("schedule ask: APPROVE names the goal shown and works out the next run
     o.next = nextRunSch(o, Date.now());
     afterFiredSch(P, st, o, queueDueSch(P, st, o, Date.now()));
     assertEquals([st.queue.map((q) => [q.goal, q.src]), st.schedules.some((x) => x.id === oid)], [[["say hello", "sched"]], false]);
-    assert(remAudit(P).some((l) => l.includes(`#${oid} ran its one time, so it is removed`)));
+    assert(remAudit(P).some((l) => l.includes(`#${oid} is queued: it was one-time, so it is removed`)));
     // One-time, approved before its time: it waits for it.
     const eid = await schPut(P, { kind: "once", next: now + 3_600_000, goal: "later" });
     await schPost(approveSch, { project: P, id: eid, goal_sha256: sha256HexSync("later") });
@@ -53387,18 +53387,37 @@ Deno.test("schedule ask: APPROVE names the goal shown and works out the next run
   });
 });
 
-Deno.test("schedule ask: the protocol's sentence is there only for a task that may ask, inside its room; OUTBOX never approves a schedule request", async () => {
-  const chat = PROTOCOL_LOOP_SCHEDULE.replace("{REPLY}", PROTOCOL_SCHEDULE_REPLY);
-  assert(chat.length <= REM.SCHEDULE_ASK_ROOM, `${chat.length} > ${REM.SCHEDULE_ASK_ROOM}`);
-  const p = { view: false, outbox: true };
-  assert(composeLoopProtocol({ ...p, schedule: "chat" }).includes(chat), "chat: names reply_to");
-  assert(composeLoopProtocol({ ...p, schedule: "typed" }).includes(PROTOCOL_LOOP_SCHEDULE.replace("{REPLY}", "")), "typed");
-  assert(!composeLoopProtocol({ ...p, schedule: null }).includes('"schedule"') && !composeLoopProtocol(p).includes('"schedule"'), "none");
-  // With it on, PROMPIT's own words stay under the cap protocol v12.36 holds.
-  const rulesWords = rulesBlockForModel("x\n\n## PROMPIT-DONE\nexists: a.txt\n").length - 1;
-  const skillWords = renderSkillIndex([{ name: "n", description: "d", origin: "project" } as unknown as Parameters<typeof renderSkillIndex>[0][number]]).length - 2;
-  const total = "You are a precise, careful coding assistant.".length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true, auto: "x", schedule: "chat" }).length + rulesWords + skillWords;
-  assert(total <= 6050, `${total} characters, over the cap of 6,050`);
+Deno.test("schedule ask: never in the protocol prompt, the same with Self-scheduling on and off for a typed task and each connector; the sentence fits its room; OUTBOX never approves a schedule request", async () => {
+  const now = new Date(2027, 2, 4, 9, 0).getTime();
+  for (const chat of [true, false]) {
+    const l = REM.scheduleAskLine(chat, now);
+    assert(l.length <= REM.SCHEDULE_ASK_ROOM, `${l.length} > ${REM.SCHEDULE_ASK_ROOM}`);
+    assert(l.includes('"kind": "schedule"') && l.includes('"every_hours"') && l.includes('"in_minutes"') && l.includes('"daily"') && l.includes('"at"') && l.includes("approves it"), l);
+    assertEquals(l.includes('"reply_to"'), chat);
+    assertEquals(l.includes(REM.dueWords(now)), !chat, "a typed task is given the local time; a chat task has it in the reminder sentence");
+  }
+  // The protocol is composed from the connector grants alone (runGeneration's protoPieces, pinned below): built the same way
+  // here with every connector on, it is byte-identical with the switch on and off, whatever the task.
+  const composed = (P: string) => {
+    const g = connectorGrantsFor(state().connectors, chatKey(P));
+    const names = g.enabled ? g.allowed.filter((n) => g.destinations.some((d) => d.name === n)) : [];
+    const mine = g.destinations.find((d) => d.mine)?.name;
+    return composeLoopProtocol({ view: true, outbox: true, message: names, notify: !!mine && names.includes(mine), auto: autoSendDest(g) ?? undefined, ...(g.telegram ? { telegram: { auto: g.telegram.auto } } : {}), ...(g.email ? { email: { auto: g.email.auto, mine: g.email.mine } } : {}), tests: false });
+  };
+  let on = "";
+  await withRem(({ P }) => {
+    schMay([TUSER_REM]);
+    on = composed(P);
+    assert(on.includes("telegram") && on.includes("pipchan"), "VALIDITY: every connector's lines are in it");
+    for (const src of ["typed", "discord", "telegram", "slack", "email"]) assertEquals(REM.scheduleAskerOf(remTask(P, src, src === "typed" ? [] : [HANDED_REM[src][0]])) !== null, src === "typed" || src === "telegram" || src === "slack", src);
+  });
+  await withRem(({ P }) => { schMay([TUSER_REM]); assertEquals(composed(P), on, "byte-identical with the switch off"); }, { off: true });
+  assert(!on.includes('"schedule"') && !on.includes("scheduled task"), "nothing of it in the protocol");
+  const proto = Deno.readTextFileSync(new URL("./prompit_protocol.ts", import.meta.url));
+  assert(!/schedul|selfsched|remind/i.test(proto), "prompit_protocol.ts says nothing of either");
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  const pieces = run.slice(run.indexOf("const protoPieces = {"), run.indexOf("composeLoopProtocol(protoPieces)"));
+  assert(pieces.length > 200 && !/schedul|selfsched|remind/i.test(pieces), "and runGeneration hands it nothing of either");
   await withRem(async ({ P, root }) => {
     assertEquals(REM.scheduleAskerOf(remTask(P, "typed", [])), "typed");
     assertEquals(REM.scheduleAskerOf(remTask(P, "telegram", ["41"])), null, "Tom may only write");
@@ -53423,13 +53442,80 @@ Deno.test("schedule ask: the protocol's sentence is there only for a task that m
   await withRem(({ P }) => { assertEquals(REM.scheduleAskerOf(remTask(P, "typed", [])), null, "the switch off"); }, { off: true });
 });
 
+Deno.test("schedule ask: a typed task is given the sentence under the operator's words, a chat task in its goal when a May command person wrote in the batch; neither with the switch off, nor for a batch of people who may only write", async () => {
+  await withRem(async ({ P }) => {
+    const now = new Date(2027, 2, 4, 9, 0).getTime();
+    assertEquals(REM.typedTaskPrompt(P, "tidy up", now), "tidy up\n\n" + REM.scheduleAskLine(false, now));
+    const st = loadProp(P)!; delete st.selfsched; await saveProp(P, st);
+    assertEquals(REM.typedTaskPrompt(P, "tidy up", now), "tidy up", "off: the operator's words alone");
+  });
+  const quoted: Record<string, number> = {};
+  for (const [why, may, selfsched, has] of [["May command", true, true, true], ["may only write", false, true, false], ["switch off", true, false, false]] as [string, boolean, boolean, boolean][]) {
+    await withProgress1270(({ T, rootT }) => {
+      const st = mkSt1270() as unknown as PropStateRem;
+      if (selfsched) st.selfsched = true;
+      Deno.mkdirSync(joinPath(rootT, "inbox/telegram"), { recursive: true });
+      for (const n of ["61", "62", "63"]) Deno.writeTextFileSync(joinPath(rootT, `inbox/telegram/${n}.json`), JSON.stringify({ from: "telegram", message_id: n, author_id: ME1270, author_name: "Ann", at: "t", text: "every morning check the feed " + "x".repeat(850) }));
+      assertEquals(SUP.channelEnqueue(SUP.TELEGRAM_CH, T, st as unknown as Parameters<typeof SUP.channelEnqueue>[2], { busy: false, running: false }), true, "VALIDITY: queued");
+      const goal = st.queue[0].goal;
+      assertEquals(goal.includes(REM.scheduleAskLine(true)), has, `${why}: ${goal.slice(0, 1500)}`);
+      assertEquals(goal.includes('"kind": "reminder"'), selfsched, `${why}: the reminder sentence`);
+      assert(goal.length <= GOAL_MAX_SCH && goal.includes("every morning check the feed"), `${why}: the quote keeps its room`);
+      quoted[why] = goal.split("every morning check the feed").length - 1;
+    }, { tg: { may_command: may ? [ME1270] : [] } });
+  }
+  // Its room is taken from the quotes' share, as the reminder sentence's is: a batch whose two newest fit the share without
+  // it keeps only the newest with it (whole messages are quoted or named).
+  assertEquals([quoted["may only write"], quoted["May command"]], [2, 1], JSON.stringify(quoted));
+});
+
+Deno.test("schedule ask: a one-time one held back by a full queue stays, said once, across passes and a restart; it runs once when there is room and is gone; a repeating one keeps its own rule", async () => {
+  await withRem(async ({ P }) => {
+    const now = Date.now();
+    const id = await schPut(P, { kind: "once", next: now - 60_000, goal: "say hello", unapproved: undefined, on: true });
+    const daily = await schPut(P, { kind: "daily", at: "08:00", next: now - 60_000, goal: "daily one", unapproved: undefined, asked: undefined, on: true });
+    const full = loadProp(P)!;
+    full.queue = Array.from({ length: QUEUE_MAX1239 }, (_, i) => ({ id: 100 + i, goal: "g", src: "typed", at: 0 })) as typeof full.queue;
+    await saveProp(P, full);
+    // The tick's own steps for each due schedule (pinned below).
+    const pass = (st: PropStateRem, t: number) => {
+      for (const sch of st.schedules) {
+        if (scheduleDueSch(sch, t) !== "fire") continue;
+        sch.next = nextRunSch(sch, t);
+        afterFiredSch(P, st, sch, queueDueSch(P, st, sch, t));
+      }
+    };
+    const said = () => remAudit(P).filter((l) => l.includes(`#${id} is due but the queue is full`)).length;
+    const alerts = () => readAlerts(1000).filter((l) => l.kind === "schedule-held" && l.project === P).length;
+    let st = loadProp(P)!;
+    for (let i = 0; i < 3; i++) pass(st, now + i * 30_000);
+    assertEquals([st.schedules.some((x) => x.id === id), said(), alerts()], [true, 1, 1], "kept, said once");
+    assert(!remAudit(P).some((l) => l.includes('skipped "say hello"')), "no line at each pass");
+    const d = st.schedules.find((x) => x.id === daily)!;
+    assert(d.next > now && remAudit(P).some((l) => l.includes('skipped "daily one": the queue is full')), "the repeating one: skipped, then its next time");
+    await saveProp(P, st);
+    st = loadProp(P)!;
+    assertEquals(st.schedules.find((x) => x.id === id)?.held, true, "a restart keeps it, and that it was said");
+    pass(st, now + 120_000);
+    assertEquals([said(), alerts()], [1, 1], "nothing more after the restart");
+    st.queue = [];
+    pass(st, now + 150_000);
+    assertEquals([st.queue.map((q) => q.goal), st.schedules.some((x) => x.id === id)], [["say hello"], false], "runs once, then gone");
+    pass(st, now + 180_000);
+    assertEquals(st.queue.filter((q) => q.goal === "say hello").length, 1, "once");
+  });
+});
+
 Deno.test("schedule ask: the run settles a task's asks before its release, takes them at the step, and the tick removes a one-time one after it fires (SOURCE PIN)", () => {
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
   const fin = run.slice(run.indexOf("export async function finishHeldOutbox("), run.indexOf("loopAudit(project, \"outbox-released\""));
   const settle = fin.indexOf("const asks = await settleScheduleAsks(project, taskId, heldItems(project).filter((h) => h.task === taskId), stop === \"done_verified\" || stop === \"done_unverified\", stop, Math.max(since, redirectedAt));");
   assert(settle > 0 && settle < fin.indexOf("const mine = heldItems(project)"), "settled first, whatever the ending");
   assert(run.includes("(item, raw, isHeld) => takeScheduleAsk(remTask!, rel, item, raw, isHeld));"), "taken at the step");
-  assert(run.includes("schedule: tabId === PROP_TAB && project ? scheduleAskerOf(propAskTask(project)) : null,"), "the protocol line");
+  // Only a task the operator typed is given the sentence under its words; what is stored, listed and audited stays the goal.
+  assert(run.includes("prompt: task.src === \"typed\" ? typedTaskPrompt(project, task.goal) : task.goal,"), "the typed task's prompt");
+  assertEquals((run.match(/typedTaskPrompt\(/g) ?? []).length, 1, "and nowhere else");
+  assert(run.includes("loopAudit(project, \"butler-task\", `#${task.id} (${task.src}): ${task.goal}`);"), "the butler-task line keeps the operator's words");
   const desk = Deno.readTextFileSync(new URL("./prompit_propdesk.ts", import.meta.url));
   const tick = desk.slice(desk.indexOf("export function propSchedulerTick("), desk.indexOf("export function propSchedulerTick(") + 12000);
   assert(tick.includes("sch.next = propNextRun(sch, now);\n      changed = true;\n      afterScheduleFired(row.project, row.st, sch, queueDueSchedule(row.project, row.st, sch, now));"), "the tick");
@@ -76998,7 +77084,8 @@ Deno.test("vLLM Props: a wake of vLLM goes through step 1's start, with every ch
   assert(tick.includes("woke = await propWakeEngine(controller.signal, provider, propSwapBackTo(project, st, task));"));   // re-aimed next version: or a swap back
   // Re-aimed (review): the run and its side calls ask the task's engine (propTaskProvider), its folder's when it has no
   // text profile; the engine-switch review test drives what a profile's task asks.
-  assert(tick.includes("        prompt: task.goal,\n        // Next version (review): the profile's engine, which the switch above put on; else the folder's.\n        provider: propTaskProvider(project, profile),\n"), "the run asks the Prop's engine");
+  // Re-aimed (Prop: Ask for a scheduled task): a typed task's prompt (typedTaskPrompt).
+  assert(tick.includes("        prompt: task.src === \"typed\" ? typedTaskPrompt(project, task.goal) : task.goal,\n        // Next version (review): the profile's engine, which the switch above put on; else the folder's.\n        provider: propTaskProvider(project, profile),\n"), "the run asks the Prop's engine");
   assert(!run.includes('makeStreamModel("local"'), "no side call names llama.cpp outright");
   assertStrictEquals(run.split("makeStreamModel(propTaskProvider(project, profile), ").length - 1, 3, "the quick answer, a support turn, the sorting turn");
 });

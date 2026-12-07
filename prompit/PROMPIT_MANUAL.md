@@ -7769,8 +7769,10 @@ is never sent: PROMPIT keeps it beside itself and, only when the task ends clean
 ACTIVE TASKS **switched off**, marked **asked by the Prop**, and sends you an alert; a task that
 fails or is stopped drops it. Nothing runs until you press **APPROVE** on its row, which starts
 it from now (`at` and `in_minutes` make a one-time schedule that runs once and is then removed;
-approved after its time, it runs at the next pass). A schedule a Prop asks for is **words a model
-wrote**: read the whole goal before you approve it, because every task it starts runs on them.
+approved after its time, it runs at the next pass; due while the Prop's queue is full, it waits
+for room, said once). The Prop is told how to ask in its task, never in the system prompt. A
+schedule a Prop asks for is **words a model wrote**: read the whole goal before you approve it,
+because every task it starts runs on them.
 The goal is never cut (over 4,000 characters it is refused), the Prop names no engine profile,
 at most 3 asks wait at once, and all of a Prop's schedules still count toward its 12. A task a
 schedule starts can ask for neither a reminder nor a schedule.

@@ -48,7 +48,7 @@ import { partnerExchangeOver, partnerInboxText, PARTNER_TURN_CYCLES_DEFAULT, wri
 import { captureSnapshot } from "./prompit_snapshots.ts";
 import { progressBusyFrom, writeProgress, minutesSince } from "./prompit_progress.ts";
 import { runSupportTurn, supportEnqueue, supportTurnDone, supportTurnFailed, SUPPORT_SYSTEM, channelTaskEnded, channelEnqueue, channelLine, failStreak, setRedirectSink, redirectTaken, takeDiscordRedirectedAt, channelOf, quotesOf, type SupportModel, type SupportTurnResult, supportWallRefusal, quickEligible, quickInput, parseQuickReply, quickRequest, QUICK_SYSTEM, connectorMessageIds, loadRead } from "./prompit_support.ts";
-import { reminderGrants, takeReminderAsk, storeHeldReminders, courierKnowsReminders, dueWords, takeScheduleAsk, settleScheduleAsks, scheduleAskerOf, type ReminderTask } from "./prompit_reminders.ts";
+import { reminderGrants, takeReminderAsk, storeHeldReminders, courierKnowsReminders, dueWords, takeScheduleAsk, settleScheduleAsks, typedTaskPrompt, type ReminderTask } from "./prompit_reminders.ts";
 import { deployDirs } from "./prompit_deploy.ts";
 import { imageStatus, imageBusy, setImageIdleHook, makeImage, imageFailureGate, type ImageAsk, IMAGE_SIZES, IMAGE_REFS_MAX, IMAGE_PLACES_MAX, PLACE_ANCHORS, imageTakesRefs } from "./prompit_imagegen.ts";
 import { makeVideo, videoFailureGate, videoHasAudio, videoMaxSeconds, VIDEO_FAMILIES, type VideoAsk } from "./prompit_videogen.ts";
@@ -911,9 +911,6 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       ...(grants.email ? { email: { auto: grants.email.auto, mine: grants.email.mine } } : {}),
       // v12.91 (C1): a Pump run runs Deno.test files as tests; a Prop's sandbox still runs a file as a plain script.
       tests: tabId !== PROP_TAB,
-      // Prop: Ask for a scheduled task: the line, only for a Prop task that may ask (its Prop's Self-scheduling on, and the
-      // operator typed it or a person on that connector's May command list wrote to it).
-      schedule: tabId === PROP_TAB && project ? scheduleAskerOf(propAskTask(project)) : null,
     };
     systemContent += (mode === "loop" ? composeLoopProtocol(protoPieces) : PROTOCOL_PEP);
     // v12.72: the image profile models may use, read once a run; null makes no image. v12.73: Pump and Prop only (the
@@ -3526,16 +3523,6 @@ export function propWorkingInFolder(project: string): boolean {
 }
 /** Next version: THIS Prop's task in flight, or null. */
 export function propRunOf(project: string): PropRunNow | null { return propRuns.get(project) ?? null; }
-/** Prop: Ask for a scheduled task: the task in flight for `project`, as the protocol's schedule line is judged for (its source
- *  and the messages handed to it, as reminderTask in the run reads them). */
-function propAskTask(project: string): ReminderTask | null {
-  const run = propRunOf(project);
-  if (!run) return null;
-  const ch = channelOf(run.src);
-  let handed: string[] = [];
-  if (ch) { try { const rec = loadRead(ch, project); if (rec.task === run.taskId) handed = rec.ids.slice(); } catch { /* none handed */ } }
-  return { project, task: run.taskId, src: run.src, handed };
-}
 /** Next version: every task in flight. */
 export function propRunsNow(): PropRunNow[] { return [...propRuns.values()]; }
 
@@ -4534,7 +4521,9 @@ async function propTurn(pick: { project: string; st: PropState; task: PropTask }
       else await runGeneration(session, {
         project,
         mode: "loop",
-        prompt: task.goal,
+        // Prop: Ask for a scheduled task: a task the operator typed is told how to ask for one, under the operator's words, while
+        // Self-scheduling is on (typedTaskPrompt). The stored goal, QUEUED TASKS and the butler-task line keep the operator's.
+        prompt: task.src === "typed" ? typedTaskPrompt(project, task.goal) : task.goal,
         // Next version (review): the profile's engine, which the switch above put on; else the folder's.
         provider: propTaskProvider(project, profile),
         loop_tokens: left,

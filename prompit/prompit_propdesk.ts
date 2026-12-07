@@ -91,12 +91,14 @@ const slackNoPropSaid = new Set<string>();
  *  The queue used to take one more each time the schedule came due, so a Prop held for a week came back to seven copies of
  *  one daily job, where the manual says a missed run fires once. Pure but for the audit line and the number it takes. */
 export function queueDueSchedule(project: string, st: PropState, sch: PropSchedule, now: number): "queued" | "full" | "already" {
+  // Prop: Ask for a scheduled task: a one-time schedule held back is said once, by afterScheduleFired, not at each pass.
+  const say = sch.kind !== "once";
   if (st.queue.length >= PROP_QUEUE_MAX) {
-    loopAudit(project, "butler-sched", `skipped "${sch.goal}": the queue is full`);
+    if (say) loopAudit(project, "butler-sched", `skipped "${sch.goal}": the queue is full`);
     return "full";
   }
   if (st.queue.some((t) => t.src === "sched" && t.sched === sch.id)) {
-    loopAudit(project, "butler-sched", `skipped "${sch.goal}": a task from this schedule is already queued`);
+    if (say) loopAudit(project, "butler-sched", `skipped "${sch.goal}": a task from this schedule is already queued`);
     return "already";
   }
   const task: PropTask = { id: st.seq++, goal: sch.goal, src: "sched", at: now, sched: sch.id, ...(sch.profile ? { profile: sch.profile } : {}) };
@@ -105,13 +107,21 @@ export function queueDueSchedule(project: string, st: PropState, sch: PropSchedu
   return "queued";
 }
 
-/** Prop: Ask for a scheduled task: after a schedule came due (queueDueSchedule answered `fired`), a one-time one is removed,
- *  whatever became of it, said in the audit (with a full queue it did not run: its one time has passed all the same). */
+/** Prop: Ask for a scheduled task: after a schedule came due, what queueDueSchedule answered (`fired`). A one-time one is
+ *  removed only in the save that queues its task ("already": its task is in the queue). Held back by a full queue it stays,
+ *  still due, and is tried at each pass; said once (one audit line, one alert) until it is queued. A repeating schedule keeps
+ *  its own rule (skipped, then its next time). */
 export function afterScheduleFired(project: string, st: PropState, sch: PropSchedule, fired: "queued" | "full" | "already"): void {
   if (sch.kind !== "once") return;
-  st.schedules = st.schedules.filter((x) => x !== sch);
-  const what = fired === "queued" ? "ran its one time" : fired === "full" ? "did not run (the queue was full) and its one time has passed" : "is already queued";
-  loopAudit(project, "butler-sched", `#${sch.id} ${what}, so it is removed: ${redactSecrets(sch.goal).slice(0, 80)}`);
+  if (fired !== "full") {
+    st.schedules = st.schedules.filter((x) => x !== sch);
+    loopAudit(project, "butler-sched", `#${sch.id} ${fired === "queued" ? "is queued" : "already has its task in the queue"}: it was one-time, so it is removed: ${redactSecrets(sch.goal).slice(0, 80)}`);
+    return;
+  }
+  if (sch.held) return;
+  sch.held = true;
+  loopAudit(project, "butler-sched", `#${sch.id} is due but the queue is full: being one-time, it stays and runs once there is room: ${redactSecrets(sch.goal).slice(0, 80)}`);
+  appendAlert("schedule-held", project, `${st.name}'s one-time scheduled task #${sch.id} is due, but the Prop's queue is full. It runs once there is room`, "warn");
 }
 
 export function propSchedulerTick(): void {

@@ -126,13 +126,7 @@ export const PROTOCOL_LOOP = LOOP_HEAD + LOOP_RULES + LOOP_END;
  *  Discord pieces too: `message` is the nicknames granted to this project
  *  (none: no message line), `notify` whether it may notify the operator. The
  *  outbox line comes with either, since both are outbox requests. */
-/** Prop: Ask for a scheduled task. Only for a Prop task that may ask (prompit_reminders.ts, scheduleAskerOf); `{REPLY}` is
- *  the reply_to a task started by a message must name, empty for a typed task. Within SCHEDULE_ASK_ROOM (a test holds it). */
-export const PROTOCOL_LOOP_SCHEDULE =
-  `- To ask the operator for a scheduled task: an outbox file holding {"kind": "schedule", "goal": "..."{REPLY}, and one of "daily": "HH:MM", "every_hours": N, "at": "YYYY-MM-DD HH:MM" or "in_minutes": N}. It stays off until the operator reads the goal and approves it.\n`;
-export const PROTOCOL_SCHEDULE_REPLY = `, "reply_to": "<the asking message_id>"`;
-
-export function composeLoopProtocol(o: { view: boolean; outbox: boolean; message?: string[]; notify?: boolean; auto?: string; telegram?: { auto: boolean }; email?: { auto: boolean; mine: string[] }; tests?: boolean; schedule?: "typed" | "chat" | null }): string {
+export function composeLoopProtocol(o: { view: boolean; outbox: boolean; message?: string[]; notify?: boolean; auto?: string; telegram?: { auto: boolean }; email?: { auto: boolean; mine: string[] }; tests?: boolean }): string {
   const names = (o.message ?? []).filter(Boolean);
   const mine = (o.email?.mine ?? []).filter(Boolean);
   const outbox = o.outbox || names.length > 0 || o.notify === true || !!o.telegram || mine.length > 0;
@@ -148,6 +142,5 @@ export function composeLoopProtocol(o: { view: boolean; outbox: boolean; message
     + (o.telegram ? PROTOCOL_LOOP_TELEGRAM.replace("{WHEN}", () => o.telegram!.auto ? "sent without waiting unless it holds a link" : "approved before it is sent") : "")
     // v12.50: Email, likewise; with no address of the operator's there is no one to write to, and no line.
     + (mine.length ? PROTOCOL_LOOP_EMAIL.replace("{WHEN}", () => o.email!.auto ? "sent without waiting unless it holds a link" : "approved before it is sent") : "")
-    + (o.schedule ? PROTOCOL_LOOP_SCHEDULE.replace("{REPLY}", () => o.schedule === "chat" ? PROTOCOL_SCHEDULE_REPLY : "") : "")
     + LOOP_END;
 }
