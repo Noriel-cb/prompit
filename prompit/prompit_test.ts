@@ -68171,7 +68171,8 @@ Deno.test("office in: no new sentence anywhere: the protocol and every channel g
   // SHA-256 of each, measured on the code this change started from (main a9398a5).
   assertEquals(await Promise.all(protos.map(hex)), ["04e79215c2ba5ee7e07c14e1ea36e91b29622a794c40c51ab2307e55b98774ae", "ed756292adc60b37dee16b7f736c9aee6fdc6cacf72cb575e0b8a2c5ac109c78", "e4a3325e4398650c263db4513ddf37cb4ca5df8176d25dbdf6f45cb37392d4e6", "aa2152a48d1ed9991a134df0cc2be3be7c8857ac52c58afe6bef41fffe4c6e45"], "the protocol");
   // Re-measured (PR 29, Prop: Send a folder as a zip): its Files sentence changes the goals with every switch on.
-  assertEquals(await Promise.all(goals.map(hex)), ["97357870acd21974fd4898011ed61e606977d9a02ac888507ea404111a1931a6", "9f899b87a77acafafb6e636af3b8837225017f0c867f5c75e2a65ced219fe060", "f39cc1e4919b5b910b28d060c067a743713459dfa97ca873b4a23bc7af415ed7"], "the goals, every switch on");
+  // Re-measured (PR 30, Prop: Send a speech file): its speech sentence changes the goals with every switch on.
+  assertEquals(await Promise.all(goals.map(hex)), ["e514b2248504875c9ea4e0c4c802eb247e39729c6f2c789e5d4811b028a0a767", "43af7a643f3afad3de31f229e02149adf274f90bd3a813f38eaef1a90250855a", "cd2589a6fdf68d8c8067f393863eaabd2ce7fdf47b2a6be630a0776979778733"], "the goals, every switch on");
   for (const t of [...protos, ...goals]) assert(!/Word|PowerPoint|docx|pptx/.test(t), t);
 });
 
