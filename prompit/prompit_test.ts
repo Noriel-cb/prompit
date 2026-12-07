@@ -68991,6 +68991,34 @@ Deno.test("files (office): a hostile source stays words: it cannot close a tag o
   assert(xmlCheckO(doc).ok && doc.split("<w:p>").length - 1 === 1 && big.bytes.length <= OF7.OFFICE_SENT_MAX_BYTES, `${big.bytes.length} bytes, ${Math.round(performance.now() - t0)} ms`);
 });
 
+// Review (hub, office Part 1): a Word file was written whole, in PROMPIT's own process, before any size was asked. A table
+// pads each row to its widest, so 400 KB of short rows under one wide row ran PROMPIT out of memory (it stopped), 80 KB of
+// them threw "Invalid string length", and 150,000 rows threw from a spread into Math.max. Each part is now held to
+// OFFICE_PART_MAX_BYTES as it is written; nothing under it changes (the same bytes as before).
+Deno.test("files (office, review): a source that would make one part larger than PROMPIT writes is refused with the reason, as the part is written (a padded table, a wide row, a long list, a deck's long line, text under the cap in characters but over it in bytes); 190,000 short rows that fit still go", async () => {
+  assertEquals(OFC.OFFICE_PART_MAX_BYTES, 16 * 1024 * 1024, "the cap the take-in reader puts on one part");
+  const why = "it would make more than 16 MB in one part of the file, the most PROMPIT writes";
+  const refused = (r: unknown, what: string) => assertEquals("error" in (r as object) ? (r as { error: string }).error : "written", why, what);
+  refused(OFC.docxParts("|" + "h|".repeat(300) + "\n" + "|x|\n".repeat(2_000)), "8 KB of rows padded to 300 cells (600,000 cells)");
+  refused(OFC.docxParts("|" + "h|".repeat(400) + "\n" + "|x|\n".repeat(20_000)), "80 KB of rows padded to 400 cells (8 million cells)");
+  refused(OFC.docxParts("|".repeat(250_001)), "one row of 250,000 empty cells");
+  refused(OFC.docxParts("1. w\n".repeat(150_000)), "150,000 numbered items in one list");
+  refused(OFC.pptxParts("# t\n" + "&".repeat(4_000_000), "t"), "a slide whose one line is 4 million ampersands (20 MB written)");
+  const p = await OF7.prepareOffice("n/t.md", "docx", te7.encode("|" + "h|".repeat(300) + "\n" + "|x|\n".repeat(2_000)));
+  assertEquals("error" in p ? p.error : "written", why, "the reason the step gives");
+  // Under the cap in characters but over it in bytes (each 字 is 3 bytes, each & is written as 5): the bytes are what is
+  // held to it, and a 4.7 MB file reaches it.
+  const mb = te7.encode("字".repeat(500_000) + "&".repeat(3_200_000));
+  assert(mb.length <= OF7.FILE_READ_MAX_BYTES, String(mb.length));
+  const q = await OF7.prepareOffice("n/t.md", "docx", mb);
+  assertEquals("error" in q ? q.error : "written", why, "16.5 million characters that are 17.5 MB as bytes");
+  // Within the cap, a table of many rows: every row written (the spread threw past about 125,000).
+  const many = OFC.docxParts("||\n".repeat(190_000));
+  if ("error" in many) throw new Error(many.error);
+  const doc = new TextDecoder().decode(many.find((x) => x.path === "word/document.xml")!.bytes);
+  assert(doc.length <= OFC.OFFICE_PART_MAX_BYTES && doc.split("<w:tr>").length - 1 === 190_000, String(doc.length));
+});
+
 Deno.test("files (office): the Prop is told what happens to its request (waits, goes by the rule, waits for a link, held, refused while it can fix it); the row says with a Word or PowerPoint file; the approval names the built bytes' hash and keeps \"as\"", async () => {
   const src = "# Plan\n- ship it";
   const built = await OF7.prepareOffice("notes/plan.md", "docx", te7.encode(src));

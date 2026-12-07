@@ -18,6 +18,16 @@ export const isOfficeKind = (x: unknown): x is OfficeKind => x === "docx" || x =
 /** The most slides a deck may have, and the most bullets on one slide before it continues on the next. */
 export const PPTX_MAX_SLIDES = 200;
 export const PPTX_BULLETS_PER_SLIDE = 8;
+/** The most one part may be, in bytes: the cap "Prop: Take Word and PowerPoint files in" puts on a part it reads, so no
+ *  part PROMPIT writes is too large for that reader. A Word file's text is checked against it as it is written, a cell at a time:
+ *  a table pads each row to its widest, and 400 KB of short rows under one wide row once ran PROMPIT out of memory. */
+export const OFFICE_PART_MAX_BYTES = 16 * 1024 * 1024;
+const partTooBig = () => ({ error: `it would make more than ${OFFICE_PART_MAX_BYTES / 1024 / 1024} MB in one part of the file, the most PROMPIT writes` });
+/** The parts as bytes, or why not: one larger than OFFICE_PART_MAX_BYTES. */
+function sized(parts: { path: string; text: string }[]): { path: string; bytes: Uint8Array }[] | { error: string } {
+  const out = parts.map((p) => ({ path: p.path, bytes: enc.encode(p.text) }));
+  return out.some((p) => p.bytes.length > OFFICE_PART_MAX_BYTES) ? partTooBig() : out;
+}
 
 /** A Word file's parts, in the order they are written (courier/images.ts officePartsOk holds the same list; pinned). */
 export const OFFICE_DOCX_PARTS = ["[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/_rels/document.xml.rels", "word/styles.xml", "word/numbering.xml"] as const;
@@ -84,12 +94,15 @@ const cellsOf = (line: string): string[] => line.trim().slice(1, -1).split(/(?<!
 const isTableLine = (line: string) => /^\s*\|.*\|\s*$/.test(line);
 const isRuleRow = (cells: string[]) => cells.length > 0 && cells.every((c) => /^:?-+:?$/.test(c));
 
-/** The body of word/document.xml and how many numbered lists it holds (each counts from 1). */
-function docxBody(src: string): { body: string; lists: number } {
+/** The body of word/document.xml and how many numbered lists it holds (each counts from 1); null as soon as it passes
+ *  OFFICE_PART_MAX_BYTES, counted here in UTF-16 units (sized checks the bytes after). */
+function docxBody(src: string): { body: string; lists: number } | null {
   const lines = linesOf(src);
   let out = "", lists = 0, plain: string[] = [];
+  const full = () => out.length > OFFICE_PART_MAX_BYTES;
   const flush = () => { if (plain.length) out += para("", plain.join(" ")); plain = []; };
   for (let i = 0; i < lines.length; i++) {
+    if (full()) return null;
     const l = lines[i];
     if (!l.trim()) { flush(); continue; }
     const h = /^(#{1,3})[ \t]+(.*)$/.exec(l);
@@ -101,6 +114,7 @@ function docxBody(src: string): { body: string; lists: number } {
       lists++;
       while (i < lines.length && /^[ \t]*\d{1,9}\.[ \t]+/.test(lines[i])) {
         out += para(`<w:pStyle w:val="ListParagraph"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="${lists + 1}"/></w:numPr>`, lines[i].replace(/^[ \t]*\d{1,9}\.[ \t]+/, ""));
+        if (full()) return null;
         i++;
       }
       i--;
@@ -112,16 +126,28 @@ function docxBody(src: string): { body: string; lists: number } {
       while (i < lines.length && isTableLine(lines[i])) { const c = cellsOf(lines[i]); if (!isRuleRow(c)) rows.push(c); i++; }
       i--;
       if (!rows.length) continue;
-      const cols = Math.max(...rows.map((r) => r.length));
-      out += `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid>${'<w:gridCol w:w="2400"/>'.repeat(cols)}</w:tblGrid>`
-        + rows.map((r) => "<w:tr>" + Array.from({ length: cols }, (_, k) => `<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>${para("", r[k] ?? "")}</w:tc>`).join("") + "</w:tr>").join("")
-        + "</w:tbl>";
+      // Each row is padded to the widest, so the table is written a cell at a time and stopped at the cap. (A spread of
+      // every row into Math.max overflowed the stack past about 125,000 rows.)
+      let cols = 0;
+      for (const r of rows) if (r.length > cols) cols = r.length;
+      out += `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid>`;
+      for (let k = 0; k < cols; k++) { out += '<w:gridCol w:w="2400"/>'; if (full()) return null; }
+      out += "</w:tblGrid>";
+      for (const r of rows) {
+        out += "<w:tr>";
+        for (let k = 0; k < cols; k++) {
+          out += `<w:tc><w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>${para("", r[k] ?? "")}</w:tc>`;
+          if (full()) return null;
+        }
+        out += "</w:tr>";
+      }
+      out += "</w:tbl>";
       continue;
     }
     plain.push(l.trim());
   }
   flush();
-  return { body: out, lists };
+  return full() ? null : { body: out, lists };
 }
 
 const border = (n: string) => `<w:${n} w:val="single" w:sz="4" w:space="0" w:color="auto"/>`;
@@ -144,7 +170,9 @@ const docxNumbering = (lists: number) => X + `<w:numbering xmlns:w="${W}">`
  *  pipe tables. Anything else stays as its plain words; a link as its words and its address. */
 export function docxParts(src: string): { path: string; bytes: Uint8Array }[] | { error: string } {
   if (!src.replace(XML_FORBIDDEN, "").trim()) return { error: "it holds no words to write" };
-  const { body, lists } = docxBody(src);
+  const b = docxBody(src);
+  if (!b) return partTooBig();
+  const { body, lists } = b;
   const doc = X + `<w:document xmlns:w="${W}"><w:body>${body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`;
   const parts: Record<typeof OFFICE_DOCX_PARTS[number], string> = {
     "[Content_Types].xml": types([["word/document.xml", "wordprocessingml.document.main+xml"], ["word/styles.xml", "wordprocessingml.styles+xml"], ["word/numbering.xml", "wordprocessingml.numbering+xml"]]),
@@ -154,7 +182,7 @@ export function docxParts(src: string): { path: string; bytes: Uint8Array }[] | 
     "word/styles.xml": DOCX_STYLES,
     "word/numbering.xml": docxNumbering(lists),
   };
-  return OFFICE_DOCX_PARTS.map((p) => ({ path: p, bytes: enc.encode(parts[p]) }));
+  return sized(OFFICE_DOCX_PARTS.map((p) => ({ path: p, text: parts[p] })));
 }
 
 /* ---- PowerPoint ------------------------------------------------------------------------------------------------------ */
@@ -217,5 +245,5 @@ export function pptxParts(src: string, firstTitle: string): { path: string; byte
     parts.set(`ppt/slides/slide${i + 1}.xml`, X + `<p:sld ${NS}><p:cSld><p:spTree>${GRP}${box(2, "Title", 'type="title"', "", apara(s.title))}${box(3, "Body", 'idx="1"', "", s.bullets.length ? s.bullets.map(apara).join("") : "<a:p/>")}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`);
     parts.set(`ppt/slides/_rels/slide${i + 1}.xml.rels`, rels([["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"]]));
   });
-  return officePartNames("pptx", n).map((p) => ({ path: p, bytes: enc.encode(parts.get(p)!) }));
+  return sized(officePartNames("pptx", n).map((p) => ({ path: p, text: parts.get(p)! })));
 }
