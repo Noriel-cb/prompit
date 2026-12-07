@@ -152,7 +152,7 @@ export function renderBrowserPath(): string | null {
  *  from the probes, the marker, the viewport, the outputs. Never
  *  --single-process. Chrome's own sandbox is switched off ONLY under the Low
  *  token, where it cannot start and the OS wall stands in. */
-export function renderArgs(o: { profile: string; shot: string; port: number; nonce: string; url: string; w: number; h: number; low: boolean }): string[] {
+export function renderArgs(o: { profile: string; shot: string; port: number; nonce: string; url: string; w: number; h: number; low: boolean; budget?: number }): string[] {
   return [
     "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
     "--disable-sync", "--disable-background-networking", "--disable-component-update", "--disable-remote-fonts",
@@ -173,7 +173,7 @@ export function renderArgs(o: { profile: string; shot: string; port: number; non
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     "--proxy-server=http://127.0.0.1:1",
     `--proxy-bypass-list=<-loopback>;127.0.0.1:${o.port}`,
-    `--window-size=${o.w},${o.h}`, `--virtual-time-budget=${RENDER_VIRTUAL_TIME_MS}`, `--timeout=${RENDER_TIMEOUT_MS - 4_000}`,
+    `--window-size=${o.w},${o.h}`, `--virtual-time-budget=${o.budget ?? RENDER_VIRTUAL_TIME_MS}`, `--timeout=${RENDER_TIMEOUT_MS - 4_000}`,
     ...(o.low ? ["--no-sandbox", "--disable-crash-reporter", "--disable-breakpad"] : []),
     `--screenshot=${o.shot}`, "--dump-dom",
     o.url,
@@ -194,6 +194,9 @@ export interface RenderLive {
   /** A render "as opened from disk" (v12.4): the requests a double-clicked page's
    *  browser refuses are refused here too, and named in `diskBlocked`. */
   disk?: boolean; diskBlocked?: string[];
+  /** A frame of a GIF recording (next version): its pages get renderSeedShim before the measuring shim, so each fresh load
+   *  draws the same "random" picture. Absent for every other render. */
+  seeded?: true;
 }
 
 /** The words diskRefusal gives a library-shelf path (v12.47: isShelfRefusal reads them). */
@@ -361,6 +364,24 @@ export function renderShim(nonce: string): string {
   "if(D.readyState==='complete')go();else AEL('load',go);})();</script>";
 }
 
+/** The seed of a recording's random sequence (next version, "Prop: Record a page as a GIF"). Each frame is its own load of
+ *  the page, so a page that places things with Math.random drew another picture in every frame; with one fixed sequence
+ *  every load draws the same, and two recordings of an unchanged page are the same bytes. */
+export const GIF_RANDOM_SEED = 0x50524f4d;
+
+/** What a recording's frames get before the measuring shim: Math.random and crypto.getRandomValues give one fixed
+ *  sequence (mulberry32 from GIF_RANDOM_SEED). Nothing else changes; an ordinary render never carries it. */
+export function renderSeedShim(): string {
+  return "<script>(function(){var s=" + GIF_RANDOM_SEED + ",IM=Math.imul,FLR=Math.floor,DP=Object.defineProperty,IV=ArrayBuffer.isView," +
+    "U8=Uint8Array,F32=Float32Array,F64=Float64Array,TE=TypeError;" +
+    "function n(){s=(s+0x6D2B79F5)|0;var t=IM(s^(s>>>15),1|s);t=(t+IM(t^(t>>>7),61|t))^t;return((t^(t>>>14))>>>0)/4294967296;}" +
+    "try{DP(Math,'random',{value:n,writable:true,configurable:true});}catch(e){}" +
+    "try{var C=window.crypto;if(C)DP(C,'getRandomValues',{value:function(a){" +
+    "if(!a||!IV(a)||a instanceof F32||a instanceof F64)throw new TE('getRandomValues needs an integer array');" +
+    "var b=new U8(a.buffer,a.byteOffset,a.byteLength);for(var i=0;i<b.length;i++)b[i]=FLR(n()*256);return a;}," +
+    "writable:true,configurable:true});}catch(e){}})();</script>";
+}
+
 export interface RenderReport {
   title?: string; w?: number; h?: number; errors?: string[]; consoleErrors?: number; consoleErrorText?: string[]; elements?: number;
   brokenImages?: string[]; canvasPending?: boolean;
@@ -492,7 +513,11 @@ export function renderObservation(rel: string, r: RenderResult): string {
 export async function renderPageAt(
   project: string, root: string, enforce: EnforceRules, rel: string, signal?: AbortSignal,
   boundary?: (kind: string, what: string, immediate?: boolean) => void,
-  opts: { small?: boolean; keepDom?: boolean; disk?: boolean } = {},
+  opts: { small?: boolean; keepDom?: boolean; disk?: boolean;
+    /** One frame of a GIF recording (next version): this window, this much page time, the seeded shim, and the screenshot
+     *  copied to `out` (a file beside PROMPIT, never in the project) instead of the render folder. No small window and no
+     *  render from disk. Every wall is the same. */
+    frame?: { at: number; out: string; w: number; h: number } } = {},
 ): Promise<RenderResult> {
   const browser = renderBrowserPath();
   if (!browser) return { ok: false, error: "no Chrome on this machine" };
@@ -528,7 +553,7 @@ export async function renderPageAt(
   }
   const scratch = joinPath(base, `render-${nonce}`);
   try { Deno.mkdirSync(scratch, { recursive: true }); } catch (e) { return { ok: false, error: `no scratch for the render: ${(e as Error).message}` }; }
-  const live: RenderLive = { project, nonce, enforce, refused: [], canary: [] };
+  const live: RenderLive = { project, nonce, enforce, refused: [], canary: [], ...(opts.frame ? { seeded: true as const } : {}) };
   renderNonces.set(nonce, live);
   const url = `http://127.0.0.1:${port}/preview/${encodeURIComponent(project)}/${rel.split("/").map(encodeURIComponent).join("/")}`;
   const stem = rel.replace(/\.html?$/i, "").replace(/[\\/]+/g, "-").replace(/[^A-Za-z0-9._-]/g, "_");
@@ -538,7 +563,7 @@ export async function renderPageAt(
     const shot = joinPath(scratch, `shot${suffix}.png`);
     const t1 = Date.now();
     const res = await spawnScoped(
-      renderArgs({ profile: joinPath(scratch, `profile${suffix}`), shot, port, nonce: asNonce, url, w: size.w, h: size.h, low: lowOk }),
+      renderArgs({ profile: joinPath(scratch, `profile${suffix}`), shot, port, nonce: asNonce, url, w: size.w, h: size.h, low: lowOk, ...(opts.frame ? { budget: opts.frame.at } : {}) }),
       scratch, null, RENDER_TIMEOUT_MS, signal, RENDER_DOM_CAP,
       { restricted: lowOk, scratch: lowOk ? (low ?? undefined) : undefined, exe: browser, processes: RENDER_JOB_PROCESSES },
     );
@@ -548,7 +573,10 @@ export async function renderPageAt(
     const st = statSafe(shot);
     if (st && st.isFile) {
       if (st.size > LOOP_VIEW_MAX_BYTES) pngNote = `the screenshot was ${Math.round(st.size / 1024)} kB, above the ${LOOP_VIEW_MAX_BYTES / 1024 / 1024} MB view cap, so it was not kept`;
-      else {
+      else if (opts.frame) {
+        try { Deno.copyFileSync(shot, opts.frame.out); png = opts.frame.out; }
+        catch (e) { pngNote = `the frame could not be kept (${(e as Error).name})`; }
+      } else {
         const relPng = `${RENDER_DIR}/${stem}${suffix}.png`;
         const dest = safeTarget(root, relPng);
         if (dest) {
@@ -569,14 +597,14 @@ export async function renderPageAt(
     };
   };
   try {
-    const main = await one(RENDER_VIEWPORT, "");
-    const small = (opts.small === false || main.error) ? undefined : await one(RENDER_SMALL, ".small");
+    const main = await one(opts.frame ? { w: opts.frame.w, h: opts.frame.h } : RENDER_VIEWPORT, "");
+    const small = (opts.small === false || opts.frame || main.error) ? undefined : await one(RENDER_SMALL, ".small");
     // AS OPENED FROM DISK (v12.4), one viewport, only when the page loaded at
     // all. Its own nonce, marked disk; the fence lists are the SAME arrays as
     // the main render's, so a fenced path the page asks for twice is one path
     // in the note the caller charges, never two.
     let disk: RenderResult["disk"];
-    if (!main.error && opts.disk !== false) {
+    if (!main.error && opts.disk !== false && !opts.frame) {
       diskNonce = crypto.randomUUID();
       const diskLive: RenderLive = { ...live, nonce: diskNonce, disk: true, diskBlocked: [] };
       renderNonces.set(diskNonce, diskLive);
@@ -946,7 +974,7 @@ export function serveProjectPreview(boundProject: string, pathname: string, isHe
       // gone (v11.40).
       let html = readTextCapped(target);
       if (fenced) {
-        const shim = renderShim(fenced.nonce);
+        const shim = (fenced.seeded ? renderSeedShim() : "") + renderShim(fenced.nonce);
         if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, (m: string) => m + shim);
         else if (/<html[^>]*>/i.test(html)) html = html.replace(/<html[^>]*>/i, (m: string) => m + shim);
         else html = shim + html;

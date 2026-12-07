@@ -30,6 +30,7 @@ import { safeTarget, pathRefusalReason, isInsideRoot, writeRefusedReason, PROMPI
 import { hallPendingRows, hallAnswerDecide } from "./prompit_hall.ts";
 import { telegramPendingRows, telegramAnswerDecide, slackPendingRows, slackAnswerDecide } from "./prompit_telegram.ts";
 import { deployDirs } from "./prompit_deploy.ts";
+import { gifRecordingFor, courierKnowsGifs, sweepGifRecordings, GIF_OLD_COURIER } from "./prompit_gif.ts";
 
 /** v12.53: what reads the image an outbox request names, for the operator's own look and decision: the project's read
  *  rules as the read verb applies them (bait, credentials, deny-read:), then the file itself. Nothing is charged to a
@@ -38,6 +39,15 @@ export function outboxImageReader(root: string): (rel: string) => OutImage | { e
   let rules = parseEnforce("");
   try { rules = parseEnforce(readPrompit(root)); } catch { /* no rules file */ }
   return (rel) => readOutImage(root, rel, (r) => readFenceVerdict(rules, r, true, root)?.why ?? null);
+}
+
+/** Next version: what finds the recording of the page a request names as a GIF, for OUTBOX's list, its look and the
+ *  approval. Never the page itself: the picture is the recording PROMPIT made when a step wrote that very request. A courier
+ *  too old to know a GIF request would send its words alone, so with one installed the request cannot go, and says so. */
+export function outboxGifReader(project: string): (name: string, raw: string, page: string) => OutImage | { error: string } {
+  const courier = deployDirs().courier;
+  const old = !!courier && isDir(courier) && !courierKnowsGifs(courier);
+  return (name, raw, page) => old ? { error: GIF_OLD_COURIER } : gifRecordingFor(project, name, raw, page);
 }
 
 /** v12.85: what reads the video an outbox request names, for the operator's own look and decision: the same read rules,
@@ -75,10 +85,12 @@ export function outboxImageEndpoint(url: URL): Response {
   const src = held ? joinPath(heldTaskDir(project, Number(held[1])), held[2]) : safeTarget(root, `outbox/${name}`);
   if (!src || !isFile(src)) return json({ error: "no such pending request" }, 404);
   let parsed: ReturnType<typeof parseOutboxItem>;
-  try { parsed = parseOutboxItem(readTextCapped(src, 200_000)); } catch { return json({ error: "the request cannot be read" }, 400); }
-  if ("error" in parsed || parsed.item.kind === "notify" || !parsed.item.image) return json({ error: "this request names no image" }, 404);
-  const got = outboxImageReader(root)(parsed.item.image);
-  if ("error" in got) return json({ error: `its image ${parsed.item.image}: ${got.error}` }, 400);
+  let raw: string;
+  try { raw = readTextCapped(src, 200_000); parsed = parseOutboxItem(raw); } catch { return json({ error: "the request cannot be read" }, 400); }
+  if ("error" in parsed || parsed.item.kind === "notify" || !(parsed.item.image || parsed.item.gif)) return json({ error: "this request names no image" }, 404);
+  // Next version: a GIF's picture is its recording, found by the request's own file name and text.
+  const got = parsed.item.gif ? outboxGifReader(project)(held ? held[2] : name, raw, parsed.item.gif) : outboxImageReader(root)(parsed.item.image!);
+  if ("error" in got) return json({ error: parsed.item.gif ? `its GIF of ${parsed.item.gif}: ${got.error}` : `its image ${parsed.item.image}: ${got.error}` }, 400);
   return new Response(got.bytes as BodyInit, {
     status: 200,
     headers: {
@@ -242,7 +254,10 @@ export function outboxListEndpoint(url: URL, file?: (rel: string) => PreparedOut
   // v12.85: and the video a request names, read the same way (one reader for the list and the held rows), its hash kept
   // while the file is unchanged.
   const videos = outboxVideoLister(root);
-  const list = outboxList(root, grants, outboxImageReader(root), videos, file);
+  // Next version: the recordings no waiting request names any more go first (decided, sent, rewritten, older than 7 days).
+  try { sweepGifRecordings(project, root); } catch { /* a sweep that fails keeps files, never loses one */ }
+  const gifs = outboxGifReader(project);
+  const list = outboxList(root, grants, outboxImageReader(root), videos, gifs, file);
   // v12.54: a request with an image is said to go out by itself only while the courier holds PROMPIT's ticket for
   // exactly those bytes. The rule alone is not enough: without the ticket the courier leaves it for the operator, and
   // the row offers them the approval it then needs.
@@ -269,7 +284,7 @@ export function outboxListEndpoint(url: URL, file?: (rel: string) => PreparedOut
   // v12.50: and PROMPIT's answers in Telegram, in the OUTBOX of Telegram's default Prop.
   // And Slack's, in the OUTBOX of Slack's default Prop.
   const hall = [...hallPendingRows(project, deployDirs().courier), ...telegramPendingRows(project, deployDirs().courier), ...slackPendingRows(project, deployDirs().courier)];
-  return json({ ok: true, ...list, ...(hall.length ? { pending: [...list.pending, ...hall] } : {}), held: heldRows(project, grants, running, outboxImageReader(root), videos, file) });
+  return json({ ok: true, ...list, ...(hall.length ? { pending: [...list.pending, ...hall] } : {}), held: heldRows(project, grants, running, outboxImageReader(root), videos, gifs, file) });
 }
 
 export async function outboxDecideEndpoint(req: Request): Promise<Response> {
@@ -289,6 +304,7 @@ export async function outboxDecideEndpoint(req: Request): Promise<Response> {
   // check for both doors, since a held request may name an image too.
   const picture: DecideImage = {
     read: outboxImageReader(root),
+    gif: outboxGifReader(project),
     shown: typeof body.image_sha256 === "string" && IMAGE_SHA_RE.test(body.image_sha256) ? body.image_sha256 : "",
     freeze: (img) => {
       const courier = deployDirs().courier;
@@ -338,6 +354,8 @@ export async function outboxDecideEndpoint(req: Request): Promise<Response> {
     : name.startsWith("slack/") ? slackAnswerDecide(project, deployDirs().courier, name, decision)
     : outboxDecide(root, name, decision, String(body.note ?? ""), grants, picture, shownRequest, clip, doc);
   if (!r.ok) return json({ error: r.error }, 400);
+  // Next version: a decided request's recording is not needed any more (an approved GIF is frozen for the courier).
+  try { sweepGifRecordings(project, root); } catch { /* next time */ }
   loopAudit(project, `outbox-${decision}d`, `${name}${r.summary ? ` -> ${r.summary}` : ""}`);
   appendAlert(`outbox-${decision}d`, project, `${name}${r.summary ? `: ${r.summary}` : ""}`, "info");
   broadcast({ event: "OUTBOX_CHANGED", project });

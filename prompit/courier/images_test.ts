@@ -692,12 +692,28 @@ Deno.test("email v12.53: a hand-written mail route never sends a request that na
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });
 
+Deno.test("email (GIF): a hand-written mail route never sends a request that names a GIF of a page, approved or waiting on its auto-approve list (it would go without the GIF)", async () => {
+  assert(/carries a GIF/.test((parseApproved(emApproved({ to: ["a@b.co"], gif: "game/index.html" })) as { error: string }).error));
+  assert("item" in parseApproved(emApproved({ to: ["a@b.co"] })), "VALIDITY: the same request without one is deliverable");
+  const dir = tmp(); const outbox = dir + "outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${outbox}/pending.json`, JSON.stringify({ kind: "email", to: ["a@b.co"], subject: "s", body: "b", gif: "game/index.html" }));
+    Deno.writeTextFileSync(`${outbox}/plain.json`, JSON.stringify({ kind: "email", to: ["a@b.co"], subject: "s", body: "b" }));
+    let sends = 0;
+    const r = await deliverOutbox({ outbox, allow_to: ["a@b.co"], auto_approve_to: ["a@b.co"] }, { host: "x", port: 465, user: "u", pass: "p", from: "f@x.co" }, () => { sends++; return Promise.resolve({ ok: true as const, reply: "250" }); });
+    assertEquals(sends, 1, "VALIDITY: the plain one on the same list went");
+    assertEquals(r.sent.length, 1);
+    assert(exists(`${outbox}/pending.json`) && !exists(`${outbox}/plain.json`), "the one that names a GIF is left for the operator");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
 /* ---- v12.54: an image that goes by the operator's rule ------------------------------------------------------------------
  * Appended tests. They use the helpers above (tmp, pic, same, ls, readJson, exists, frozen, connFile, uploads, tgSettings, tg,
  * tgUploads, emSettings, mailbox, placed) and add their own below. Every negative case runs the same fixture as the positive
  * one with ONE thing wrong, and each test opens with the positive as its VALIDITY line, so a refusal cannot be a fixture that
  * never ran. */
-import { ruleTicketName, ruleImage, ruledImage, RULE_TICKETS_DIR, RULE_PROJECT_MAX } from "./images.ts";
+import { ruleTicketName, ruleImage, ruledImage, RULE_TICKETS_DIR, RULE_PROJECT_MAX, namesGif } from "./images.ts";
 import type { TelegramState } from "./telegram.ts";
 import type { DiscordDay, DiscordRoute } from "./discord.ts";
 
@@ -993,6 +1009,45 @@ Deno.test("telegram v12.54: a Prop whose project name is longer than 60 characte
     const y = await tg54Pass(dir, { members, default: long });
     assertEquals([y.u.calls.length, exists(`${outbox}/${fy.name}`)], [0, true], "left in the outbox");
   } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("telegram (GIF): a waiting request that names a GIF of a page is a picture: by the rule it goes only with PROMPIT's ticket, as the frozen picture; without one, or beside an image, it waits and never goes as its words alone", async () => {
+  // What every connector asks: the GIF is a picture, so the image rules hold it (namesImage), and the rule needs exactly one.
+  assertEquals([namesGif({ gif: "game/index.html" }), namesGif({ gif: "" }), namesGif({ gif: null }), namesGif({ image: "a.png" })], [true, false, false, false]);
+  assertEquals([namesImage({ kind: "message", to: "me", text: "t", gif: "game/index.html" }), namesImage({ kind: "message", to: "me", text: "t" })], [true, false]);
+  const GIF_REQ = { kind: "telegram", text: "the game, by the rule", gif: "game/index.html" };
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    const fx = await r54Fixture(dir, outbox, "pip", GIF_REQ);
+    Deno.writeTextFileSync(`${outbox}/z-plain.json`, JSON.stringify(TG54_PLAIN));
+    const x = await tg54Pass(dir);
+    assertEquals(x.u.calls.map((c) => c.method), ["sendPhoto"], "with the ticket: the frozen picture, by itself");
+    assertEquals(x.texts, ["@pip: plain sibling"], "VALIDITY: the auto path ran, and the request's words did not go alone");
+    assert(same(new Uint8Array(await (x.u.calls[0].form.get("photo") as File).arrayBuffer()), fx.png), "the FROZEN bytes");
+    assertEquals((readJson(`${outbox}/sent/${fx.name}`).courier as { image_by: string }).image_by, "rule");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+  // The approval path: what PROMPIT writes when the operator approves one (the request as written, and the recording it froze,
+  // named by hash) goes as the frozen GIF, a file, exactly as an approved image does.
+  const ad = tmp(); const aob = ad + "pip/outbox";
+  try {
+    Deno.mkdirSync(aob + "/approved", { recursive: true });
+    const gif = pic("gif", 2000), gsha = await frozen(ad, gif, "gif");
+    Deno.writeTextFileSync(`${aob}/approved/g.json`, tgApproved({ gif: "game/index.html", image_sha256: gsha, image_ext: "gif", image_bytes: gif.length }));
+    const t = tg([]), u = tgUploads();
+    await telegramPass(ad, tgSettings(ad), TG, undefined, TNOW, t.call, all, { upload: u.upload });
+    assertEquals([u.calls.map((c) => c.method), t.calls.filter((c) => c.method === "sendMessage").length], [["sendDocument"], 0], "approved: the frozen GIF as a file, never the words alone");
+    assert(same(new Uint8Array(await (u.calls[0].form.get("document") as File).arrayBuffer()), gif), "the FROZEN bytes");
+  } finally { Deno.removeSync(ad, { recursive: true }); }
+  for (const [why, req, o] of [["no ticket", GIF_REQ, { ticket: false }], ["a GIF beside an image", { ...GIF_REQ, image: "shots/page.png" }, {}]] as [string, Record<string, unknown>, R54Fx][]) {
+    const d = tmp(); const ob = d + "pip/outbox";
+    try {
+      const fx = await r54Fixture(d, ob, "pip", req, o);
+      Deno.writeTextFileSync(`${ob}/z-plain.json`, JSON.stringify(TG54_PLAIN));
+      const x = await tg54Pass(d);
+      assertEquals([x.u.calls.length, x.texts], [0, ["@pip: plain sibling"]], `${why}: nothing uploaded, and its words never went alone (VALIDITY: the plain one did)`);
+      assert(exists(`${ob}/${fx.name}`) && !exists(`${ob}/sent/${fx.name}`) && !exists(`${ob}/failed/${fx.name}`), `${why}: still waiting in the outbox`);
+    } finally { Deno.removeSync(d, { recursive: true }); }
+  }
 });
 
 Deno.test("telegram v12.54: without a switch, a ticket for exactly this request, or with anything a model could add, the image waits in the outbox: nothing uploaded, no failure reported", async () => {
