@@ -1821,7 +1821,7 @@ const PLAN = te.encode("# The plan\n\nStep one, then step two.\n");
 
 Deno.test("files: the courier sends a file only as PROMPIT froze it: by its hash, a plain file of real text, within what the connector takes and today's ten; by rule only with PROMPIT's ticket for exactly that request", async () => {
   // Re-aimed (Part C): a folder's zip.
-  assertEquals([FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, [...DOC_EXTS]], [10, "outbox-files", "by-rule", ["txt", "md", "csv", "json", "html", "zip", "wav"]]);   // Re-aimed (Part D): a speech file
+  assertEquals([FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, [...DOC_EXTS]], [10, "outbox-files", "by-rule", ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx"]]);   // Re-aimed (Part D, then Word and PowerPoint files): a speech file
   assertEquals(FILE_CAP_BYTES, { telegram: 50 * 1024 * 1024, discord: 20 * 1024 * 1024, email: 18 * 1024 * 1024 }, "a file is never more than the connector's video");
   assertEquals(DOC_MIME.html, "text/html; charset=utf-8");
   const dir = tmp();
@@ -2100,6 +2100,86 @@ Deno.test("files (folder): a request's folder goes as <its name>.zip, a zip by i
     assert(/Content-Disposition: attachment; filename="rep\.zip"/.test(box.sent[0].mime) && /Content-Type: application\/zip/.test(box.sent[0].mime), box.sent[0].mime.slice(0, 600));
     // A hand-written mail route never sends one.
     assert(/carries a file/.test((parseApproved(emApproved({ to: ["a@b.co"], folder: "rep" })) as { error: string }).error));
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+/* ---- Files: a Markdown file sent as a Word or PowerPoint file PROMPIT wrote ---- */
+import { officePartsOk, OFFICE_DOCX_PARTS } from "./images.ts";
+
+/** A zip with these parts, stored, laid out as PROMPIT's writer lays one out (local headers, the directory, the end record). */
+function zipNamesOf(names: readonly string[]): Uint8Array {
+  const parts: Uint8Array[] = [], central: Uint8Array[] = [];
+  let at = 0;
+  for (const name of names) {
+    const n = te.encode(name), body = te.encode("<x/>");
+    const lh = new Uint8Array(30 + n.length), ch = new Uint8Array(46 + n.length);
+    const lv = new DataView(lh.buffer), cv = new DataView(ch.buffer);
+    lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true); lv.setUint32(18, body.length, true); lv.setUint32(22, body.length, true); lv.setUint16(26, n.length, true); lh.set(n, 30);
+    cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true); cv.setUint32(20, body.length, true); cv.setUint32(24, body.length, true); cv.setUint16(28, n.length, true); cv.setUint32(42, at, true); ch.set(n, 46);
+    parts.push(lh, body); central.push(ch); at += lh.length + body.length;
+  }
+  const cd = central.reduce((k, c) => k + c.length, 0), end = new Uint8Array(22), ev = new DataView(end.buffer);
+  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, names.length, true); ev.setUint16(10, names.length, true); ev.setUint32(12, cd, true); ev.setUint32(16, at, true);
+  const all = [...parts, ...central, end], out = new Uint8Array(all.reduce((k, c) => k + c.length, 0));
+  let o = 0;
+  for (const c of all) { out.set(c, o); o += c.length; }
+  return out;
+}
+
+Deno.test("files (office): a Word or PowerPoint file goes only as PROMPIT wrote it, named by \"as\": by Telegram's sendDocument, Discord's attachment and Email's attachment with its own type; by rule only with PROMPIT's ticket; a macro part, the Markdown itself, or \"as\" on a hand-written mail route never go", async () => {
+  const DOCX = zipNamesOf(OFFICE_DOCX_PARTS);
+  assert(officePartsOk(DOCX, "docx") && !officePartsOk(zipNamesOf([...OFFICE_DOCX_PARTS, "word/vbaProject.bin"]), "docx"), "VALIDITY: the stand-in is a Word file's shape");
+  assertEquals([docRefOf({ file: "notes/Plan.md", as: "docx" }), courierSentName(docRefOf({ file: "notes/Plan.md", as: "docx" }), "docx")], ["notes/Plan.docx", "Plan.docx"]);
+  const docxType = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  const dir = tmp();
+  try {
+    const sha = await frozenDoc(dir, DOCX, "docx");
+    const fields = { file: "notes/Plan.md", as: "docx", file_sha256: sha, file_ext: "docx", file_bytes: DOCX.length };
+    // Telegram: sendDocument, the bytes exactly, under the Markdown's name with the new ending, typed as a Word file.
+    const outbox = dir + "pip/outbox";
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, tgApproved({ text: "the plan", ...fields }));
+    const t1 = tg([]), u1 = tgUploads();
+    const r1 = await telegramPass(dir, tgSettings(dir, { files: true }), TG, undefined, TNOW, t1.call, all, { upload: u1.upload });
+    assertEquals([u1.calls.map((c) => c.method), r1.state.files], [["sendDocument"], 1]);
+    const d = u1.calls[0].form.get("document") as File;
+    assert(same(new Uint8Array(await d.arrayBuffer()), DOCX) && d.name === "Plan.docx" && d.type === docxType, d.name + " " + d.type);
+    // A frozen Word file with one more part (a macro's) is not sent, approved or not.
+    const bad = zipNamesOf([...OFFICE_DOCX_PARTS, "word/vbaProject.bin"]);
+    Deno.writeTextFileSync(`${outbox}/approved/b.json`, tgApproved({ text: "macro", ...fields, file_sha256: await frozenDoc(dir, bad, "docx"), file_bytes: bad.length }));
+    const u2 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { files: true }), TG, undefined, TNOW, tg([]).call, all, { upload: u2.upload });
+    assertEquals(u2.calls.length, 0, "a part outside the fixed list: nothing is sent");
+    // By rule: without a ticket it waits and its words do not go alone; with PROMPIT's ticket it goes.
+    const raw = JSON.stringify({ kind: "telegram", text: "the plan, by rule", file: "notes/Plan.md", as: "docx" });
+    Deno.writeTextFileSync(`${outbox}/rule.json`, raw);
+    const t3 = tg([]), u3 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { files: true, auto_send: true }), TG, undefined, TNOW, t3.call, all, { upload: u3.upload });
+    assert(exists(`${outbox}/rule.json`) && u3.calls.length === 0 && t3.calls.filter((c) => c.method === "sendMessage").length === 0, "VALIDITY: without a ticket it waits");
+    await docTicket(dir, "pip", "rule.json", raw, sha, "docx", DOCX.length);
+    const u4 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { files: true, auto_send: true }), TG, undefined, TNOW, tg([]).call, all, { upload: u4.upload });
+    assertEquals(u4.calls.map((c) => (c.form.get("document") as File).name), ["Plan.docx"]);
+    // The Markdown PROMPIT read is never sent for it, even frozen under the request's hash.
+    const md = await frozenDoc(dir, PLAN, "md");
+    const refused = await approvedFile(dir, { kind: "telegram", text: "x", ...fields, file_sha256: md, file_ext: "md" }, true, "Telegram", FILE_CAP_BYTES.telegram, 0);
+    assertEquals(refused, { error: "the request's file is not named the way PROMPIT names one" });
+    // Discord: the attachment.
+    const dout = dir + "proj/outbox";
+    Deno.mkdirSync(dout + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${dout}/approved/a.json`, approved(fields));
+    const du = uploads();
+    const dr = await deliverDiscord({ project: "proj", outbox: dout, allow: ["team", "me"] }, connFile({ files: true }), { team: HOOK, me: HOOK }, freshDiscordDay(), now, noPost, undefined, { dir, upload: du.upload });
+    assertEquals([dr.sent, du.calls.length], [["a.json"], 1]);
+    assert(same(du.calls[0].img.bytes, DOCX) && du.calls[0].img.name === "Plan.docx" && du.calls[0].img.ext === "docx");
+    // Email: an attachment of the Word type, only to the operator.
+    Deno.writeTextFileSync(`${outbox}/approved/e.json`, emApproved(fields));
+    const box = mailbox([]);
+    await emailPass(dir, emSettings(dir, { files: true }), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, box.io, all, {});
+    assertEquals(box.sent.length, 1);
+    assert(/Content-Disposition: attachment; filename="Plan\.docx"/.test(box.sent[0].mime) && box.sent[0].mime.includes(`Content-Type: ${docxType}`), box.sent[0].mime.slice(0, 600));
+    // A hand-written mail route never sends one; "as" alone names a file.
+    assert(/carries a file/.test((parseApproved(emApproved({ to: ["a@b.co"], as: "docx" })) as { error: string }).error));
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });
 

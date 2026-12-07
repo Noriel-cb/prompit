@@ -10,7 +10,7 @@ import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
 import { type ConnectorGrants, connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, listOutMediaWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
-import { readOutFileWith, readPlainWith, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, isSoundRel, WAV_MEDIA, preparedSound, assemblePieces, outSize, outWhole, capped, type PreparedOut } from "./prompit_outfiles.ts";
+import { readOutFileWith, readPlainWith, docSource, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, isSoundRel, WAV_MEDIA, preparedSound, assemblePieces, outSize, outWhole, capped, type PreparedOut } from "./prompit_outfiles.ts";
 import { recordForRequest, gifRecordingFor, carryGifRecording, gifWriteRefusal, type GifImage } from "./prompit_gif.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
@@ -1706,7 +1706,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           return { error: readerFileWords(r) };
         };
         // Part C: a folder ("reports/") is fenced by its own path, and each folder in it before it is listed.
-        const why = fence(doc.replace(/\/$/, ""));
+        const why = fence(docSource(doc));
         if (why) return { error: why };
         if (isSoundRel(doc)) {
           let real = doc;
@@ -1727,7 +1727,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             return { error: readerFileWords(r) };
           }).then((w) => "error" in w ? w : w.bytes));
         }
-        return await readOutFileWith(root, doc, bytesOf(doc), {
+        return await readOutFileWith(root, doc, bytesOf(docSource(doc)), {
           read: async (rel) => { const w = fence(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },
           list: async (rel) => { const w = fence(rel); if (w) return { error: w }; const r = await sandboxList(root, rel, PACK_LIST_MAX, await readerOpts(false)); return r.ok ? r.rows : { error: r.error }; },
         });
@@ -3468,7 +3468,7 @@ export function outboxReads(project: string, root: string, at: string) {
     /** Files: a request's file: the read rules, then readOutFileWith with the reader's bytes. Part D: a speech file's
      *  digest, and (`whole`, when it goes by the operator's rule) its bytes in pieces, both through the reader. */
     file: async (doc: string, whole = false): Promise<PreparedOut | { error: string }> => {
-      const why = fencedByName(doc.replace(/\/$/, ""));
+      const why = fencedByName(docSource(doc));
       if (why) return { error: why };
       if (isSoundRel(doc)) {
         let real = doc;
@@ -3496,7 +3496,7 @@ export function outboxReads(project: string, root: string, at: string) {
         if (r.refused) return { error: refused("outbox-file", rel, real, r.refused) };
         return { error: readerFileWords(r) };
       };
-      return await readOutFileWith(root, doc, bytesOf(doc), {
+      return await readOutFileWith(root, doc, bytesOf(docSource(doc)), {
         read: async (rel) => { const w = fencedByName(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },
         list: async (rel) => { const w = fencedByName(rel); if (w) return { error: w }; const r = await sandboxList(root, rel, PACK_LIST_MAX, { deny: null }); return r.ok ? r.rows : { error: r.error }; },
       });

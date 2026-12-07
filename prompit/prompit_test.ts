@@ -41648,7 +41648,8 @@ Deno.test("support v12.53: the sentence a goal gains about images fits the room 
   // Re-aimed in v12.85: and the videos' room beside it (its own test below). Re-aimed next version (GIF): and the GIFs'.
   // Re-aimed (files out): and the files' room beside them (its own test).
   // Re-aimed (files in): and the room of the sentence on files that come in, under the same switch (its own test).
-  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM : 0)), pics, vids, gifs, docs)"), "the queue takes the room from the quotes (SOURCE PIN)");
+  // Re-aimed (Word and PowerPoint files): the Word and PowerPoint sentence takes its room beside the files' two.
+  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM + OFFICE_HOWTO_ROOM : 0)), pics, vids, gifs, docs)"), "the queue takes the room from the quotes (SOURCE PIN)");
   const ids = (len: number) => Array.from({ length: batch }, (_, i) => String(10 ** (len - 1) + i));
   for (const [name, goal, idLen] of [["discord", SUP.discordGoal, 20], ["telegram", SUP.telegramGoal, 20], ["email", SUP.emailGoal, 15]] as const) {
     const withPics = "Q".repeat(2_400 - SUP.IMAGES_HOWTO_ROOM), without = "Q".repeat(2_400);
@@ -66653,7 +66654,8 @@ Deno.test("files: a channel's goal says how to send a file back only while Files
   const ids = Array.from({ length: batch }, (_, i) => String(10 ** 19 + i));
   for (const [name, goal] of [["discord", SUP1285.discordGoal], ["telegram", SUP1285.telegramGoal], ["email", SUP1285.emailGoal]] as const) {
     // Re-aimed (files out, merged with GIF): Files comes after GIFs, and both take their room from the quotes.
-    const quotes = "Q".repeat(2_400 - SUP1285.IMAGES_HOWTO_ROOM - SUP1285.VIDEOS_HOWTO_ROOM - SUP1285.GIF_HOWTO_ROOM - SUP1285.FILES_HOWTO_ROOM);
+    // Re-aimed (Word and PowerPoint files): and the Word and PowerPoint sentence's room.
+    const quotes = "Q".repeat(2_400 - SUP1285.IMAGES_HOWTO_ROOM - SUP1285.VIDEOS_HOWTO_ROOM - SUP1285.GIF_HOWTO_ROOM - SUP1285.FILES_HOWTO_ROOM - SUP1285.FILES_IN_HOWTO_ROOM - SUP1285.OFFICE_HOWTO_ROOM);
     const all = goal("d".repeat(32), ids, true, quotes, true, true, true, true);
     assert(all.includes('"file": "<a .txt') && all.includes('"gif": "<path of an .html page') && all.endsWith(quotes) && all.length <= GOAL_MAX1253, `${name}: ${all.length} of ${GOAL_MAX1253}`);
     assert(!goal("d", ids, true, "", true, true, true, false).includes('"file"'), name + ": nothing about files while they are off");
@@ -67087,7 +67089,8 @@ Deno.test("files: the file is read only through the reader and inside the projec
   const iF = fn.indexOf("const fenced = readFenceVerdict(enforce, rel, false, root);"), iB = fn.indexOf('if (fenced) { boundary("outbox-file", `${rel}: ${fenced.why}`, fenced.immediate); return fenced.why; }');
   const iR = fn.indexOf('sandboxReadFile(root, real, "bytes", FILE_READ_MAX_BYTES, await readerOpts(true))'), iW = fn.indexOf('wallRefused("outbox-file", rel, real, r.refused, "all")');
   // Re-aimed (Part C): a folder ("reports/") is fenced by its own path.
-  const iD = fn.indexOf('const why = fence(doc.replace(/\\/$/, ""));'), iP = fn.indexOf("read: async (rel) => { const w = fence(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },");
+  // Re-aimed (Word and PowerPoint files): what is fenced is the reference's own file or folder (docSource), never ">docx".
+  const iD = fn.indexOf('const why = fence(docSource(doc));'), iP = fn.indexOf("read: async (rel) => { const w = fence(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },");
   assert(fn.length > 100 && iF > 0 && iB > iF && iR > iB && iW > iR && iD > iW && iP > iD, "the fence, then the reach (bait stops the run), then the reader with the deny list, its refusal charged; the page and each packed file: " + [iF, iB, iR, iW, iD, iP].join(","));
   // Re-aimed (Part D): with the request, its grants and whether it is held.
   assert(run.includes("const dgot: PreparedOut | { error: string } = wants.doc !== null ? await runOutboxFile(wants.doc, content, grants, held) : "), "checkOutbox reads the file between its two passes");
@@ -67517,13 +67520,15 @@ Deno.test("files in: the goal's sentence on files that come in is there only whi
   assert(s.length <= SUP.FILES_IN_HOWTO_ROOM, `${s.length} characters, room for ${SUP.FILES_IN_HOWTO_ROOM}`);
   assert(s.includes("named under its quote") && s.includes("read verb"), s);
   const src = Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url));
-  assert(src.includes("(docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM : 0)"), "the queue takes its room from the quotes (SOURCE PIN)");
+  // Re-aimed (Word and PowerPoint files): the Word and PowerPoint sentence's room is taken beside it.
+  assert(src.includes("(docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM + OFFICE_HOWTO_ROOM : 0)"), "the queue takes its room from the quotes (SOURCE PIN)");
   const batch = Number(/export const DISCORD_TASK_BATCH = (\d+)/.exec(src)?.[1] ?? 0);
   assert(batch >= 5, "VALIDITY: the batch size was found: " + batch);
   const ids = Array.from({ length: batch }, (_, i) => String(10 ** 19 + i));
   for (const [name, goal] of [["discord", SUP.discordGoal], ["telegram", SUP.telegramGoal], ["email", SUP.emailGoal]] as const) {
     // Re-aimed (GIF merged first): the goals take a gifs switch before files, and every switch on gives up its room.
-    const quotes = "Q".repeat(2_400 - SUP.IMAGES_HOWTO_ROOM - SUP.VIDEOS_HOWTO_ROOM - SUP.GIF_HOWTO_ROOM - SUP.FILES_HOWTO_ROOM - SUP.FILES_IN_HOWTO_ROOM);
+    // Re-aimed (Word and PowerPoint files): and the Word and PowerPoint sentence's room.
+    const quotes = "Q".repeat(2_400 - SUP.IMAGES_HOWTO_ROOM - SUP.VIDEOS_HOWTO_ROOM - SUP.GIF_HOWTO_ROOM - SUP.FILES_HOWTO_ROOM - SUP.FILES_IN_HOWTO_ROOM - SUP.OFFICE_HOWTO_ROOM);
     const all = goal("d".repeat(32), ids, true, quotes, true, true, true, true);
     assert(all.includes(s) && all.endsWith(quotes) && all.length <= GOAL_MAX1253, `${name}: ${all.length} of ${GOAL_MAX1253}`);
     assert(!goal("d", ids, true, "", true, true, true, false).includes(s), name + ": nothing about files in while Files is off");
@@ -67813,9 +67818,10 @@ Deno.test("files (folder): end to end through the reader: the approve window lis
 Deno.test("files (folder): the run fences the folder and each folder in it before the reader lists it, and the list and the release name the folder (SOURCE PIN)", () => {
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
   const fn = run.slice(run.indexOf("const runOutboxFile = async"), run.indexOf("// Read ONCE, before the first cycle."));
-  assert(fn.includes('const why = fence(doc.replace(/\\/$/, ""));') && fn.includes("list: async (rel) => { const w = fence(rel); if (w) return { error: w }; const r = await sandboxList(root, rel, PACK_LIST_MAX, await readerOpts(false));"), fn);
+  // Re-aimed (Word and PowerPoint files): what is fenced is the reference's own file or folder (docSource), never ">docx".
+  assert(fn.includes('const why = fence(docSource(doc));') && fn.includes("list: async (rel) => { const w = fence(rel); if (w) return { error: w }; const r = await sandboxList(root, rel, PACK_LIST_MAX, await readerOpts(false));"), fn);
   const reads = run.slice(run.indexOf("export function outboxReads("), run.indexOf("export type OutboxReads"));
-  assert(reads.includes('const why = fencedByName(doc.replace(/\\/$/, ""));') && reads.includes("list: async (rel) => { const w = fencedByName(rel); if (w) return { error: w };"), "outside a run, the same");
+  assert(reads.includes('const why = fencedByName(docSource(doc));') && reads.includes("list: async (rel) => { const w = fencedByName(rel); if (w) return { error: w };"), "outside a run, the same");
   const rel = run.slice(run.indexOf("export async function releaseFiles("), run.indexOf("/** The Prop task `taskId` ended with `stop`"));
   assert(rel.includes('const doc = "item" in parsed ? docOf(parsed.item) : undefined;') && rel.includes('capped(got) && videoOverCap(parsed.item, outSize(got))'), "a held folder is read and held to its connector's cap");
 });
@@ -68278,9 +68284,341 @@ Deno.test("files (speech, page): the row says with a sound file and its size; AP
   assert(proj.includes("if (want && isSoundRel(want)) fileNow = outboxSoundRead(root, want);"), "the approval reads it in full, the video's way");
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
   const fn = run.slice(run.indexOf("const runOutboxFile = async"), run.indexOf("// Read ONCE, before the first cycle."));
-  const iF = fn.indexOf('const why = fence(doc.replace(/\\/$/, ""));'), iS = fn.indexOf("if (isSoundRel(doc)) {"), iD = fn.indexOf("const r = await sandboxDigest(root, real, VIDEO_OUT_MAX_BYTES, await readerOpts(true));");
+  // Re-aimed (Word and PowerPoint files): what is fenced is the reference's own file or folder (docSource), never ">docx".
+  const iF = fn.indexOf('const why = fence(docSource(doc));'), iS = fn.indexOf("if (isSoundRel(doc)) {"), iD = fn.indexOf("const r = await sandboxDigest(root, real, VIDEO_OUT_MAX_BYTES, await readerOpts(true));");
   const iR = fn.indexOf("if (!p || !(\"item\" in p) || !outboxAutoSends(p.item, grants!)) return preparedSound(doc, dg.size, dg.sha256);"), iP = fn.indexOf("const r = await sandboxPiece(root, real, at, n, await readerOpts(true));");
   assert(iF > 0 && iS > iF && iD > iS && iR > iD && iP > iR, "the run fences it, digests it through the reader, and only where it goes now by the rule reads it in pieces: " + [iF, iS, iD, iR, iP].join(","));
+});
+
+/* ---- "Prop: Send Word and PowerPoint files": a Markdown file sent as a .docx or a .pptx PROMPIT writes ---- */
+import * as OFC from "./prompit_office.ts";
+
+/** Each part of a zip PROMPIT wrote, unpacked (stored or deflated), by name, from its central directory. */
+async function unzipO(z: Uint8Array): Promise<Map<string, Uint8Array>> {
+  const dv = new DataView(z.buffer, z.byteOffset, z.length), e = z.length - 22, out = new Map<string, Uint8Array>();
+  let at = dv.getUint32(e + 16, true);
+  for (let i = 0; i < dv.getUint16(e + 10, true); i++) {
+    const nl = dv.getUint16(at + 28, true), method = dv.getUint16(at + 10, true), packed = dv.getUint32(at + 20, true), off = dv.getUint32(at + 42, true);
+    const name = new TextDecoder().decode(z.subarray(at + 46, at + 46 + nl));
+    const body = z.subarray(off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true), off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true) + packed);
+    out.set(name, method === 0 ? body.slice() : new Uint8Array(await new Response(new Blob([body as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer()));
+    at += 46 + nl + dv.getUint16(at + 30, true) + dv.getUint16(at + 32, true);
+  }
+  return out;
+}
+/** Whether a part is well-formed XML as the writer writes it: one declaration, then tags that each close in order, every
+ *  attribute quoted, text with no < or > and no & but the five entities; and the names of its tags. */
+function xmlCheckO(xml: string): { ok: true; tags: Set<string> } | { ok: false; why: string } {
+  const decl = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+  if (!xml.startsWith(decl)) return { ok: false, why: "no declaration" };
+  const tags = new Set<string>(), stack: string[] = [];
+  const tagRe = /<(\/?)([A-Za-z_][\w:.-]*)((?:\s+[\w:.-]+="[^"<>]*")*)\s*(\/?)>/y;
+  let at = decl.length;
+  while (at < xml.length) {
+    const lt = xml.indexOf("<", at), text = xml.slice(at, lt < 0 ? xml.length : lt);
+    if (/>/.test(text) || /&(?!(amp|lt|gt|quot|apos);)/.test(text)) return { ok: false, why: `text ${JSON.stringify(text.slice(0, 60))}` };
+    if (lt < 0) break;
+    tagRe.lastIndex = lt;
+    const m = tagRe.exec(xml);
+    if (!m) return { ok: false, why: `tag at ${lt}: ${JSON.stringify(xml.slice(lt, lt + 60))}` };
+    for (const v of m[3].matchAll(/="([^"]*)"/g)) if (/&(?!(amp|lt|gt|quot|apos);)/.test(v[1])) return { ok: false, why: "attribute " + v[1] };
+    tags.add(m[2]);
+    if (m[1]) { if (stack.pop() !== m[2]) return { ok: false, why: "close " + m[2] }; }
+    else if (!m[4]) stack.push(m[2]);
+    at = tagRe.lastIndex;
+  }
+  return stack.length ? { ok: false, why: "unclosed " + stack.join(",") } : { ok: true, tags };
+}
+const partsO = (p: { path: string; bytes: Uint8Array }[] | { error: string }) => { if ("error" in p) throw new Error(p.error); return p; };
+/** The words in a part's text runs, unescaped. */
+const runTextO = (xml: string) => [...xml.matchAll(/<(?:w|a):t(?: [^>]*)?>([^<]*)<\/(?:w|a):t>/g)].map((m) => m[1].replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&amp;/g, "&")).join("");
+const ALL_FORMS_O = "# Title\n\nSome **bold** and *italic* words\nand a second line.\n\n## Two\n\n### Three\n\n#### four stays words\n\n- one\n* two\n\n1. first\n2. second\n\ntext\n\n1. again\n\n| a | b |\n|---|:-:|\n| 1 | x \\| y |\n\nSee [the site](https://example.com/x) now.\n\n> quoted stays words\n";
+
+Deno.test("files (office): \"as\" is docx or pptx, only beside a file that ends in .md or .txt; never with any other file, a folder, a picture, a video or a GIF, on a note or on Slack; one reference names the file and the kind", () => {
+  const p = (o: Record<string, unknown>) => OB7.parseOutboxItem(JSON.stringify(o));
+  const err = (o: Record<string, unknown>) => (p(o) as { error: string }).error;
+  for (const [kind, extra] of [["telegram", {}], ["message", { to: "team" }], ["email", { subject: "s", body: "b" }]] as const) {
+    for (const [file, as] of [["notes/r.md", "docx"], ["notes/r.MD", "pptx"], ["r.txt", "docx"]]) {
+      const got = p({ kind, text: "t", ...extra, file, as });
+      assert("item" in got && got.item.kind !== "notify" && got.item.kind !== "slack" && got.item.as === as && got.item.file === file, JSON.stringify(got));
+      assertEquals(OB7.docOf((got as { item: OB7.OutboxItem }).item), `${file}>${as}`);
+    }
+  }
+  for (const bad of ["doc", "DOCX", "pdf", "xlsx", 5, true, ["docx"]]) assertEquals(err({ kind: "telegram", text: "t", file: "a.md", as: bad }), 'as must be "docx" (a Word file) or "pptx" (a PowerPoint file)', String(bad));
+  const beside = 'as goes only beside a "file" that ends in .md or .txt: PROMPIT writes the Word file from it';
+  for (const file of ["a.csv", "a.json", "a.html", "a.htm", "s.wav"]) assertEquals(err({ kind: "telegram", text: "t", file, as: "docx" }), beside, file);
+  assertEquals(err({ kind: "telegram", text: "t", folder: "rep", as: "pptx" }), beside.replace("Word", "PowerPoint"));
+  for (const o of [{ image: "a.png" }, { video: "v.webm" }, { gif: "g/p.html" }]) assertEquals(err({ kind: "telegram", text: "t", ...o, as: "docx" }), beside, JSON.stringify(o));
+  assertEquals(err({ kind: "telegram", text: "t", file: "a.md", image: "a.png", as: "docx" }), "a request carries one of image, video, GIF, file or folder, never two: send the other in a request of its own");
+  assertEquals(err({ kind: "notify", text: "t", as: "docx" }), 'a note carries no file: send it as a "message" or a "telegram" request');
+  assertEquals(err({ kind: "slack", text: "t", as: "docx" }), 'Slack takes text only for now: leave "as" out');
+  assert("item" in p({ kind: "telegram", text: "t", file: "a.md", as: "" }) && !("as" in (p({ kind: "telegram", text: "t", file: "a.md", as: "" }) as { item: object }).item), "an empty as is none");
+  // The one reference, both ways; and what the read rules are asked of.
+  assertEquals([OF7.officeOf("n/r.md>docx"), OF7.officeOf("n/r.txt>pptx"), OF7.officeOf("n/r.csv>docx"), OF7.officeOf("n/r.md"), OF7.officeOf("n/r.md>doc"), OF7.officeOf("rep/")],
+    [{ rel: "n/r.md", as: "docx" }, { rel: "n/r.txt", as: "pptx" }, null, null, null, null]);
+  assertEquals([OF7.docSource("n/r.md>docx"), OF7.docSource("rep/"), OF7.docSource("n/r.md")], ["n/r.md", "rep", "n/r.md"]);
+  assertEquals([OB7.docWords("n/r.md>docx"), OB7.docWords("n/r.md>pptx"), OB7.docWords("n/r.md")], ["its file n/r.md (as a Word file)", "its file n/r.md (as a PowerPoint file)", "its file n/r.md"]);
+  const item = (p({ kind: "telegram", text: "t", file: "n/r.md", as: "pptx" }) as { item: OB7.OutboxItem }).item;
+  assertEquals(OB7.outboxSummary(item), "Telegram message (1 chars) with the file n/r.md as a PowerPoint file");
+  assertEquals(OB7.outboxGrantVerdict(item, grants7(false)), "files are switched off for Telegram (DEPLOY, Telegram)");
+  assertEquals(OB7.outboxGrantVerdict(item, grants7(true)), null);
+});
+
+Deno.test("files (office): a Word file is the fixed six parts, well-formed, the same bytes for the same source; each Markdown form is written, anything else stays words, a link is plain text, and no part names anything outside", async () => {
+  const parts = partsO(OFC.docxParts(ALL_FORMS_O));
+  assertEquals(parts.map((x) => x.path), [...OFC.OFFICE_DOCX_PARTS]);
+  const xml = Object.fromEntries(parts.map((x) => [x.path, new TextDecoder().decode(x.bytes)]));
+  for (const [path, x] of Object.entries(xml)) { const c = xmlCheckO(x); assert(c.ok, path + ": " + (c.ok ? "" : c.why)); assert(!x.includes("TargetMode") && !x.includes("hyperlink") && !/Target="[a-z]+:/i.test(x), path); }
+  const doc = xml["word/document.xml"];
+  for (const n of [1, 2, 3]) assert(doc.includes(`<w:pStyle w:val="Heading${n}"/>`), "heading " + n);
+  assert(!doc.includes('w:val="Heading4"') && runTextO(doc).includes("#### four stays words"), "a fourth level stays words");
+  assert(doc.includes('<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">bold</w:t></w:r>') && doc.includes('<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">italic</w:t></w:r>'), "bold and italic");
+  assert(runTextO(doc).includes("Some bold and italic wordsand a second line.".replace("wordsand", "words and")), "two lines are one paragraph");
+  assertEquals(doc.split('<w:numId w:val="1"/>').length - 1, 2, "two bullets, list 1");
+  assertEquals([doc.split('<w:numId w:val="2"/>').length - 1, doc.split('<w:numId w:val="3"/>').length - 1], [2, 1], "each numbered list is its own, counting from 1");
+  assert(xml["word/numbering.xml"].includes('<w:num w:numId="3"><w:abstractNumId w:val="1"/><w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/>'), "the second numbered list starts at 1");
+  assertEquals(doc.split("<w:tr>").length - 1, 2, "a table's rule row is not a row");
+  assert(runTextO(doc).includes("x | y") && runTextO(doc).includes("See the site (https://example.com/x) now.") && runTextO(doc).includes("> quoted stays words"), runTextO(doc));
+  assertEquals(OFC.docxParts("  \n\t\n"), { error: "it holds no words to write" });
+  const a = await OF7.prepareOffice("notes/Report.md", "docx", te7.encode(ALL_FORMS_O)), b = await OF7.prepareOffice("notes/Report.md", "docx", te7.encode(ALL_FORMS_O));
+  if ("error" in a || "error" in b) throw new Error("not written");
+  assert(same1253(a.bytes, b.bytes) && a.sha256 === b.sha256, "the same source, the same bytes");
+  assertEquals([a.kind, a.ext, a.name, a.rel, a.text, a.link, a.sha256], ["office", "docx", "Report.docx", "notes/Report.md", ALL_FORMS_O, true, sha256HexBytes(a.bytes)]);
+  const back = await unzipO(a.bytes);
+  assertEquals([...back.keys()].sort(), [...OFC.OFFICE_DOCX_PARTS].sort());
+  for (const x of parts) assertEquals(back.get(x.path), x.bytes, x.path);
+  assert(CIMG7.officePartsOk(a.bytes, "docx"), "the courier's own check passes it");
+  assertEquals((await OF7.prepareOffice("n/r.csv", "docx", te7.encode("a"))), { error: "only a .md or a .txt file is sent as a Word file" });
+  assertEquals((await OF7.prepareOffice("n/r.md", "docx", Uint8Array.from([0xff, 0xfe]))), { error: "it is not valid UTF-8 text" });
+  assertEquals((await OF7.prepareOffice("n/r.md", "docx", new Uint8Array(0))), { error: "it is empty" });
+});
+
+Deno.test("files (office): a deck is the fixed parts and one slide and its relationships for each, numbered from 1 with no gap; 200 slides at most; lines before the first title go on a slide named for the file; 8 bullets a slide", async () => {
+  for (const n of [1, 2, 200]) {
+    const src = Array.from({ length: n }, (_, i) => `# Slide ${i + 1}\n- point ${i + 1}`).join("\n");
+    const parts = partsO(OFC.pptxParts(src, "deck"));
+    assertEquals(parts.map((x) => x.path), OFC.officePartNames("pptx", n), `${n} slides`);
+    const names = parts.map((x) => x.path);
+    assertEquals(names.filter((x) => /^ppt\/slides\/slide\d+\.xml$/.test(x)), Array.from({ length: n }, (_, i) => `ppt/slides/slide${i + 1}.xml`));
+    for (const x of parts) { const t = new TextDecoder().decode(x.bytes); const c = xmlCheckO(t); assert(c.ok && !t.includes("TargetMode"), x.path + ": " + (c.ok ? "TargetMode" : c.why)); }
+    const z = await OF7.prepareOffice("d/deck.md", "pptx", te7.encode(src));
+    assert(!("error" in z) && z.name === "deck.pptx" && CIMG7.officePartsOk(z.bytes, "pptx"), `${n}: the courier's check passes it`);
+  }
+  assertEquals(OFC.pptxParts(Array.from({ length: 201 }, (_, i) => `# S${i}`).join("\n"), "deck"), { error: "it makes 201 slides; a deck may have 200 at most" });
+  assertEquals(OFC.deckSlides("intro line\n- a\n# Next\n* b\n- c\n\n## not a title\n# \n", "my deck"),
+    [{ title: "my deck", bullets: ["intro line", "a"] }, { title: "Next", bullets: ["b", "c", "## not a title"] }, { title: "", bullets: [] }]);
+  assertEquals(OFC.deckSlides("# Many\n" + Array.from({ length: 9 }, (_, i) => `- b${i + 1}`).join("\n"), "x").map((s) => [s.title, s.bullets.length]), [["Many", 8], ["Many", 1]], "the ninth bullet goes on a next slide with the same title");
+  assertEquals(OFC.deckSlides("- see [docs](https://example.com)", "x")[0].bullets, ["see docs (https://example.com)"]);
+  const z = await OF7.prepareOffice("d/My Deck.txt", "pptx", te7.encode("hello"));
+  assert(!("error" in z) && z.name === "My_Deck.pptx" && runTextO(new TextDecoder().decode((await unzipO(z.bytes)).get("ppt/slides/slide1.xml")!)) === "My Deckhello", "titled with the file's name");
+  const a = await OF7.prepareOffice("d/x.md", "pptx", te7.encode("# A\n- b")), b = await OF7.prepareOffice("d/x.md", "pptx", te7.encode("# A\n- b"));
+  assert(!("error" in a) && !("error" in b) && a.sha256 === b.sha256, "the same source, the same bytes");
+});
+
+Deno.test("files (office): a hostile source stays words: it cannot close a tag or open its own, break an attribute, declare entities or slip in a forbidden character; the tags are the writer's own and no other", async () => {
+  const own = new Set<string>();
+  for (const x of [...partsO(OFC.docxParts(ALL_FORMS_O)), ...partsO(OFC.pptxParts(ALL_FORMS_O, "t"))]) { const c = xmlCheckO(new TextDecoder().decode(x.bytes)); if (c.ok) c.tags.forEach((t) => own.add(t)); }
+  const forbidden = ["\u0000", "\u0001", "\u0008", "\u000b", "\u000c", "\u000e", "\u001f", "\ufffe", "\uffff", "\ud800", "\udc00"];
+  const hostile = ['</w:t></w:r><w:r><w:instrText>DDEAUTO c:\\\\x</w:instrText><w:t>', "</a:t></a:r><a:hlinkClick r:id=\"rId9\"/>", "]]><![CDATA[", '<!DOCTYPE x [<!ENTITY e "boom">]>&e;', '" onload="x', "x' y='z", "&amp;&#60;&lt;", ...forbidden.map((c) => `a${c}b`), "ok \ud83d\ude00 pair"];
+  for (const h of hostile) {
+    for (const src of [`# ${h}\n\n${h}\n\n- ${h}\n\n1. ${h}\n\n| ${h} | b |\n\n**${h}**`, `# ${h}\n- ${h}\n${h}`]) {
+      for (const parts of [partsO(OFC.docxParts(src)), partsO(OFC.pptxParts(src, h))]) {
+        for (const x of parts) {
+          const t = new TextDecoder().decode(x.bytes);
+          const c = xmlCheckO(t);
+          assert(c.ok, `${JSON.stringify(h)} in ${x.path}: ${c.ok ? "" : c.why}`);
+          for (const tag of c.tags) assert(own.has(tag), `${JSON.stringify(h)}: the tag ${tag} is not the writer's`);
+          assert(!t.includes("<!DOCTYPE") && !t.includes("<!ENTITY") && !t.includes("<w:instrText") && !t.includes("<![CDATA[") && !t.includes("]]>") && !t.includes("TargetMode"), JSON.stringify(h) + " " + x.path);
+        }
+      }
+    }
+    const kept = h.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g, "");
+    assertEquals(runTextO(new TextDecoder().decode(partsO(OFC.docxParts("x " + h + " y"))[2].bytes)), "x " + kept + " y", "the words come back as they were, less what XML forbids: " + JSON.stringify(h));
+  }
+  assertEquals(OFC.xmlText('<a href="x">&\u0000\ud800'), "&lt;a href=&quot;x&quot;&gt;&amp;");
+  assertEquals(OFC.xmlText("\t\n\r\ud83d\ude00"), "\t\n\r\ud83d\ude00", "tab, line feed, carriage return and a pair are kept");
+  // A 5 MB line: one paragraph, well-formed, and within the cap.
+  const line = "word&<> ".repeat(Math.floor((OF7.FILE_READ_MAX_BYTES - 10) / 8));
+  const t0 = performance.now();
+  const big = await OF7.prepareOffice("n/big.md", "docx", te7.encode(line));
+  if ("error" in big) throw new Error(big.error);
+  const doc = new TextDecoder().decode((await unzipO(big.bytes)).get("word/document.xml")!);
+  assert(xmlCheckO(doc).ok && doc.split("<w:p>").length - 1 === 1 && big.bytes.length <= OF7.OFFICE_SENT_MAX_BYTES, `${big.bytes.length} bytes, ${Math.round(performance.now() - t0)} ms`);
+});
+
+Deno.test("files (office): the Prop is told what happens to its request (waits, goes by the rule, waits for a link, held, refused while it can fix it); the row says with a Word or PowerPoint file; the approval names the built bytes' hash and keeps \"as\"", async () => {
+  const src = "# Plan\n- ship it";
+  const built = await OF7.prepareOffice("notes/plan.md", "docx", te7.encode(src));
+  const deck = await OF7.prepareOffice("notes/plan.md", "pptx", te7.encode(src));
+  const linked = await OF7.prepareOffice("notes/plan.md", "docx", te7.encode(src + "\nsee https://example.com"));
+  if ("error" in built || "error" in deck || "error" in linked) throw new Error("not written");
+  const raw = JSON.stringify({ kind: "telegram", text: "the plan", file: "notes/plan.md", as: "docx" });
+  const check = (g: ReturnType<typeof grants7>, got: OF7.PreparedOut | { error: string }, held = false, asked: string[] = []) =>
+    OB7.outboxRequestCheck("outbox/a.json", raw, g, 5, held, undefined, undefined, undefined, undefined, { read: (ref: string) => { asked.push(ref); return got; }, byRule: () => null }).note;
+  const asked: string[] = [];
+  assert(/waiting for the operator's approval/.test(check(grants7(true), built, false, asked)), "approval on: it waits");
+  assertEquals(asked, ["notes/plan.md>docx"], "read by its one reference");
+  assert(/the courier sends it shortly with its Word file without waiting/.test(check(grants7(true, true), built)), check(grants7(true, true), built));
+  assert(/Its Word file holds an outside address .* so it waits/.test(check(grants7(true, true), linked)), "a link in the source waits");
+  assert(/held until this task ends, then the courier sends it with its Word file/.test(check(grants7(true, true), built, true)), "held");
+  assert(/with its PowerPoint file/.test(OB7.outboxRequestCheck("outbox/a.json", raw.replace("docx", "pptx"), grants7(true, true), 5, false, undefined, undefined, undefined, undefined, { read: () => deck, byRule: () => null }).note));
+  const no = check(grants7(true), { error: "it makes 201 slides; a deck may have 200 at most" });
+  assert(no.startsWith("[OUTBOX outbox/a.json will NOT be sent: its file notes/plan.md (as a Word file): it makes 201 slides") && no.includes('or leave "file" and "as" out and write the request again'), no);
+  // The row, and the approval.
+  const root = Deno.makeTempDirSync({ prefix: "prompit_office_" }).replaceAll("\\", "/");
+  try {
+    Deno.mkdirSync(joinPath(root, "outbox"));
+    Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), raw);
+    const g = grants7(true);
+    const row = OB7.outboxList(root, g, undefined, undefined, undefined, () => built).pending[0];
+    assertEquals(row.file, { rel: "notes/plan.md", kind: "office", name: "plan.docx", bytes: built.bytes.length, sha256: built.sha256, as: "docx" });
+    const decide = (shown: string) => OB7.outboxDecide(root, "a.json", "approve", "", g, undefined, row.sha256, undefined, { read: () => built, freeze: () => ({ ok: true }), shown });
+    assertEquals(decide("b".repeat(64)).error, "cannot approve: the Word file is not the one shown here (it changed since it was opened, or was not opened yet). Look at it again, then approve");
+    assert(decide(built.sha256).ok);
+    const rec = JSON.parse(Deno.readTextFileSync(joinPath(root, "outbox/approved/a.json")));
+    assertEquals([rec.file, rec.as, rec.file_sha256, rec.file_ext, rec.file_bytes, rec.file_name], ["notes/plan.md", "docx", built.sha256, "docx", built.bytes.length, "plan.docx"]);
+    assertEquals(CIMG7.sentName(CIMG7.docRefOf(rec), "docx"), "plan.docx", "the courier names it as PROMPIT did");
+  } finally { Deno.removeSync(root, { recursive: true }); }
+  // The page's words (text only).
+  const ui = pageSource();
+  assert(v1192Grab(ui, "fileRowWords").includes('if (f.kind === "office") return "with a " + (f.as === "pptx" ? "PowerPoint" : "Word") + " file ("'), "the row");
+  assert(ui.includes('f.kind === "office" ? "a " + (item.as === "pptx" ? "PowerPoint" : "Word") + " file PROMPIT writes from " + item.file'), "the approve window");
+});
+
+Deno.test("files (office): end to end through the reader: a fenced or a missing source is refused; the window shows the source and the hash of the file written from it; a change refuses the approval; a held reply goes by the rule with its ticket; one copied in waits; an older courier gets none", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_office_e_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      mutateState((m) => {
+        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+        m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+          telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, auto_send: true, files: true } })!;
+      });
+      assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+      for (const d of ["notes", "private", "outbox"]) Deno.mkdirSync(joinPath(root, d), { recursive: true });
+      const src = "# Plan\n\n- ship **it**\n";
+      Deno.writeTextFileSync(joinPath(root, "notes/plan.md"), src);
+      Deno.writeTextFileSync(joinPath(root, "private/x.md"), "# secret");
+      Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "## PROMPIT-ENFORCE\n- deny-read: private/**\n");
+      const want = await OF7.prepareOffice("notes/plan.md", "docx", te7.encode(src)) as OF7.PreparedOut;
+      const reads = RUN8.outboxReads(name, root, "a test");
+      const got = await reads.file("notes/plan.md>docx");
+      assert(!("error" in got) && got.kind === "office" && got.sha256 === want.sha256 && got.text === src, JSON.stringify(got).slice(0, 200));
+      assert("error" in await reads.file("private/x.md>docx"), "fenced by the source's own path");
+      assertEquals(await reads.file("notes/none.md>pptx"), { error: "it is not there" });
+      reads.done();
+      const req = (text: string) => JSON.stringify({ kind: "telegram", text, file: "notes/plan.md", as: "docx" });
+      Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), req("read this"));
+      const look = await (await fileEndpoint7(new Request("http://127.0.0.1/api/outbox/file", { method: "POST", body: JSON.stringify({ project: name, name: "a.json" }) }))).json();
+      assertEquals([look.kind, look.name, look.sha256, look.text, look.bytes], ["office", "plan.docx", want.sha256, src, want.bytes.length]);
+      const list = await (await listRoute7(new URL("http://127.0.0.1/api/outbox?project=" + encodeURIComponent(name)))).json();
+      const row = (list.pending as { name: string; sha256: string; auto?: true; file?: { kind: string; as?: string } }[]).find((p) => p.name === "a.json")!;
+      assertEquals([row.file?.kind, row.file?.as, row.auto], ["office", "docx", undefined], "copied into outbox/ with no ticket: it waits for a person");
+      const decide = async (sha: string) => (await decideEndpoint7(new Request("http://127.0.0.1/api/outbox/decide", { method: "POST", body: JSON.stringify({ project: name, name: "a.json", decision: "approve", request_sha256: row.sha256, file_sha256: sha }) }))).json();
+      Deno.writeTextFileSync(joinPath(root, "notes/plan.md"), src + "- one more\n");
+      assert(/the Word file is not the one shown here/.test((await decide(want.sha256)).error ?? ""), "changed after the window showed it");
+      Deno.writeTextFileSync(joinPath(root, "notes/plan.md"), src);
+      assert((await decide(want.sha256)).ok);
+      assertEquals(Deno.readFileSync(joinPath(courierDir, `outbox-files/${want.sha256}.docx`)), want.bytes, "the written bytes, kept");
+      // By the operator's rule when the task ends: frozen and ticketed, and the courier finds it under its own name.
+      Deno.removeSync(joinPath(courierDir, `outbox-files/${want.sha256}.docx`));
+      holdOutboxRequest(name, 4, "h.json", req("by rule"));
+      assertEquals(await finishHeldOutbox(name, 4, "done_unverified"), { held: 1, released: 1, kept: 0 });
+      const hraw = Deno.readFileSync(joinPath(root, "outbox/h.json"));
+      assert(OF7.hasFileTicket(courierDir, name, "h.json", hraw), "ticketed");
+      const ruled = await CIMG7.ruledFile(courierDir + "/", true, name, "h.json", hraw, JSON.parse(new TextDecoder().decode(hraw)), CIMG7.FILE_CAP_BYTES.telegram, "Telegram", 0);
+      assert(ruled && ruled.file.name === "plan.docx" && ruled.file.ext === "docx" && same1253(ruled.file.bytes, want.bytes), "the courier finds it");
+      // Written straight into outbox/ (as Pep, a move or a copy writes): no ticket, so the courier leaves it for a person.
+      Deno.writeTextFileSync(joinPath(root, "outbox/c.json"), req("copied"));
+      assertEquals(await CIMG7.ruledFile(courierDir + "/", true, name, "c.json", Deno.readFileSync(joinPath(root, "outbox/c.json")), JSON.parse(req("copied")), CIMG7.FILE_CAP_BYTES.telegram, "Telegram", 0), null);
+      // A courier from before Word and PowerPoint files: not put into outbox/, it stays held.
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)).replace("export function officePartsOk(", "function officePartsOk("));
+      assert(!OF7.courierKnowsFiles(courierDir));
+      holdOutboxRequest(name, 5, "o.json", req("again"));
+      assertEquals(await finishHeldOutbox(name, 5, "done_unverified"), { held: 1, released: 0, kept: 1 });
+      assert(!exists7(joinPath(root, "outbox/o.json")), "not where the old courier looks");
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
+Deno.test("files (office): PROMPIT's half and the courier's agree: the part lists, the slide cap, the kinds and their types, the name a file goes under; the courier sends only a file PROMPIT wrote, named by \"as\", with exactly those parts", async () => {
+  assertEquals([[...CIMG7.OFFICE_DOCX_PARTS], [...CIMG7.OFFICE_PPTX_PARTS], CIMG7.OFFICE_MAX_SLIDES], [[...OFC.OFFICE_DOCX_PARTS], [...OFC.OFFICE_PPTX_PARTS], OFC.PPTX_MAX_SLIDES]);
+  assertEquals([...CIMG7.DOC_EXTS], [...OF7.SENT_EXTS]);
+  assertEquals([CIMG7.DOC_MIME.docx, CIMG7.DOC_MIME.pptx], ["application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.presentationml.presentation"]);
+  assertEquals([CIMG7.docRefOf({ file: "n/r.md", as: "docx" }), CIMG7.docRefOf({ file: "n/r.TXT", as: "pptx" }), CIMG7.docRefOf({ file: "n/r.csv", as: "docx" }), CIMG7.docRefOf({ file: "n/r.md", as: "doc" }), CIMG7.docRefOf({ folder: "r", as: "docx" }), CIMG7.docRefOf({ file: "n/r.docx" }), CIMG7.docRefOf({ file: "n/r.md" })],
+    ["n/r.docx", "n/r.pptx", null, null, null, null, "n/r.md"]);
+  assert(CIMG7.namesFile({ as: "docx" }), "\"as\" alone names a file: never words alone");
+  const doc = await OF7.prepareOffice("n/r.md", "docx", te7.encode("# A")) as OF7.PreparedOut;
+  const deck = await OF7.prepareOffice("n/r.md", "pptx", te7.encode("# A\n# B")) as OF7.PreparedOut;
+  assert(CIMG7.officePartsOk(doc.bytes, "docx") && CIMG7.officePartsOk(deck.bytes, "pptx") && !CIMG7.officePartsOk(doc.bytes, "pptx") && !CIMG7.officePartsOk(deck.bytes, "docx"));
+  const zipOf = (parts: { path: string; bytes: Uint8Array }[]) => OF7.zipFiles("", parts);
+  const docParts = partsO(OFC.docxParts("# A")), deckParts = partsO(OFC.pptxParts("# A\n# B", "x"));
+  const one = te7.encode("x");
+  for (const [label, z, ext] of [
+    ["a macro part", await zipOf([...docParts, { path: "word/vbaProject.bin", bytes: one }]), "docx"],
+    ["one part missing", await zipOf(docParts.slice(1)), "docx"],
+    ["a part renamed", await zipOf([...docParts.slice(1), { path: "word/Document.xml", bytes: one }]), "docx"],
+    ["a slide's gap", await zipOf(deckParts.map((x) => ({ path: x.path.replace("slide2", "slide3"), bytes: x.bytes }))), "pptx"],
+    ["no slide", await zipOf(deckParts.filter((x) => !x.path.startsWith("ppt/slides/"))), "pptx"],
+    ["notes", await zipOf([...deckParts, { path: "ppt/notesSlides/notesSlide1.xml", bytes: one }, { path: "ppt/notesSlides/_rels/notesSlide1.xml.rels", bytes: one }]), "pptx"],
+    ["two of one name", await zipOf([...docParts.slice(0, 5), { path: "word/styles.xml", bytes: one }]), "docx"],
+    ["a comment after the end record", new Uint8Array([...doc.bytes.slice(0, -2), 1, 0, 0x41]), "docx"],
+    ["not a zip", te7.encode("# A"), "docx"],
+  ] as const) assert(!CIMG7.officePartsOk(z, ext), label);
+  // The courier's approval: the hash, the zip head and the parts again; named by "as" only; the day's count shared with files.
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_office_c_" }).replaceAll("\\", "/") + "/";
+  try {
+    Deno.mkdirSync(dir + "outbox-files");
+    const keep = (b: Uint8Array, ext: string) => { const sha = sha256HexBytes(b); Deno.writeFileSync(`${dir}outbox-files/${sha}.${ext}`, b); return sha; };
+    const sha = keep(doc.bytes, "docx");
+    const o = { kind: "telegram", text: "x", file: "n/r.md", as: "docx", file_sha256: sha, file_ext: "docx", file_bytes: doc.bytes.length };
+    const got = await CIMG7.approvedFile(dir, o, true, "Telegram", CIMG7.FILE_CAP_BYTES.telegram, 0);
+    assert(got && "file" in got && got.file.name === "r.docx" && got.file.ext === "docx" && same1253(got.file.bytes, doc.bytes), JSON.stringify(got));
+    const refused = async (over: Record<string, unknown>, today = 0) => { const r = await CIMG7.approvedFile(dir, { ...o, ...over }, true, "Telegram", CIMG7.FILE_CAP_BYTES.telegram, today); return r && "error" in r ? r.error : JSON.stringify(r); };
+    const notNamed = "the request's file is not named the way PROMPIT names one";
+    assertEquals(await refused({ as: undefined }), notNamed, "a Word file without \"as\"");
+    assertEquals(await refused({ as: "pptx" }), notNamed, "the other kind");
+    assertEquals(await refused({ as: 7 }), notNamed, "\"as\" that is not a kind never sends the Markdown");
+    assertEquals(await refused({ file: "n/r.docx", as: undefined }), notNamed, "a file that is itself a Word file");
+    assertEquals(await refused({ file_sha256: keep(te7.encode("# A"), "md"), file_ext: "md" }), notNamed, "the Markdown itself never goes for it");
+    assertEquals(await refused({ file_sha256: keep(await zipOf([...docParts, { path: "word/vbaProject.bin", bytes: one }]), "docx") }), "the file is not the kind its name says", "a macro part");
+    assertEquals(await refused({ file_sha256: "c".repeat(64) }), "the file PROMPIT kept for this request is not there (approve it again)");
+    assertEquals(await refused({}, CIMG7.FILES_PER_DAY), `today's limit of ${CIMG7.FILES_PER_DAY} files through Telegram is reached, so it was not sent`);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("files (office): the goal says how to send a Word or PowerPoint file right after the Files sentence, only while Files is on, within its own room; the protocol is byte for byte the one before", async () => {
+  const s = SUP.officeHowTo();
+  assert(s.length <= SUP.OFFICE_HOWTO_ROOM && s.includes('"as": "docx"') && s.includes('"as": "pptx"'), `${s.length} characters, room for ${SUP.OFFICE_HOWTO_ROOM}`);
+  const src = Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url));
+  assert(src.includes("(docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM + OFFICE_HOWTO_ROOM : 0)"), "its room comes from the quotes (SOURCE PIN)");
+  const ids = ["1", "2"];
+  for (const [name, goal] of [["discord", SUP.discordGoal], ["telegram", SUP.telegramGoal], ["email", SUP.emailGoal]] as const) {
+    const quotes = "Q".repeat(2_400 - SUP.IMAGES_HOWTO_ROOM - SUP.VIDEOS_HOWTO_ROOM - SUP.GIF_HOWTO_ROOM - SUP.FILES_HOWTO_ROOM - SUP.FILES_IN_HOWTO_ROOM - SUP.OFFICE_HOWTO_ROOM);
+    const all = goal("d".repeat(32), ids, true, quotes, true, true, true, true);
+    const lines = all.split("\n");
+    assert(lines[lines.findIndex((l) => l.startsWith("Files: to send ONE file back")) + 1] === s, name + ": right after the Files sentence");
+    assert(all.endsWith(quotes) && all.length <= GOAL_MAX1253, `${name}: ${all.length} of ${GOAL_MAX1253}`);
+    assert(!goal("d", ids, true, "", true, true, true, false).includes(s), name + ": nothing while Files is off");
+  }
+  assert(!SUP.slackGoal("d", ["1"], true, "").includes(s), "Slack stays text only");
+  // The protocol, composed for every connector and the pinned Pep text, hashed as they were before this change.
+  const combos = [
+    { view: false, outbox: false }, { view: true, outbox: true },
+    { view: false, outbox: true, message: ["team", "me"], notify: true, auto: "me" },
+    { view: false, outbox: true, telegram: { auto: true } }, { view: false, outbox: true, telegram: { auto: false } },
+    { view: false, outbox: true, email: { auto: true, mine: ["o@x.co"] } }, { view: true, outbox: true, message: ["team"], telegram: { auto: false }, email: { auto: false, mine: ["o@x.co"] }, tests: true },
+  ];
+  assertEquals([...combos.map((c) => sha256HexBytes(te7.encode(PROTO1291.composeLoopProtocol(c)))), sha256HexBytes(te7.encode(PROTO1291.PROTOCOL_PEP))], [
+    "371f4c885d40f5588500ec63f138a1c7128e62e3468af9d7a75428998c517dd2", "e57f790cbdb72d06df0a83a4fd4c1e51aa81f5d6fdac8db6a2d938a6b49ef8df",
+    "c8e732ae47cc029e7ad1840d3ec7bd3795f7349d40402fce978c37e94cb328c1", "ba4c667fc6a5b0812c5e32d2bd61b5131263b6e1a252d8cc58baf2694d495dc0",
+    "930b4bbb82ab27c3b3ec8c2bdfa6d850e7890f4673e1ecadd74219c1ee12ec83", "a63ba3779b3756c4c5d13ee7c1d808712d8e7fe311280373877edff33e131db5",
+    "00cf9501bd9bc24d48c622f7e485fdec511d397ed6cb841947203bb021ec494a", "d840d9a080f995c367be30e6a992cf37d587233a009bf5ad5576d0e656410fe7"]);
 });
 
 /* ---- Next version ("Prop: Record a page as a GIF"): a request may name a page, and PROMPIT records it as its picture ---- */

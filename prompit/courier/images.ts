@@ -581,9 +581,10 @@ export async function approvedVideo(dir: string, o: Record<string, unknown>, on:
  * after the courier checks its WAV header. */
 
 /** What a frozen file may be (PROMPIT's SENT_EXTS; pinned by a test). */
-export const DOC_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav"] as const;
+export const DOC_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx"] as const;
 export type DocExt = typeof DOC_EXTS[number];
-export const DOC_MIME: Record<DocExt, string> = { txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8", csv: "text/csv; charset=utf-8", json: "application/json; charset=utf-8", html: "text/html; charset=utf-8", zip: "application/zip", wav: "audio/wav" };
+export const DOC_MIME: Record<DocExt, string> = { txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8", csv: "text/csv; charset=utf-8", json: "application/json; charset=utf-8", html: "text/html; charset=utf-8", zip: "application/zip", wav: "audio/wav",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation" };
 export function isDocExt(x: unknown): x is DocExt { return typeof x === "string" && (DOC_EXTS as readonly string[]).includes(x); }
 /** Files one connector sends in a day at most, by approval and by rule together (PROMPIT's FILES_PER_DAY; pinned). */
 export const FILES_PER_DAY = 10;
@@ -600,18 +601,23 @@ export type FrozenDoc = { bytes: Uint8Array; ext: DocExt; name: string };
 /** Whether a request, pending or approved, names a file: the path a model wrote (`file`), or what PROMPIT put beside it
  *  at the approval (`file_sha256`, `file_ext`, `file_bytes`). */
 export function namesFile(o: Record<string, unknown>): boolean {
-  return (o.file !== undefined && o.file !== null && o.file !== "") || (o.folder !== undefined && o.folder !== null && o.folder !== "") || "file_sha256" in o || "file_ext" in o || "file_bytes" in o;
+  return (o.file !== undefined && o.file !== null && o.file !== "") || (o.folder !== undefined && o.folder !== null && o.folder !== "") || (o.as !== undefined && o.as !== null && o.as !== "") || "file_sha256" in o || "file_ext" in o || "file_bytes" in o;
 }
 
 const namesPath = (v: unknown): boolean => typeof v === "string" && v !== "";
 
-/** What a request's file is named from: its `file`, or its `folder` with ".zip" after it (PROMPIT names the zip so), or
- *  null when it names neither or both. */
+/** What a request's file is named from: its `file`, or its `folder` with ".zip" after it (PROMPIT names the zip so), or a
+ *  Markdown `file` with the ending its `as` says (".docx" or ".pptx": PROMPIT wrote that file from it); null when it names
+ *  neither or both, when `as` is not one of the two or is not beside a .md or .txt `file`, and for a `file` that is itself
+ *  a Word or PowerPoint file (only PROMPIT's own, named by `as`, goes). */
 export function docRefOf(o: Record<string, unknown>): string | null {
   const file = typeof o.file === "string" && o.file ? o.file : null;
   const folder = typeof o.folder === "string" && o.folder ? o.folder.replace(/[\\/]+$/, "") : null;
   if (file && folder) return null;
-  if (file) return file;
+  if (o.as !== undefined && o.as !== null && o.as !== "") {
+    return (o.as === "docx" || o.as === "pptx") && file && /\.(md|txt)$/i.test(file) ? file.replace(/\.(md|txt)$/i, `.${o.as}`) : null;
+  }
+  if (file) return /\.(docx|pptx)$/i.test(file) ? null : file;
   return folder ? `${folder}.zip` : null;
 }
 
@@ -652,10 +658,52 @@ export function wavHeadOk(bytes: Uint8Array): boolean {
   return plainWavOk(bytes);
 }
 
+/** A Word file's parts, and a PowerPoint file's before its slides (PROMPIT's prompit_office.ts OFFICE_DOCX_PARTS and
+ *  OFFICE_PPTX_PARTS; pinned by a test), and the most slides PROMPIT writes (PPTX_MAX_SLIDES). */
+export const OFFICE_DOCX_PARTS = ["[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/_rels/document.xml.rels", "word/styles.xml", "word/numbering.xml"] as const;
+export const OFFICE_PPTX_PARTS = ["[Content_Types].xml", "_rels/.rels", "ppt/presentation.xml", "ppt/_rels/presentation.xml.rels",
+  "ppt/slideMasters/slideMaster1.xml", "ppt/slideMasters/_rels/slideMaster1.xml.rels", "ppt/slideLayouts/slideLayout1.xml",
+  "ppt/slideLayouts/_rels/slideLayout1.xml.rels", "ppt/theme/theme1.xml"] as const;
+export const OFFICE_MAX_SLIDES = 200;
+
+/** Whether a Word (`docx`) or PowerPoint (`pptx`) file is one PROMPIT wrote: a zip by its first four bytes, one end record
+ *  with no comment right after its directory, and the names in that directory EXACTLY the fixed list (a deck: its slides
+ *  and their relationships numbered from 1 with no gap), each once. Read from the directory only; nothing is unpacked.
+ *  PROMPIT asks for this function by name before it lets a request with a file into outbox/ (courierKnowsFiles). */
+export function officePartsOk(bytes: Uint8Array, ext: "docx" | "pptx"): boolean {
+  const n = bytes.length;
+  if (n < 22 + 46 + 30 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 0x03 || bytes[3] !== 0x04) return false;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, n);
+  const e = n - 22;
+  if (dv.getUint32(e, true) !== 0x06054b50 || dv.getUint16(e + 4, true) !== 0 || dv.getUint16(e + 6, true) !== 0 || dv.getUint16(e + 20, true) !== 0) return false;
+  const count = dv.getUint16(e + 10, true), size = dv.getUint32(e + 12, true), at0 = dv.getUint32(e + 16, true);
+  if (dv.getUint16(e + 8, true) !== count || at0 + size !== e) return false;
+  const names: string[] = [];
+  const dec = new TextDecoder("utf-8", { fatal: true });
+  let at = at0;
+  for (let i = 0; i < count; i++) {
+    if (at + 46 > e || dv.getUint32(at, true) !== 0x02014b50) return false;
+    const nl = dv.getUint16(at + 28, true), xl = dv.getUint16(at + 30, true), cl = dv.getUint16(at + 32, true);
+    if (at + 46 + nl + xl + cl > e) return false;
+    try { names.push(dec.decode(bytes.subarray(at + 46, at + 46 + nl))); } catch { return false; }
+    at += 46 + nl + xl + cl;
+  }
+  if (at !== e || new Set(names).size !== names.length) return false;
+  const want: string[] = ext === "docx" ? [...OFFICE_DOCX_PARTS] : [...OFFICE_PPTX_PARTS];
+  if (ext === "pptx") {
+    const slides = (names.length - want.length) / 2;
+    if (!Number.isInteger(slides) || slides < 1 || slides > OFFICE_MAX_SLIDES) return false;
+    for (let i = 1; i <= slides; i++) want.push(`ppt/slides/slide${i}.xml`, `ppt/slides/_rels/slide${i}.xml.rels`);
+  }
+  const have = new Set(names);
+  return names.length === want.length && want.every((w) => have.has(w));
+}
+
 /** Whether the bytes are what a frozen file of this kind must be: valid UTF-8 with no NUL byte; a zip begins with a zip's
  *  first entry and ends with its end record (PROMPIT's zips carry no comment); a speech file is a plain WAV (plainWavOk). */
 function docBytesOk(bytes: Uint8Array, ext: DocExt): boolean {
   if (ext === "wav") return plainWavOk(bytes);
+  if (ext === "docx" || ext === "pptx") return officePartsOk(bytes, ext);
   if (ext === "zip") {
     const n = bytes.length;
     return n >= 22 + 30 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
@@ -671,6 +719,8 @@ export async function frozenFile(dir: string, sha: unknown, ext: unknown, rel: u
   if (typeof sha !== "string" || !IMAGE_SHA_RE.test(sha) || !isDocExt(ext)) return { error: "the request's file is not named the way PROMPIT names one" };
   // A zip is a folder's, and only a folder's (a `file` never ends in .zip: PROMPIT refuses one).
   if ((ext === "zip") !== /\.zip$/i.test(String(rel ?? ""))) return { error: "the request's file is not named the way PROMPIT names one" };
+  // A Word or PowerPoint file is one PROMPIT wrote from a Markdown file, named by `as` (docRefOf), and only that.
+  if ((ext === "docx" || ext === "pptx") !== /\.(docx|pptx)$/i.test(String(rel ?? "")) || ((ext === "docx" || ext === "pptx") && !String(rel).toLowerCase().endsWith(`.${ext}`))) return { error: "the request's file is not named the way PROMPIT names one" };
   const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_FILES_DIR}/${sha}.${ext}`;
   let bytes: Uint8Array;
   try {
@@ -692,6 +742,8 @@ export async function approvedFile(dir: string, o: Record<string, unknown>, on: 
   if (!namesFile(o)) return null;
   const both = docRefOf(o) === null && namesPath(o.file) && namesPath(o.folder);
   if (namesImage(o) || namesVideo(o) || both) return { error: "a request carries one of image, video, file or folder, never two" };
+  // `as` that names no Word or PowerPoint file PROMPIT wrote, or a `file` that is one: never its Markdown, never words alone.
+  if (docRefOf(o) === null && ((o.as !== undefined && o.as !== null && o.as !== "") || (typeof o.file === "string" && /\.(docx|pptx)$/i.test(o.file)))) return { error: "the request's file is not named the way PROMPIT names one" };
   if (!on) return { error: `files are switched off for ${label} (DEPLOY, ${label})` };
   if (o.file_sha256 === undefined) return { error: "its file was not approved in PROMPIT's OUTBOX" };
   if (sentToday >= FILES_PER_DAY) return { error: `today's limit of ${FILES_PER_DAY} files through ${label} is reached, so it was not sent` };

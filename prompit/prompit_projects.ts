@@ -8,7 +8,7 @@
 import { state, appendAlert, cleanPathInput, mutateState, projectRoot, chatKey } from "./prompit_state.ts";
 import { json, broadcast } from "./prompit_wire.ts";
 import { outboxList, outboxDecide, connectorGrantsFor, heldRows, heldDecide, heldTaskDir, heldItems, parseOutboxItem, OUTBOX_NAME_RE, docOf, docWords, type DecideImage, type DecideVideo, type DecideFile } from "./prompit_outbox.ts";
-import { keepFileForCourier, sweepFilesFor, hasFileTicket, isPageRel, isSoundRel, WAV_MEDIA, preparedSound, outSize, type PreparedOut } from "./prompit_outfiles.ts";
+import { keepFileForCourier, sweepFilesFor, hasFileTicket, isPageRel, isSoundRel, officeOf, WAV_MEDIA, preparedSound, outSize, type PreparedOut } from "./prompit_outfiles.ts";
 import { readOutImage, freezeImage, sweepCourierImages, hasRuleTicket, IMAGE_MIME, IMAGE_SHA_RE, imageKind, type OutImage, readOutVideo, readOutMedia, listOutVideo, keepVideoForCourier, type OutVideo } from "./prompit_images.ts";
 import { readFenceVerdict } from "./prompit_looptools.ts";
 import { propRunOf, propWorking, outboxReads } from "./prompit_run.ts";
@@ -189,7 +189,7 @@ function fileIdentity(root: string, rel: string, at = Date.now()): string | null
  *  be a file it packs, which the page's own identity does not see. Null: read again next time. */
 function readIdentity(root: string, rel: string, got: FileRead, at = Date.now()): string | null {
   if ("error" in got && isPageRel(rel)) return null;
-  const ids = [rel, ...("error" in got ? [] : (got.packed ?? []).map((f) => f.rel))].map((r) => fileIdentity(root, r, at));
+  const ids = [officeOf(rel)?.rel ?? rel, ...("error" in got ? [] : (got.packed ?? []).map((f) => f.rel))].map((r) => fileIdentity(root, r, at));
   return ids.includes(null) ? null : ids.join("\u0001");
 }
 
