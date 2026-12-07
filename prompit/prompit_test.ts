@@ -87639,8 +87639,11 @@ Deno.test({
       // P18: a destination outside the folder.
       Deno.writeTextFileSync(joinPath(root, "x.txt"), "x\n");
       const away = joinPath(joinPath(root, ".."), "pe-away-" + crypto.randomUUID() + ".txt");
+      const ops = PE_RUN.PEP_WRITER_SEAM.ops, points = peLabels(project).length;
       const r3 = await peRun(project, "outside", "Here.\n" + peMove("move", "x.txt", "../x.txt") + peMove("copy", "x.txt", away));
       assertEquals(peOR(r3).map((c) => c[0]), ["refused", "refused"], JSON.stringify(r3.outcomes));
+      // Refused by the path check itself, before anything else: the file mover is never started and no rollback point taken.
+      assertEquals([PE_RUN.PEP_WRITER_SEAM.ops - ops, peLabels(project).length - points], [0, 0], "refused before the mover");
       assert(isFile(joinPath(root, "x.txt")) && peGone(joinPath(joinPath(root, ".."), "x.txt")) && peGone(away), "the source untouched, nothing outside");
     });
   },
