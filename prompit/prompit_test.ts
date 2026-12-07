@@ -68108,6 +68108,18 @@ function plainWavCasesS(): [string, Uint8Array, boolean][] {
     ["an empty data block", plainWavS(1, 16_000, 0), false],
     ["a 12-byte header alone", ok.slice(0, 12), false],
     ["an odd data size", (() => { const b = join(plainWavS(1, 16_000, 400).subarray(0, 44), new Uint8Array(401)); const dv = new DataView(b.buffer); dv.setUint32(4, b.length - 8, true); dv.setUint32(40, 401, true); return b; })(), false],
+    // Review (hub): each case below breaks ONE rule and nothing else, so every check of the rule is pinned on its own (in
+    // the cases above, another check refuses the file first).
+    ["fmt size 18, everything else at the plain offsets", set(ok, (dv) => dv.setUint32(16, 18, true)), false],
+    ["3 channels, whole frames", plainWavS(3, 16_000, 402), false],
+    ["rate 7,999", plainWavS(1, 7_999, 400), false],
+    ["rate 48,001", plainWavS(1, 48_001, 400), false],
+    ["8 bits in a 16-bit block", set(ok, (dv) => dv.setUint16(34, 8, true)), false],
+    ["a LIST block in data's place, to the end", (() => { const c = ok.slice(); c.set(te7.encode("LIST"), 36); return c; })(), false],
+    ["bytes after the data block, counted in the RIFF size", (() => { const b = join(ok, new Uint8Array([1, 2])); new DataView(b.buffer).setUint32(4, b.length - 8, true); return b; })(), false],
+    ["RIFX for RIFF", (() => { const c = ok.slice(); c.set(te7.encode("RIFX"), 0); return c; })(), false],
+    ["WAVX for WAVE", (() => { const c = ok.slice(); c.set(te7.encode("WAVX"), 8); return c; })(), false],
+    ["fmtX for fmt", (() => { const c = ok.slice(); c.set(te7.encode("fmtX"), 12); return c; })(), false],
   ];
 }
 
