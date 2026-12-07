@@ -4853,6 +4853,25 @@ async function loadOutbox(t) {
 // and the server approves only those bytes; with none listed there is no approval.
 /** Part B: what the approve window says of the files packed into a page: each with its size, and a script's or a style
  *  sheet's whole text to read. Pictures, sounds and videos are listed by name and size. Text only, never markup. */
+/** Review B-2: show these pictures in the approve window, above its text, each from its own data: URL (the bytes read for
+ *  this approval); none clears them. A src that is not a picture's data: URL is never set. */
+function askPictures(pics) {
+  const box = $("ask-pics");
+  if (!box) return;
+  box.textContent = "";
+  for (const p of Array.isArray(pics) ? pics : []) {
+    const url = String(p && p.url || "");
+    if (!/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(url)) continue;
+    const img = document.createElement("img");
+    img.className = "ask-pic";
+    img.alt = String(p.rel);
+    img.title = String(p.rel);
+    img.src = url;
+    box.appendChild(img);
+  }
+  box.classList.toggle("hidden", !box.childNodes.length);
+}
+
 function packedWords(packed) {
   if (!Array.isArray(packed) || !packed.length) return "";
   const size = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
@@ -4911,13 +4930,18 @@ async function decideOutbox(name, decision, item, sha, owner, video) {
       const r = await post("/api/outbox/file", { project: t.name, name }).catch(() => null);
       const f = r && r.ok && r.data && typeof r.data.sha256 === "string" ? r.data : null;
       if (!f) { prompitAlert((r && r.data && r.data.error) || "This request's file could not be read, so it cannot be approved. Look at OUTBOX again."); return; }
-      if (!await prompitConfirm("Send this, with this file?",
-        where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : "text") + ", " + f.bytes + " bytes)\n\n" + body +
-        "\n\n" + after + " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n" +
-        // Ruling R2 (VOLKS, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
-        (f.kind === "page" ? "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.\n\n" : "") +
-        String(f.text) + packedWords(f.packed),
-        "APPROVE")) return;
+      askPictures(f.packed);
+      let yes = false;
+      try {
+        yes = await prompitConfirm("Send this, with this file?",
+          where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : "text") + ", " + f.bytes + " bytes)\n\n" + body +
+          "\n\n" + after + " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n" +
+          // Ruling R2 (VOLKS, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
+          (f.kind === "page" ? "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.\n\n" : "") +
+          String(f.text) + packedWords(f.packed),
+          "APPROVE");
+      } finally { askPictures([]); }
+      if (!yes) return;
       doc = f.sha256;
     } else if (!await prompitConfirm(
       "Send this?",

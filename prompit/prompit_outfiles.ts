@@ -370,7 +370,8 @@ export interface PackIO {
 }
 
 /** One file packed into a page: where it was, what it is, its size, and (a script or a style sheet) its text. */
-export interface PackedFile { rel: string; kind: "script" | "style" | "picture" | "sound" | "video"; bytes: number; text?: string }
+/** `url` (review B-2): a picture's own data: URL, as packed into the page, for the approve window to show it. */
+export interface PackedFile { rel: string; kind: "script" | "style" | "picture" | "sound" | "video"; bytes: number; text?: string; url?: string }
 
 const PACK_MIME: Record<string, string> = {
   js: "text/javascript", css: "text/css", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
@@ -447,7 +448,8 @@ export async function packPage(pageRel: string, html: string, io: PackIO): Promi
     if (fault) return { error: fault };
     const url = `data:${PACK_MIME[ext]};base64,${b64(got.bytes)}`;
     urls.set(rel, url);
-    packed.push({ rel, kind: PICTURE_EXTS.includes(ext) ? "picture" : ext === "webm" ? "video" : "sound", bytes: got.bytes.length });
+    const k = PICTURE_EXTS.includes(ext) ? "picture" : ext === "webm" ? "video" : "sound";
+    packed.push({ rel, kind: k, bytes: got.bytes.length, ...(k === "picture" ? { url } : {}) });
     return { url };
   };
   const finishText = (rel: string, kind: "script" | "style", text: string): string => {
@@ -610,6 +612,25 @@ export function courierKnowsFiles(courierDir: string): boolean {
     const st = Deno.statSync(p);
     return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export async function approvedFile(");
   } catch { return false; }
+}
+
+/** The words for a courier too old to know a request's file. */
+export const FILE_OLD_COURIER = "the courier's code is older than this PROMPIT's and would send this request's words without its file: the operator presses update code first (DEPLOY, Courier)";
+
+/** Review (A-F2): why the text of a request may not be put into outbox/ now, or null. It names a file, and the courier
+ *  installed in `courierDir` knows nothing of one, so its rule could send the words alone. With no courier installed nothing
+ *  is sent, and it may wait. "Names a file" is asked as the courier reads a request (a leading byte-order mark dropped,
+ *  then JSON.parse), whatever PROMPIT's own parse makes of the rest: an old courier sends the words of a request that parse
+ *  refuses all the same. As prompit_gif.ts gifWriteRefusal asks it for a GIF. */
+export function fileWriteRefusal(content: string | undefined, courierDir: string): string | null {
+  if (!content) return null;
+  let o: unknown;
+  try { o = JSON.parse(content.replace(/^\uFEFF/, "")); } catch { return null; }
+  if (!o || typeof o !== "object") return null;
+  const f = (o as Record<string, unknown>).file;
+  if (f === undefined || f === null || f === "") return null;
+  if (!courierDir || !isDir(courierDir) || courierKnowsFiles(courierDir)) return null;
+  return FILE_OLD_COURIER;
 }
 
 /** Everything an approval does to keep a file for the courier: the courier is there, its code knows a file, and the

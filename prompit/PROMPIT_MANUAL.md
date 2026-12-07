@@ -8474,7 +8474,9 @@ reply goes: where replies go without your approval, so does the file; otherwise 
 whose row says **with a file** (or **with a page**) and whose APPROVE window shows the whole text. A
 file whose text holds an outside address always waits for you, and so does every page. Press **update code** under DEPLOY,
 Courier, once before ticking Files: an older courier does not know files, so PROMPIT refuses the
-tick and the approval until it is updated. A page (`.html`, `.htm`) never goes as written: it goes
+tick and the approval until it is updated; and until then a request that names a file is not put into
+`outbox/` at all (a step's write, a move or copy, Pep, or a held reply at its task's end), since the
+older courier's own rule could send its words alone. A page (`.html`, `.htm`) never goes as written: it goes
 as a **locked page**, PROMPIT's own outer page with no script, holding the Prop's page in a frame
 that may run its own script, draw and take keys, and nothing more. A locked page cannot load another
 file or anything from the network, move the tab, open a window, show `alert`, `confirm` or
@@ -8493,7 +8495,7 @@ whose bytes are not what its name says, one outside the project, in `outbox`, `i
 the Prop is told which and why. A packed page holds only what its tags name: what a script loads by
 name while it runs is not in it, and the Prop is told which files in the page's folder were left
 out. OUTBOX says **with a page (N files packed, X MB)**, and APPROVE lists each packed file with its
-size and shows the text of its scripts and style sheets.
+size, shows the text of its scripts and style sheets, and shows each picture.
 
 **A page always waits for you.** Whatever your rule for replies, a request that names a page
 (`.html` or `.htm`), packed or not, waits in OUTBOX until you approve it, is never held for a task's end, and the

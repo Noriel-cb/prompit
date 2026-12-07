@@ -8,7 +8,7 @@
 import { state, appendAlert, cleanPathInput, mutateState, projectRoot, chatKey } from "./prompit_state.ts";
 import { json, broadcast } from "./prompit_wire.ts";
 import { outboxList, outboxDecide, connectorGrantsFor, heldRows, heldDecide, heldTaskDir, heldItems, parseOutboxItem, OUTBOX_NAME_RE, type DecideImage, type DecideVideo, type DecideFile } from "./prompit_outbox.ts";
-import { keepFileForCourier, sweepFilesFor, hasFileTicket, type PreparedOut } from "./prompit_outfiles.ts";
+import { keepFileForCourier, sweepFilesFor, hasFileTicket, isPageRel, type PreparedOut } from "./prompit_outfiles.ts";
 import { readOutImage, freezeImage, sweepCourierImages, hasRuleTicket, IMAGE_MIME, IMAGE_SHA_RE, imageKind, type OutImage, readOutVideo, listOutVideo, keepVideoForCourier, type OutVideo } from "./prompit_images.ts";
 import { readFenceVerdict } from "./prompit_looptools.ts";
 import { propRunOf, propWorking, outboxReads } from "./prompit_run.ts";
@@ -131,15 +131,24 @@ const LISTED_FILES_MAX = 200;
 /** A file written this recently may still be being written: it is read again rather than remembered. */
 const LISTED_SETTLE_MS = 2_000;
 
-function fileIdentity(root: string, rel: string): string | null {
+function fileIdentity(root: string, rel: string, at = Date.now()): string | null {
   const abs = safeTarget(root, rel);
   if (!abs) return null;
   try {
     const st = Deno.lstatSync(abs);
     const t = st.mtime?.getTime() ?? 0;
-    if (!st.isFile || st.isSymlink || Date.now() - t < LISTED_SETTLE_MS) return null;
+    if (!st.isFile || st.isSymlink || at - t < LISTED_SETTLE_MS) return null;
     return `${abs}\u0000${st.size}\u0000${t}\u0000${st.ino ?? ""}`;
   } catch { return null; }
+}
+
+/** Part B: what the list remembers a read by: the file the request names and, for a packed page, each file it packed,
+ *  every one settled before `at` (when the read began). A page that could not be read is not remembered: what failed may
+ *  be a file it packs, which the page's own identity does not see. Null: read again next time. */
+function readIdentity(root: string, rel: string, got: FileRead, at = Date.now()): string | null {
+  if ("error" in got && isPageRel(rel)) return null;
+  const ids = [rel, ...("error" in got ? [] : (got.packed ?? []).map((f) => f.rel))].map((r) => fileIdentity(root, r, at));
+  return ids.includes(null) ? null : ids.join("\u0001");
 }
 
 /** The files the requests waiting in outbox/ and the held ones name, each read once through the reader (or remembered). */
@@ -163,11 +172,12 @@ async function outboxFilesOf(project: string, root: string): Promise<Map<string,
   if (!rels.size) return out;
   const reads = outboxReads(project, root, "OUTBOX's list");
   for (const rel of rels) {
-    const id = fileIdentity(root, rel);
-    const known = id ? listedFiles.get(`${project}\u0000${rel}`) : undefined;
-    if (known && known.id === id) { out.set(rel, known.got); continue; }
+    const known = listedFiles.get(`${project}\u0000${rel}`);
+    if (known && known.id === readIdentity(root, rel, known.got)) { out.set(rel, known.got); continue; }
+    const at = Date.now();
     const got = await reads.file(rel);
     out.set(rel, got);
+    const id = readIdentity(root, rel, got, at);
     if (id) {
       if (listedFiles.size >= LISTED_FILES_MAX) listedFiles.delete(listedFiles.keys().next().value!);
       listedFiles.set(`${project}\u0000${rel}`, { id, got });
@@ -203,9 +213,9 @@ export async function outboxFileEndpoint(req: Request): Promise<Response> {
   const got = await reads.file(parsed.item.file);
   reads.done();
   if ("error" in got) return json({ error: `its file ${parsed.item.file}: ${got.error}` }, 400);
-  // Part B: and each file packed into a page, with its size, and the text of a script or a style sheet.
+  // Part B: and each file packed into a page, with its size, the text of a script or a style sheet, and a picture itself (review B-2: shown, not only named).
   return json({ ok: true, rel: got.rel, kind: got.kind, name: got.name, bytes: got.bytes.length, sha256: got.sha256, text: got.text, ...(got.link ? { link: true } : {}),
-    ...(got.packed?.length ? { packed: got.packed.map((f) => ({ rel: f.rel, kind: f.kind, bytes: f.bytes, ...(f.text !== undefined ? { text: f.text } : {}) })) } : {}) });
+    ...(got.packed?.length ? { packed: got.packed.map((f) => ({ rel: f.rel, kind: f.kind, bytes: f.bytes, ...(f.text !== undefined ? { text: f.text } : {}), ...(f.url !== undefined ? { url: f.url } : {}) })) } : {}) });
 }
 
 /** Files: the list, with the files its requests name read through the reader first (outboxListEndpoint stays the one
