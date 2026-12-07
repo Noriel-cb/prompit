@@ -71069,7 +71069,9 @@ Deno.test("record: the encoder's self-test is asked once a PROMPIT start per bro
   PV.forgetEncoderSelfTests();
   if (!PVPREV.renderBrowserPath()) return;
   let runs = 0;
-  const good = () => { const g = goodEnc1300(2, 24, 1); return encResult1300(g.head, g.parts); };
+  // A VP9 profile 0 key frame's first bytes: frame marker, sync code, then BT.709 (2) and the range bit.
+  const key = (range: 0 | 1, cs = 2) => new Uint8Array([0x82, 0x49, 0x83, 0x42, (cs << 5) | (range << 4)]);
+  const good = (first = key(0)) => { const g = goodEnc1300(2, 24, 1); g.parts[0] = first; return encResult1300(g.head, g.parts); };
   const run = (bytes: Uint8Array | null) => (_p: string, job: { page: string }) => {
     runs++;
     assert(job.page.includes('"probe":true') && job.page.includes('"n":2') && job.page.includes('"ch":1'), "two frames of its own and a sound piece");
@@ -71081,6 +71083,14 @@ Deno.test("record: the encoder's self-test is asked once a PROMPIT start per bro
     assertEquals(runs, 1);
     PV.forgetEncoderSelfTests();
     assertEquals(await PV.encoderSelfTest("p", undefined, run(encResult1300({ ok: false, error: "no VP9" }))), { ok: false, error: "the browser's encoder said: no VP9" });
+    // Full-range VP9 is refused by hardware decoders (Local, Windows, NVIDIA through D3D11), so a browser that still makes it
+    // (or a first piece that is no key frame at all) is not offered.
+    for (const first of [key(1), key(0, 7), new Uint8Array(5).fill(1)]) {
+      PV.forgetEncoderSelfTests();
+      assertEquals(await PV.encoderSelfTest("p", undefined, run(good(first))), { ok: false, error: "the browser's encoder made full-range video, which hardware video decoders refuse" }, String(first));
+    }
+    assertEquals([PV.vp9FullRange(key(0)), PV.vp9FullRange(key(1)), PV.vp9FullRange(key(0, 7)), PV.vp9FullRange(new Uint8Array([0x86, 0x49, 0x83, 0x42, 0x40])), PV.vp9FullRange(new Uint8Array([0x82, 0x49, 0x83, 0x42]))],
+      [false, true, true, null, null], "limited, full, sRGB (always full), not a key frame, too short");
     assertEquals(PV.encoderStartLine({ ok: false, error: "the browser's encoder said: no VP9" }), "● recording pages is off for this run: the browser's encoder did not answer (the browser's encoder said: no VP9)");
     PV.forgetEncoderSelfTests();
     const stop = new AbortController(); stop.abort();
@@ -71099,6 +71109,7 @@ Deno.test("record: the encode page is PROMPIT's fixed text: its one script by it
   const cfg = JSON.parse(/<script type="application\/json" id="cfg">([^<]*)<\/script>/.exec(page)![1]);
   assertEquals(cfg, { w: 1280, h: 720, fps: 24, n: 120, seconds: 5, ch: 2, bitrate: PV.recordBitrate(1280, 720, 24), probe: false });
   assert(!/fetch\("\/(preview|_shelf)/.test(PV.ENCODE_SCRIPT) && PV.ENCODE_SCRIPT.includes('fetch("/_encode/frame/"+i)') && PV.ENCODE_SCRIPT.includes('fetch("/_encode/sound")') && PV.ENCODE_SCRIPT.includes('fetch("/_encode/result",{method:"POST"'), "it asks for nothing but its own");
+  assert(PV.ENCODE_SCRIPT.includes('new VideoFrame(Y,{format:"I420",') && PV.ENCODE_SCRIPT.includes('colorSpace:{primaries:"bt709",transfer:"bt709",matrix:"bt709",fullRange:false}') && PV.ENCODE_SCRIPT.includes("var f=yuv(bm,i);") && !PV.ENCODE_SCRIPT.includes("new VideoFrame(bm"), "the encoder is handed limited-range BT.709 I420 frames, never the picture itself (full range, which hardware decoders refuse)");
   assert(PV.ENCODE_SCRIPT.includes("keyFrame:i%C.fps===0") && PV.ENCODE_SCRIPT.includes('codec:"vp09.00.10.08"') && PV.ENCODE_SCRIPT.includes('codec:"opus",sampleRate:48000'), "VP9 with a key frame a second; Opus at 48 kHz");
   // Numbers only ever: even a string forced in is escaped.
   const forced = PV.encodePage({ w: "</script><script>alert(1)" as unknown as number, h: 1, fps: 1, n: 1, seconds: 1, ch: 0 });

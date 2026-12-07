@@ -132,6 +132,12 @@ export const ENCODE_SCRIPT = `(async function(){
 var C=JSON.parse(document.getElementById("cfg").textContent),V=[],VD=[],A=[],AD=[],E=null,pre=null;
 function fail(e){if(!E)E=String(e&&e.message||e).slice(0,200);}
 function wait(ms){return new Promise(function(r){setTimeout(r,ms);});}
+var CV=new OffscreenCanvas(C.w,C.h),G=CV.getContext("2d",{willReadFrequently:true}),Y=new Uint8Array(C.w*C.h*3/2);
+function yuv(bm,i){G.drawImage(bm,0,0);var d=G.getImageData(0,0,C.w,C.h).data,w=C.w,h=C.h,u=w*h,v=u+u/4,k=219/255,m=224/1020,x,y,p,q,r,g,b;
+for(p=0,q=0;p<u;p++,q+=4)Y[p]=(16+(0.2126*d[q]+0.7152*d[q+1]+0.0722*d[q+2])*k+0.5)|0;
+for(y=0;y<h;y+=2)for(x=0;x<w;x+=2){q=(y*w+x)*4;p=(y/2)*(w/2)+x/2;r=d[q]+d[q+4]+d[q+w*4]+d[q+w*4+4];g=d[q+1]+d[q+5]+d[q+w*4+1]+d[q+w*4+5];b=d[q+2]+d[q+6]+d[q+w*4+2]+d[q+w*4+6];
+Y[u+p]=(128+(-0.1146*r-0.3854*g+0.5*b)*m+0.5)|0;Y[v+p]=(128+(0.5*r-0.4542*g-0.0458*b)*m+0.5)|0;}
+return new VideoFrame(Y,{format:"I420",codedWidth:w,codedHeight:h,timestamp:Math.round(i*1e6/C.fps),duration:Math.round(1e6/C.fps),colorSpace:{primaries:"bt709",transfer:"bt709",matrix:"bt709",fullRange:false}});}
 async function send(head,parts){var h=new TextEncoder().encode(JSON.stringify(head)),b=new Uint8Array(8);b.set([80,82,86,49]);new DataView(b.buffer).setUint32(4,h.length);await fetch("/_encode/result",{method:"POST",body:new Blob([b,h].concat(parts))});}
 try{
 var vc={codec:"vp09.00.10.08",width:C.w,height:C.h,bitrate:C.bitrate,framerate:C.fps};
@@ -146,7 +152,7 @@ var bm;
 if(C.probe){var cv=new OffscreenCanvas(C.w,C.h),g=cv.getContext("2d");g.fillStyle=i?"#1fe86a":"#000000";g.fillRect(0,0,C.w,C.h);bm=cv.transferToImageBitmap();}
 else{var r=await fetch("/_encode/frame/"+i);if(!r.ok)throw new Error("frame "+(i+1)+" could not be fetched");bm=await createImageBitmap(await r.blob());}
 if(bm.width!==C.w||bm.height!==C.h){var ww=bm.width,hh=bm.height;bm.close();throw new Error("frame "+(i+1)+" is "+ww+"x"+hh+", not "+C.w+"x"+C.h);}
-var f=new VideoFrame(bm,{timestamp:Math.round(i*1e6/C.fps),duration:Math.round(1e6/C.fps)});
+var f=yuv(bm,i);
 ve.encode(f,{keyFrame:i%C.fps===0});f.close();bm.close();
 while(ve.encodeQueueSize>2&&!E)await wait(2);
 if(E)throw new Error(E);
@@ -266,6 +272,14 @@ export function parseEncodeResult(bytes: Uint8Array, want: { frames: number; fps
 
 /** The probe's frames: two of PROMPIT's own, this small. */
 const PROBE = { w: 320, h: 180, fps: 24, n: 2 } as const;
+/** Whether a VP9 profile 0 key frame says its colour is full range (true), limited (false), or null when `b` is not the
+ *  start of one. Hardware VP9 decoders refuse full range (Local, Windows, Chrome and Edge 158 on an NVIDIA GPU through
+ *  D3D11: PIPELINE_ERROR_DECODE at the second key frame, 8 December 2026), so the encode page hands the encoder limited-range
+ *  I420 frames and the self-test holds the browser to it. PURE. */
+export function vp9FullRange(b: Uint8Array): boolean | null {
+  if (b.length < 5 || (b[0] & 0xfc) !== 0x80 || b[1] !== 0x49 || b[2] !== 0x83 || b[3] !== 0x42) return null;
+  return (b[4] >> 5) === 7 || ((b[4] >> 4) & 1) === 1;
+}
 type EncodeRun = (project: string, job: Pick<EncodeJob, "page" | "csp" | "frames" | "sound" | "cap">, signal?: AbortSignal) => Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }>;
 /** Each browser's answer, once a PROMPIT start: kept for the process, never on disk. */
 const selfTests = new Map<string, Promise<{ ok: true } | { ok: false; error: string }>>();
@@ -283,7 +297,9 @@ export function encoderSelfTest(project: string, signal?: AbortSignal, run: Enco
     const r = await run(project, { page: encodePage({ ...PROBE, seconds: 1, ch: 1, probe: true }), csp: ENCODE_CSP, frames: [], sound: null, cap: RECORD_RESULT_MAX_BYTES }, signal);
     if (!r.ok) return r;
     const got = parseEncodeResult(r.bytes, { frames: PROBE.n, fps: PROBE.fps, sound: 1 });
-    return "error" in got ? { ok: false, error: got.error } : { ok: true };
+    if ("error" in got) return { ok: false, error: got.error };
+    if (vp9FullRange(got.video[0].data) !== false) return { ok: false, error: "the browser's encoder made full-range video, which hardware video decoders refuse" };
+    return { ok: true };
   })();
   selfTests.set(browser, asked);
   asked.then(() => { if (signal?.aborted) selfTests.delete(browser); }, () => selfTests.delete(browser));
