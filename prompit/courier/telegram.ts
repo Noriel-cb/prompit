@@ -17,7 +17,7 @@
 
 import { NOTIFY_LINK_RE, reminderPass, receiptPath, stampClaim, scrubAddresses, keepsDay, RETRY_AFTER_MAX_MS, DISCORD_CLAIM_STALE_MS, FORMAT_CHARS_RE,
   RECEIPT_EMOJI, RECEIPT_RETRY_MS, rateLimitHolds, statusPass, newEpoch, type StatusBook } from "./discord.ts";
-import { takeImages, takeFiles, fetchCapped, telegramFileRef, FILE_IN_MAX_BYTES, IMAGE_MAX_BYTES, telegramImageRef, approvedImage, ruledImage, namesImage, imageForm, TELEGRAM_FILE_PATH_RE, type ImageFetch, type FrozenImage,
+import { takeImages, takeFiles, fetchCapped, telegramFileRef, fileInCap, IMAGE_MAX_BYTES, telegramImageRef, approvedImage, ruledImage, namesImage, imageForm, TELEGRAM_FILE_PATH_RE, type ImageFetch, type FrozenImage,
   approvedVideo, namesVideo, TELEGRAM_VIDEO_MAX_BYTES, type FrozenVideo, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, type FrozenDoc } from "./images.ts";
 
 export const TELEGRAM_API = "https://api.telegram.org";
@@ -473,7 +473,7 @@ export async function telegramPass(
           }
           // Files in: the document, by the same getFile, path check and host, read up to its own cap.
           if (doc) {
-            const took = await takeFiles(inDir, id, [{ ext: doc.ext, ...(doc.declared !== undefined ? { declared: doc.declared } : {}), get: () => download(doc.file_id, FILE_IN_MAX_BYTES) }], st.files_in ?? 0);
+            const took = await takeFiles(inDir, id, [{ ext: doc.ext, ...(doc.office ? { office: doc.office } : {}), ...(doc.declared !== undefined ? { declared: doc.declared } : {}), get: () => download(doc.file_id, fileInCap(doc)) }], st.files_in ?? 0);
             st.files_in = (st.files_in ?? 0) + took.taken;
             if (took.files.length) file.files = took.files;
             if (took.notes.length) file.file_notes = took.notes;

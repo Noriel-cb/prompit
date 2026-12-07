@@ -2387,3 +2387,149 @@ Deno.test("email (files in): the text attachments of the operator's own authenti
     assertEquals("files" in readJson(`${d3}${SUPPORT_IN_DIR}/e1.json`), false);
   } finally { Deno.removeSync(d3, { recursive: true }); }
 });
+
+/* ---- Word and PowerPoint files in: their words, as a text file ------------------------------------------------------ */
+
+import { fileInKind, fileInCap } from "./images.ts";
+import { OFFICE_IN_MAX_BYTES } from "./office.ts";
+
+/** A .docx or .pptx built here, its parts stored (office_test.ts builds them every other way). */
+function officeZip(parts: [string, string][]): Uint8Array {
+  const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (b: Uint8Array) => { let c = 0xffffffff; for (const x of b) c = crcT[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const le = (v: number, n: number) => Array.from({ length: n }, (_, i) => (v >>> (8 * i)) & 255);
+  const out: number[] = [], cd: number[] = [];
+  for (const [name, text] of parts) {
+    const d = te.encode(text), nm = te.encode(name), off = out.length, c = crc(d);
+    out.push(...le(0x04034b50, 4), ...le(20, 2), 0, 0, 0, 0, 0, 0, 0, 0, ...le(c, 4), ...le(d.length, 4), ...le(d.length, 4), ...le(nm.length, 2), 0, 0, ...nm, ...d);
+    cd.push(...le(0x02014b50, 4), ...le(20, 2), ...le(20, 2), 0, 0, 0, 0, 0, 0, 0, 0, ...le(c, 4), ...le(d.length, 4), ...le(d.length, 4), ...le(nm.length, 2), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...le(off, 4), ...nm);
+  }
+  const at = out.length;
+  out.push(...cd, ...le(0x06054b50, 4), 0, 0, 0, 0, ...le(parts.length, 2), ...le(parts.length, 2), ...le(cd.length, 4), ...le(at, 4), 0, 0);
+  return Uint8Array.from(out);
+}
+const OFFICE_RELS = (main: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="${main}"/></Relationships>`;
+const wordFile = (...paras: string[]) => officeZip([["_rels/.rels", OFFICE_RELS("word/document.xml")],
+  ["word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${paras.map((p) => `<w:p><w:r><w:t>${p}</w:t></w:r></w:p>`).join("")}</w:body></w:document>`]]);
+const deckFile = (...titles: string[]) => officeZip([["_rels/.rels", OFFICE_RELS("ppt/presentation.xml")],
+  ["ppt/presentation.xml", `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst>${titles.map((_, i) => `<p:sldId r:id="s${i}"/>`).join("")}</p:sldIdLst></p:presentation>`],
+  ["ppt/_rels/presentation.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${titles.map((_, i) => `<Relationship Id="s${i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/s${i}.xml"/>`).join("")}</Relationships>`],
+  ...titles.map((t, i): [string, string] => [`ppt/slides/s${i}.xml`, `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:p><a:r><a:t>${t}</a:t></a:r></a:p></p:sld>`])]);
+const officeNote = async (n: number, kind: "Word" | "PowerPoint", b: Uint8Array) =>
+  `file ${n} is the text of a ${kind} file (${Math.max(1, Math.round(b.length / 1024))} KB, sha256 ${(await sha256Hex(b)).slice(0, 16)}): pictures, layout, comments and notes are not in it`;
+
+Deno.test("office in: a Word or PowerPoint file's words are taken as a text file under the files' name, counts and day; the original is never written; refused ones say why and the rest go on", async () => {
+  assertEquals([fileInKind("a.DOCX"), fileInKind("x/../deck.pptx"), fileInKind("a.md"), fileInKind("a.docm"), fileInKind("a.doc"), fileInKind("a.xlsx")],
+    [{ ext: "txt", office: "docx" }, { ext: "txt", office: "pptx" }, { ext: "md" }, null, null, null]);
+  assertEquals([fileInCap({ office: "docx" }), fileInCap({}), OFFICE_IN_MAX_BYTES], [20 * 1048576, FILE_IN_MAX_BYTES, 20 * 1048576]);
+  const word = wordFile("Hello", "World"), deck = deckFile("One", "Two");
+  const cand = (office: "docx" | "pptx", bytes: Uint8Array | { error: string }, declared?: number) => ({ ...fileCand("txt", bytes, declared), office });
+  const dir = tmp();
+  try {
+    const big = cand("docx", word, OFFICE_IN_MAX_BYTES + 1);
+    const r = await takeFiles(dir, "41", [cand("docx", word), cand("pptx", te.encode("not a zip")), big, cand("pptx", deck), fileCand("csv", te.encode("a,b\n"))], 0);
+    assertEquals(r.files, ["41-f1.txt", "41-f4.txt"]);
+    assertEquals(ls(dir), ["41-f1.txt", "41-f4.txt"], "only the words, never the original");
+    assertEquals([Deno.readTextFileSync(dir + "41-f1.txt"), Deno.readTextFileSync(dir + "41-f4.txt")], ["Hello\nWorld", "Slide 1\nOne\n\nSlide 2\nTwo"]);
+    assertEquals(r.notes, [await officeNote(1, "Word", word), "file 2 not taken: it is not a Word or PowerPoint file (not a zip)", "file 3 not taken: it is larger than 20.0 MB", await officeNote(4, "PowerPoint", deck), "1 more not taken: at most 4 files a message"]);
+    assertEquals([r.taken, big.asked()], [2, 0], "counted as files; one said to be larger than the cap is never downloaded");
+    // Larger than a text file may be (5 MB) is no reason by itself: the original's own cap is 20 MB.
+    const five = cand("docx", word, 5 * 1048576);
+    assertEquals((await takeFiles(dir, "42", [five], 0)).files, ["42-f1.txt"]);
+    assertEquals(five.asked(), 1);
+    // The day: the 41st is not taken, whatever kind it is.
+    assertEquals((await takeFiles(dir, "43", [cand("docx", word)], FILES_IN_PER_DAY)).notes, ["file 1 and any after it not taken: today's limit of 40 files is reached"]);
+    // A file already there is never written over.
+    Deno.writeTextFileSync(dir + "44-f1.txt", "first");
+    const again = await takeFiles(dir, "44", [cand("docx", word)], 0);
+    assertEquals([again.files, again.taken, Deno.readTextFileSync(dir + "44-f1.txt")], [["44-f1.txt"], 0, "first"]);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("discord (office in): with Files on, a Word or PowerPoint attachment from a Prop channel comes in as its words, downloaded up to 20 MB; never tried as a picture; off, or an older kind, never downloaded", async () => {
+  const root = tmp();
+  try {
+    const word = wordFile("from Discord"), files = { "Notes.DOCX": word, "deck.pptx": te.encode("PK\x03\x04" + "broken ".repeat(8)), "old.doc": te.encode("x"), "shot.png": pic("png", 900) };
+    const m = dmsg(1, { content: "read these", attachments: [att("Notes.DOCX", word.length), att("deck.pptx", 60), att("old.doc", 1), att("shot.png", 900)] });
+    const c = cdn(files), d = root + "on";
+    const r = await readChannel(dest("butler", d), BOT_TOKEN, freshReadState("home", now), now, d, botList([m]).call, { on: false, files: true, fetch: c.fetch });
+    const j = readJson(`${d}/${sf(1)}.json`);
+    assertEquals([j.files, j.file_notes, "images" in j], [[`${sf(1)}-f1.txt`], [await officeNote(1, "Word", word), "file 2 not taken: it is cut short or damaged (it has no end record)"], false]);
+    assertEquals(Deno.readTextFileSync(`${d}/${sf(1)}-f1.txt`), "from Discord");
+    assertEquals(ls(d), [`${sf(1)}-f1.txt`, `${sf(1)}.json`], "only the words, never the original");
+    assertEquals(c.urls.map((u) => new URL(u).pathname.split("/").pop()), ["Notes.DOCX", "deck.pptx"], "the .doc and the picture are never downloaded as files");
+    assertEquals(r.rs.files_in, 1);
+    // Images on as well: the Office files are files, never tried as pictures (the .doc is, as any other attachment is).
+    const cb = cdn(files), db = root + "both";
+    await readChannel(dest("butler", db), BOT_TOKEN, freshReadState("home", now), now, db, botList([m]).call, { on: true, files: true, fetch: cb.fetch });
+    const jb = readJson(`${db}/${sf(1)}.json`);
+    assertEquals([jb.files, jb.images, jb.image_notes], [[`${sf(1)}-f1.txt`], [`${sf(1)}-2.png`], ["image 1 not taken: it is not a PNG, JPEG, GIF or WebP image"]]);
+    assertEquals(cb.urls.map((u) => new URL(u).pathname.split("/").pop()).filter((x) => x !== "old.doc" && x !== "shot.png"), ["Notes.DOCX", "deck.pptx"], "each Office file asked for once, as a file");
+    assertEquals(discordFileCandidates([att("a.docx", OFFICE_IN_MAX_BYTES)])[0].declared, OFFICE_IN_MAX_BYTES);
+    // Files off: never downloaded.
+    const c2 = cdn(files), d2 = root + "off";
+    await readChannel(dest("butler", d2), BOT_TOKEN, freshReadState("home", now), now, d2, botList([m]).call, { on: false, files: false, fetch: c2.fetch });
+    assertEquals([c2.urls.length, ls(d2)], [0, [`${sf(1)}.json`]]);
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("telegram (office in): a Word or PowerPoint document from someone on the list is a message with its words beside it, with a caption or without; a broken one says why; one said to be over 20 MB is never asked for", async () => {
+  const word = wordFile("from Telegram"), deck = deckFile("Slide title");
+  const byPath: Record<string, Uint8Array> = { "documents/w.docx": word, "documents/d.pptx": deck, "documents/b.docx": te.encode("nope") };
+  const urls: string[] = [];
+  const fetch: ImageFetch = (u) => { urls.push(u); return Promise.resolve(answer(byPath[u.split(`/file/bot${TG}/`)[1]] ?? new Uint8Array(0))); };
+  const path: Record<string, string> = { doc_41: "documents/w.docx", doc_42: "documents/d.pptx", doc_43: "documents/b.docx", doc_44: "documents/w.docx" };
+  const dir = tmp();
+  try {
+    const t = tg([
+      docUpdate(41, ME, { file_name: "Report.docx", file_size: word.length }, { caption: "@pip summarise" }),
+      docUpdate(42, ME, { file_name: "deck.PPTX" }),
+      docUpdate(43, ME, { file_name: "broken.docx" }, { caption: "this one" }),
+      docUpdate(44, ME, { file_name: "huge.docx", file_size: OFFICE_IN_MAX_BYTES + 1 }, { caption: "too big" }),
+      docUpdate(45, STRANGER, { file_name: "x.docx" }, { caption: "let me in" }),
+    ], (id) => ({ status: 200, body: { ok: true, result: { file_path: path[id] } } }));
+    const r = await telegramPass(dir, tgSettings(dir, { files: true }), TG, undefined, TNOW, t.call, all, { fetch });
+    const at = (n: number) => readJson(`${dir}${TELEGRAM_IN_DIR}/${n}.json`);
+    assertEquals([at(41).text, at(41).files, at(41).file_notes], ["@pip summarise", ["41-f1.txt"], [await officeNote(1, "Word", word)]]);
+    assertEquals([at(42).text, at(42).files, at(42).file_notes], ["", ["42-f1.txt"], [await officeNote(1, "PowerPoint", deck)]], "without a caption, still a message");
+    assertEquals([at(43).files, at(43).file_notes], [undefined, ["file 1 not taken: it is not a Word or PowerPoint file (not a zip)"]]);
+    assertEquals(at(44).file_notes, ["file 1 not taken: it is larger than 20.0 MB"]);
+    assertEquals([Deno.readTextFileSync(`${dir}${TELEGRAM_IN_DIR}/41-f1.txt`), Deno.readTextFileSync(`${dir}${TELEGRAM_IN_DIR}/42-f1.txt`)], ["from Telegram", "Slide 1\nSlide title"]);
+    assertEquals(t.calls.filter((c) => c.method === "getFile").map((c) => c.body.file_id), ["doc_41", "doc_42", "doc_43"], "the one over 20 MB and the stranger's are never asked for");
+    assertEquals(r.state.files_in, 2);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+  // No size said, and more sent than 20 MB: read up to the cap and no further, then said.
+  const dir2 = tmp();
+  try {
+    const chunk = 64 * 1024, total = 24 * 1048576;
+    let pulled = 0;
+    const long: ImageFetch = () => Promise.resolve(new Response(new ReadableStream<Uint8Array>({
+      pull(c) { if (pulled >= total) { c.close(); return; } pulled += chunk; c.enqueue(new Uint8Array(chunk)); },
+    }), { status: 200 }));
+    const t2 = tg([docUpdate(46, ME, { file_name: "long.docx" }, { caption: "x" })], () => ({ status: 200, body: { ok: true, result: { file_path: "documents/l.docx" } } }));
+    await telegramPass(dir2, tgSettings(dir2, { files: true }), TG, undefined, TNOW, t2.call, all, { fetch: long });
+    assertEquals([ls(dir2 + TELEGRAM_IN_DIR), readJson(`${dir2}${TELEGRAM_IN_DIR}/46.json`).file_notes], [["46.json"], ["file 1 not taken: it is larger than 20.0 MB"]]);
+    assert(pulled > FILE_IN_MAX_BYTES && pulled <= OFFICE_IN_MAX_BYTES + 4 * chunk, `read ${pulled} bytes where the cap is ${OFFICE_IN_MAX_BYTES}`);
+  } finally { Deno.removeSync(dir2, { recursive: true }); }
+});
+
+Deno.test("email (office in): a base64 Word or PowerPoint attachment of the operator's own mail comes in as its words, whatever character set the part names; a broken one stays named, with why", async () => {
+  const word = wordFile("from email"), deck = deckFile("mailed");
+  const parts = [
+    { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", name: "Plan.docx", bytes: word },
+    { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation; charset=binary", name: "talk.pptx", bytes: deck },
+    { type: "application/octet-stream", name: "bad.docx", bytes: te.encode("not a zip at all") },
+    { type: "application/msword", name: "old.doc", bytes: te.encode("x") },
+  ];
+  const dir = tmp();
+  try {
+    const r = await emailPass(dir, emSettings(dir, { files: true }), PASS, placed(), TNOW, NOLEGACY, mailbox([[mailWith(parts)]]).io, all, {});
+    assertEquals(ls(dir + EMAIL_IN_DIR), ["e1-f1.txt", "e1-f2.txt", "e1.json"]);
+    const j = readJson(`${dir}${EMAIL_IN_DIR}/e1.json`);
+    assertEquals([j.files, j.file_notes], [["e1-f1.txt", "e1-f2.txt"], [await officeNote(1, "Word", word), await officeNote(2, "PowerPoint", deck), "file 3 not taken: it is not a Word or PowerPoint file (not a zip)"]]);
+    assertEquals([Deno.readTextFileSync(`${dir}${EMAIL_IN_DIR}/e1-f1.txt`), Deno.readTextFileSync(`${dir}${EMAIL_IN_DIR}/e1-f2.txt`)], ["from email", "Slide 1\nmailed"]);
+    const t = String(j.text);
+    assert(t.includes("[attachment omitted: bad.docx]") && t.includes("[attachment omitted: old.doc]") && !t.includes("Plan.docx") && !t.includes("talk.pptx"), t);
+    assertEquals(r.state.files_in, 2);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});

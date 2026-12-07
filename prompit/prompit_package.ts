@@ -123,7 +123,7 @@ export const BUILD_ONLY = ["prompit_pty.ts", "prompit_core.ts", "prompit_actions
 export const DEPLOY = ["README.md", "setup-butler-user.ps1", "run-as-butler.bat", "watchdog.ps1", "register-watchdog.ps1", "watchdog.sh", "setup-butler-user.sh", "run-as-butler.sh"];
 /** The courier's SOURCE ships inside the install; the DEPLOY panel copies it
  *  to a sibling folder where its config and token live. Never the config. */
-export const COURIER = ["courier.ts", "outbox.ts", "discord.ts", "setup.ts", "telegram.ts", "email.ts", "images.ts", "slack.ts", "README.md", "courier.json.example", "courier.bat", "courier.sh"];
+export const COURIER = ["courier.ts", "outbox.ts", "discord.ts", "setup.ts", "telegram.ts", "email.ts", "images.ts", "slack.ts", "office.ts", "README.md", "courier.json.example", "courier.bat", "courier.sh"];
 
 /**
  * Refused outright. Not the mechanism — the allowlist above is — but a second
