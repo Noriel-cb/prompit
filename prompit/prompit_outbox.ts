@@ -9,7 +9,7 @@ import { safeTarget, OUTBOX_DIR, OUTBOX_DECIDED } from "./prompit_paths.ts";
 import { isDir, joinPath, statSafe, isFile, exists, sha256HexSync, writeFileAtomic, parentDir } from "./prompit_core.ts";
 import { CONNECTOR_NAME_RE, DISCORD_ID_RE, loopDirFor, CONNECTOR_IMAGE_MAX_BYTES, type ConnectorsState } from "./prompit_state.ts";
 import { requestImagePath, requestVideoPath, VIDEO_CAP_BYTES, type OutImage, type OutVideo } from "./prompit_images.ts";
-import { requestFilePath, FILE_READ_MAX_BYTES, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
+import { requestFilePath, isPageRel, FILE_READ_MAX_BYTES, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
 
 export const OUTBOX_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,118}\.json$/;
 
@@ -346,9 +346,11 @@ export function videoGoesByRule(_item: OutboxItem, _g: ConnectorGrants): false {
  *  request's own connector (there is no second switch; VOLKS, 7 December 2026: "They can go out the same way as other
  *  messages once the wait for my approval is ticked off"). Whether the REQUEST then goes by itself is outboxAutoSends,
  *  which judges the text exactly as for a request with no file; whether its FILE holds an outside address is judged where
- *  the file is read (outboxRequestCheck, and the release at a task's end). */
+ *  the file is read (outboxRequestCheck, and the release at a task's end). Ruling R2 (VOLKS, 7 December 2026): a PAGE
+ *  never goes by a rule, whatever the switches say, as a video never does (isPageRel); so it is never held, and no ticket
+ *  is written for one. */
 export function fileGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
-  if (item.kind === "notify" || item.kind === "slack" || !item.file || item.image || item.video) return false;
+  if (item.kind === "notify" || item.kind === "slack" || !item.file || item.image || item.video || isPageRel(item.file)) return false;
   return item.kind === "telegram" ? !!g.files?.telegram : item.kind === "email" ? !!g.files?.email : !!g.files?.discord;
 }
 
@@ -471,7 +473,8 @@ export function outboxRequestCheck(
   // Files: a request that names a file. Read now (through the reader, by the caller), so a wrong path, a file that is no
   // text, or a page that loads a file beside it is said while the model can still fix it; read AGAIN when OUTBOX shows it
   // and when the operator approves it, or when the rule sends it, and what is approved is what goes. It goes the way its
-  // reply goes, unless a text it sends holds an outside address: then it waits, as a message with a link does.
+  // reply goes, unless a text it sends holds an outside address: then it waits, as a message with a link does. A page
+  // always waits (Ruling R2).
   if (parsed.item.kind !== "notify" && parsed.item.kind !== "slack" && parsed.item.file) {
     const fr = parsed.item.file;
     const got = files?.read ? files.read(fr) : { error: "files cannot be checked here" };
@@ -486,6 +489,13 @@ export function outboxRequestCheck(
     const sha = `sha256 ${got.sha256.slice(0, 16)}`;
     // Part B: the files a packed page leaves out, named to the Prop (a script that loads them by name finds nothing).
     const tail = leftOutWords(got.leftOut);
+    // Ruling R2: a page always waits (fileGoesByRule), and the Prop is told so as it writes the request.
+    if (got.kind === "page") {
+      return {
+        note: `[OUTBOX ${rel}: ${s}, ${size}. A page always waits for the operator's approval, whatever the rule for its text. Nothing more to do for it.${tail}]`,
+        audit: `${name}: ${s}, ${size}, ${sha}: a page: waits for approval`,
+      };
+    }
     if (outboxAutoSends(parsed.item, g)) {
       const cap = parsed.item.kind === "telegram" ? g.telegram?.cap ?? mineDailyCap : parsed.item.kind === "email" ? g.email?.cap ?? mineDailyCap : mineDailyCap;
       if (got.link) {
