@@ -4862,12 +4862,31 @@ function fileRowWords(f) {
 }
 
 /** Part C: what the approve window says of a folder's files: each with its size, and a text file's whole text to read.
- *  Pictures and sounds are listed by name and size. Text only, never markup. */
+ *  Pictures and sounds are listed by name and size (a picture also shows, askPictures). Text only, never markup. */
 function folderWords(entries) {
   if (!Array.isArray(entries) || !entries.length) return "";
   const size = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
   return "\n\nIn the zip (" + entries.length + "):\n" + entries.map((e) => "  " + String(e.path) + " (" + String(e.kind) + ", " + size(Number(e.bytes) || 0) + ")").join("\n") +
     entries.filter((e) => typeof e.text === "string").map((e) => "\n\n--- " + String(e.path) + " ---\n" + e.text).join("");
+}
+
+/** Review B-2 (and C-1, a folder's): show these pictures in the approve window, above its text, each from its own data: URL (the bytes read for
+ *  this approval); none clears them. A src that is not a picture's data: URL is never set. */
+function askPictures(pics) {
+  const box = $("ask-pics");
+  if (!box) return;
+  box.textContent = "";
+  for (const p of Array.isArray(pics) ? pics : []) {
+    const url = String(p && p.url || "");
+    if (!/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(url)) continue;
+    const img = document.createElement("img");
+    img.className = "ask-pic";
+    img.alt = String(p.rel ?? p.path);
+    img.title = String(p.rel ?? p.path);
+    img.src = url;
+    box.appendChild(img);
+  }
+  box.classList.toggle("hidden", !box.childNodes.length);
 }
 
 function packedWords(packed) {
@@ -4929,22 +4948,27 @@ async function decideOutbox(name, decision, item, sha, owner, video) {
       const f = r && r.ok && r.data && typeof r.data.sha256 === "string" && (!item.folder || typeof r.data.manifest === "string") ? r.data : null;
       if (!f) { prompitAlert((r && r.data && r.data.error) || "This request's file could not be read, so it cannot be approved. Look at OUTBOX again."); return; }
       // Part C: a folder goes as one zip; the window lists every file in it, and the approval names the list's hash.
-      if (item.folder) {
-        if (!await prompitConfirm("Send this, with this folder?",
-          where + "\nFolder: " + item.folder + ", sent as " + f.name + " (" + f.bytes + " bytes)\n\n" + body +
-          "\n\n" + after + " The files below are what goes, zipped and kept for the courier when you approve. This cannot be unsent." + folderWords(f.entries),
-          "APPROVE")) return;
-        doc = f.manifest;
-      } else {
-        if (!await prompitConfirm("Send this, with this file?",
-          where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : "text") + ", " + f.bytes + " bytes)\n\n" + body +
-          "\n\n" + after + " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n" +
-          // Ruling R2 (VOLKS, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
-          (f.kind === "page" ? "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.\n\n" : "") +
-          String(f.text) + packedWords(f.packed),
-          "APPROVE")) return;
-        doc = f.sha256;
-      }
+      // Review B-2, C-1: each picture packed into the page, or in the folder, shows while the window asks.
+      askPictures(item.folder ? f.entries : f.packed);
+      let yes = false;
+      try {
+        if (item.folder) {
+          yes = await prompitConfirm("Send this, with this folder?",
+            where + "\nFolder: " + item.folder + ", sent as " + f.name + " (" + f.bytes + " bytes)\n\n" + body +
+            "\n\n" + after + " The files below are what goes, zipped and kept for the courier when you approve. This cannot be unsent." + folderWords(f.entries),
+            "APPROVE");
+        } else {
+          yes = await prompitConfirm("Send this, with this file?",
+            where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : "text") + ", " + f.bytes + " bytes)\n\n" + body +
+            "\n\n" + after + " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n" +
+            // Ruling R2 (VOLKS, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
+            (f.kind === "page" ? "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.\n\n" : "") +
+            String(f.text) + packedWords(f.packed),
+            "APPROVE");
+        }
+      } finally { askPictures([]); }
+      if (!yes) return;
+      doc = item.folder ? f.manifest : f.sha256;
     } else if (!await prompitConfirm(
       "Send this?",
       where + "\n\n" + body +

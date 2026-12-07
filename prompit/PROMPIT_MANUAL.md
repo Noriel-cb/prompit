@@ -8474,7 +8474,9 @@ reply goes: where replies go without your approval, so does the file; otherwise 
 whose row says **with a file** (or **with a page**) and whose APPROVE window shows the whole text. A
 file whose text holds an outside address always waits for you, and so does every page. Press **update code** under DEPLOY,
 Courier, once before ticking Files: an older courier does not know files, so PROMPIT refuses the
-tick and the approval until it is updated. A page (`.html`, `.htm`) never goes as written: it goes
+tick and the approval until it is updated; and until then a request that names a file is not put into
+`outbox/` at all (a step's write, a move or copy, Pep, or a held reply at its task's end), since the
+older courier's own rule could send its words alone. A page (`.html`, `.htm`) never goes as written: it goes
 as a **locked page**, PROMPIT's own outer page with no script, holding the Prop's page in a frame
 that may run its own script, draw and take keys, and nothing more. A locked page cannot load another
 file or anything from the network, move the tab, open a window, show `alert`, `confirm` or
@@ -8493,7 +8495,7 @@ whose bytes are not what its name says, one outside the project, in `outbox`, `i
 the Prop is told which and why. A packed page holds only what its tags name: what a script loads by
 name while it runs is not in it, and the Prop is told which files in the page's folder were left
 out. OUTBOX says **with a page (N files packed, X MB)**, and APPROVE lists each packed file with its
-size and shows the text of its scripts and style sheets.
+size, shows the text of its scripts and style sheets, and shows each picture.
 
 **Sending a folder as a zip.** Instead of a file, a request may name one folder in the project
 (`"folder": "reports"`), under the same **Files** tick, and it goes the same way. Not the project
@@ -8508,7 +8510,7 @@ the read rules fence; the Prop is told which and why. PROMPIT zips the files und
 with its own code, nothing in it runs, and the zip goes as `<folder>.zip`, no larger than the
 connector carries (Discord 20 MB, Telegram 50 MB, email 18 MB), which is said before anyone
 approves. OUTBOX says **with a folder (N files, X MB)**; APPROVE lists every file with its size and
-shows each text file's text, and the approval is for that exact list of files: if one changes
+shows each text file's text and each picture, and the approval is for that exact list of files: if one changes
 before you press it, it is refused. A text file holding an outside address makes the request wait.
 A courier that knows files but not folders would send the words alone, so PROMPIT refuses the tick
 and the approval until **update code** under DEPLOY, Courier, brings it up to date.
