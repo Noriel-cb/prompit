@@ -5450,3 +5450,10 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
   - **For the shell:** nothing to change, as long as the desktop build ships every file the package list names (the new
     child included). On Windows the recording runs under the Low-integrity render; its time per frame there is still
     to be measured.
+- **Next version: "Prop: Take Word and PowerPoint files in". No new route, port, network destination or permission. One
+  new shipped file: `courier/office.ts` (courier code: copied by **set up** and **update code**, in the code digest, the
+  package list and the signed set under `courier/`). Every courier needs UPDATE CODE.**
+  - With Files on, a `.docx` or `.pptx` from someone who may instruct a Prop is read in the courier, in memory, up to
+    20 MiB; only its words are written, as `<message id>-f<n>.txt` beside the message. The courier's run line is
+    unchanged.
+  - **For the shell:** nothing to change, as long as the desktop build ships every file the package list names.

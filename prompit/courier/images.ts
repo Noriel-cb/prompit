@@ -25,6 +25,8 @@
 //
 // Pure where it can be; the network and the disk come in as arguments, so the tests run offline.
 
+import { officeKind, officeText, OFFICE_IN_MAX_BYTES, type OfficeKind } from "./office.ts";
+
 /** The largest image taken or sent: what a model's `view` takes (PROMPIT's LOOP_VIEW_MAX_BYTES; pinned by a test). */
 export const IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 /** Images taken from one message at most; the rest are named and dropped. */
@@ -187,6 +189,15 @@ export function fileInExt(name: unknown): FileInExt | null {
   return (FILE_IN_EXTS as readonly string[]).includes(e) ? e as FileInExt : null;
 }
 
+/** Word and PowerPoint files in: which of the four a sender's file is taken as, and, for a .docx or .pptx (office.ts), that
+ *  its words are what is taken: they are written as a .txt. null for anything else, which stays named and dropped. */
+export function fileInKind(name: unknown): { ext: FileInExt; office?: OfficeKind } | null {
+  const ext = fileInExt(name);
+  if (ext) return { ext };
+  const office = officeKind(name);
+  return office ? { ext: "txt", office } : null;
+}
+
 /** A file's name on disk: the message's own file name without ".json", then -f1 to -f4, then which of the four it is. */
 export function fileInName(stem: string, n: number, ext: FileInExt): string {
   return `${stem}-f${n}.${ext}`;
@@ -202,8 +213,13 @@ export function fileInVerdict(bytes: Uint8Array): { ok: true } | { error: string
 }
 
 /** One text file a message came with, before it is fetched: which of the four its name says, where its bytes are, and the
- *  size its sender's side stated, when it did. */
-export interface FileCandidate { ext: FileInExt; get: () => Promise<{ bytes: Uint8Array } | { error: string }>; declared?: number }
+ *  size its sender's side stated, when it did. `office`: a Word or PowerPoint file, whose words are taken (as a .txt). */
+export interface FileCandidate { ext: FileInExt; office?: OfficeKind; get: () => Promise<{ bytes: Uint8Array } | { error: string }>; declared?: number }
+
+/** The most a candidate is downloaded: a text file's cap, or a Word or PowerPoint file's own. */
+export function fileInCap(c: { office?: OfficeKind }): number {
+  return c.office ? OFFICE_IN_MAX_BYTES : FILE_IN_MAX_BYTES;
+}
 
 /** Take a message's text files as takeImages takes its pictures: the first FILES_IN_PER_MESSAGE, each fetched, checked and
  *  written as <stem>-f<n>.<ext> in `dir`, until the day's count is used up. One note for each not taken, by its place among
@@ -216,15 +232,25 @@ export async function takeFiles(dir: string, stem: string, candidates: FileCandi
     if (n > FILES_IN_PER_MESSAGE) { notes.push(`${candidates.length - FILES_IN_PER_MESSAGE} more not taken: at most ${FILES_IN_PER_MESSAGE} files a message`); break; }
     if (takenToday + taken >= FILES_IN_PER_DAY) { notes.push(`file ${n} and any after it not taken: today's limit of ${FILES_IN_PER_DAY} files is reached`); break; }
     const c = candidates[i];
-    if (typeof c.declared === "number" && c.declared > FILE_IN_MAX_BYTES) { notes.push(`file ${n} not taken: it is larger than ${mb(FILE_IN_MAX_BYTES)}`); continue; }
+    const cap = fileInCap(c);
+    if (typeof c.declared === "number" && c.declared > cap) { notes.push(`file ${n} not taken: it is larger than ${mb(cap)}`); continue; }
     let got: { bytes: Uint8Array } | { error: string };
     try { got = await c.get(); } catch { got = { error: "it could not be downloaded" }; }
     if ("error" in got) { notes.push(`file ${n} not taken: ${got.error}`); continue; }
-    const v = fileInVerdict(got.bytes);
+    // Word and PowerPoint: the words, never the file. The note says where they came from, and the original's size and
+    // the start of its SHA-256, which PROMPIT's file-in audit line repeats.
+    let bytes = got.bytes, from = "";
+    if (c.office) {
+      const r = await officeText(got.bytes, c.office);
+      if ("error" in r) { notes.push(`file ${n} not taken: ${r.error}`); continue; }
+      from = `file ${n} is the text of a ${c.office === "docx" ? "Word" : "PowerPoint"} file (${Math.max(1, Math.round(got.bytes.length / 1024))} KB, sha256 ${(await sha256Hex(got.bytes)).slice(0, 16)}): pictures, layout, comments and notes are not in it`;
+      bytes = new TextEncoder().encode(r.text);
+    }
+    const v = fileInVerdict(bytes);
     if ("error" in v) { notes.push(`file ${n} not taken: ${v.error}`); continue; }
     const name = fileInName(stem, n, c.ext);
-    const w = writeNewBytes(dir, name, got.bytes);
-    if (w === "written" || w === "exists") { files.push(name); if (w === "written") taken++; }
+    const w = writeNewBytes(dir, name, bytes);
+    if (w === "written" || w === "exists") { files.push(name); if (from) notes.push(from); if (w === "written") taken++; }
     else notes.push(`file ${n} not taken: it could not be written here`);
   }
   return { files, notes, taken };
@@ -262,7 +288,7 @@ export function discordCandidates(attachments: unknown, doFetch: ImageFetch = fe
     const url = discordImageUrl(a.url);
     if (!url) continue;
     // Files in: with Files on, a text file is one of the message's files (discordFileCandidates), not a picture that fails.
-    if (leaveFiles && fileInExt(a.filename)) continue;
+    if (leaveFiles && fileInKind(a.filename)) continue;
     const size = Number(a.size);
     const said = typeof a.content_type === "string" ? a.content_type.split(";")[0].trim().toLowerCase() : "";
     if (skipNonImages && said && !DISCORD_IMAGE_TYPES.includes(said)) {
@@ -280,11 +306,11 @@ export function discordFileCandidates(attachments: unknown, doFetch: ImageFetch 
   const out: FileCandidate[] = [];
   for (const x of Array.isArray(attachments) ? attachments : []) {
     const a = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
-    const ext = fileInExt(a.filename);
+    const kind = fileInKind(a.filename);
     const url = discordImageUrl(a.url);
-    if (!ext || !url) continue;
+    if (!kind || !url) continue;
     const size = Number(a.size);
-    out.push({ ext, get: () => fetchCapped(url, FILE_IN_MAX_BYTES, doFetch), ...(Number.isFinite(size) && size >= 0 ? { declared: size } : {}) });
+    out.push({ ...kind, get: () => fetchCapped(url, fileInCap(kind), doFetch), ...(Number.isFinite(size) && size >= 0 ? { declared: size } : {}) });
   }
   return out;
 }
@@ -315,15 +341,15 @@ export function telegramImageRef(m: Record<string, unknown>): { file_id: string;
   return null;
 }
 
-/** Files in: the text file a Telegram message carries as a document, or null: its sender's name ends in one of the four.
- *  What it really is is decided by its bytes, after the download. */
-export function telegramFileRef(m: Record<string, unknown>): { file_id: string; ext: FileInExt; declared?: number } | null {
+/** Files in: the text file a Telegram message carries as a document, or null: its sender's name ends in one of the four,
+ *  or in .docx or .pptx (its words are taken). What it really is is decided by its bytes, after the download. */
+export function telegramFileRef(m: Record<string, unknown>): { file_id: string; ext: FileInExt; office?: OfficeKind; declared?: number } | null {
   const d = m.document && typeof m.document === "object" && !Array.isArray(m.document) ? m.document as Record<string, unknown> : null;
   if (!d || typeof d.file_id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(d.file_id)) return null;
-  const ext = fileInExt(d.file_name);
-  if (!ext) return null;
+  const kind = fileInKind(d.file_name);
+  if (!kind) return null;
   const s = Number(d.file_size);
-  return { file_id: d.file_id, ext, ...(Number.isFinite(s) && d.file_size !== undefined && d.file_size !== null ? { declared: s } : {}) };
+  return { file_id: d.file_id, ...kind, ...(Number.isFinite(s) && d.file_size !== undefined && d.file_size !== null ? { declared: s } : {}) };
 }
 
 /* ---- sending -------------------------------------------------------------------------------------------------------- */

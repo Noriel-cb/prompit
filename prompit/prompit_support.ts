@@ -1699,6 +1699,10 @@ export function messageFilesOf(ch: ReadChannel, root: string, id: string, o: Rec
   return dir ? messageFiles(dir, id, o).map((n) => `${ch.inbox}/${n}`) : [];
 }
 
+/** Word and PowerPoint files in: the courier's note on a file it took the words of (courier/images.ts takeFiles): which
+ *  file, its kind, and the original's size and the start of its SHA-256. */
+export const OFFICE_NOTE_RE = /^file ([1-4]) is the text of a (Word|PowerPoint) file \((\d{1,6}) KB, sha256 ([0-9a-f]{16})\): /;
+
 /** v12.53: one audit line for each image handed to a task with its message: where it is, how large, and the hash of its
  *  bytes, so the record says exactly what a model was shown. Read through safeTarget; a file that cannot be read is said. */
 export function auditImagesIn(ch: ReadChannel, project: string, taskId: number, ids: string[]): number {
@@ -1717,11 +1721,16 @@ export function auditImagesIn(ch: ReadChannel, project: string, taskId: number, 
       loopAudit(project, "image-in", `#${taskId}: ${rel} (${said}) came with ${ch.label} message ${id}`);
       n++;
     }
-    // Files in: and one `file-in` line for each text file, the same way.
+    // Files in: and one `file-in` line for each text file, the same way. Word and PowerPoint: the courier's note on a file
+    // it took the words of names the original's kind, size and the start of its hash, and the line repeats them.
+    const fileNotes = messageFileNotes(o);
     for (const rel of messageFilesOf(ch, root, id, o)) {
       const abs = safeTarget(root, rel);
       let said = "could not be read";
       try { if (abs) { const b = Deno.readFileSync(abs); said = `${Math.max(1, Math.round(b.length / 1024))} KB, sha256 ${sha256HexBytes(b).slice(0, 16)}`; } } catch { /* said */ }
+      const at = /-f(\d)\.txt$/.exec(rel)?.[1];
+      const office = at ? fileNotes.map((x) => OFFICE_NOTE_RE.exec(x)).find((m) => m?.[1] === at) : undefined;
+      if (office) said += `, from a ${office[2]} file of ${office[3]} KB, sha256 ${office[4]}`;
       loopAudit(project, "file-in", `#${taskId}: ${rel} (${said}) came with ${ch.label} message ${id}`);
       n++;
     }
