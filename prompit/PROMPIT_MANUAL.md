@@ -8580,6 +8580,17 @@ or after. Any other `.wav` is refused, and the Prop is told to make it again wit
 sound file could harm the apps that play it (a flaw in Telegram's apps was disclosed on 7 December
 2026), so the only part of a sent speech file a model can choose is its sound.
 
+**Sending a Word or PowerPoint file.** A request may add `"as": "docx"` or `"as": "pptx"` beside a
+`file` that ends in `.md` or `.txt` (`"file": "notes/report.md", "as": "docx"`), under the same
+**Files** tick. PROMPIT reads the Markdown file as it reads any text file and writes the Word or
+PowerPoint file itself, from a fixed list of parts: headings, paragraphs, bold, italic, lists and
+tables for Word; for PowerPoint, each `# ` line starts a slide and the lines under it are its
+bullets (8 a slide, 200 slides at most). The file holds no macro, no embedded program and no link
+that fetches anything when it is opened, and a web address in the text stays plain words. It goes as
+a text file goes: by your rule for replies, waiting for you when the text holds a web address. OUTBOX
+says **with a Word file** or **with a PowerPoint file** and its size, and APPROVE shows the text it
+is written from. Where its replies go without your approval, nobody sees it before it goes.
+
 **A page always waits for you.** Whatever your rule for replies, a request that names a page
 (`.html` or `.htm`), packed or not, waits in OUTBOX until you approve it, is never held for a task's end, and the
 courier refuses to send one without your approval on its own as well. The lock's policy says

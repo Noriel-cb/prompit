@@ -9,7 +9,8 @@ import { safeTarget, OUTBOX_DIR, OUTBOX_DECIDED } from "./prompit_paths.ts";
 import { isDir, joinPath, statSafe, isFile, exists, sha256HexSync, writeFileAtomic, parentDir } from "./prompit_core.ts";
 import { CONNECTOR_NAME_RE, DISCORD_ID_RE, loopDirFor, CONNECTOR_IMAGE_MAX_BYTES, type ConnectorsState } from "./prompit_state.ts";
 import { requestImagePath, requestVideoPath, requestGifPath, VIDEO_CAP_BYTES, type OutImage, type OutVideo } from "./prompit_images.ts";
-import { requestFilePath, requestFolderPath, isPageRel, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
+import { requestFilePath, requestFolderPath, isPageRel, officeRef, officeOf, OFFICE_SOURCE_RE, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
+import { isOfficeKind, PPTX_MAX_SLIDES, type OfficeKind } from "./prompit_office.ts";
 
 export const OUTBOX_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,118}\.json$/;
 
@@ -39,24 +40,26 @@ export const OUTBOX_TEXT_MAX = 1_900;
  *  `file` (Files): the path of ONE text file (.txt, .md, .csv, .json) or page (.html, .htm) in the project, instead of an
  *  image, a video or a GIF, never beside one (prompit_outfiles.ts). It goes the way its reply goes, under the Files switch.
  *  `folder` (Files, Part C): the path of ONE folder in the project, sent as a zip of its documents, pictures and sound,
- *  instead of any of those, under the same switch. */
-export interface EmailItem { kind: "email"; to: string[]; subject: string; body: string; reply_to?: string; in_reply_to?: string; image?: string; video?: string; gif?: string; file?: string; folder?: string }
+ *  instead of any of those, under the same switch.
+ *  `as` (Files): beside a `file` that ends in .md or .txt, "docx" or "pptx": what goes is the Word or PowerPoint file
+ *  PROMPIT writes from that Markdown (prompit_office.ts), the same way the file would go. */
+export interface EmailItem { kind: "email"; to: string[]; subject: string; body: string; reply_to?: string; in_reply_to?: string; image?: string; video?: string; gif?: string; file?: string; folder?: string; as?: OfficeKind }
 /** v12.6: a Discord message to a destination NICKNAME; the webhook address is
  *  the courier's secret and never in a project. */
-export interface MessageItem { kind: "message"; to: string; text: string; reply_to?: string; image?: string; video?: string; gif?: string; file?: string; folder?: string }
+export interface MessageItem { kind: "message"; to: string; text: string; reply_to?: string; image?: string; video?: string; gif?: string; file?: string; folder?: string; as?: OfficeKind }
 /** v12.6: a note to the operator's own Discord destination (the one marked
  *  as theirs). The courier may send it without a tap, within a daily cap. */
 export interface NotifyItem { kind: "notify"; text: string }
 /** v12.50: a Telegram message in the operator's private channel. No address: the courier sends it to the chat of the
  *  message it answers (`reply_to`, that message's ID as PROMPIT filed it), or to the first person on the bot's list. */
-export interface TelegramItem { kind: "telegram"; text: string; reply_to?: string; image?: string; video?: string; gif?: string; file?: string; folder?: string }
+export interface TelegramItem { kind: "telegram"; text: string; reply_to?: string; image?: string; video?: string; gif?: string; file?: string; folder?: string; as?: OfficeKind }
 /** A Slack message in the operator's DM with their app, as Telegram's: to the DM of the message it answers (`reply_to`), or
  *  to the first person on the list. Text only for now: the parse refuses an image or a video. */
-export interface SlackItem { kind: "slack"; text: string; reply_to?: string; image?: never; video?: never; gif?: never; file?: never; folder?: never }
+export interface SlackItem { kind: "slack"; text: string; reply_to?: string; image?: never; video?: never; gif?: never; file?: never; folder?: never; as?: never }
 /** Prop: Set a reminder when asked. The Prop names the message it was asked in (`reply_to`), the words, and exactly one time:
  *  minutes from now, a local date and time, or a local time every day. Who it goes to and where are never in it: PROMPIT takes
  *  them from its own record of that message (prompit_reminders.ts). Never an image, a video, a GIF or a file. */
-export interface ReminderItem { kind: "reminder"; reply_to: string; text: string; in_minutes?: number; at?: string; daily?: string; image?: never; video?: never; gif?: never; file?: never; folder?: never }
+export interface ReminderItem { kind: "reminder"; reply_to: string; text: string; in_minutes?: number; at?: string; daily?: string; image?: never; video?: never; gif?: never; file?: never; folder?: never; as?: never }
 export type OutboxItem = EmailItem | MessageItem | NotifyItem | TelegramItem | SlackItem | ReminderItem;
 
 /** A reminder's `in_minutes`: a whole number from 1 to this (366 days). */
@@ -103,7 +106,7 @@ const named = (v: unknown): boolean => v !== undefined && v !== null && v !== ""
 
 /** The `file` of a request, as outboxImage reads an image's: the path, absent when it names none, or why it is not one.
  *  With the image, the video and the GIF already read, refused when any is named too: one request carries ONE of them. */
-function outboxFile(v: unknown, img: { image?: string }, vid: { video?: string }, gif: { gif?: string }, dir?: unknown): { file?: string; folder?: string } | { error: string } {
+function outboxFile(v: unknown, img: { image?: string }, vid: { video?: string }, gif: { gif?: string }, dir?: unknown, kind?: unknown): { file?: string; folder?: string; as?: OfficeKind } | { error: string } {
   const rel = requestFilePath(v);
   if (rel === null) return { error: "file must be the path of one .txt, .md, .csv, .json, .html, .htm or .wav file in this project, such as notes/report.md" };
   if (rel && (img.image || vid.video || gif.gif)) return { error: oneOfWords };
@@ -111,18 +114,29 @@ function outboxFile(v: unknown, img: { image?: string }, vid: { video?: string }
   const fol = requestFolderPath(dir);
   if (fol === null) return { error: 'folder must be the path of one folder in this project, such as reports (not the project itself, nor outbox, inbox, support or issues, nor a name that starts with ".")' };
   if (fol && (img.image || vid.video || gif.gif || rel)) return { error: oneOfWords };
+  // A Markdown file sent as a Word or a PowerPoint file: "as" only beside a `file` that ends in .md or .txt.
+  if (named(kind)) {
+    if (!isOfficeKind(kind)) return { error: 'as must be "docx" (a Word file) or "pptx" (a PowerPoint file)' };
+    if (!rel || !OFFICE_SOURCE_RE.test(rel)) return { error: `as goes only beside a "file" that ends in .md or .txt: PROMPIT writes the ${kind === "docx" ? "Word" : "PowerPoint"} file from it` };
+    return { file: rel, as: kind };
+  }
   return rel ? { file: rel } : fol ? { folder: fol } : {};
 }
 
-/** Files: what a request sends besides its text, as ONE reference: a file's path, or a folder's path with "/" after it
- *  (prompit_outfiles.ts readOutFileWith reads that as the folder). Absent when it names neither. */
+/** Files: what a request sends besides its text, as ONE reference: a file's path, a folder's path with "/" after it
+ *  (prompit_outfiles.ts readOutFileWith reads that as the folder), or a Markdown file's path with ">docx" or ">pptx" after
+ *  it (officeRef: the Word or PowerPoint file written from it). Absent when it names none. */
 export function docOf(item: OutboxItem): string | undefined {
   if (item.kind === "notify" || item.kind === "slack") return undefined;
+  if (item.file && item.as) return officeRef(item.file, item.as);
   return item.file ?? (item.folder ? `${item.folder}/` : undefined);
 }
 
 /** Files: how a reference from docOf is named to the Prop and in the audit. */
-export const docWords = (ref: string): string => ref.endsWith("/") ? `its folder ${ref.slice(0, -1)}` : `its file ${ref}`;
+export const docWords = (ref: string): string => {
+  const office = officeOf(ref);
+  return office ? `its file ${office.rel} (as a ${office.as === "docx" ? "Word" : "PowerPoint"} file)` : ref.endsWith("/") ? `its folder ${ref.slice(0, -1)}` : `its file ${ref}`;
+};
 
 /** What a request that names two attachments is told: one of them goes, never two. */
 const oneOfWords = "a request carries one of image, video, GIF, file or folder, never two: send the other in a request of its own";
@@ -156,7 +170,7 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
     if ("error" in vid) return vid;
     const gif = outboxGif(o.gif, img, vid);
     if ("error" in gif) return gif;
-    const fil = outboxFile(o.file, img, vid, gif, o.folder);
+    const fil = outboxFile(o.file, img, vid, gif, o.folder, o.as);
     if ("error" in fil) return fil;
     // v12.30: a message may answer one message in a bot channel (its message_id); the courier makes
     // it a Discord reply, and ignores it for a webhook, which cannot reply. The same rule as the
@@ -174,6 +188,7 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
     if (o.video !== undefined && o.video !== null && o.video !== "") return { error: 'a note carries no video: send it as a "message" or a "telegram" request' };
     if (named(o.file)) return { error: 'a note carries no file: send it as a "message" or a "telegram" request' };
     if (named(o.folder)) return { error: 'a note carries no folder: send it as a "message" or a "telegram" request' };
+    if (named(o.as)) return { error: 'a note carries no file: send it as a "message" or a "telegram" request' };
     if (o.gif !== undefined && o.gif !== null && o.gif !== "") return { error: 'a note carries no GIF: send it as a "message" or a "telegram" request' };
     return "error" in t ? t : { item: { kind: "notify", text: t.text } };
   }
@@ -187,7 +202,7 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
     if ("error" in vid) return vid;
     const gif = outboxGif(o.gif, img, vid);
     if ("error" in gif) return gif;
-    const fil = outboxFile(o.file, img, vid, gif, o.folder);
+    const fil = outboxFile(o.file, img, vid, gif, o.folder, o.as);
     if ("error" in fil) return fil;
     if ((img.image || gif.gif) && t.text.length > OUTBOX_CAPTION_MAX) return { error: `text longer than ${OUTBOX_CAPTION_MAX} characters, the most that goes with an image in Telegram` };
     // v12.85: a video's text is its caption too, with the same limit.
@@ -205,6 +220,7 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
     if ((o.image !== undefined && o.image !== null && o.image !== "") || (o.video !== undefined && o.video !== null && o.video !== "")) return { error: 'Slack takes text only for now: leave "image" and "video" out' };
     if (named(o.file)) return { error: 'Slack takes text only for now: leave "file" out' };
     if (named(o.folder)) return { error: 'Slack takes text only for now: leave "folder" out' };
+    if (named(o.as)) return { error: 'Slack takes text only for now: leave "as" out' };
     if (o.gif !== undefined && o.gif !== null && o.gif !== "") return { error: 'Slack takes text only for now: leave "gif" out' };
     if (o.reply_to === undefined || o.reply_to === null || o.reply_to === "") return { item: { kind: "slack", text: t.text } };
     const reply_to = String(o.reply_to).trim();
@@ -240,10 +256,11 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
   const gif = outboxGif(o.gif, img, vid);
   if ("error" in gif) return gif;
   if (gif.gif) item.gif = gif.gif;
-  const fil = outboxFile(o.file, img, vid, gif, o.folder);
+  const fil = outboxFile(o.file, img, vid, gif, o.folder, o.as);
   if ("error" in fil) return fil;
   if (fil.file) item.file = fil.file;
   if (fil.folder) item.folder = fil.folder;
+  if (fil.as) item.as = fil.as;
   return { item };
 }
 
@@ -255,6 +272,8 @@ function parseReminder(o: Record<string, unknown>): { item: ReminderItem } | { e
   if (given(o.image) || given(o.video) || given(o.gif) || given(o.file)) return { error: 'a reminder carries no image, GIF, video or file: leave "image", "gif", "video" and "file" out' };
   // Part C (merged with reminders): nor a folder.
   if (given(o.folder)) return { error: 'a reminder carries no folder: leave "folder" out' };
+  // Word and PowerPoint (merged with reminders): nor a Word or PowerPoint file.
+  if (given(o.as)) return { error: 'a reminder carries no Word or PowerPoint file: leave "as" out' };
   const reply_to = typeof o.reply_to === "string" || typeof o.reply_to === "number" ? String(o.reply_to).trim() : "";
   if (!/^(?:\d{1,20}|e\d{1,15})$/.test(reply_to)) return { error: "reply_to must be the message_id of the message that asked for the reminder" };
   const t = outboxText(o.text);
@@ -612,7 +631,10 @@ export function outboxRequestCheck(
     const over = !("error" in got) && capped(got) ? videoOverCap(parsed.item, outSize(got)) : null;
     if ("error" in got || over) {
       const why = "error" in got ? got.error : over;
-      const way = isSoundRel(fr)
+      const office = officeOf(fr);
+      const way = office
+        ? `Name one .md or .txt file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most${office.as === "pptx" ? `, that makes ${PPTX_MAX_SLIDES} slides at most` : ""}, or leave "file" and "as" out and write the request again.`
+        : isSoundRel(fr)
         ? `Name one WAV sound file (.wav) in this project, ${mbWords(videoCapOf(parsed.item).bytes)} at most for ${videoCapOf(parsed.item).label}, or leave "file" out and write the request again.`
         : isFolder
         ? `Name one folder in this project that holds documents (.txt, .md, .csv, .json), pictures and sound only, ${FOLDER_MAX_FILES} files at most, or leave "folder" out and write the request again.`
@@ -622,7 +644,7 @@ export function outboxRequestCheck(
         audit: `${name}: ${isFolder ? "folder" : "file"} refused: ${isFolder ? fr.slice(0, -1) : fr}: ${why}`,
       };
     }
-    const what = got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : "file";
+    const what = got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : got.kind === "office" ? (got.ext === "pptx" ? "PowerPoint file" : "Word file") : "file";
     const size = fileSizeWords(outSize(got)) + (got.entries ? `, ${got.entries.length} file${got.entries.length === 1 ? "" : "s"}` : "");
     const sha = `sha256 ${got.sha256.slice(0, 16)}`;
     // Part B: the files a packed page leaves out, named to the Prop (a script that loads them by name finds nothing).
@@ -714,7 +736,7 @@ export function outboxSummary(item: OutboxItem): string {
   // v12.53: which file goes with it, when one does. A path, never content. v12.85: an image's, or a video's.
   const pic = item.kind !== "notify" && item.image ? ` with the image ${item.image}` : item.kind !== "notify" && item.video ? ` with the video ${item.video}`
     : item.kind !== "notify" && item.gif ? ` with a GIF of ${item.gif}`
-    : item.kind !== "notify" && item.kind !== "slack" && item.file ? ` with the file ${item.file}` : item.kind !== "notify" && item.kind !== "slack" && item.folder ? ` with the folder ${item.folder}` : "";
+    : item.kind !== "notify" && item.kind !== "slack" && item.file ? ` with the file ${item.file}${item.as ? ` as a ${item.as === "docx" ? "Word" : "PowerPoint"} file` : ""}` : item.kind !== "notify" && item.kind !== "slack" && item.folder ? ` with the folder ${item.folder}` : "";
   if (item.kind === "email") return `email to ${item.to.length ? item.to.join(", ") : "the operator"} · ${item.subject}${pic}`;
   if (item.kind === "message") return `Discord message to ${item.to} (${item.text.length} chars)${pic}`;
   if (item.kind === "telegram") return `Telegram message (${item.text.length} chars)${pic}`;
@@ -732,7 +754,7 @@ export interface OutboxVideoRow { rel: string; bytes: number; sha256: string }
 /** Files: what OUTBOX shows of the file a pending request names: where it is, whether it goes as a text file or as a locked
  *  page, the name and size it goes under, and the hash of those bytes as they were read just now. The approval names the
  *  hash its own window showed (the file endpoint), which is the same read again. */
-export interface OutboxFileRow { rel: string; kind: "text" | "page" | "folder" | "sound"; name: string; bytes: number; sha256: string; link?: true; packed?: number; files?: number; manifest?: string }
+export interface OutboxFileRow { rel: string; kind: "text" | "page" | "folder" | "sound" | "office"; name: string; bytes: number; sha256: string; link?: true; packed?: number; files?: number; manifest?: string; as?: OfficeKind }
 
 /** Pending requests (top-level outbox/*.json) with their parse verdicts, and
  *  counts of the decided folders. A well-formed request this project may not
@@ -823,7 +845,7 @@ function fileOfRow(item: OutboxItem, file?: (rel: string) => PreparedOut | { err
   // Part C: a zip larger than its connector carries cannot be approved; said on the row. Part D: a speech file too.
   const over = capped(got) ? videoOverCap(item, outSize(got)) : null;
   if (over) return { blocked: `${docWords(rel)}: ${over}` };
-  return { file: { rel: got.rel, kind: got.kind, name: got.name, bytes: outSize(got), sha256: got.sha256, ...(got.link ? { link: true as const } : {}), ...(got.packed?.length ? { packed: got.packed.length } : {}), ...(got.entries ? { files: got.entries.length, manifest: got.manifest } : {}) } };
+  return { file: { rel: got.rel, kind: got.kind, name: got.name, bytes: outSize(got), sha256: got.sha256, ...(got.kind === "office" ? { as: got.ext as OfficeKind } : {}), ...(got.link ? { link: true as const } : {}), ...(got.packed?.length ? { packed: got.packed.length } : {}), ...(got.entries ? { files: got.entries.length, manifest: got.manifest } : {}) } };
 }
 
 /** The decision: move the request into approved/ (re-serialised to exactly
@@ -939,7 +961,7 @@ function approvedFile(decision: "approve" | "reject", parsed: { item: OutboxItem
   const got = f.read(ref);
   if ("error" in got) return { ok: false, error: `cannot approve: ${docWords(ref)}: ${got.error}` };
   // Part C: a folder's approval names its manifest (each file's path, size and hash), which the window listed.
-  if (!f.shown || f.shown !== (got.manifest ?? got.sha256)) return { ok: false, error: `cannot approve: the ${got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : "file"} is not the one shown here (it changed since it was opened, or was not opened yet). Look at it again, then approve` };
+  if (!f.shown || f.shown !== (got.manifest ?? got.sha256)) return { ok: false, error: `cannot approve: the ${got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : got.kind === "office" ? (got.ext === "pptx" ? "PowerPoint file" : "Word file") : "file"} is not the one shown here (it changed since it was opened, or was not opened yet). Look at it again, then approve` };
   const over = capped(got) ? videoOverCap(parsed.item, outSize(got)) : null;
   if (over) return { ok: false, error: `cannot approve: ${docWords(ref)}: ${over}` };
   // Part D: a speech file is read in full for its approval (the video's path), never approved from its digest alone.

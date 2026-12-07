@@ -1314,6 +1314,14 @@ export function filesHowTo(request: string, capBytes: number): string {
   return `Files: to send ONE file back, add "file": "<a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most, or a .wav up to ${Math.floor(capBytes / 1024 / 1024)} MB>" to the ${request} request instead of an image or a video, or "folder": "<a folder of documents, pictures and sound>" for a zip. A page waits for approval.`;
 }
 
+/** "Prop: Send Word and PowerPoint files": what a channel's goal says, right after filesHowTo while Files is on: how to send
+ *  a Markdown file as a Word or a PowerPoint file. One sentence; OFFICE_HOWTO_ROOM is its room, taken from the quotes' share
+ *  as the files' is (a test holds the words to it). */
+export const OFFICE_HOWTO_ROOM = 200;
+export function officeHowTo(): string {
+  return 'Word and PowerPoint: add "as": "docx" or "as": "pptx" beside a .md or .txt "file" to send it as one; in a deck each "# " line starts a slide and the lines under it are its bullets.';
+}
+
 /** The channel read in Prop mode into this project, while Discord is on, or null. v12.44: or the hall this project is a
  *  member of: PROMPIT routes the hall's messages for it into its inbox/discord/, and from there everything is as for a
  *  Prop channel (the batch, the retries, the redirect, the held replies); its answers go to the hall. */
@@ -1576,7 +1584,7 @@ export function discordGoal(dest: string, ids: string[], auto = false, quoted = 
     ...(images ? [imagesHowTo('"message"')] : []),
     ...(videos ? [videosHowTo('"message"', VIDEO_CAP_BYTES.discord)] : []),
     ...(images && gifs ? [gifHowTo('"message"')] : []),
-    ...(files ? [filesInHowTo(), filesHowTo('"message"', VIDEO_CAP_BYTES.discord)] : []),
+    ...(files ? [filesInHowTo(), filesHowTo('"message"', VIDEO_CAP_BYTES.discord), officeHowTo()] : []),
     ...(reminder ? [reminder] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
@@ -1595,7 +1603,7 @@ export function telegramGoal(_dest: string, ids: string[], auto = false, quoted 
     ...(images ? [imagesHowTo('"telegram"')] : []),
     ...(videos ? [videosHowTo('"telegram"', VIDEO_CAP_BYTES.telegram)] : []),
     ...(images && gifs ? [gifHowTo('"telegram"')] : []),
-    ...(files ? [filesInHowTo(), filesHowTo('"telegram"', VIDEO_CAP_BYTES.telegram)] : []),
+    ...(files ? [filesInHowTo(), filesHowTo('"telegram"', VIDEO_CAP_BYTES.telegram), officeHowTo()] : []),
     ...(reminder ? [reminder] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
@@ -1866,7 +1874,7 @@ export function channelEnqueue(ch: ReadChannel, project: string, st: PropState, 
   // of its own taken from the quotes'. Off, the goal says nothing of it.
   const rem = st.selfsched ? reminderGoalLine(now) : "";
   // Files in: with Files on, the sentence on files that come in too, with room of its own.
-  const task: PropTask = { id, goal: ch.goal(br.dest, ids, auto, quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM : 0) - (rem ? REMINDER_GOAL_ROOM : 0)), pics, vids, gifs, docs, rem), src: ch.source, at: now, ...(profile ? { profile } : {}) };
+  const task: PropTask = { id, goal: ch.goal(br.dest, ids, auto, quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM + OFFICE_HOWTO_ROOM : 0) - (rem ? REMINDER_GOAL_ROOM : 0)), pics, vids, gifs, docs, rem), src: ch.source, at: now, ...(profile ? { profile } : {}) };
   st.queue.push(task);
   // v12.53: each image that comes with the batch, once (a later try of the same batch does not say it again).
   if (rec.fails === 0) auditImagesIn(ch, project, id, ids);
@@ -2143,7 +2151,7 @@ export function emailGoal(_dest: string, ids: string[], auto = false, quoted = "
     ...(images ? [imagesHowTo('"email"')] : []),
     ...(videos ? [videosHowTo('"email"', VIDEO_CAP_BYTES.email)] : []),
     ...(images && gifs ? [gifHowTo('"email"')] : []),
-    ...(files ? [filesInHowTo(), filesHowTo('"email"', VIDEO_CAP_BYTES.email)] : []),
+    ...(files ? [filesInHowTo(), filesHowTo('"email"', VIDEO_CAP_BYTES.email), officeHowTo()] : []),
     ...(reminder ? [reminder] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
