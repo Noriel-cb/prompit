@@ -71268,8 +71268,8 @@ Deno.test("record: the encoder's self-test is asked once a PROMPIT start per bro
       PV.forgetEncoderSelfTests();
       assertEquals(await PV.encoderSelfTest("p", undefined, run(good(first))), { ok: false, error: "the browser's encoder made full-range video, which hardware video decoders refuse" }, String(first));
     }
-    assertEquals([PV.vp9FullRange(key(0)), PV.vp9FullRange(key(1)), PV.vp9FullRange(key(0, 7)), PV.vp9FullRange(new Uint8Array([0x86, 0x49, 0x83, 0x42, 0x40])), PV.vp9FullRange(new Uint8Array([0x82, 0x49, 0x83, 0x42]))],
-      [false, true, true, null, null], "limited, full, sRGB (always full), not a key frame, too short");
+    assertEquals([PV.vp9FullRange(key(0)), PV.vp9FullRange(key(1)), PV.vp9FullRange(key(0, 7)), PV.vp9FullRange(new Uint8Array([0x86, 0x49, 0x83, 0x42, 0x40])), PV.vp9FullRange(new Uint8Array([0x82, 0x49, 0x83, 0x42])), PV.vp9FullRange(new Uint8Array([0x82, 0x49, 0x83, 0x43, 0x40]))],
+      [false, true, true, null, null, null], "limited, full, sRGB (always full), not a key frame, too short, a wrong sync code");
     assertEquals(PV.encoderStartLine({ ok: false, error: "the browser's encoder said: no VP9" }), "● recording pages is off for this run: the browser's encoder did not answer (the browser's encoder said: no VP9)");
     PV.forgetEncoderSelfTests();
     const stop = new AbortController(); stop.abort();
@@ -71293,6 +71293,33 @@ Deno.test("record: the encode page is PROMPIT's fixed text: its one script by it
   // Numbers only ever: even a string forced in is escaped.
   const forced = PV.encodePage({ w: "</script><script>alert(1)" as unknown as number, h: 1, fps: 1, n: 1, seconds: 1, ch: 0 });
   assertEquals(forced.split("</script>").length - 1, 2, "the JSON block and the script close where they should");
+});
+
+Deno.test("record: the encode page turns each picture into BT.709 limited-range I420 itself: white, black, red, green, blue and grey read as their studio-range values, each chroma sample the mean of its four pixels", () => {
+  // The conversion is the hardware-decode fix (full range is refused by hardware VP9 decoders): run the page's own yuv() on a
+  // known picture, with a stand-in canvas and VideoFrame, and hold every number.
+  const src = /function yuv\(bm,i\)\{[\s\S]*?fullRange:false\}\}\);\}/.exec(PV.ENCODE_SCRIPT)?.[0];
+  assert(src, "VALIDITY: the page's conversion was found");
+  const w = 14, h = 2;
+  // Six 2x2 blocks of one colour, then one block of four colours (its chroma is their mean).
+  const cols = [[255, 255, 255], [0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255], [128, 128, 128]];
+  const mixed = [[255, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255]];
+  const d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d.set([...(x < 12 ? cols[x >> 1] : mixed[(x - 12) + 2 * y]), 255], (y * w + x) * 4);
+  const made: { data: Uint8Array; init: Record<string, unknown> }[] = [];
+  class StandIn { constructor(data: Uint8Array, init: Record<string, unknown>) { made.push({ data: new Uint8Array(data), init }); } }
+  const drawn: unknown[] = [];
+  const canvas = { drawImage: (bm: unknown) => { drawn.push(bm); }, getImageData: () => ({ data: d }) };
+  const yuv = new Function("C", "G", "Y", "VideoFrame", src + "; return yuv;")({ w, h, fps: 24 }, canvas, new Uint8Array(w * h * 3 / 2), StandIn);
+  yuv("picture", 3);
+  assertEquals(drawn, ["picture"], "the picture is drawn, then read");
+  const f = made[0].data, u = w * h, v = u + u / 4;
+  assertEquals(f.length, u * 3 / 2);
+  assertEquals([...f.subarray(0, 12)].filter((_, i) => i % 2 === 0), [235, 16, 63, 173, 32, 126], "luma: 16 to 235, BT.709 weights");
+  assertEquals([...f.subarray(12, 14), ...f.subarray(w + 12, w + 14)], [63, 63, 173, 32], "the mixed block's own luma, pixel by pixel");
+  assertEquals([...f.subarray(u, v)], [128, 128, 102, 42, 240, 128, 122], "Cb: 16 to 240 around 128; the mixed block's is its mean");
+  assertEquals([...f.subarray(v)], [128, 128, 240, 26, 118, 128, 156], "Cr: 16 to 240 around 128; the mixed block's is its mean");
+  assertEquals(made[0].init, { format: "I420", codedWidth: w, codedHeight: h, timestamp: 125000, duration: 41667, colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false } });
 });
 
 Deno.test({
