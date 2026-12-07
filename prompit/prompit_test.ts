@@ -86181,6 +86181,20 @@ Deno.test({
       ask("six");
       ev("PEP_COMPACTED", { back: 9, note: note });
       OUT.missing = AT().messages.length;
+      // The page's own loaders (Local's check, 8 December 2026): a folder opened afresh (loadChat) and a chat reopened from
+      // HISTORY (openChat) keep a sound record, so the card is drawn; a record that is not sound is a plain note.
+      var bad = { role: "note", content: "Compacted: 0 earlier turn(s)", ts: 7, compact: { summary: "x", turns: 0, files: [] } };
+      var saved = [u("one", 1), a("two", 2), note, u("three", 3), a("four", 4), bad];
+      var t = setup({ alpha: [], keep: 50 });
+      t.messages = [];
+      ANSWERS["/api/chat?project=alpha"] = { ok: true, data: { messages: saved, usage: { in: 0, out: 0, think: 0 } } };
+      await loadChat(t);
+      OUT.loaded = cardAt();
+      OUT.loadedKept = AT().messages.map(function (m) { return !!m.compact; });
+      ANSWERS["/api/chat/sessions/open"] = { ok: true, data: { messages: saved, sessions: [] } };
+      await openChat({ id: "c1" });
+      OUT.opened = cardAt();
+      OUT.openedKept = AT().messages.map(function (m) { return !!m.compact; });
      }
     `);
     assertEquals(r.errors, []);
@@ -86196,6 +86210,11 @@ Deno.test({
       assertEquals(c.grouped, false, "its own card, not one of PROMPIT's notes");
     }
     assertEquals(r.missing, 4, "not found on screen: nothing is put in");
+    for (const k of ["loaded", "opened"]) {
+      const c = r[k] as Record<string, unknown>;
+      assertEquals([c.at, c.tag, c.body, c.folded], [2, "▾Compacted: 2 earlier turn(s)", "Line one <b>not bold</b>\nLine two", true], k + ": the card, from the saved note");
+      assertEquals(r[k + "Kept"], [false, false, true, false, false, false], k + ": only the sound record is kept");
+    }
   },
 });
 
@@ -89017,8 +89036,9 @@ Deno.test("HANDOFF NOTE: PROMPIT's note is not saved and not sent; when the mode
   const chats = Deno.readTextFileSync(new URL("./prompit_chats.ts", import.meta.url));
   assert(chats.includes("  role: \"user\" | \"assistant\" | \"note\";\n"), "the saved transcript has no system turn");
   // Next version: and a reply's reasoning, read back from thinking.log for the page alone (chatWithThinking).
-  const back = "t.messages = r.data.messages.map((m) => ({ role: m.role, content: m.content, ts: m.ts, ...(m.role === \"assistant\" && Array.isArray(m.parts) ? { parts: m.parts } : {}), ...(m.role === \"assistant\" && Array.isArray(m.acts) ? { acts: m.acts } : {}), ...(m.role === \"assistant\" && typeof m.think === \"string\" ? { think: m.think } : {}) }));";
-  assert(ui.includes(back), "a chat read back: role, content, time, offsets, outcomes and the page-only reasoning only");
+  const back = "t.messages = r.data.messages.map((m) => ({ role: m.role, content: m.content, ts: m.ts, ...(m.role === \"assistant\" && Array.isArray(m.parts) ? { parts: m.parts } : {}), ...(m.role === \"assistant\" && Array.isArray(m.acts) ? { acts: m.acts } : {}), ...(m.role === \"assistant\" && typeof m.think === \"string\" ? { think: m.think } : {}), ...(pepCompactOf(m) ? { compact: pepCompactOf(m) } : {}) }));";
+  // Re-aimed next version (PEP COMPACT AT, Local's check of 8 December 2026): and a compaction note's record, when sound.
+  assert(ui.includes(back), "a chat read back: role, content, time, offsets, outcomes, the page-only reasoning and a sound compaction record only");
 });
 
 /* ---- the prompt cache (next version): what kept llama.cpp from reusing the prompt it already holds ---- */
