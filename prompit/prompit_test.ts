@@ -69108,6 +69108,48 @@ Deno.test("files (office, review): a source that would make one part larger than
   assert(doc.length <= OFC.OFFICE_PART_MAX_BYTES && doc.split("<w:tr>").length - 1 === 190_000, String(doc.length));
 });
 
+// Review (hub, office Part 1, OF-2): no test read a written file's relationships, so a deck's slide list could point one
+// slide off (the first slide opening the second, the last naming no part) and every test still passed.
+Deno.test("files (office, review): every r:id a written part uses is one of its own relationships, every relationship's target is a part of the file, and a deck's slide list names its slides in order", () => {
+  const dec = new TextDecoder();
+  const where = (base: string, target: string) => {
+    const out: string[] = [];
+    for (const s of (target.startsWith("/") ? target.slice(1) : base + target).split("/")) if (s === "..") out.pop(); else if (s && s !== ".") out.push(s);
+    return out.join("/");
+  };
+  for (const [label, parts] of [
+    ["a Word file", partsO(OFC.docxParts(ALL_FORMS_O))],
+    ["a deck of three slides", partsO(OFC.pptxParts("# A\n- a\n# B\n- b\n# C\n- c", "t"))],
+  ] as const) {
+    const text = new Map(parts.map((p) => [p.path, dec.decode(p.bytes)]));
+    const relsOf = new Map<string, Map<string, string>>();
+    for (const [path, xml] of text) {
+      if (!path.endsWith(".rels")) continue;
+      const base = path.replace(/_rels\/[^/]*\.rels$/, "");
+      const ids = new Map<string, string>();
+      for (const m of xml.matchAll(/<Relationship Id="([^"]+)" Type="[^"]+" Target="([^"]+)"\/>/g)) {
+        assert(!ids.has(m[1]), `${label}: ${path} holds ${m[1]} twice`);
+        assert(text.has(where(base, m[2])), `${label}: ${path} points ${m[1]} at ${m[2]}, which is not a part of the file`);
+        ids.set(m[1], where(base, m[2]));
+      }
+      assert(ids.size > 0 && ids.size === xml.split("<Relationship ").length - 1, `${label}: ${path} reads as its relationships`);
+      relsOf.set(path, ids);
+    }
+    for (const [path, xml] of text) {
+      if (path.endsWith(".rels")) continue;
+      const slash = path.lastIndexOf("/");
+      const own = relsOf.get(`${path.slice(0, slash + 1)}_rels/${path.slice(slash + 1)}.rels`);
+      for (const m of xml.matchAll(/\br:id="([^"]+)"/g)) assert(own?.has(m[1]), `${label}: ${path} names ${m[1]}, which is not one of its relationships`);
+    }
+    if (label === "a deck of three slides") {
+      const ids = relsOf.get("ppt/_rels/presentation.xml.rels")!;
+      const order = [...text.get("ppt/presentation.xml")!.matchAll(/<p:sldId id="\d+" r:id="([^"]+)"\/>/g)].map((m) => ids.get(m[1]));
+      assertEquals(order, ["ppt/slides/slide1.xml", "ppt/slides/slide2.xml", "ppt/slides/slide3.xml"], "the slide list, in order");
+      assertEquals(["ppt/slides/slide1.xml", "ppt/slides/slide2.xml", "ppt/slides/slide3.xml"].map((x) => runTextO(text.get(x)!)), ["Aa", "Bb", "Cc"], "each slide holds its own words");
+    }
+  }
+});
+
 Deno.test("files (office): the Prop is told what happens to its request (waits, goes by the rule, waits for a link, held, refused while it can fix it); the row says with a Word or PowerPoint file; the approval names the built bytes' hash and keeps \"as\"", async () => {
   const src = "# Plan\n- ship it";
   const built = await OF7.prepareOffice("notes/plan.md", "docx", te7.encode(src));
@@ -69220,6 +69262,9 @@ Deno.test("files (office): PROMPIT's half and the courier's agree: the part list
   assert(CIMG7.officePartsOk(doc.bytes, "docx") && CIMG7.officePartsOk(deck.bytes, "pptx") && !CIMG7.officePartsOk(doc.bytes, "pptx") && !CIMG7.officePartsOk(deck.bytes, "docx"));
   const zipOf = (parts: { path: string; bytes: Uint8Array }[]) => OF7.zipFiles("", parts);
   const docParts = partsO(OFC.docxParts("# A")), deckParts = partsO(OFC.pptxParts("# A\n# B", "x"));
+  // Review (hub, office Part 1, OF-2): 200 slides pass and the 201st is refused; each case below fails one check alone.
+  const d200 = partsO(OFC.pptxParts(Array.from({ length: 200 }, (_, i) => `# S${i + 1}`).join("\n"), "x"));
+  assert(CIMG7.officePartsOk(await zipOf(d200), "pptx"), "VALIDITY: 200 slides pass");
   const one = te7.encode("x");
   for (const [label, z, ext] of [
     ["a macro part", await zipOf([...docParts, { path: "word/vbaProject.bin", bytes: one }]), "docx"],
@@ -69231,6 +69276,9 @@ Deno.test("files (office): PROMPIT's half and the courier's agree: the part list
     ["two of one name", await zipOf([...docParts.slice(0, 5), { path: "word/styles.xml", bytes: one }]), "docx"],
     ["a comment after the end record", new Uint8Array([...doc.bytes.slice(0, -2), 1, 0, 0x41]), "docx"],
     ["not a zip", te7.encode("# A"), "docx"],
+    ["a zip whose first bytes are not a local header", Uint8Array.from(doc.bytes, (b, i) => i === 2 ? 0x05 : b), "docx"],
+    ["an end record that says a comment follows it", Uint8Array.from(doc.bytes, (b, i) => i === doc.bytes.length - 2 ? 1 : b), "docx"],
+    ["201 slides", await zipOf([...d200, ...d200.filter((x) => /slide200\.xml(\.rels)?$/.test(x.path)).map((x) => ({ path: x.path.replace("slide200", "slide201"), bytes: x.bytes }))]), "pptx"],
   ] as const) assert(!CIMG7.officePartsOk(z, ext), label);
   // The courier's approval: the hash, the zip head and the parts again; named by "as" only; the day's count shared with files.
   const dir = Deno.makeTempDirSync({ prefix: "prompit_office_c_" }).replaceAll("\\", "/") + "/";
