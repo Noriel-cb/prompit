@@ -8,7 +8,8 @@
 import { safeTarget, OUTBOX_DIR, OUTBOX_DECIDED } from "./prompit_paths.ts";
 import { isDir, joinPath, statSafe, isFile, exists, sha256HexSync, writeFileAtomic, parentDir } from "./prompit_core.ts";
 import { CONNECTOR_NAME_RE, DISCORD_ID_RE, loopDirFor, CONNECTOR_IMAGE_MAX_BYTES, type ConnectorsState } from "./prompit_state.ts";
-import { requestImagePath, requestVideoPath, VIDEO_CAP_BYTES, type OutImage, type OutVideo } from "./prompit_images.ts";
+import { requestImagePath, requestVideoPath, requestGifPath, VIDEO_CAP_BYTES, type OutImage, type OutVideo } from "./prompit_images.ts";
+import { requestFilePath, requestFolderPath, isPageRel, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
 import { PROP_GOAL_MAX } from "./prompit_propstate.ts";
 
 export const OUTBOX_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,118}\.json$/;
@@ -32,29 +33,36 @@ export const OUTBOX_TEXT_MAX = 1_900;
  *  v12.53: `image`, on an email, a message and a Telegram message (never a note): the path of ONE image in the project. A
  *  request that names one never goes out by itself; the operator sees the picture, and what they approved is what is sent.
  *  v12.85: `video`, on the same three kinds: the path of ONE WebM video (.webm) in the project, instead of an image, never
- *  beside one. A request that names one ALWAYS waits for the operator's approval: no rule sends a video. */
-export interface EmailItem { kind: "email"; to: string[]; subject: string; body: string; reply_to?: string; in_reply_to?: string; image?: string; video?: string }
+ *  beside one. A request that names one ALWAYS waits for the operator's approval: no rule sends a video.
+ *  Next version: `gif`, on the same three kinds: the path of ONE page (.html, .htm) in the project, which PROMPIT records
+ *  as a GIF when a step writes the request (prompit_gif.ts), instead of an image or a video. From then on it is a request
+ *  with an image everywhere: the recording is its picture.
+ *  `file` (Files): the path of ONE text file (.txt, .md, .csv, .json) or page (.html, .htm) in the project, instead of an
+ *  image, a video or a GIF, never beside one (prompit_outfiles.ts). It goes the way its reply goes, under the Files switch.
+ *  `folder` (Files, Part C): the path of ONE folder in the project, sent as a zip of its documents, pictures and sound,
+ *  instead of any of those, under the same switch. */
+export interface EmailItem { kind: "email"; to: string[]; subject: string; body: string; reply_to?: string; in_reply_to?: string; image?: string; video?: string; gif?: string; file?: string; folder?: string }
 /** v12.6: a Discord message to a destination NICKNAME; the webhook address is
  *  the courier's secret and never in a project. */
-export interface MessageItem { kind: "message"; to: string; text: string; reply_to?: string; image?: string; video?: string }
+export interface MessageItem { kind: "message"; to: string; text: string; reply_to?: string; image?: string; video?: string; gif?: string; file?: string; folder?: string }
 /** v12.6: a note to the operator's own Discord destination (the one marked
  *  as theirs). The courier may send it without a tap, within a daily cap. */
 export interface NotifyItem { kind: "notify"; text: string }
 /** v12.50: a Telegram message in the operator's private channel. No address: the courier sends it to the chat of the
  *  message it answers (`reply_to`, that message's ID as PROMPIT filed it), or to the first person on the bot's list. */
-export interface TelegramItem { kind: "telegram"; text: string; reply_to?: string; image?: string; video?: string }
+export interface TelegramItem { kind: "telegram"; text: string; reply_to?: string; image?: string; video?: string; gif?: string; file?: string; folder?: string }
 /** A Slack message in the operator's DM with their app, as Telegram's: to the DM of the message it answers (`reply_to`), or
  *  to the first person on the list. Text only for now: the parse refuses an image or a video. */
-export interface SlackItem { kind: "slack"; text: string; reply_to?: string; image?: never; video?: never }
+export interface SlackItem { kind: "slack"; text: string; reply_to?: string; image?: never; video?: never; gif?: never; file?: never; folder?: never }
 /** Prop: Set a reminder when asked. The Prop names the message it was asked in (`reply_to`), the words, and exactly one time:
  *  minutes from now, a local date and time, or a local time every day. Who it goes to and where are never in it: PROMPIT takes
- *  them from its own record of that message (prompit_reminders.ts). Never an image, a video or a file. */
-export interface ReminderItem { kind: "reminder"; reply_to: string; text: string; in_minutes?: number; at?: string; daily?: string; image?: never; video?: never }
+ *  them from its own record of that message (prompit_reminders.ts). Never an image, a video, a GIF or a file. */
+export interface ReminderItem { kind: "reminder"; reply_to: string; text: string; in_minutes?: number; at?: string; daily?: string; image?: never; video?: never; gif?: never; file?: never; folder?: never }
 /** Prop: Ask for a scheduled task. The goal a task it fires is given, and exactly one time: a local time every day, every N
  *  hours, a local date and time once, or minutes from now once. From a channel task, the message it was asked in. Never a
  *  profile. Never sent and never in outbox/: kept beside PROMPIT until its task ends cleanly, then stored off until the
  *  operator approves it (prompit_reminders.ts). */
-export interface ScheduleItem { kind: "schedule"; goal: string; reply_to?: string; daily?: string; every_hours?: number; at?: string; in_minutes?: number; image?: never; video?: never }
+export interface ScheduleItem { kind: "schedule"; goal: string; reply_to?: string; daily?: string; every_hours?: number; at?: string; in_minutes?: number; image?: never; video?: never; gif?: never; file?: never; folder?: never }
 export type OutboxItem = EmailItem | MessageItem | NotifyItem | TelegramItem | SlackItem | ReminderItem | ScheduleItem;
 /** Why a schedule request is refused where no Prop task may ask for one: the words the model and OUTBOX read. */
 export const SCHEDULE_NOT_HERE = "a scheduled task is asked for only by a Prop task you typed, or started by a message from someone on that connector's May command list, while that Prop's Self-scheduling is on";
@@ -84,6 +92,49 @@ function outboxVideo(v: unknown, img: { image?: string }): { video?: string } | 
   return rel ? { video: rel } : {};
 }
 
+/** Next version: the `gif` of a request, the way outboxVideo reads a video's; refused beside an image or a video (one
+ *  request, one file). */
+function outboxGif(v: unknown, img: { image?: string }, vid: { video?: string }): { gif?: string } | { error: string } {
+  const rel = requestGifPath(v);
+  if (rel === null) return { error: "gif must be the path of one page (.html) in this project, such as game/index.html" };
+  if (rel && (img.image || vid.video)) return { error: "a request carries one image, one video or one GIF, never two: send the other in a request of its own" };
+  return rel ? { gif: rel } : {};
+}
+
+/** Next version: the picture a request carries: the image it names, or the GIF of the page it names (one or the other). */
+export function hasPicture(item: OutboxItem): boolean {
+  return item.kind !== "notify" && !!(item.image || item.gif);
+}
+
+/** Whether a field of the request names anything at all. */
+const named = (v: unknown): boolean => v !== undefined && v !== null && v !== "";
+
+/** The `file` of a request, as outboxImage reads an image's: the path, absent when it names none, or why it is not one.
+ *  With the image, the video and the GIF already read, refused when any is named too: one request carries ONE of them. */
+function outboxFile(v: unknown, img: { image?: string }, vid: { video?: string }, gif: { gif?: string }, dir?: unknown): { file?: string; folder?: string } | { error: string } {
+  const rel = requestFilePath(v);
+  if (rel === null) return { error: "file must be the path of one .txt, .md, .csv, .json, .html, .htm or .wav file in this project, such as notes/report.md" };
+  if (rel && (img.image || vid.video || gif.gif)) return { error: oneOfWords };
+  // Part C: a folder, read the same way, refused beside any of the others.
+  const fol = requestFolderPath(dir);
+  if (fol === null) return { error: 'folder must be the path of one folder in this project, such as reports (not the project itself, nor outbox, inbox, support or issues, nor a name that starts with ".")' };
+  if (fol && (img.image || vid.video || gif.gif || rel)) return { error: oneOfWords };
+  return rel ? { file: rel } : fol ? { folder: fol } : {};
+}
+
+/** Files: what a request sends besides its text, as ONE reference: a file's path, or a folder's path with "/" after it
+ *  (prompit_outfiles.ts readOutFileWith reads that as the folder). Absent when it names neither. */
+export function docOf(item: OutboxItem): string | undefined {
+  if (item.kind === "notify" || item.kind === "slack") return undefined;
+  return item.file ?? (item.folder ? `${item.folder}/` : undefined);
+}
+
+/** Files: how a reference from docOf is named to the Prop and in the audit. */
+export const docWords = (ref: string): string => ref.endsWith("/") ? `its folder ${ref.slice(0, -1)}` : `its file ${ref}`;
+
+/** What a request that names two attachments is told: one of them goes, never two. */
+const oneOfWords = "a request carries one of image, video, GIF, file or folder, never two: send the other in a request of its own";
+
 /** The text of a message or a note: trimmed, carriage returns folded, and
  *  refused with any other control character (a tab and a newline are text). */
 function outboxText(v: unknown): { text: string } | { error: string } {
@@ -111,13 +162,17 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
     if ("error" in img) return img;
     const vid = outboxVideo(o.video, img);   // v12.85
     if ("error" in vid) return vid;
+    const gif = outboxGif(o.gif, img, vid);
+    if ("error" in gif) return gif;
+    const fil = outboxFile(o.file, img, vid, gif, o.folder);
+    if ("error" in fil) return fil;
     // v12.30: a message may answer one message in a bot channel (its message_id); the courier makes
     // it a Discord reply, and ignores it for a webhook, which cannot reply. The same rule as the
     // courier's parseDiscordRequest.
-    if (o.reply_to === undefined || o.reply_to === null || o.reply_to === "") return { item: { kind: "message", to, text: t.text, ...img, ...vid } };
+    if (o.reply_to === undefined || o.reply_to === null || o.reply_to === "") return { item: { kind: "message", to, text: t.text, ...img, ...vid, ...gif, ...fil } };
     const reply_to = String(o.reply_to).trim();
     if (!DISCORD_ID_RE.test(reply_to)) return { error: "reply_to is not a Discord message ID" };
-    return { item: { kind: "message", to, text: t.text, reply_to, ...img, ...vid } };
+    return { item: { kind: "message", to, text: t.text, reply_to, ...img, ...vid, ...gif, ...fil } };
   }
   if (o.kind === "notify") {
     const t = outboxText(o.text);
@@ -125,6 +180,9 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
     if (o.image !== undefined && o.image !== null && o.image !== "") return { error: 'a note carries no image: send it as a "message" or a "telegram" request' };
     // v12.85: likewise a video.
     if (o.video !== undefined && o.video !== null && o.video !== "") return { error: 'a note carries no video: send it as a "message" or a "telegram" request' };
+    if (named(o.file)) return { error: 'a note carries no file: send it as a "message" or a "telegram" request' };
+    if (named(o.folder)) return { error: 'a note carries no folder: send it as a "message" or a "telegram" request' };
+    if (o.gif !== undefined && o.gif !== null && o.gif !== "") return { error: 'a note carries no GIF: send it as a "message" or a "telegram" request' };
     return "error" in t ? t : { item: { kind: "notify", text: t.text } };
   }
   // v12.50: a Telegram message; its reply_to is the ID of the message it answers, as it is named in inbox/telegram/.
@@ -135,19 +193,27 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
     if ("error" in img) return img;
     const vid = outboxVideo(o.video, img);   // v12.85
     if ("error" in vid) return vid;
-    if (img.image && t.text.length > OUTBOX_CAPTION_MAX) return { error: `text longer than ${OUTBOX_CAPTION_MAX} characters, the most that goes with an image in Telegram` };
+    const gif = outboxGif(o.gif, img, vid);
+    if ("error" in gif) return gif;
+    const fil = outboxFile(o.file, img, vid, gif, o.folder);
+    if ("error" in fil) return fil;
+    if ((img.image || gif.gif) && t.text.length > OUTBOX_CAPTION_MAX) return { error: `text longer than ${OUTBOX_CAPTION_MAX} characters, the most that goes with an image in Telegram` };
     // v12.85: a video's text is its caption too, with the same limit.
     if (vid.video && t.text.length > OUTBOX_CAPTION_MAX) return { error: `text longer than ${OUTBOX_CAPTION_MAX} characters, the most that goes with a video in Telegram` };
-    if (o.reply_to === undefined || o.reply_to === null || o.reply_to === "") return { item: { kind: "telegram", text: t.text, ...img, ...vid } };
+    if ((fil.file || fil.folder) && t.text.length > OUTBOX_CAPTION_MAX) return { error: `text longer than ${OUTBOX_CAPTION_MAX} characters, the most that goes with a file in Telegram` };
+    if (o.reply_to === undefined || o.reply_to === null || o.reply_to === "") return { item: { kind: "telegram", text: t.text, ...img, ...vid, ...gif, ...fil } };
     const reply_to = String(o.reply_to).trim();
     if (!/^\d{1,20}$/.test(reply_to)) return { error: "reply_to is not a Telegram message ID (the number in its inbox/telegram/ file name)" };
-    return { item: { kind: "telegram", text: t.text, reply_to, ...img, ...vid } };
+    return { item: { kind: "telegram", text: t.text, reply_to, ...img, ...vid, ...gif, ...fil } };
   }
   // A Slack message, as Telegram's; text only for now.
   if (o.kind === "slack") {
     const t = outboxText(o.text);
     if ("error" in t) return t;
     if ((o.image !== undefined && o.image !== null && o.image !== "") || (o.video !== undefined && o.video !== null && o.video !== "")) return { error: 'Slack takes text only for now: leave "image" and "video" out' };
+    if (named(o.file)) return { error: 'Slack takes text only for now: leave "file" out' };
+    if (named(o.folder)) return { error: 'Slack takes text only for now: leave "folder" out' };
+    if (o.gif !== undefined && o.gif !== null && o.gif !== "") return { error: 'Slack takes text only for now: leave "gif" out' };
     if (o.reply_to === undefined || o.reply_to === null || o.reply_to === "") return { item: { kind: "slack", text: t.text } };
     const reply_to = String(o.reply_to).trim();
     if (!/^\d{1,20}$/.test(reply_to)) return { error: "reply_to is not a Slack message ID (the number in its inbox/slack/ file name)" };
@@ -180,6 +246,13 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
   const vid = outboxVideo(o.video, img);   // v12.85
   if ("error" in vid) return vid;
   if (vid.video) item.video = vid.video;
+  const gif = outboxGif(o.gif, img, vid);
+  if ("error" in gif) return gif;
+  if (gif.gif) item.gif = gif.gif;
+  const fil = outboxFile(o.file, img, vid, gif, o.folder);
+  if ("error" in fil) return fil;
+  if (fil.file) item.file = fil.file;
+  if (fil.folder) item.folder = fil.folder;
   return { item };
 }
 
@@ -188,7 +261,9 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
  *  (prompit_reminders.ts, reminderDueAt); here only its form. */
 function parseReminder(o: Record<string, unknown>): { item: ReminderItem } | { error: string } {
   const given = (v: unknown) => v !== undefined && v !== null && v !== "";
-  if (given(o.image) || given(o.video) || given(o.file)) return { error: 'a reminder carries no image, video or file: leave "image", "video" and "file" out' };
+  if (given(o.image) || given(o.video) || given(o.gif) || given(o.file)) return { error: 'a reminder carries no image, GIF, video or file: leave "image", "gif", "video" and "file" out' };
+  // Part C (merged with reminders): nor a folder.
+  if (given(o.folder)) return { error: 'a reminder carries no folder: leave "folder" out' };
   const reply_to = typeof o.reply_to === "string" || typeof o.reply_to === "number" ? String(o.reply_to).trim() : "";
   if (!/^(?:\d{1,20}|e\d{1,15})$/.test(reply_to)) return { error: "reply_to must be the message_id of the message that asked for the reminder" };
   const t = outboxText(o.text);
@@ -215,7 +290,8 @@ function parseReminder(o: Record<string, unknown>): { item: ReminderItem } | { e
  *  falls is worked out at the step (prompit_reminders.ts); here only its form. */
 function parseScheduleAsk(o: Record<string, unknown>): { item: ScheduleItem } | { error: string } {
   const given = (v: unknown) => v !== undefined && v !== null && v !== "";
-  if (given(o.image) || given(o.video) || given(o.file)) return { error: 'a schedule carries no image, video or file: leave "image", "video" and "file" out' };
+  if (given(o.image) || given(o.video) || given(o.gif) || given(o.file)) return { error: 'a schedule carries no image, GIF, video or file: leave "image", "gif", "video" and "file" out' };
+  if (given(o.folder)) return { error: 'a schedule carries no folder: leave "folder" out' };
   if (given(o.profile)) return { error: 'a schedule a Prop asks for names no engine profile: leave "profile" out (the operator picks one)' };
   const goal = typeof o.goal === "string" ? o.goal.replace(/\r\n?/g, "\n").trim() : "";
   if (!goal) return { error: "goal is empty: write what the task it fires should do" };
@@ -282,6 +358,9 @@ export interface ConnectorGrants {
   /** v12.85: the connectors the operator switched videos on for. Absent = none: a request that names a video is refused.
    *  There is no `videos_auto`, on purpose: a video always waits for a person (outboxAutoSends). */
   videos?: { discord?: true; telegram?: true; email?: true };
+  /** Files: the connectors the operator switched Files on for. Absent = none: a request that names a file is refused. On,
+   *  a file goes the way its reply goes (fileGoesByRule): there is no second switch. */
+  files?: { discord?: true; telegram?: true; email?: true };
   /** Prop: Set a reminder when asked. Only in a Prop task's own run, from a task its source lets set one, with the Prop's
    *  Self-scheduling on (prompit_reminders.ts, reminderGrants): whether the reply rule of the connector it was asked in lets
    *  a reply go without approval now, and the check of who, where, how many and when. Absent everywhere else: a reminder
@@ -311,6 +390,12 @@ export function connectorGrantsFor(conn: ConnectorsState | null | undefined, pro
     ...(conn.telegram?.enabled && conn.telegram.videos ? { telegram: true as const } : {}),
     ...(conn.email?.enabled && conn.email.videos ? { email: true as const } : {}),
   };
+  // Files: built as `videos` is: a connector that is off grants no file, whatever its switch still says.
+  const files = {
+    ...(conn.discord.enabled && conn.discord.files ? { discord: true as const } : {}),
+    ...(conn.telegram?.enabled && conn.telegram.files ? { telegram: true as const } : {}),
+    ...(conn.email?.enabled && conn.email.files ? { email: true as const } : {}),
+  };
   const tg = conn.telegram;
   // v12.50: not while nobody is listed (pairing): there is no one a message could go to.
   const telegram = tg && tg.enabled && tg.allow_ids.length && tg.members.some((m) => m.project === projectKey) ? { telegram: { auto: tg.auto_send === true, cap: tg.daily_cap } } : {};
@@ -318,7 +403,7 @@ export function connectorGrantsFor(conn: ConnectorsState | null | undefined, pro
   const slack = sl && sl.enabled && sl.allow_ids.length && sl.members.some((m) => m.project === projectKey) ? { slack: { auto: sl.auto_send === true, cap: sl.daily_cap } } : {};
   const em = conn.email;
   const email = em && em.enabled && em.mine.length && em.members.some((m) => m.project === projectKey) ? { email: { auto: em.auto_send === true, cap: em.daily_cap, mine: em.mine } } : {};
-  return { enabled: conn.discord.enabled, destinations: conn.discord.destinations, allowed: conn.grants[projectKey] ?? [], ...telegram, ...slack, ...email, ...(Object.keys(images).length ? { images } : {}), ...(Object.keys(images_auto).length ? { images_auto } : {}), ...(Object.keys(videos).length ? { videos } : {}) };
+  return { enabled: conn.discord.enabled, destinations: conn.discord.destinations, allowed: conn.grants[projectKey] ?? [], ...telegram, ...slack, ...email, ...(Object.keys(images).length ? { images } : {}), ...(Object.keys(images_auto).length ? { images_auto } : {}), ...(Object.keys(videos).length ? { videos } : {}), ...(Object.keys(files).length ? { files } : {}) };
 }
 
 /** Why a well-formed request may not be sent from this project, or null
@@ -329,13 +414,16 @@ export function outboxGrantVerdict(item: OutboxItem, g: ConnectorGrants): string
   if (item.kind === "schedule") return g.schedule ? g.schedule.check(item) : SCHEDULE_NOT_HERE;
   // v12.85: the parse refuses both at once; an item made anywhere else is refused here all the same.
   if (item.kind !== "notify" && item.image && item.video) return "a request carries one image or one video, never both";
+  // Next version: nor a GIF beside either. A GIF is a picture from here on: the image's switch and words judge it.
+  if (item.kind !== "notify" && item.gif && (item.image || item.video)) return "a request carries one image, one video or one GIF, never two";
+  if (item.kind !== "notify" && (item.file || item.folder) && (item.image || item.video || item.gif || (item.file && item.folder))) return "a request carries one of image, video, GIF, file or folder, never two";
   // v12.50: an email in a thread of the operator's is the Email connector's, so it needs Email on for this project.
   // v12.50: and one with no `to`, which only Email sends (to the operator).
   if (item.kind === "email") {
     if (!item.to.length && !g.email) return "to is empty: name the recipients, or switch Email on for this project (DEPLOY, Email) to write to the operator";
     if (item.in_reply_to && !g.email) return "Email is not on for this project (DEPLOY, Email)";
     // v12.53: an image goes by email only through the Email connector, and so only to the operator's own addresses.
-    if (item.image) {
+    if (item.image || item.gif) {
       if (!g.email) return "an image goes by email only through the Email connector, which is not on for this project (DEPLOY, Email)";
       if (!g.images?.email) return "images are switched off for Email (DEPLOY, Email)";
       if (!item.to.every((t) => g.email!.mine.includes(t.toLowerCase()))) return "an email with an image goes only to the operator's own addresses";
@@ -346,18 +434,25 @@ export function outboxGrantVerdict(item: OutboxItem, g: ConnectorGrants): string
       if (!g.videos?.email) return "videos are switched off for Email (DEPLOY, Email)";
       if (!item.to.every((t) => g.email!.mine.includes(t.toLowerCase()))) return "an email with a video goes only to the operator's own addresses";
     }
+    // Files: a file exactly so.
+    if (docOf(item)) {
+      if (!g.email) return "a file goes by email only through the Email connector, which is not on for this project (DEPLOY, Email)";
+      if (!g.files?.email) return "files are switched off for Email (DEPLOY, Email)";
+      if (!item.to.every((t) => g.email!.mine.includes(t.toLowerCase()))) return "an email with a file goes only to the operator's own addresses";
+    }
     return null;
   }
   // v12.50: Telegram is its own switch, not Discord's.
   if (item.kind === "telegram") {
     if (!g.telegram) return "Telegram is not on for this project (DEPLOY, Telegram)";
     if (item.video && !g.videos?.telegram) return "videos are switched off for Telegram (DEPLOY, Telegram)";   // v12.85
-    return item.image && !g.images?.telegram ? "images are switched off for Telegram (DEPLOY, Telegram)" : null;
+    if (docOf(item) && !g.files?.telegram) return "files are switched off for Telegram (DEPLOY, Telegram)";
+    return (item.image || item.gif) && !g.images?.telegram ? "images are switched off for Telegram (DEPLOY, Telegram)" : null;
   }
   // Slack likewise, its own switch; text only (an item made anywhere but the parse is refused here all the same).
   if (item.kind === "slack") {
     if (!g.slack) return "Slack is not on for this project (DEPLOY, Slack)";
-    return item.image || item.video ? "Slack takes text only for now" : null;
+    return item.image || item.video || item.gif || item.file || item.folder ? "Slack takes text only for now" : null;
   }
   if (!g.enabled) return "Discord is switched off (DEPLOY, Connectors)";
   const mine = g.destinations.find((d) => d.mine);
@@ -369,8 +464,9 @@ export function outboxGrantVerdict(item: OutboxItem, g: ConnectorGrants): string
   }
   if (!g.destinations.some((d) => d.name === item.to)) return `"${item.to}" is not a Discord destination; ${may}`;
   if (!g.allowed.includes(item.to)) return `this project may not send to "${item.to}"; ${may}`;
-  if (item.image && !g.images?.discord) return "images are switched off for Discord (DEPLOY, Discord)";
+  if ((item.image || item.gif) && !g.images?.discord) return "images are switched off for Discord (DEPLOY, Discord)";
   if (item.video && !g.videos?.discord) return "videos are switched off for Discord (DEPLOY, Discord)";   // v12.85
+  if (docOf(item) && !g.files?.discord) return "files are switched off for Discord (DEPLOY, Discord)";
   return null;
 }
 
@@ -395,7 +491,8 @@ export function autoSendDest(g: ConnectorGrants): string | null {
  *  outboxAutoSends, which asks here first and judges the text exactly as it judges a request with no image. */
 export function imageGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
   // v12.85: nor beside a video (which the parse refuses anyway): a request with a video goes by no rule at all.
-  if (item.kind === "notify" || !item.image || item.video) return false;
+  // Next version: a GIF of a page is a picture, judged by the same rule.
+  if (item.kind === "notify" || !hasPicture(item) || item.video) return false;
   return item.kind === "telegram" ? !!g.images_auto?.telegram : item.kind === "email" ? !!g.images_auto?.email : !!g.images_auto?.discord;
 }
 
@@ -403,6 +500,18 @@ export function imageGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
  *  like imageGoesByRule's, not assumed. There is no `videos_auto` and no switch that makes one (see outboxAutoSends). */
 export function videoGoesByRule(_item: OutboxItem, _g: ConnectorGrants): false {
   return false;
+}
+
+/** Files: whether the file a request names may go the way its reply goes: whenever the operator switched Files on for the
+ *  request's own connector (there is no second switch; VOLKS, 7 December 2026: "They can go out the same way as other
+ *  messages once the wait for my approval is ticked off"). Whether the REQUEST then goes by itself is outboxAutoSends,
+ *  which judges the text exactly as for a request with no file; whether its FILE holds an outside address is judged where
+ *  the file is read (outboxRequestCheck, and the release at a task's end). Ruling R2 (VOLKS, 7 December 2026): a PAGE
+ *  never goes by a rule, whatever the switches say, as a video never does (isPageRel); so it is never held, and no ticket
+ *  is written for one. */
+export function fileGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
+  if (!docOf(item) || item.kind === "notify" || item.kind === "slack" || item.image || item.video || (item.file && isPageRel(item.file))) return false;
+  return item.kind === "telegram" ? !!g.files?.telegram : item.kind === "email" ? !!g.files?.email : !!g.files?.discord;
 }
 
 /** Whether this request goes out by itself (v12.36): a message to the auto-send destination, with no
@@ -417,7 +526,9 @@ export function outboxAutoSends(item: OutboxItem, g: ConnectorGrants): boolean {
   // v12.53: a request that names an image does not go by itself, whatever the operator's rule for its text: they see the
   // picture first. (goesOutByItself, isHoldable and the OUTBOX row all ask here; the courier refuses one on its own too.)
   // v12.54: unless they switched that on for this connector's images as well; then the text decides, as below.
-  if (item.kind !== "notify" && item.image && !imageGoesByRule(item, g)) return false;
+  if (hasPicture(item) && !imageGoesByRule(item, g)) return false;
+  // Files: a request that names a file goes by itself only where Files is on for its connector; then the text decides.
+  if (docOf(item) && !fileGoesByRule(item, g)) return false;
   // A reminder is set without the operator under the rule a reply in its connector goes by, never with a link.
   if (item.kind === "reminder") return !!g.reminder?.auto(item) && !NOTIFY_LINK_RE.test(item.text);
   // A schedule request is never sent by anyone, with or without approval.
@@ -448,6 +559,13 @@ export function outboxRequestCheck(
   // v12.85 (review): or as OUTBOX's list reads it (its size and hash, kept while the file is unchanged), so a run does not
   // read and hash the same video again on every write of a request.
   video?: (rel: string) => OutVideo | ListedVideo | { error: string },
+  // Next version: what records the page a request names as a GIF (prompit_run.ts hands it in: the render, the writer,
+  // the limits). Absent, a request that names a GIF is refused. What it answers is the request's picture from then on.
+  gif?: (page: string) => (OutImage & { frames?: number; moved?: boolean }) | { error: string },
+  // Files: what reads and prepares the file a request names (the reader's bytes, prompit_outfiles.ts), and what lets it go
+  // by the operator's rule for a request already in outbox/ (freezes those bytes and writes the courier's ticket; answers
+  // why it could not, or null). Absent `read`, a request that names a file is refused, never waved through.
+  files?: { read?: (rel: string) => PreparedOut | { error: string }; byRule?: (f: PreparedOut, name: string, raw: string) => string | null },
   // Prop: Set a reminder when asked: what takes a reminder this check passed (prompit_reminders.ts, takeReminderAsk): keeps
   // PROMPIT's own record of it beside PROMPIT and answers the note, with its exact due time. Absent, none is taken.
   reminder?: (item: ReminderItem, raw: string, held: boolean) => { note: string; audit: string },
@@ -458,11 +576,12 @@ export function outboxRequestCheck(
   const name = rel.split("/").pop() ?? rel;
   const parsed = parseOutboxItem(raw);
   // v12.85: and `video` where that connector's videos are on.
-  const kinds = [g.email ? `"email" (to: ${g.email.mine.join(" or ")}, subject, body, in_reply_to${g.images?.email ? ", image" : ""}${g.videos?.email ? ", video" : ""})` : '"email" (to, subject, body)'];
-  if (g.enabled && g.allowed.length) kinds.push(`"message" (to: ${g.allowed.join(" or ")}, text${g.images?.discord ? ", image" : ""}${g.videos?.discord ? ", video" : ""})`);
+  // Files: and `file` where that connector's files are on.
+  const kinds = [g.email ? `"email" (to: ${g.email.mine.join(" or ")}, subject, body, in_reply_to${g.images?.email ? ", image" : ""}${g.videos?.email ? ", video" : ""}${g.files?.email ? ", file, folder" : ""})` : '"email" (to, subject, body)'];
+  if (g.enabled && g.allowed.length) kinds.push(`"message" (to: ${g.allowed.join(" or ")}, text${g.images?.discord ? ", image" : ""}${g.videos?.discord ? ", video" : ""}${g.files?.discord ? ", file, folder" : ""})`);
   const mine = g.destinations.find((d) => d.mine);
   if (g.enabled && mine && g.allowed.includes(mine.name)) kinds.push('"notify" (text)');
-  if (g.telegram) kinds.push(`"telegram" (text, reply_to${g.images?.telegram ? ", image" : ""}${g.videos?.telegram ? ", video" : ""})`);
+  if (g.telegram) kinds.push(`"telegram" (text, reply_to${g.images?.telegram ? ", image" : ""}${g.videos?.telegram ? ", video" : ""}${g.files?.telegram ? ", file, folder" : ""})`);
   if (g.slack) kinds.push('"slack" (text, reply_to)');
   if (g.reminder) kinds.push('"reminder" (reply_to, text, and one of in_minutes, at or daily)');
   if (g.schedule) kinds.push('"schedule" (goal, and one of daily, every_hours, at or in_minutes; reply_to from a chat)');
@@ -482,30 +601,42 @@ export function outboxRequestCheck(
   // v12.53: a request that names an image. The file is read now, so a wrong path or a file that is no image is said while
   // the model can still fix it; it is read AGAIN when the operator looks and when they approve, and what they approve is
   // what goes. It never goes by itself, so it is never held either.
-  if (parsed.item.kind !== "notify" && parsed.item.image) {
-    const pic = parsed.item.image;
-    const got = image ? image(pic) : { error: "images cannot be checked here" };
+  // Next version: or a GIF of the page a request names, recorded now (`gif`); the recording is its picture from here on.
+  if (parsed.item.kind !== "notify" && (parsed.item.image || parsed.item.gif)) {
+    const isGif = !!parsed.item.gif;
+    const pic = parsed.item.gif ?? parsed.item.image!;
+    const got = isGif ? (gif ? gif(pic) : { error: "GIFs cannot be recorded here" }) : image ? image(pic) : { error: "images cannot be checked here" };
+    if ("error" in got && isGif) {
+      return {
+        note: `[OUTBOX ${rel} will NOT be sent: its GIF of ${pic}: ${got.error}. Fix that and write the request again, or name an "image" instead of the "gif".]`,
+        audit: `${name}: gif refused: ${pic}: ${got.error}`,
+      };
+    }
     if ("error" in got) {
       return {
         note: `[OUTBOX ${rel} will NOT be sent: its image ${pic}: ${got.error}. Name one PNG, JPEG, GIF or WebP file in this project, ${CONNECTOR_IMAGE_MAX_BYTES / 1024 / 1024} MB at most, or leave "image" out and write the request again.]`,
         audit: `${name}: image refused: ${pic}: ${got.error}`,
       };
     }
-    const kb = Math.max(1, Math.round(got.bytes.length / 1024));
+    const kb0 = Math.max(1, Math.round(got.bytes.length / 1024));
+    // Next version: a GIF says what was recorded, and that a rewrite records it again.
+    const g0 = got as OutImage & { frames?: number; moved?: boolean };
+    const kb = isGif ? `${kb0} KB, a GIF of ${g0.frames ?? 1} frame(s) PROMPIT recorded just now${g0.moved === false ? " (nothing moved in 6 seconds, so it is one still picture)" : ""}` : `${kb0} KB`;
+    const tail = isGif ? " PROMPIT records the page again each time a step writes this request." : "";
     // v12.54: where the operator's rule covers this connector's images and the text itself would go (the same recipient,
     // no link), the request goes as its text would: held to the task's end in a Prop's task, at once otherwise. The
     // image is then the bytes PROMPIT froze, named by the ticket only PROMPIT can write (prompit_images.ts).
     if (outboxAutoSends(parsed.item, g)) {
       const cap = parsed.item.kind === "telegram" ? g.telegram?.cap ?? mineDailyCap : parsed.item.kind === "email" ? g.email?.cap ?? mineDailyCap : mineDailyCap;
       const sha = `sha256 ${got.sha256.slice(0, 16)}`;
-      if (held) return { note: `[OUTBOX ${rel}: ${s}, ${kb} KB; held until this task ends, then the courier sends it with its image without waiting for the operator's approval (up to ${cap} a day).${heldTail}]`, audit: `${name}: ${s}, ${kb} KB, ${sha}: held until the task ends, then sent without approval` };
+      if (held) return { note: `[OUTBOX ${rel}: ${s}, ${kb}; held until this task ends, then the courier sends it with its image without waiting for the operator's approval (up to ${cap} a day).${heldTail}${tail}]`, audit: `${name}: ${s}, ${kb0} KB, ${sha}: held until the task ends, then sent without approval` };
       const why = byRule ? byRule(got, name, raw) : "its image could not be handed to the courier here";
-      if (!why) return { note: `[OUTBOX ${rel}: ${s}, ${kb} KB; the courier sends it shortly with its image without waiting for the operator's approval (up to ${cap} a day). Nothing more to do for it.]`, audit: `${name}: ${s}, ${kb} KB, ${sha}: sends without approval` };
-      return { note: `[OUTBOX ${rel}: ${s}, ${kb} KB. It waits for the operator's approval (${why}). Nothing more to do for it.]`, audit: `${name}: ${s}, ${kb} KB, ${sha}: waits for approval: ${why}` };
+      if (!why) return { note: `[OUTBOX ${rel}: ${s}, ${kb}; the courier sends it shortly with its image without waiting for the operator's approval (up to ${cap} a day). Nothing more to do for it.${tail}]`, audit: `${name}: ${s}, ${kb0} KB, ${sha}: sends without approval` };
+      return { note: `[OUTBOX ${rel}: ${s}, ${kb}. It waits for the operator's approval (${why}). Nothing more to do for it.${tail}]`, audit: `${name}: ${s}, ${kb0} KB, ${sha}: waits for approval: ${why}` };
     }
     return {
-      note: `[OUTBOX ${rel}: ${s}, ${kb} KB. ${imageGoesByRule(parsed.item, g) ? "It waits" : "An image always waits"} for the operator's approval: they see the picture first. Nothing more to do for it.]`,
-      audit: `${name}: ${s}, ${kb} KB, sha256 ${got.sha256.slice(0, 16)}: waits for approval`,
+      note: `[OUTBOX ${rel}: ${s}, ${kb}. ${imageGoesByRule(parsed.item, g) ? "It waits" : "An image always waits"} for the operator's approval: they see the picture first. Nothing more to do for it.${tail}]`,
+      audit: `${name}: ${s}, ${kb0} KB, sha256 ${got.sha256.slice(0, 16)}: waits for approval`,
     };
   }
   // v12.85: a request that names a video. Read now when it can be, so a wrong path, a file that is no WebM, or one larger
@@ -530,6 +661,59 @@ export function outboxRequestCheck(
     return {
       note: `[OUTBOX ${rel}: ${s}, ${size}. A video always waits for the operator's approval, whatever the rule for its text. Nothing more to do for it.]`,
       audit: `${name}: ${s}, ${size}, sha256 ${got.sha256.slice(0, 16)}: waits for approval`,
+    };
+  }
+  // Files: a request that names a file. Read now (through the reader, by the caller), so a wrong path, a file that is no
+  // text, or a page that loads a file beside it is said while the model can still fix it; read AGAIN when OUTBOX shows it
+  // and when the operator approves it, or when the rule sends it, and what is approved is what goes. It goes the way its
+  // reply goes, unless a text it sends holds an outside address: then it waits, as a message with a link does. A page
+  // always waits (Ruling R2).
+  const fr = docOf(parsed.item);
+  if (fr) {
+    const isFolder = fr.endsWith("/");
+    const got = files?.read ? files.read(fr) : { error: "files cannot be checked here" };
+    // Part C: a zip larger than its connector carries is refused here, before anyone approves it. Part D: a speech file too.
+    const over = !("error" in got) && capped(got) ? videoOverCap(parsed.item, outSize(got)) : null;
+    if ("error" in got || over) {
+      const why = "error" in got ? got.error : over;
+      const way = isSoundRel(fr)
+        ? `Name one WAV sound file (.wav) in this project, ${mbWords(videoCapOf(parsed.item).bytes)} at most for ${videoCapOf(parsed.item).label}, or leave "file" out and write the request again.`
+        : isFolder
+        ? `Name one folder in this project that holds documents (.txt, .md, .csv, .json), pictures and sound only, ${FOLDER_MAX_FILES} files at most, or leave "folder" out and write the request again.`
+        : `Name one .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most, or leave "file" out and write the request again.`;
+      return {
+        note: `[OUTBOX ${rel} will NOT be sent: ${docWords(fr)}: ${why}. ${way}]`,
+        audit: `${name}: ${isFolder ? "folder" : "file"} refused: ${isFolder ? fr.slice(0, -1) : fr}: ${why}`,
+      };
+    }
+    const what = got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : "file";
+    const size = fileSizeWords(outSize(got)) + (got.entries ? `, ${got.entries.length} file${got.entries.length === 1 ? "" : "s"}` : "");
+    const sha = `sha256 ${got.sha256.slice(0, 16)}`;
+    // Part B: the files a packed page leaves out, named to the Prop (a script that loads them by name finds nothing).
+    const tail = leftOutWords(got.leftOut);
+    // Ruling R2: a page always waits (fileGoesByRule), and the Prop is told so as it writes the request.
+    if (got.kind === "page") {
+      return {
+        note: `[OUTBOX ${rel}: ${s}, ${size}. A page always waits for the operator's approval, whatever the rule for its text. Nothing more to do for it.${tail}]`,
+        audit: `${name}: ${s}, ${size}, ${sha}: a page: waits for approval`,
+      };
+    }
+    if (outboxAutoSends(parsed.item, g)) {
+      const cap = parsed.item.kind === "telegram" ? g.telegram?.cap ?? mineDailyCap : parsed.item.kind === "email" ? g.email?.cap ?? mineDailyCap : mineDailyCap;
+      if (got.link) {
+        return {
+          note: `[OUTBOX ${rel}: ${s}, ${size}. Its ${what} holds an outside address (http://, https:// or www.), so it waits for the operator's approval. Nothing more to do for it.${tail}]`,
+          audit: `${name}: ${s}, ${size}, ${sha}: its ${what} holds an outside address: waits for approval`,
+        };
+      }
+      if (held) return { note: `[OUTBOX ${rel}: ${s}, ${size}; held until this task ends, then the courier sends it with its ${what} without waiting for the operator's approval (up to ${cap} a day).${heldTail}${tail}]`, audit: `${name}: ${s}, ${size}, ${sha}: held until the task ends, then sent without approval` };
+      const why = files?.byRule ? files.byRule(got, name, raw) : `its ${what} could not be handed to the courier here`;
+      if (!why) return { note: `[OUTBOX ${rel}: ${s}, ${size}; the courier sends it shortly with its ${what} without waiting for the operator's approval (up to ${cap} a day). Nothing more to do for it.${tail}]`, audit: `${name}: ${s}, ${size}, ${sha}: sends without approval` };
+      return { note: `[OUTBOX ${rel}: ${s}, ${size}. It waits for the operator's approval (${why}). Nothing more to do for it.${tail}]`, audit: `${name}: ${s}, ${size}, ${sha}: waits for approval: ${why}` };
+    }
+    return {
+      note: `[OUTBOX ${rel}: ${s}, ${size}, waiting for the operator's approval. Nothing more to do for it.${tail}]`,
+      audit: `${name}: ${s}, ${size}, ${sha}: waits for approval`,
     };
   }
   if (parsed.item.kind === "notify") {
@@ -569,6 +753,9 @@ export function outboxRequestCheck(
   return { note: `[OUTBOX ${rel}: ${s}, waiting for the operator's approval. Nothing more to do for it.]`, audit: `${name}: ${s}` };
 }
 
+/** Files: a file's size in words: KB under a megabyte, else MB to one decimal. */
+const fileSizeWords = (n: number) => n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : mbWords(n);
+
 /** v12.85: megabytes to one decimal, for words a person or a model reads (the courier's own mb()). */
 const mbWords = (n: number) => (n / (1024 * 1024)).toFixed(1) + " MB";
 
@@ -589,7 +776,9 @@ export function videoOverCap(item: OutboxItem, bytes: number): string | null {
 /** One line for the audit and the alert: where it goes, never what it says. */
 export function outboxSummary(item: OutboxItem): string {
   // v12.53: which file goes with it, when one does. A path, never content. v12.85: an image's, or a video's.
-  const pic = item.kind !== "notify" && item.image ? ` with the image ${item.image}` : item.kind !== "notify" && item.video ? ` with the video ${item.video}` : "";
+  const pic = item.kind !== "notify" && item.image ? ` with the image ${item.image}` : item.kind !== "notify" && item.video ? ` with the video ${item.video}`
+    : item.kind !== "notify" && item.gif ? ` with a GIF of ${item.gif}`
+    : item.kind !== "notify" && item.kind !== "slack" && item.file ? ` with the file ${item.file}` : item.kind !== "notify" && item.kind !== "slack" && item.folder ? ` with the folder ${item.folder}` : "";
   if (item.kind === "email") return `email to ${item.to.length ? item.to.join(", ") : "the operator"} · ${item.subject}${pic}`;
   if (item.kind === "message") return `Discord message to ${item.to} (${item.text.length} chars)${pic}`;
   if (item.kind === "telegram") return `Telegram message (${item.text.length} chars)${pic}`;
@@ -605,6 +794,10 @@ export interface OutboxImageRow { rel: string; bytes: number; ext: string; sha25
 /** v12.85: what OUTBOX shows of the video a pending request names: where it is, how large, and the hash of the bytes read
  *  just now, which an approval must name (no player here: the operator approves the file as it was listed). */
 export interface OutboxVideoRow { rel: string; bytes: number; sha256: string }
+/** Files: what OUTBOX shows of the file a pending request names: where it is, whether it goes as a text file or as a locked
+ *  page, the name and size it goes under, and the hash of those bytes as they were read just now. The approval names the
+ *  hash its own window showed (the file endpoint), which is the same read again. */
+export interface OutboxFileRow { rel: string; kind: "text" | "page" | "folder" | "sound"; name: string; bytes: number; sha256: string; link?: true; packed?: number; files?: number; manifest?: string }
 
 /** Pending requests (top-level outbox/*.json) with their parse verdicts, and
  *  counts of the decided folders. A well-formed request this project may not
@@ -615,8 +808,14 @@ export function outboxList(
   image?: (rel: string) => OutImage | { error: string },
   // v12.85: what reads the video a request names, the same way. Absent, such a request is blocked, never waved through.
   video?: (rel: string) => OutVideo | ListedVideo | { error: string },
-): { pending: { name: string; bytes: number; at: number; item?: OutboxItem; error?: string; blocked?: string; auto?: true; image?: OutboxImageRow; video?: OutboxVideoRow; sha256?: string }[]; counts: Record<string, number> } {
-  const pending: { name: string; bytes: number; at: number; item?: OutboxItem; error?: string; blocked?: string; auto?: true; image?: OutboxImageRow; video?: OutboxVideoRow; sha256?: string }[] = [];
+  // Next version: what finds the recording of the page a request names as a GIF, by the request's file name and text.
+  // Absent, such a request is blocked, never waved through.
+  gif?: GifReader,
+  // Files: what the reader read and prepared of the file a request names (the endpoint reads them first). Absent, such a
+  // request is blocked, never waved through.
+  file?: (rel: string) => PreparedOut | { error: string },
+): { pending: PendingRow[]; counts: Record<string, number> } {
+  const pending: PendingRow[] = [];
   const counts: Record<string, number> = {};
   const dir = safeTarget(root, OUTBOX_DIR);
   if (!dir || !isDir(dir)) return { pending, counts };
@@ -630,7 +829,7 @@ export function outboxList(
     if (!e.isFile || !OUTBOX_NAME_RE.test(e.name)) continue;
     const abs = joinPath(dir, e.name);
     const st = statSafe(abs);
-    const row: { name: string; bytes: number; at: number; item?: OutboxItem; error?: string; blocked?: string; auto?: true; image?: OutboxImageRow; video?: OutboxVideoRow; sha256?: string } = { name: e.name, bytes: st?.size ?? 0, at: st?.mtime?.getTime() ?? 0 };
+    const row: PendingRow = { name: e.name, bytes: st?.size ?? 0, at: st?.mtime?.getTime() ?? 0 };
     try {
       const raw = Deno.readTextFileSync(abs);
       // v12.69 (S3): the hash of exactly this text. The page shows this text and sends the hash back with an approval;
@@ -642,8 +841,9 @@ export function outboxList(
         const why = outboxGrantVerdict(parsed.item, grants);
         if (why) row.blocked = why;
         // v12.53: a request that names an image shows it, or says why it cannot go (and cannot be approved).
-        else if (parsed.item.kind !== "notify" && parsed.item.image) {
-          const pic = imageOfRow(parsed.item.image, image);
+        else if (parsed.item.kind !== "notify" && (parsed.item.image || parsed.item.gif)) {
+          // Next version: a GIF's picture is its recording; a request with none cannot be approved, and says why.
+          const pic = parsed.item.gif ? gifOfRow(e.name, raw, parsed.item.gif, gif) : imageOfRow(parsed.item.image!, image);
           if ("blocked" in pic) row.blocked = pic.blocked;
           else {
             row.image = pic.image;
@@ -656,6 +856,16 @@ export function outboxList(
           const clip = videoOfRow(parsed.item, video);
           if ("blocked" in clip) row.blocked = clip.blocked; else row.video = clip.video;
         }
+        // Files: a request that names a file shows what goes, or says why it cannot go. `auto` only by the rule, and the
+        // endpoint takes it away again unless the courier holds PROMPIT's ticket for exactly these bytes.
+        else if (docOf(parsed.item)) {
+          const f = fileOfRow(parsed.item, file);
+          if ("blocked" in f) row.blocked = f.blocked;
+          else {
+            row.file = f.file;
+            if (outboxAutoSends(parsed.item, grants) && !f.file.link) row.auto = true;
+          }
+        }
         // v12.36: a message the courier will send without approval is said so on its row.
         else if (outboxAutoSends(parsed.item, grants)) row.auto = true;
       } else row.error = parsed.error;
@@ -664,6 +874,21 @@ export function outboxList(
   }
   pending.sort((a, b) => a.at - b.at);
   return { pending, counts };
+}
+
+/** One pending row of OUTBOX. */
+export interface PendingRow { name: string; bytes: number; at: number; item?: OutboxItem; error?: string; blocked?: string; auto?: true; image?: OutboxImageRow; video?: OutboxVideoRow; file?: OutboxFileRow; sha256?: string }
+
+/** Files: what a row of OUTBOX says of the file its request names: what goes, or why it cannot (and so cannot be
+ *  approved). One for the waiting rows and the held ones. */
+function fileOfRow(item: OutboxItem, file?: (rel: string) => PreparedOut | { error: string }): { blocked: string } | { file: OutboxFileRow } {
+  const rel = docOf(item) ?? "";
+  const got = file ? file(rel) : { error: "files cannot be checked here" };
+  if ("error" in got) return { blocked: `${docWords(rel)}: ${got.error}` };
+  // Part C: a zip larger than its connector carries cannot be approved; said on the row. Part D: a speech file too.
+  const over = capped(got) ? videoOverCap(item, outSize(got)) : null;
+  if (over) return { blocked: `${docWords(rel)}: ${over}` };
+  return { file: { rel: got.rel, kind: got.kind, name: got.name, bytes: outSize(got), sha256: got.sha256, ...(got.link ? { link: true as const } : {}), ...(got.packed?.length ? { packed: got.packed.length } : {}), ...(got.entries ? { files: got.entries.length, manifest: got.manifest } : {}) } };
 }
 
 /** The decision: move the request into approved/ (re-serialised to exactly
@@ -677,7 +902,22 @@ export interface DecideImage {
   freeze: (img: OutImage) => { ok: true } | { ok: false; error: string };
   /** The hash of the bytes the page SHOWED the operator (what the preview endpoint served it), or "". */
   shown: string;
+  /** Next version: finds the recording of the page a request names as a GIF (its picture), by the request's file name and
+   *  text. Absent, such a request cannot be approved. */
+  gif?: GifReader;
 }
+
+/** Files: the file check of an approval, handed in beside the video's. `read` is what the reader read and prepared just
+ *  now (the endpoint reads it before it decides); `shown` the hash of the bytes the approve window showed. */
+export interface DecideFile {
+  read: (rel: string) => PreparedOut | { error: string };
+  freeze: (f: PreparedOut) => { ok: true } | { ok: false; error: string };
+  shown: string;
+}
+
+/** Next version: what finds a GIF request's recording: (the request's file name, its text, the page) to the GIF, or why
+ *  there is none. */
+export type GifReader = (name: string, raw: string, page: string) => OutImage | { error: string };
 
 /** v12.85: the video check of an approval, handed in beside the image's. */
 export interface DecideVideo {
@@ -698,6 +938,8 @@ export function outboxDecide(
   shownRequest = "",
   // v12.85: for a request that names a video. Without it such a request cannot be approved.
   video?: DecideVideo,
+  // Files: for a request that names a file. Without it such a request cannot be approved.
+  file?: DecideFile,
 ): { ok: boolean; error?: string; summary?: string } {
   if (!OUTBOX_NAME_RE.test(name)) return { ok: false, error: "not an outbox file name" };
   const src = safeTarget(root, `${OUTBOX_DIR}/${name}`);
@@ -729,20 +971,52 @@ export function outboxDecide(
   if (exists(dst)) return { ok: false, error: `no free name in ${folder}/` };
   // v12.53: the image, at the approval (approvedPicture, below): read once more, the very bytes the operator was shown,
   // frozen for the courier. The record names them by hash.
-  const pic = approvedPicture(decision, parsed, img);
+  const pic = approvedPicture(decision, parsed, img, name, raw);
   if (!pic.ok) return { ok: false, error: pic.error };
   // v12.85: the video, at the approval (approvedVideo, below), the same way: read once more, the very bytes OUTBOX listed,
   // frozen for the courier, named by hash in the record.
   const clip = approvedVideo(decision, parsed, video);
   if (!clip.ok) return { ok: false, error: clip.error };
+  // Files: the file, at the approval (approvedFile, below), the same way.
+  const doc = approvedFile(decision, parsed, file);
+  if (!doc.ok) return { ok: false, error: doc.error };
   const record = "item" in parsed
-    ? { ...parsed.item, ...(pic.frozen ?? {}), ...(clip.frozen ?? {}), decided: decision, decided_at: new Date().toISOString(), decided_by: "operator", note: note.slice(0, 500), request_sha256: sha256HexSync(raw) }
+    ? { ...parsed.item, ...(pic.frozen ?? {}), ...(clip.frozen ?? {}), ...(doc.frozen ?? {}), decided: decision, decided_at: new Date().toISOString(), decided_by: "operator", note: note.slice(0, 500), request_sha256: sha256HexSync(raw) }
     : { kind: "malformed", error: parsed.error, decided: decision, decided_at: new Date().toISOString(), decided_by: "operator", note: note.slice(0, 500), request_sha256: sha256HexSync(raw), original: raw.slice(0, 4000) };
   try {
     writeFileAtomic(dst, JSON.stringify(record, null, 2) + "\n");
     Deno.removeSync(src);
   } catch (e) { return { ok: false, error: `could not file the decision: ${(e as Error).message}` }; }
-  return { ok: true, ...("item" in parsed ? { summary: outboxSummary(parsed.item) + frozenWords(pic.frozen) + frozenVideoWords(clip.frozen) } : {}) };
+  return { ok: true, ...("item" in parsed ? { summary: outboxSummary(parsed.item) + frozenWords(pic.frozen) + frozenVideoWords(clip.frozen) + frozenFileWords(doc.frozen) } : {}) };
+}
+
+/** Files: what an approved record names its file by: its hash, what it is, its size, and the name it goes under. */
+type FrozenDoc = { file_sha256: string; file_ext: SentExt; file_bytes: number; file_name: string; file_count?: number };
+
+/** Files: the file check of an approval, ONE for both doors (outboxDecide, heldDecide), as approvedVideo is for a video.
+ *  The file is read once more, through the reader, by the caller; it must be the very bytes the approve window showed (a
+ *  model may have changed it since); and THOSE bytes are frozen in the courier's own folder. A rejection, and a request
+ *  that names no file, need none of it (`frozen: null`). */
+function approvedFile(decision: "approve" | "reject", parsed: { item: OutboxItem } | { error: string }, f?: DecideFile): { ok: false; error: string } | { ok: true; frozen: FrozenDoc | null } {
+  const ref = decision === "approve" && "item" in parsed ? docOf(parsed.item) : undefined;
+  if (!ref || !("item" in parsed)) return { ok: true, frozen: null };
+  if (!f) return { ok: false, error: "cannot approve: this request names a file, and no file check was handed in" };
+  const got = f.read(ref);
+  if ("error" in got) return { ok: false, error: `cannot approve: ${docWords(ref)}: ${got.error}` };
+  // Part C: a folder's approval names its manifest (each file's path, size and hash), which the window listed.
+  if (!f.shown || f.shown !== (got.manifest ?? got.sha256)) return { ok: false, error: `cannot approve: the ${got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : "file"} is not the one shown here (it changed since it was opened, or was not opened yet). Look at it again, then approve` };
+  const over = capped(got) ? videoOverCap(parsed.item, outSize(got)) : null;
+  if (over) return { ok: false, error: `cannot approve: ${docWords(ref)}: ${over}` };
+  // Part D: a speech file is read in full for its approval (the video's path), never approved from its digest alone.
+  if (got.kind === "sound" && (got.bytes.length !== got.size || !got.size)) return { ok: false, error: `cannot approve: ${docWords(ref)}: it was not read in full for this approval` };
+  const kept = f.freeze(got);
+  if (!kept.ok) return { ok: false, error: `cannot approve: ${kept.error}` };
+  return { ok: true, frozen: { file_sha256: got.sha256, file_ext: got.ext, file_bytes: got.bytes.length, file_name: got.name, ...(got.entries ? { file_count: got.entries.length } : {}) } };
+}
+
+/** Files: how a decision's summary names the file bytes that were approved. */
+function frozenFileWords(f: FrozenDoc | null): string {
+  return f ? ` (sha256 ${f.file_sha256.slice(0, 16)}, ${f.file_bytes} bytes${f.file_count ? `, ${f.file_count} files` : ""})` : "";
 }
 
 /** v12.69 (S3): an approval is of the text the operator was SHOWN. The request is a file the model may rewrite at any
@@ -762,11 +1036,14 @@ type FrozenPicture = { image_sha256: string; image_ext: string; image_bytes: num
  *  have changed the file since, or between the list and the look); and THOSE bytes are frozen where the courier sends
  *  them from, so nothing a model does to the project afterwards changes what goes. A rejection, and a request that names
  *  no image, need none of it (`frozen: null`). */
-function approvedPicture(decision: "approve" | "reject", parsed: { item: OutboxItem } | { error: string }, img?: DecideImage): { ok: false; error: string } | { ok: true; frozen: FrozenPicture | null } {
-  if (!(decision === "approve" && "item" in parsed && parsed.item.kind !== "notify" && parsed.item.image)) return { ok: true, frozen: null };
+function approvedPicture(decision: "approve" | "reject", parsed: { item: OutboxItem } | { error: string }, img?: DecideImage, name = "", raw = ""): { ok: false; error: string } | { ok: true; frozen: FrozenPicture | null } {
+  if (!(decision === "approve" && "item" in parsed && hasPicture(parsed.item))) return { ok: true, frozen: null };
   if (!img) return { ok: false, error: "cannot approve: this request names an image, and no image check was handed in" };
-  const got = img.read(parsed.item.image);
-  if ("error" in got) return { ok: false, error: `cannot approve: its image ${parsed.item.image}: ${got.error}` };
+  // Next version: a GIF's picture is the recording PROMPIT made of its page for exactly this request.
+  const it = parsed.item as EmailItem | MessageItem | TelegramItem;
+  if (it.gif && !img.gif) return { ok: false, error: "cannot approve: this request names a GIF, and no GIF check was handed in" };
+  const got = it.gif ? img.gif!(name, raw, it.gif) : img.read(it.image!);
+  if ("error" in got) return { ok: false, error: it.gif ? `cannot approve: its GIF of ${it.gif}: ${got.error}` : `cannot approve: its image ${it.image}: ${got.error}` };
   if (!img.shown || img.shown !== got.sha256) return { ok: false, error: "cannot approve: the image is not the one shown here (it changed, or was not opened yet). Look at it again, then approve" };
   const kept = img.freeze(got);
   if (!kept.ok) return { ok: false, error: `cannot approve: ${kept.error}` };
@@ -802,6 +1079,13 @@ function approvedVideo(decision: "approve" | "reject", parsed: { item: OutboxIte
 /** v12.85: how a decision's summary names the video bytes that were approved. */
 function frozenVideoWords(f: FrozenClip | null): string {
   return f ? ` (sha256 ${f.video_sha256.slice(0, 16)}, ${f.video_bytes} bytes)` : "";
+}
+
+/** Next version: what a row says of the GIF its request names: its recording, shown as an image is, or why it cannot go. */
+function gifOfRow(name: string, raw: string, page: string, gif?: GifReader): { blocked: string } | { image: OutboxImageRow } {
+  const got = gif ? gif(name, raw, page) : { error: "GIFs cannot be checked here" };
+  if ("error" in got) return { blocked: `its GIF of ${page}: ${got.error}` };
+  return { image: { rel: page, bytes: got.bytes.length, ext: got.ext, sha256: got.sha256 } };
 }
 
 /** What a row of OUTBOX says of the image its request names: the picture, or why it cannot go (and so cannot be
@@ -1036,7 +1320,7 @@ export function dropHeld(h: HeldItem): void {
   if (dir) { try { Deno.removeSync(dir); } catch { /* it holds others */ } }
 }
 
-export interface HeldRow { key: string; name: string; task: number; state: "running" | "unfinished"; bytes: number; at: number; item?: OutboxItem; error?: string; blocked?: string; image?: OutboxImageRow; video?: OutboxVideoRow; sha256?: string }
+export interface HeldRow { key: string; name: string; task: number; state: "running" | "unfinished"; bytes: number; at: number; item?: OutboxItem; error?: string; blocked?: string; image?: OutboxImageRow; video?: OutboxVideoRow; file?: OutboxFileRow; sha256?: string }
 
 /** The held requests as OUTBOX shows them. `runningTask` is the Prop task in flight for this project, if any: its
  *  requests are "running" (sent when it ends, nothing to decide); every other task's are "unfinished" (it ended without
@@ -1048,6 +1332,10 @@ export function heldRows(
   // v12.85: and the video one names. None is ever held (a video never goes by itself), but a file found here is shown
   // and checked like a waiting one, never waved through.
   video?: (rel: string) => OutVideo | ListedVideo | { error: string },
+  // Next version: and the recording of a GIF one names (one held where the rule lets its picture go).
+  gif?: GifReader,
+  // Files: and the file one names, as for a waiting one.
+  file?: (rel: string) => PreparedOut | { error: string },
 ): HeldRow[] {
   return heldItems(project).map((h) => {
     const row: HeldRow = { key: `held/${h.task}/${h.name}`, name: h.name, task: h.task, state: runningTask === h.task ? "running" : "unfinished", bytes: h.bytes, at: h.at };
@@ -1061,13 +1349,17 @@ export function heldRows(
         if (why) row.blocked = why;
         // v12.54: a held request may name an image (one the operator's rule lets go with its text). It is shown as a
         // pending one is, or said why it cannot go.
-        else if (parsed.item.kind !== "notify" && parsed.item.image) {
-          const pic = imageOfRow(parsed.item.image, image);
+        else if (parsed.item.kind !== "notify" && (parsed.item.image || parsed.item.gif)) {
+          const pic = parsed.item.gif ? gifOfRow(h.name, raw, parsed.item.gif, gif) : imageOfRow(parsed.item.image!, image);
           if ("blocked" in pic) row.blocked = pic.blocked; else row.image = pic.image;
         }
         else if (parsed.item.kind !== "notify" && parsed.item.video) {
           const clip = videoOfRow(parsed.item, video);
           if ("blocked" in clip) row.blocked = clip.blocked; else row.video = clip.video;
+        }
+        else if (docOf(parsed.item)) {
+          const f = fileOfRow(parsed.item, file);
+          if ("blocked" in f) row.blocked = f.blocked; else row.file = f.file;
         }
       } else row.error = parsed.error;
     } catch (err) { row.error = `unreadable: ${(err as Error).message}`; }
@@ -1085,6 +1377,8 @@ export function heldDecide(
   shownRequest = "",
   // v12.85: for a held request that names a video, as for one waiting in outbox/.
   video?: DecideVideo,
+  // Files: for a held request that names a file, as for one waiting in outbox/.
+  file?: DecideFile,
 ): { ok: boolean; error?: string; summary?: string } {
   const m = /^held\/(\d{1,9})\/([^/]+)$/.exec(key);
   if (!m || !OUTBOX_NAME_RE.test(m[2])) return { ok: false, error: "not a held request" };
@@ -1105,11 +1399,13 @@ export function heldDecide(
   // when its task does not finish it is theirs to decide like any other held reply. The approval is the one a request
   // in outbox/ gets, by the same function (approvedPicture): the image read once more, the very bytes the page showed,
   // frozen for the courier.
-  const pic = approvedPicture(decision, parsed, img);
+  const pic = approvedPicture(decision, parsed, img, name, raw);
   if (!pic.ok) return { ok: false, error: pic.error };
   // v12.85: and its video, by the same function as a waiting request's (approvedVideo).
   const clip = approvedVideo(decision, parsed, video);
   if (!clip.ok) return { ok: false, error: clip.error };
+  const doc = approvedFile(decision, parsed, file);
+  if (!doc.ok) return { ok: false, error: doc.error };
   const folder = decision === "approve" ? "approved" : "rejected";
   const dstDir = safeTarget(root, `${OUTBOX_DIR}/${folder}`);
   if (!dstDir) return { ok: false, error: "the decided folder resolves outside the project" };
@@ -1118,11 +1414,11 @@ export function heldDecide(
   for (let n = 2; exists(dst) && n < 100; n++) dst = joinPath(dstDir, name.replace(/\.json$/, `-${n}.json`));
   if (exists(dst)) return { ok: false, error: `no free name in ${folder}/` };
   const stamp = { decided: decision, decided_at: new Date().toISOString(), decided_by: "operator", note: note.slice(0, 500), request_sha256: sha256HexSync(raw), held_task: task };
-  const record = "item" in parsed ? { ...parsed.item, ...(pic.frozen ?? {}), ...(clip.frozen ?? {}), ...stamp } : { kind: "malformed", error: parsed.error, ...stamp, original: raw.slice(0, 4000) };
+  const record = "item" in parsed ? { ...parsed.item, ...(pic.frozen ?? {}), ...(clip.frozen ?? {}), ...(doc.frozen ?? {}), ...stamp } : { kind: "malformed", error: parsed.error, ...stamp, original: raw.slice(0, 4000) };
   try {
     writeFileAtomic(dst, JSON.stringify(record, null, 2) + "\n");
     Deno.removeSync(src);
   } catch (e) { return { ok: false, error: `could not file the decision: ${(e as Error).message}` }; }
   try { Deno.removeSync(heldTaskDir(project, task)); } catch { /* it holds others */ }
-  return { ok: true, ...("item" in parsed ? { summary: outboxSummary(parsed.item) + frozenWords(pic.frozen) + frozenVideoWords(clip.frozen) } : {}) };
+  return { ok: true, ...("item" in parsed ? { summary: outboxSummary(parsed.item) + frozenWords(pic.frozen) + frozenVideoWords(clip.frozen) + frozenFileWords(doc.frozen) } : {}) };
 }

@@ -30,7 +30,7 @@
 
 import { joinPath, sha256HexBytes, isDir } from "./prompit_core.ts";
 import { safeTarget, canonicalRel } from "./prompit_paths.ts";
-import { CONNECTOR_IMAGE_MAX_BYTES, CONNECTOR_IMAGES_PER_MESSAGE } from "./prompit_state.ts";
+import { CONNECTOR_IMAGE_MAX_BYTES, CONNECTOR_IMAGES_PER_MESSAGE, CONNECTOR_FILE_IN_MAX_BYTES, CONNECTOR_FILES_IN_PER_MESSAGE } from "./prompit_state.ts";
 
 export const IMAGE_EXTS = ["png", "jpg", "gif", "webp"] as const;
 export type ImageExt = typeof IMAGE_EXTS[number];
@@ -77,6 +77,60 @@ export function inboxImageRe(stem: string): RegExp {
   return new RegExp(`^${stem.replace(/[^A-Za-z0-9]/g, "")}-([1-${CONNECTOR_IMAGES_PER_MESSAGE}])\\.(png|jpg|gif|webp)$`);
 }
 
+/** Files in: the name the courier gives the n-th text file of the message `stem`. Never a message's name (it is not digits,
+ *  or e and digits, then .json) and never a picture's (the f before the number). */
+export function inboxFileRe(stem: string): RegExp {
+  return new RegExp(`^${stem.replace(/[^A-Za-z0-9]/g, "")}-f([1-${CONNECTOR_FILES_IN_PER_MESSAGE}])\\.(txt|md|csv|json)$`);
+}
+
+/** Every name the courier gives a file beside the message `stem`: its pictures and its text files. What follows a message
+ *  (dropImagesOf, moveImagesOf) follows both. */
+function inboxAttachRe(stem: string): RegExp {
+  const s = stem.replace(/[^A-Za-z0-9]/g, "");
+  return new RegExp(`^${s}-(?:[1-${CONNECTOR_IMAGES_PER_MESSAGE}]\\.(?:png|jpg|gif|webp)|f[1-${CONNECTOR_FILES_IN_PER_MESSAGE}]\\.(?:txt|md|csv|json))$`);
+}
+
+/** Files in: a plain file's bytes when it is one, is no link, is within the file size, and is text (not empty, no NUL
+ *  byte, valid UTF-8); else why not. */
+function plainText(abs: string): { bytes: Uint8Array } | { error: string } {
+  let st: Deno.FileInfo | null = null;
+  try { st = Deno.lstatSync(abs); } catch { return { error: "it is not there" }; }
+  if (st.isSymlink || !st.isFile) return { error: "it is not a plain file" };
+  if (st.size === 0) return { error: "it is empty" };
+  if (st.size > CONNECTOR_FILE_IN_MAX_BYTES) return { error: "it is too large" };
+  let b: Uint8Array;
+  try { b = Deno.readFileSync(abs); } catch (e) { return { error: `it could not be read (${(e as Error).name})` }; }
+  if (b.length === 0 || b.length > CONNECTOR_FILE_IN_MAX_BYTES || b.includes(0)) return { error: "it is not text" };
+  try { new TextDecoder("utf-8", { fatal: true }).decode(b); } catch { return { error: "it is not UTF-8 text" }; }
+  return { bytes: b };
+}
+
+/** Files in: the text files of the message `stem` that are really there in `dir`, from the names its file lists (`files`),
+ *  each checked as messageImages checks a picture: named as the courier names one, a plain file within the size, and text
+ *  by its own bytes. Anything else is left out without a word. At most four. */
+export function messageFiles(dir: string, stem: string, o: Record<string, unknown>): string[] {
+  if (!/^[A-Za-z0-9]{1,40}$/.test(stem)) return [];
+  const re = inboxFileRe(stem);
+  const out: string[] = [];
+  for (const x of Array.isArray(o.files) ? o.files.slice(0, 16) : []) {
+    if (typeof x !== "string" || out.includes(x) || !re.test(x)) continue;
+    if ("error" in plainText(joinPath(dir, x))) continue;
+    out.push(x);
+    if (out.length >= CONNECTOR_FILES_IN_PER_MESSAGE) break;
+  }
+  return out;
+}
+
+/** Files in: the courier's notes about text files it did NOT take, cut and cleaned as image notes are. */
+export function messageFileNotes(o: Record<string, unknown>): string[] {
+  return messageImageNotes({ image_notes: o.file_notes });
+}
+
+/** A message's pictures and text files together, as carryImages takes them. */
+export function messageAttachments(dir: string, stem: string, o: Record<string, unknown>): string[] {
+  return [...messageImages(dir, stem, o), ...messageFiles(dir, stem, o)];
+}
+
 /** The images of the message `stem` that are really there in `dir`, from the names its file lists (`images`): each named
  *  as the courier names one, a plain file within the size, and what its name says by its own bytes. Anything else is left
  *  out without a word to the model: a name PROMPIT cannot stand behind is not passed on. At most four. */
@@ -111,19 +165,21 @@ export function messageImageNotes(o: Record<string, unknown>): string[] {
 /** Copy a routed message's images from the courier's folder into the Prop's inbox, each through a temp file and a rename,
  *  never over one already there. `names` are messageImages' (checked); each is named again for the message's file in the
  *  inbox (`dstStem`: an email e12 is 12.json there, so its first image is 12-1.png). Returns the names now in `dstDir`.
- *  The source files are left: dropImagesOf clears them with the message's own file. */
+ *  The source files are left: dropImagesOf clears them with the message's own file. Files in: a text file of messageFiles'
+ *  is carried the same way (12-f1.txt), checked again as text. */
 export function carryImages(srcDir: string, srcStem: string, dstDir: string, dstStem: string, names: string[]): string[] {
   const carried: string[] = [];
   if (!/^[A-Za-z0-9]{1,40}$/.test(dstStem)) return carried;
-  const re = inboxImageRe(srcStem);
+  const re = inboxImageRe(srcStem), rf = inboxFileRe(srcStem);
   for (const name of names) {
     const m = re.exec(name);
-    if (!m) continue;
-    const as = `${dstStem}-${m[1]}.${m[2]}`;
+    const f = m ? null : rf.exec(name);
+    if (!m && !f) continue;
+    const as = m ? `${dstStem}-${m[1]}.${m[2]}` : `${dstStem}-f${f![1]}.${f![2]}`;
     const dst = joinPath(dstDir, as);
     try { const st = Deno.lstatSync(dst); if (st.isFile && !st.isSymlink) carried.push(as); continue; } catch { /* not there yet */ }
-    const got = plainBytes(joinPath(srcDir, name));
-    if ("error" in got || imageKind(got.bytes) !== m[2]) continue;
+    const got = m ? plainBytes(joinPath(srcDir, name)) : plainText(joinPath(srcDir, name));
+    if ("error" in got || (m && imageKind(got.bytes) !== m[2])) continue;
     const tmp = `${dst}.${crypto.randomUUID().slice(0, 8)}.tmp`;
     try {
       Deno.writeFileSync(tmp, got.bytes);
@@ -136,16 +192,19 @@ export function carryImages(srcDir: string, srcStem: string, dstDir: string, dst
 
 /** What a routed message's file says of its images: the names now beside it, and the courier's notes about any it did
  *  not take. Spread into the file PROMPIT writes in the Prop's inbox; the courier's own `images` list is never copied. */
-export function routedImageFields(carried: string[], o: Record<string, unknown>): { images?: string[]; image_notes?: string[] } {
-  const notes = messageImageNotes(o);
-  return { ...(carried.length ? { images: carried } : {}), ...(notes.length ? { image_notes: notes } : {}) };
+export function routedImageFields(carried: string[], o: Record<string, unknown>): { images?: string[]; image_notes?: string[]; files?: string[]; file_notes?: string[] } {
+  const notes = messageImageNotes(o), fnotes = messageFileNotes(o);
+  // Files in: the text files carried (named -f<n>.<ext>) are listed apart from the pictures, with the courier's notes on theirs.
+  const docs = carried.filter((n) => /-f\d+\.(txt|md|csv|json)$/.test(n)), pics = carried.filter((n) => !docs.includes(n));
+  return { ...(pics.length ? { images: pics } : {}), ...(notes.length ? { image_notes: notes } : {}),
+    ...(docs.length ? { files: docs } : {}), ...(fnotes.length ? { file_notes: fnotes } : {}) };
 }
 
 /** Clear every image the courier wrote for the message `stem` out of `dir` (its own folder): the message was routed, ran
  *  as a command, or was dropped, and nothing reads them there again. */
 export function dropImagesOf(dir: string, stem: string): void {
   if (!/^[A-Za-z0-9]{1,40}$/.test(stem)) return;
-  const re = inboxImageRe(stem);
+  const re = inboxAttachRe(stem);   // Files in: its text files too
   try {
     for (const e of Deno.readDirSync(dir)) {
       if (e.isFile && re.test(e.name)) { try { Deno.removeSync(joinPath(dir, e.name)); } catch { /* next time */ } }
@@ -165,7 +224,8 @@ export function sweepOrphanImages(dir: string, now = Date.now()): number {
   try { entries = [...Deno.readDirSync(dir)]; } catch { return 0; }
   const messages = new Set(entries.filter((e) => e.isFile && e.name.endsWith(".json")).map((e) => e.name.slice(0, -5)));
   for (const e of entries) {
-    const m = e.isFile ? /^([A-Za-z0-9]{1,40})-[1-9]\.(png|jpg|gif|webp)$/.exec(e.name) : null;
+    // Files in: a text file (-f<n>.<ext>) left with no message goes the same way.
+    const m = e.isFile ? /^([A-Za-z0-9]{1,40})-(?:[1-9]\.(?:png|jpg|gif|webp)|f[1-9]\.(?:txt|md|csv|json))$/.exec(e.name) : null;
     if (!m || messages.has(m[1])) continue;
     const p = joinPath(dir, e.name);
     try {
@@ -180,7 +240,7 @@ export function sweepOrphanImages(dir: string, now = Date.now()): number {
 /** Move a settled message's images with its file (moveSettled): the same names, into the settled folder. */
 export function moveImagesOf(srcDir: string, dstDir: string, stem: string): void {
   if (!/^[A-Za-z0-9]{1,40}$/.test(stem)) return;
-  const re = inboxImageRe(stem);
+  const re = inboxAttachRe(stem);   // Files in: its text files too
   try {
     for (const e of Deno.readDirSync(srcDir)) {
       if (e.isFile && re.test(e.name)) { try { Deno.renameSync(joinPath(srcDir, e.name), joinPath(dstDir, e.name)); } catch { /* stays beside nothing: harmless */ } }
@@ -493,22 +553,46 @@ export function requestVideoPath(v: unknown): string | null {
 
 export interface OutVideo { rel: string; bytes: Uint8Array; sha256: string }
 
+/** Next version ("Prop: Record a page as a GIF"): the page a request names for PROMPIT to record as a GIF: an image's path
+ *  rules (requestImagePath), and a name ending in .html or .htm. "" when it names none; null when what it names is not one
+ *  PROMPIT will record. */
+export function requestGifPath(v: unknown): string | null {
+  const rel = requestImagePath(v);
+  if (rel === null || rel === "") return rel;
+  return /\.html?$/i.test(rel) ? rel : null;
+}
+
 /** The video a request names, read from the project. `fenced` is the project's own read rules, asked BEFORE anything is
  *  opened, as for an image (readOutImage): a file a model may not read is not one it may send. Then the name, safeTarget
  *  (inside the project, no link out of it), a plain file that is no link, its size before a byte is read, and its bytes,
  *  read through the handle that was opened and only if that is the very file lstat saw: a link swapped in between would be
  *  followed by the open, and is refused instead. A file that grew while it was read is refused too. */
 export function readOutVideo(root: string, rel: string, fenced: (rel: string) => string | null): OutVideo | { error: string } {
+  return readOutMedia(root, rel, fenced, WEBM_MEDIA);
+}
+
+/** What one kind of large file sent from a request is (a video; a speech file, prompit_outfiles.ts WAV_MEDIA): its name,
+ *  its first bytes, its cap, and the words for each. readOutVideo, listOutVideo and listOutVideoWith are these, for WebM.
+ *  `headOk` is given the first bytes (at least the reader digest's 64, or the whole file) and the file's whole size. */
+export interface OutMedia { nameRe: RegExp; nameWords: string; headOk: (b: Uint8Array, size: number) => boolean; headWords: string; max: number; capWords: string }
+export const WEBM_MEDIA: OutMedia = {
+  nameRe: /\.webm$/i, nameWords: "its name does not end in .webm", headOk: (b) => isWebm(b),
+  headWords: "it is not a WebM video (by its content, whatever its name)", max: VIDEO_OUT_MAX_BYTES, capWords: "a video",
+};
+
+/** readOutVideo's read, for any OutMedia: the read rules, the name, inside the project, a plain file and no link, the size
+ *  before a byte is read, the very file lstat saw, read to its end, then its first bytes. */
+export function readOutMedia(root: string, rel: string, fenced: (rel: string) => string | null, m: OutMedia): OutVideo | { error: string } {
   const why = fenced(rel);
   if (why) return { error: why };
-  if (!/\.webm$/i.test(rel)) return { error: "its name does not end in .webm" };
+  if (!m.nameRe.test(rel)) return { error: m.nameWords };
   const abs = safeTarget(root, rel);
   if (!abs) return { error: "it is not a file inside this project" };
   let st: Deno.FileInfo;
   try { st = Deno.lstatSync(abs); } catch { return { error: "it is not there" }; }
   if (st.isSymlink || !st.isFile) return { error: "it is not a plain file" };
   if (st.size === 0) return { error: "it is empty" };
-  if (st.size > VIDEO_OUT_MAX_BYTES) return { error: `it is ${mbOf(st.size)}; a video may be ${mbOf(VIDEO_OUT_MAX_BYTES)} at most` };
+  if (st.size > m.max) return { error: `it is ${mbOf(st.size)}; ${m.capWords} may be ${mbOf(m.max)} at most` };
   let bytes: Uint8Array;
   let f: Deno.FsFile | null = null;
   try {
@@ -527,7 +611,7 @@ export function readOutVideo(root: string, rel: string, fenced: (rel: string) =>
     if (at !== bytes.length || f.readSync(new Uint8Array(1)) !== null) return { error: "it changed while it was read" };
   } catch (e) { return { error: `it could not be read (${(e as Error).name})` }; }
   finally { try { f?.close(); } catch { /* closed already */ } }
-  if (!isWebm(bytes)) return { error: "it is not a WebM video (by its content, whatever its name)" };
+  if (!m.headOk(bytes, bytes.length)) return { error: m.headWords };
   const sha256 = sha256HexBytes(bytes);
   rememberListedVideo(abs, st, sha256);
   return { rel, bytes, sha256 };
@@ -589,20 +673,30 @@ export async function listOutVideoWith(
   rel: string,
   digest: (abs: string) => Promise<{ size: number; sha256: string; head: Uint8Array } | { error: string }>,
 ): Promise<{ rel: string; size: number; sha256: string } | { error: string }> {
-  if (!/\.webm$/i.test(rel)) return { error: "its name does not end in .webm" };
+  return await listOutMediaWith(root, rel, digest, WEBM_MEDIA);
+}
+
+/** listOutVideoWith's check, for any OutMedia. */
+export async function listOutMediaWith(
+  root: string,
+  rel: string,
+  digest: (abs: string) => Promise<{ size: number; sha256: string; head: Uint8Array } | { error: string }>,
+  m: OutMedia,
+): Promise<{ rel: string; size: number; sha256: string } | { error: string }> {
+  if (!m.nameRe.test(rel)) return { error: m.nameWords };
   const abs = safeTarget(root, rel);
   if (!abs) return { error: "it is not a file inside this project" };
   let st: Deno.FileInfo;
   try { st = Deno.lstatSync(abs); } catch { return { error: "it is not there" }; }
   if (st.isSymlink || !st.isFile) return { error: "it is not a plain file" };
   if (st.size === 0) return { error: "it is empty" };
-  if (st.size > VIDEO_OUT_MAX_BYTES) return { error: `it is ${mbOf(st.size)}; a video may be ${mbOf(VIDEO_OUT_MAX_BYTES)} at most` };
+  if (st.size > m.max) return { error: `it is ${mbOf(st.size)}; ${m.capWords} may be ${mbOf(m.max)} at most` };
   const known = settledVideo(st) ? listedVideos.get(videoIdentity(abs, st)) : undefined;
   if (known) return { rel, size: st.size, sha256: known };
   const got = await digest(abs);
   if ("error" in got) return got;
   if (got.size !== st.size) return { error: "it changed while it was read" };
-  if (!isWebm(got.head)) return { error: "it is not a WebM video (by its content, whatever its name)" };
+  if (!m.headOk(got.head, got.size)) return { error: m.headWords };
   let after: Deno.FileInfo;
   try { after = Deno.lstatSync(abs); } catch { return { error: "it changed while it was read" }; }
   if (after.isSymlink || !after.isFile || videoIdentity(abs, after) !== videoIdentity(abs, st)) return { error: "it changed while it was read" };

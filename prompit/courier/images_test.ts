@@ -692,12 +692,28 @@ Deno.test("email v12.53: a hand-written mail route never sends a request that na
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });
 
+Deno.test("email (GIF): a hand-written mail route never sends a request that names a GIF of a page, approved or waiting on its auto-approve list (it would go without the GIF)", async () => {
+  assert(/carries a GIF/.test((parseApproved(emApproved({ to: ["a@b.co"], gif: "game/index.html" })) as { error: string }).error));
+  assert("item" in parseApproved(emApproved({ to: ["a@b.co"] })), "VALIDITY: the same request without one is deliverable");
+  const dir = tmp(); const outbox = dir + "outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${outbox}/pending.json`, JSON.stringify({ kind: "email", to: ["a@b.co"], subject: "s", body: "b", gif: "game/index.html" }));
+    Deno.writeTextFileSync(`${outbox}/plain.json`, JSON.stringify({ kind: "email", to: ["a@b.co"], subject: "s", body: "b" }));
+    let sends = 0;
+    const r = await deliverOutbox({ outbox, allow_to: ["a@b.co"], auto_approve_to: ["a@b.co"] }, { host: "x", port: 465, user: "u", pass: "p", from: "f@x.co" }, () => { sends++; return Promise.resolve({ ok: true as const, reply: "250" }); });
+    assertEquals(sends, 1, "VALIDITY: the plain one on the same list went");
+    assertEquals(r.sent.length, 1);
+    assert(exists(`${outbox}/pending.json`) && !exists(`${outbox}/plain.json`), "the one that names a GIF is left for the operator");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
 /* ---- v12.54: an image that goes by the operator's rule ------------------------------------------------------------------
  * Appended tests. They use the helpers above (tmp, pic, same, ls, readJson, exists, frozen, connFile, uploads, tgSettings, tg,
  * tgUploads, emSettings, mailbox, placed) and add their own below. Every negative case runs the same fixture as the positive
  * one with ONE thing wrong, and each test opens with the positive as its VALIDITY line, so a refusal cannot be a fixture that
  * never ran. */
-import { ruleTicketName, ruleImage, ruledImage, RULE_TICKETS_DIR, RULE_PROJECT_MAX } from "./images.ts";
+import { ruleTicketName, ruleImage, ruledImage, RULE_TICKETS_DIR, RULE_PROJECT_MAX, namesGif } from "./images.ts";
 import type { TelegramState } from "./telegram.ts";
 import type { DiscordDay, DiscordRoute } from "./discord.ts";
 
@@ -993,6 +1009,45 @@ Deno.test("telegram v12.54: a Prop whose project name is longer than 60 characte
     const y = await tg54Pass(dir, { members, default: long });
     assertEquals([y.u.calls.length, exists(`${outbox}/${fy.name}`)], [0, true], "left in the outbox");
   } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("telegram (GIF): a waiting request that names a GIF of a page is a picture: by the rule it goes only with PROMPIT's ticket, as the frozen picture; without one, or beside an image, it waits and never goes as its words alone", async () => {
+  // What every connector asks: the GIF is a picture, so the image rules hold it (namesImage), and the rule needs exactly one.
+  assertEquals([namesGif({ gif: "game/index.html" }), namesGif({ gif: "" }), namesGif({ gif: null }), namesGif({ image: "a.png" })], [true, false, false, false]);
+  assertEquals([namesImage({ kind: "message", to: "me", text: "t", gif: "game/index.html" }), namesImage({ kind: "message", to: "me", text: "t" })], [true, false]);
+  const GIF_REQ = { kind: "telegram", text: "the game, by the rule", gif: "game/index.html" };
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    const fx = await r54Fixture(dir, outbox, "pip", GIF_REQ);
+    Deno.writeTextFileSync(`${outbox}/z-plain.json`, JSON.stringify(TG54_PLAIN));
+    const x = await tg54Pass(dir);
+    assertEquals(x.u.calls.map((c) => c.method), ["sendPhoto"], "with the ticket: the frozen picture, by itself");
+    assertEquals(x.texts, ["@pip: plain sibling"], "VALIDITY: the auto path ran, and the request's words did not go alone");
+    assert(same(new Uint8Array(await (x.u.calls[0].form.get("photo") as File).arrayBuffer()), fx.png), "the FROZEN bytes");
+    assertEquals((readJson(`${outbox}/sent/${fx.name}`).courier as { image_by: string }).image_by, "rule");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+  // The approval path: what PROMPIT writes when the operator approves one (the request as written, and the recording it froze,
+  // named by hash) goes as the frozen GIF, a file, exactly as an approved image does.
+  const ad = tmp(); const aob = ad + "pip/outbox";
+  try {
+    Deno.mkdirSync(aob + "/approved", { recursive: true });
+    const gif = pic("gif", 2000), gsha = await frozen(ad, gif, "gif");
+    Deno.writeTextFileSync(`${aob}/approved/g.json`, tgApproved({ gif: "game/index.html", image_sha256: gsha, image_ext: "gif", image_bytes: gif.length }));
+    const t = tg([]), u = tgUploads();
+    await telegramPass(ad, tgSettings(ad), TG, undefined, TNOW, t.call, all, { upload: u.upload });
+    assertEquals([u.calls.map((c) => c.method), t.calls.filter((c) => c.method === "sendMessage").length], [["sendDocument"], 0], "approved: the frozen GIF as a file, never the words alone");
+    assert(same(new Uint8Array(await (u.calls[0].form.get("document") as File).arrayBuffer()), gif), "the FROZEN bytes");
+  } finally { Deno.removeSync(ad, { recursive: true }); }
+  for (const [why, req, o] of [["no ticket", GIF_REQ, { ticket: false }], ["a GIF beside an image", { ...GIF_REQ, image: "shots/page.png" }, {}]] as [string, Record<string, unknown>, R54Fx][]) {
+    const d = tmp(); const ob = d + "pip/outbox";
+    try {
+      const fx = await r54Fixture(d, ob, "pip", req, o);
+      Deno.writeTextFileSync(`${ob}/z-plain.json`, JSON.stringify(TG54_PLAIN));
+      const x = await tg54Pass(d);
+      assertEquals([x.u.calls.length, x.texts], [0, ["@pip: plain sibling"]], `${why}: nothing uploaded, and its words never went alone (VALIDITY: the plain one did)`);
+      assert(exists(`${ob}/${fx.name}`) && !exists(`${ob}/sent/${fx.name}`) && !exists(`${ob}/failed/${fx.name}`), `${why}: still waiting in the outbox`);
+    } finally { Deno.removeSync(d, { recursive: true }); }
+  }
 });
 
 Deno.test("telegram v12.54: without a switch, a ticket for exactly this request, or with anything a model could add, the image waits in the outbox: nothing uploaded, no failure reported", async () => {
@@ -1739,5 +1794,803 @@ Deno.test("email v12.85: a hand-written mail route never sends a request that na
     assertEquals([sends, r.sent], [1, ["plain.json"]], "VALIDITY: the plain one on the list went");
     assert(/carries a video/.test(r.failed[0]?.why ?? ""), JSON.stringify(r.failed));
     assert(exists(`${outbox}/pending.json`), "the pending one with a video is left for the operator");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+/* ---- Files: one text file or one locked page out with a reply (7 December 2026) ---- */
+import {
+  approvedFile, ruledFile, frozenFile, fileTicketName, sentName as courierSentName, namesFile,
+  FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, FILE_CAP_BYTES, DOC_EXTS, DOC_MIME,
+} from "./images.ts";
+
+/** Freeze `bytes` as PROMPIT does, under their own hash unless a test names another. */
+async function frozenDoc(dir: string, bytes: Uint8Array, ext: string, as?: string): Promise<string> {
+  const sha = as ?? await sha256Hex(bytes);
+  Deno.mkdirSync(dir + OUTBOX_FILES_DIR, { recursive: true });
+  Deno.writeFileSync(`${dir}${OUTBOX_FILES_DIR}/${sha}.${ext}`, bytes);
+  return sha;
+}
+/** PROMPIT's ticket for exactly the request `raw` named `name` of `project`, as prompit_outfiles.ts writeFileTicket writes it. */
+async function docTicket(dir: string, project: string, name: string, raw: string, sha: string, ext: string, bytes: number): Promise<void> {
+  const requestSha = await sha256Hex(te.encode(raw));
+  Deno.mkdirSync(`${dir}${OUTBOX_FILES_DIR}/${FILE_TICKETS_DIR}`, { recursive: true });
+  Deno.writeTextFileSync(`${dir}${OUTBOX_FILES_DIR}/${FILE_TICKETS_DIR}/${await fileTicketName(project, name, requestSha)}`,
+    JSON.stringify({ v: 1, project, name, request_sha256: requestSha, file_sha256: sha, file_ext: ext, file_bytes: bytes, at: TNOW.toISOString() }));
+}
+const PLAN = te.encode("# The plan\n\nStep one, then step two.\n");
+
+Deno.test("files: the courier sends a file only as PROMPIT froze it: by its hash, a plain file of real text, within what the connector takes and today's ten; by rule only with PROMPIT's ticket for exactly that request", async () => {
+  // Re-aimed (Part C): a folder's zip.
+  assertEquals([FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, [...DOC_EXTS]], [10, "outbox-files", "by-rule", ["txt", "md", "csv", "json", "html", "zip", "wav"]]);   // Re-aimed (Part D): a speech file
+  assertEquals(FILE_CAP_BYTES, { telegram: 50 * 1024 * 1024, discord: 20 * 1024 * 1024, email: 18 * 1024 * 1024 }, "a file is never more than the connector's video");
+  assertEquals(DOC_MIME.html, "text/html; charset=utf-8");
+  const dir = tmp();
+  try {
+    const sha = await frozenDoc(dir, PLAN, "md");
+    const o = { kind: "telegram", text: "x", file: "notes/plan.md", file_sha256: sha, file_ext: "md", file_bytes: PLAN.length };
+    const got = await approvedFile(dir, o, true, "Telegram", FILE_CAP_BYTES.telegram, 0);
+    assert(got && "file" in got && same(got.file.bytes, PLAN) && got.file.name === "plan.md" && got.file.ext === "md", JSON.stringify(got));
+    assertEquals(await approvedFile(dir, { kind: "telegram", text: "x" }, true, "Telegram", 1, 0), null, "none named, none sent");
+    const refused = async (over: Record<string, unknown>, on = true, today = 0) => {
+      const r = await approvedFile(dir, { ...o, ...over }, on, "Telegram", FILE_CAP_BYTES.telegram, today);
+      return r && "error" in r ? r.error : JSON.stringify(r);
+    };
+    assertEquals(await refused({}, false), "files are switched off for Telegram (DEPLOY, Telegram)");
+    assertEquals(await refused({ file_sha256: undefined }), "its file was not approved in PROMPIT's OUTBOX");
+    assertEquals(await refused({}, true, FILES_PER_DAY), "today's limit of 10 files through Telegram is reached, so it was not sent");
+    assertEquals(await refused({ image: "a.png" }), "a request carries one of image, video, file or folder, never two");   // Re-aimed (Part C)
+    assertEquals(await refused({ file_ext: "js" }), "the request's file is not named the way PROMPIT names one");
+    // Bytes swapped under the approved name, bytes that are not text, and a link in its place: none goes.
+    const other = "1".repeat(64);
+    await frozenDoc(dir, te.encode("not the plan"), "md", other);
+    assertEquals(await refused({ file_sha256: other }), "the file is not the one that was approved");
+    const bin = new Uint8Array([0x23, 0x00, 0x41]), bsha = await frozenDoc(dir, bin, "txt");
+    assertEquals(await refused({ file_sha256: bsha, file_ext: "txt" }), "the file is not the kind its name says");
+    let linked = false;
+    try { Deno.symlinkSync(`${dir}${OUTBOX_FILES_DIR}/${sha}.md`, `${dir}${OUTBOX_FILES_DIR}/${"2".repeat(64)}.md`); linked = true; } catch { /* Windows without the privilege */ }
+    if (linked) assertEquals(await refused({ file_sha256: "2".repeat(64) }), "the file PROMPIT kept for this request is not a plain file");
+    // Too large for the connector: the size is read before the bytes are.
+    const big = "3".repeat(64);
+    Deno.writeFileSync(`${dir}${OUTBOX_FILES_DIR}/${big}.md`, te.encode("#"));
+    Deno.truncateSync(`${dir}${OUTBOX_FILES_DIR}/${big}.md`, FILE_CAP_BYTES.discord + 1);
+    const r = await approvedFile(dir, { ...o, file_sha256: big }, true, "Discord", FILE_CAP_BYTES.discord, 0);
+    assertEquals(r && "error" in r ? r.error : "", "the file is 20.0 MB; Discord takes 20.0 MB at most");
+    // By rule: only with a ticket for exactly these request bytes, and the switch on, and room today.
+    const raw = JSON.stringify({ kind: "telegram", text: "the plan", file: "notes/plan.md" });
+    const req = te.encode(raw), po = JSON.parse(raw);
+    assertEquals(await ruledFile(dir, true, "pip", "a.json", req, po, FILE_CAP_BYTES.telegram, "Telegram", 0), null, "VALIDITY: no ticket yet, so it waits");
+    await docTicket(dir, "pip", "a.json", raw, sha, "md", PLAN.length);
+    const ok = await ruledFile(dir, true, "pip", "a.json", req, po, FILE_CAP_BYTES.telegram, "Telegram", 0);
+    assert(ok && ok.sha256 === sha && same(ok.file.bytes, PLAN), "the ticket's bytes");
+    assertEquals(await ruledFile(dir, false, "pip", "a.json", req, po, FILE_CAP_BYTES.telegram, "Telegram", 0), null, "switched off");
+    assertEquals(await ruledFile(dir, true, "pip", "a.json", req, po, FILE_CAP_BYTES.telegram, "Telegram", FILES_PER_DAY), null, "today's ten");
+    assertEquals(await ruledFile(dir, true, "other", "a.json", req, po, FILE_CAP_BYTES.telegram, "Telegram", 0), null, "another project's");
+    const edited = te.encode(raw.replace("the plan", "the plan, edited"));
+    assertEquals(await ruledFile(dir, true, "pip", "a.json", edited, JSON.parse(new TextDecoder().decode(edited)), FILE_CAP_BYTES.telegram, "Telegram", 0), null, "a request edited after its ticket has none");
+    assertEquals(await ruledFile(dir, true, "pip", "a.json", req, { ...po, file_sha256: sha }, FILE_CAP_BYTES.telegram, "Telegram", 0), null, "one carrying an approval's fields never goes by rule");
+    // The name it goes under: the request's own, held to [A-Za-z0-9._-]; a page always .html.
+    assertEquals([courierSentName("notes/plan.md", "md"), courierSentName("a/über plan.md", "md"), courierSentName("x/game.htm", "html"), courierSentName("x/.hidden.txt", "txt"), courierSentName("x/plan.md", "txt")],
+      ["plan.md", "_ber_plan.md", "game.html", "hidden.txt", "file.txt"]);
+    assert(namesFile({ file: "a.md" }) && namesFile({ file_sha256: sha }) && !namesFile({ file: "" }) && !namesFile({ text: "x" }));
+    assert("error" in await frozenFile(dir, sha, "md", "a.md", PLAN.length - 1, "Email"), "a cap smaller than the file refuses it");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("files (R2): the courier never sends a page by rule, on its own check: a hand-made ticket for a .html or .htm request, or one naming a page's bytes under a text file's name, sends nothing", async () => {
+  const dir = tmp();
+  try {
+    const page = te.encode("<!doctype html><p>play</p>");
+    const sha = await frozenDoc(dir, page, "html");
+    for (const file of ["game/index.html", "game/PLAY.HTM", "a.htm"]) {
+      const raw = JSON.stringify({ kind: "telegram", text: "the game", file });
+      await docTicket(dir, "pip", "p.json", raw, sha, "html", page.length);
+      assertEquals(await ruledFile(dir, true, "pip", "p.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0), null, file);
+      // The request's own name decides, whatever the ticket says it froze.
+      const tsha = await frozenDoc(dir, PLAN, "txt");
+      await docTicket(dir, "pip", "p.json", raw, tsha, "txt", PLAN.length);
+      assertEquals(await ruledFile(dir, true, "pip", "p.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0), null, file + " with a text file's ticket");
+    }
+    const raw = JSON.stringify({ kind: "telegram", text: "the plan", file: "notes/plan.txt" });
+    await docTicket(dir, "pip", "t.json", raw, sha, "html", page.length);
+    assertEquals(await ruledFile(dir, true, "pip", "t.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0), null, "a page's bytes under a text file's name");
+    // VALIDITY: the same hand-made ticket for a text file's own bytes goes.
+    const psha = await frozenDoc(dir, PLAN, "txt");
+    await docTicket(dir, "pip", "t.json", raw, psha, "txt", PLAN.length);
+    const ok = await ruledFile(dir, true, "pip", "t.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0);
+    assert(ok && ok.sha256 === psha, "a text file still goes by its ticket");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("telegram (files): an approved reply with a file goes by sendDocument, its text as the caption, the frozen bytes exactly under the request's own name; refused when off, never approved or over today's ten; by rule only with PROMPIT's ticket", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const sha = await frozenDoc(dir, PLAN, "md");
+    const on: Partial<TelegramSettings> = { files: true };
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, tgApproved({ text: "the plan", file: "notes/plan.md", file_sha256: sha, file_ext: "md", file_bytes: PLAN.length }));
+    const t1 = tg([]), u1 = tgUploads();
+    const r1 = await telegramPass(dir, tgSettings(dir, on), TG, undefined, TNOW, t1.call, all, { upload: u1.upload });
+    assertEquals([u1.calls.map((c) => c.method), t1.calls.filter((c) => c.method === "sendMessage").length, r1.state.sent, r1.state.files], [["sendDocument"], 0, 1, 1]);
+    const f = u1.calls[0].form;
+    assertEquals([[...f.keys()].sort(), f.get("caption")], [["caption", "chat_id", "document"], "@pip: the plan"]);
+    const d = f.get("document") as File;
+    assert(same(new Uint8Array(await d.arrayBuffer()), PLAN) && d.name === "plan.md" && d.type === "text/markdown; charset=utf-8", d.name + " " + d.type);
+    assertEquals([(r1.status.today as Record<string, unknown>).files, r1.status.files], [1, true]);
+    // Refused: nothing uploaded, no words in its place.
+    const cases: [string, Record<string, unknown>, Partial<TelegramSettings>, TelegramState | undefined, RegExp][] = [
+      ["off.json", { file: "x.md", file_sha256: sha, file_ext: "md" }, {}, undefined, /^files are switched off for Telegram \(DEPLOY, Telegram\)$/],
+      ["nosha.json", { file: "x.md" }, on, undefined, /^its file was not approved in PROMPIT's OUTBOX$/],
+      ["tenth.json", { file: "x.md", file_sha256: sha, file_ext: "md" }, on, { ...r1.state, files: FILES_PER_DAY }, /^today's limit of 10 files through Telegram is reached, so it was not sent$/],
+      ["long.json", { text: "x".repeat(TELEGRAM_CAPTION_TEXT_MAX + 1), file: "x.md", file_sha256: sha, file_ext: "md" }, on, undefined, /^text longer than 950 characters, the most that goes with a file$/],
+    ];
+    for (const [name, o, over, st, why] of cases) {
+      Deno.writeTextFileSync(`${outbox}/approved/${name}`, tgApproved(o));
+      const t = tg([]), u = tgUploads();
+      await telegramPass(dir, tgSettings(dir, over), TG, st, TNOW, t.call, all, { upload: u.upload });
+      assertEquals([u.calls.length, t.calls.filter((c) => c.method === "sendMessage").length], [0, 0], name);
+      const detail = String((readJson(`${outbox}/failed/${name}`).courier as { detail: string }).detail);
+      assert(why.test(detail), name + ": " + detail);
+    }
+    // By rule: approval off for Telegram and Files on. Without a ticket it waits; with PROMPIT's ticket it goes, said so.
+    const raw = JSON.stringify({ kind: "telegram", text: "the plan, by rule", file: "notes/plan.md" });
+    Deno.writeTextFileSync(`${outbox}/rule.json`, raw);
+    const t2 = tg([]), u2 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { ...on, auto_send: true }), TG, undefined, TNOW, t2.call, all, { upload: u2.upload });
+    assert(exists(`${outbox}/rule.json`) && u2.calls.length === 0 && t2.calls.filter((c) => c.method === "sendMessage").length === 0, "VALIDITY: without a ticket it waits, and its words do not go alone");
+    await docTicket(dir, "pip", "rule.json", raw, sha, "md", PLAN.length);
+    const t3 = tg([]), u3 = tgUploads();
+    const r3 = await telegramPass(dir, tgSettings(dir, { ...on, auto_send: true }), TG, undefined, TNOW, t3.call, all, { upload: u3.upload });
+    assertEquals([u3.calls.map((c) => c.method), r3.state.auto, r3.state.files], [["sendDocument"], 1, 1]);
+    const c = readJson(`${outbox}/sent/rule.json`).courier as Record<string, unknown>;
+    assertEquals([c.auto, c.file_sha256, c.file_by], [true, sha, "rule"]);
+    // One of PROMPIT's own answers never carries a file.
+    Deno.mkdirSync(dir + "telegram-out/approved", { recursive: true });
+    Deno.writeTextFileSync(dir + "telegram-out/approved/41.json", JSON.stringify({ kind: "reply", to: "telegram", text: "PROMPIT: ok", decided: "approve", decided_by: "operator", file_sha256: sha, file_ext: "md" }));
+    const t6 = tg([]), u6 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, on), TG, undefined, TNOW, t6.call, all, { upload: u6.upload });
+    assertEquals([u6.calls.length, t6.calls.filter((c) => c.method === "sendMessage").length], [0, 0]);
+    assert(/a file goes only with a Prop's message/.test(Deno.readTextFileSync(dir + "telegram-out/failed/41.json")));
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("discord (files): an approved message with a file is uploaded as its attachment, exactly the frozen bytes under the request's own name; refused when off; by rule only with PROMPIT's ticket", async () => {
+  const dir = tmp(); const outbox = dir + "proj/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const sha = await frozenDoc(dir, PLAN, "md");
+    const route = { project: "proj", outbox, allow: ["team", "me"] };
+    const hooks = { team: HOOK, me: HOOK };
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, approved({ file: "notes/plan.md", file_sha256: sha, file_ext: "md", file_bytes: PLAN.length }));
+    const u1 = uploads();
+    const r1 = await deliverDiscord(route, connFile({ files: true }), hooks, freshDiscordDay(), now, noPost, undefined, { dir, upload: u1.upload });
+    assertEquals([r1.sent, u1.calls.length, r1.day.files], [["a.json"], 1, 1]);
+    assert(same(u1.calls[0].img.bytes, PLAN) && u1.calls[0].img.name === "plan.md" && u1.calls[0].img.ext === "md", "the frozen bytes, under the request's own name");
+    assertEquals(u1.calls[0].body, { content: "here it is", allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS });
+    Deno.writeTextFileSync(`${outbox}/approved/off.json`, approved({ file: "x.md", file_sha256: sha, file_ext: "md" }));
+    const u2 = uploads();
+    const r2 = await deliverDiscord(route, connFile(), hooks, freshDiscordDay(), now, noPost, undefined, { dir, upload: u2.upload });
+    assertEquals([r2.sent, u2.calls.length], [[], 0]);
+    assert(/^files are switched off for Discord \(DEPLOY, Discord\)$/.test(r2.failed[0]?.why ?? ""), JSON.stringify(r2.failed));
+    // By rule: to Mine, whose messages go without approval. Without a ticket it waits; with one it goes.
+    const raw = JSON.stringify({ kind: "message", to: "me", text: "the plan", file: "notes/plan.md" });
+    Deno.writeTextFileSync(`${outbox}/rule.json`, raw);
+    const u3 = uploads();
+    const r3 = await deliverDiscord(route, connFile({ files: true }), hooks, freshDiscordDay(), now, noPost, undefined, { dir, upload: u3.upload });
+    assertEquals([r3.sent, u3.calls.length, r3.failed], [[], 0, []], "VALIDITY: without a ticket it waits, and no failure is reported");
+    assert(exists(`${outbox}/rule.json`));
+    await docTicket(dir, "proj", "rule.json", raw, sha, "md", PLAN.length);
+    const u4 = uploads();
+    const r4 = await deliverDiscord(route, connFile({ files: true }), hooks, freshDiscordDay(), now, noPost, undefined, { dir, upload: u4.upload });
+    assertEquals([r4.sent, u4.calls.length, r4.day.files], [["rule.json"], 1, 1]);
+    assertEquals((readJson(`${outbox}/sent/rule.json`).courier as Record<string, unknown>).file_by, "rule");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("email (files): an approved email with a file carries it as an attachment, the frozen bytes exactly, only to the operator's own address; a hand-written mail route never sends one", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const sha = await frozenDoc(dir, PLAN, "md");
+    const on: Partial<EmailSettings> = { files: true };
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, emApproved({ file: "notes/plan.md", file_sha256: sha, file_ext: "md", file_bytes: PLAN.length }));
+    const box = mailbox([]);
+    const r = await emailPass(dir, emSettings(dir, on), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, box.io, all, {});
+    assertEquals([box.sent.length, box.sent[0]?.to, r.state.files], [1, [OWNER], 1]);
+    const mime = box.sent[0].mime;
+    const boundary = /Content-Type: multipart\/mixed; boundary="([^"]+)"/.exec(mime)?.[1] ?? "";
+    const chunks = mime.split("--" + boundary);
+    assertEquals(chunks.length, 4, "the head, the text, the file, the close");
+    assert(/Content-Disposition: attachment; filename="plan\.md"/.test(chunks[2]) && /Content-Type: text\/markdown; charset=utf-8/.test(chunks[2]), chunks[2].slice(0, 200));
+    assert(same(base64Bytes(chunks[2].split("\r\n\r\n")[1], FILE_CAP_BYTES.email)!, PLAN), "the frozen bytes, exactly");
+    assert(!mime.includes("notes/plan.md"), "the path in the project is not in the mail");
+    for (const [name, o, over, why] of [
+      ["off.json", { file: "x.md", file_sha256: sha, file_ext: "md" }, {}, /files are switched off for Email \(DEPLOY, Email\)/],
+      ["else.json", { to: ["someone@example.org"], file: "x.md", file_sha256: sha, file_ext: "md" }, on, /sends only to your own addresses/],
+    ] as [string, Record<string, unknown>, Partial<EmailSettings>, RegExp][]) {
+      Deno.writeTextFileSync(`${outbox}/approved/${name}`, emApproved(o));
+      const b = mailbox([]);
+      await emailPass(dir, emSettings(dir, over), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, b.io, all, {});
+      assertEquals(b.sent.length, 0, name);
+      assert(why.test(Deno.readTextFileSync(`${outbox}/failed/${name}`)), name);
+    }
+    // A hand-written route: refused approved, and left pending whatever its auto-approve list says.
+    assert(/carries a file/.test((parseApproved(emApproved({ to: ["a@b.co"], file: "x.md" })) as { error: string }).error));
+    assert(/carries a file/.test((parseApproved(emApproved({ to: ["a@b.co"], file_sha256: sha })) as { error: string }).error));
+    const ro = dir + "route";
+    Deno.mkdirSync(ro + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${ro}/pending.json`, JSON.stringify({ kind: "email", to: ["a@b.co"], subject: "s", body: "b", file: "x.md" }));
+    Deno.writeTextFileSync(`${ro}/plain.json`, JSON.stringify({ kind: "email", to: ["a@b.co"], subject: "s", body: "b" }));
+    let sends = 0;
+    const rr = await deliverOutbox({ outbox: ro, allow_to: ["a@b.co"], auto_approve_to: ["a@b.co"] }, { host: "x", port: 465, user: "u", pass: "p", from: "f@x.co" }, () => { sends++; return Promise.resolve({ ok: true as const, reply: "250" }); });
+    assertEquals([sends, rr.sent], [1, ["plain.json"]], "VALIDITY: the plain one on the list went");
+    assert(exists(`${ro}/pending.json`), "the one with a file is left for the operator");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+/* ---- Files, Part C: a folder goes as one zip PROMPIT made ---- */
+import { docRefOf } from "./images.ts";
+
+/** A zip as PROMPIT's own writer lays one out (stored, one entry): a local header first, the end record last. */
+function zipOf(name: string, body: Uint8Array): Uint8Array {
+  const n = te.encode(name);
+  const lh = new Uint8Array(30 + n.length), ch = new Uint8Array(46 + n.length), end = new Uint8Array(22);
+  const lv = new DataView(lh.buffer), cv = new DataView(ch.buffer), ev = new DataView(end.buffer);
+  lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true); lv.setUint32(18, body.length, true); lv.setUint32(22, body.length, true); lv.setUint16(26, n.length, true); lh.set(n, 30);
+  cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true); cv.setUint32(20, body.length, true); cv.setUint32(24, body.length, true); cv.setUint16(28, n.length, true); ch.set(n, 46);
+  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, 1, true); ev.setUint16(10, 1, true); ev.setUint32(12, ch.length, true); ev.setUint32(16, lh.length + body.length, true);
+  const out = new Uint8Array(lh.length + body.length + ch.length + end.length);
+  out.set(lh, 0); out.set(body, lh.length); out.set(ch, lh.length + body.length); out.set(end, lh.length + body.length + ch.length);
+  return out;
+}
+
+Deno.test("files (folder): a request's folder goes as <its name>.zip, a zip by its first and last bytes, only as a zip PROMPIT froze; by Telegram's sendDocument, Discord's attachment and Email's attachment as application/zip; by rule only with PROMPIT's ticket; never by a hand-written mail route", async () => {
+  assertEquals(DOC_MIME.zip, "application/zip");
+  assertEquals([docRefOf({ folder: "games/Reports/" }), docRefOf({ file: "a.md" }), docRefOf({ file: "a.md", folder: "r" }), docRefOf({})], ["games/Reports.zip", "a.md", null, null]);
+  assert(namesFile({ folder: "r" }) && !namesFile({ folder: "" }), "a folder is a file the request names");
+  assertEquals([courierSentName("games/My Reports.zip", "zip"), courierSentName(docRefOf({ folder: "a/" }), "zip")], ["My_Reports.zip", "a.zip"]);
+  const ZIP = zipOf("rep/a.md", PLAN);
+  const dir = tmp();
+  try {
+    const sha = await frozenDoc(dir, ZIP, "zip");
+    const o = { kind: "telegram", text: "x", folder: "rep", file_sha256: sha, file_ext: "zip", file_bytes: ZIP.length };
+    const got = await approvedFile(dir, o, true, "Telegram", FILE_CAP_BYTES.telegram, 0);
+    assert(got && "file" in got && same(got.file.bytes, ZIP) && got.file.name === "rep.zip" && got.file.ext === "zip", JSON.stringify(got));
+    const refused = async (over: Record<string, unknown>) => { const r = await approvedFile(dir, { ...o, ...over }, true, "Telegram", FILE_CAP_BYTES.telegram, 0); return r && "error" in r ? r.error : JSON.stringify(r); };
+    assertEquals(await refused({ file: "a.md" }), "a request carries one of image, video, file or folder, never two");
+    assertEquals(await refused({ folder: undefined, file: "a.md" }), "the request's file is not named the way PROMPIT names one", "a zip is a folder's only");
+    const md = await frozenDoc(dir, PLAN, "md");
+    assertEquals(await refused({ file_sha256: md, file_ext: "md" }), "the request's file is not named the way PROMPIT names one", "a folder goes only as a zip");
+    for (const [label, bytes] of [["no zip at all", PLAN], ["no end record", ZIP.slice(0, -1)], ["no first entry", new Uint8Array([0, ...ZIP])]] as const) {
+      const s2 = await frozenDoc(dir, bytes, "zip");
+      assertEquals(await refused({ file_sha256: s2 }), "the file is not the kind its name says", label);
+    }
+    // Telegram: sendDocument, the zip exactly, under the folder's name.
+    const outbox = dir + "pip/outbox";
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, tgApproved({ text: "the reports", folder: "rep", file_sha256: sha, file_ext: "zip", file_bytes: ZIP.length }));
+    const t1 = tg([]), u1 = tgUploads();
+    const r1 = await telegramPass(dir, tgSettings(dir, { files: true }), TG, undefined, TNOW, t1.call, all, { upload: u1.upload });
+    assertEquals([u1.calls.map((c) => c.method), r1.state.files], [["sendDocument"], 1]);
+    const d = u1.calls[0].form.get("document") as File;
+    assert(same(new Uint8Array(await d.arrayBuffer()), ZIP) && d.name === "rep.zip" && d.type === "application/zip", d.name + " " + d.type);
+    // By rule: without a ticket it waits and its words do not go alone; with PROMPIT's ticket it goes.
+    const raw = JSON.stringify({ kind: "telegram", text: "the reports, by rule", folder: "rep" });
+    Deno.writeTextFileSync(`${outbox}/rule.json`, raw);
+    const t2 = tg([]), u2 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { files: true, auto_send: true }), TG, undefined, TNOW, t2.call, all, { upload: u2.upload });
+    assert(exists(`${outbox}/rule.json`) && u2.calls.length === 0 && t2.calls.filter((c) => c.method === "sendMessage").length === 0, "VALIDITY: without a ticket it waits");
+    await docTicket(dir, "pip", "rule.json", raw, sha, "zip", ZIP.length);
+    const t3 = tg([]), u3 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { files: true, auto_send: true }), TG, undefined, TNOW, t3.call, all, { upload: u3.upload });
+    assertEquals(u3.calls.map((c) => (c.form.get("document") as File).name), ["rep.zip"]);
+    // Discord: the attachment.
+    const dout = dir + "proj/outbox";
+    Deno.mkdirSync(dout + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${dout}/approved/a.json`, approved({ folder: "rep", file_sha256: sha, file_ext: "zip", file_bytes: ZIP.length }));
+    const du = uploads();
+    const dr = await deliverDiscord({ project: "proj", outbox: dout, allow: ["team", "me"] }, connFile({ files: true }), { team: HOOK, me: HOOK }, freshDiscordDay(), now, noPost, undefined, { dir, upload: du.upload });
+    assertEquals([dr.sent, du.calls.length], [["a.json"], 1]);
+    assert(same(du.calls[0].img.bytes, ZIP) && du.calls[0].img.name === "rep.zip" && du.calls[0].img.ext === "zip");
+    // Email: an attachment of type application/zip, only to the operator.
+    const eout = dir + "pip/outbox";
+    Deno.writeTextFileSync(`${eout}/approved/e.json`, emApproved({ folder: "rep", file_sha256: sha, file_ext: "zip", file_bytes: ZIP.length }));
+    const box = mailbox([]);
+    await emailPass(dir, emSettings(dir, { files: true }), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, box.io, all, {});
+    assertEquals(box.sent.length, 1);
+    assert(/Content-Disposition: attachment; filename="rep\.zip"/.test(box.sent[0].mime) && /Content-Type: application\/zip/.test(box.sent[0].mime), box.sent[0].mime.slice(0, 600));
+    // A hand-written mail route never sends one.
+    assert(/carries a file/.test((parseApproved(emApproved({ to: ["a@b.co"], folder: "rep" })) as { error: string }).error));
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+/* ---- Files, Part D: one speech file ---- */
+import { wavHeadOk } from "./images.ts";
+/** A plain speech file: RIFF, WAVE, a 16-byte PCM fmt block (16-bit), one data block of `data` bytes to the end. */
+function plainWav9(channels: number, rate: number, data: number): Uint8Array {
+  const b = new Uint8Array(44 + data), dv = new DataView(b.buffer);
+  b.set(te.encode("RIFF"), 0); dv.setUint32(4, 36 + data, true); b.set(te.encode("WAVEfmt "), 8); dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); dv.setUint16(22, channels, true); dv.setUint32(24, rate, true); dv.setUint32(28, rate * channels * 2, true);
+  dv.setUint16(32, channels * 2, true); dv.setUint16(34, 16, true); b.set(te.encode("data"), 36); dv.setUint32(40, data, true);
+  for (let i = 44; i < b.length; i++) b[i] = i % 251;
+  return b;
+}
+
+Deno.test("files (speech): a .wav goes only as PROMPIT froze it, checked again by its WAV header and hash, as audio/wav under its own name by Telegram's sendDocument and Email's attachment; by rule only with a ticket; one count with the other files", async () => {
+  assertEquals(DOC_MIME.wav, "audio/wav");
+  // Re-aimed (speech-wav-strict): a plain speech file, as PROMPIT writes one (1 channel, 16 kHz, 16-bit, 4 samples).
+  const WAV = plainWav9(1, 16_000, 8);
+  assert(wavHeadOk(WAV) && !wavHeadOk(te.encode("RIFX\x24\x00\x00\x00WAVE")) && !wavHeadOk(te.encode("RIFF\x24\x00\x00\x00AVI LIST")) && !wavHeadOk(WAV.subarray(0, 11)));
+  const dir = tmp();
+  try {
+    const sha = await frozenDoc(dir, WAV, "wav");
+    const o = { kind: "telegram", text: "hear this", file: "speech/answer.wav", file_sha256: sha, file_ext: "wav", file_bytes: WAV.length };
+    const got = await approvedFile(dir, o, true, "Telegram", FILE_CAP_BYTES.telegram, 0);
+    assert(got && "file" in got && same(got.file.bytes, WAV) && got.file.name === "answer.wav" && got.file.ext === "wav", JSON.stringify(got));
+    const refused = async (over: Record<string, unknown>, today = 0) => { const r = await approvedFile(dir, { ...o, ...over }, true, "Telegram", FILE_CAP_BYTES.telegram, today); return r && "error" in r ? r.error : JSON.stringify(r); };
+    const fake = await frozenDoc(dir, te.encode("MZ not a sound at all"), "wav");
+    assertEquals(await refused({ file_sha256: fake }), "the file is not the kind its name says", "the header, checked again");
+    // Speech-wav-strict: a file that begins as a WAV does but is not a plain one (here a LIST block after the header) is
+    // refused the same way.
+    const loose = WAV.slice(); loose.set(te.encode("LIST"), 36);
+    assertEquals(await refused({ file_sha256: await frozenDoc(dir, loose, "wav") }), "the file is not the kind its name says", "the whole file, checked again");
+    await frozenDoc(dir, te.encode("RIFF\x24\x00\x00\x00WAVEother"), "wav", "4".repeat(64));
+    assertEquals(await refused({ file_sha256: "4".repeat(64) }), "the file is not the one that was approved", "the hash, checked again");
+    assertEquals(await refused({}, FILES_PER_DAY), "today's limit of 10 files through Telegram is reached, so it was not sent", "one count with the other files");
+    // Telegram: sendDocument, audio/wav, its own name.
+    const outbox = dir + "pip/outbox";
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, tgApproved({ text: "hear this", file: "speech/answer.wav", file_sha256: sha, file_ext: "wav", file_bytes: WAV.length }));
+    const t1 = tg([]), u1 = tgUploads();
+    const r1 = await telegramPass(dir, tgSettings(dir, { files: true }), TG, undefined, TNOW, t1.call, all, { upload: u1.upload });
+    assertEquals([u1.calls.map((c) => c.method), r1.state.files], [["sendDocument"], 1]);
+    const d = u1.calls[0].form.get("document") as File;
+    assert(same(new Uint8Array(await d.arrayBuffer()), WAV) && d.name === "answer.wav" && d.type === "audio/wav", d.name + " " + d.type);
+    // By rule: without a ticket it waits and its words do not go alone; with PROMPIT's ticket it goes.
+    const raw = JSON.stringify({ kind: "telegram", text: "by rule", file: "speech/answer.wav" });
+    Deno.writeTextFileSync(`${outbox}/rule.json`, raw);
+    const t2 = tg([]), u2 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { files: true, auto_send: true }), TG, undefined, TNOW, t2.call, all, { upload: u2.upload });
+    assert(exists(`${outbox}/rule.json`) && u2.calls.length === 0 && t2.calls.filter((c) => c.method === "sendMessage").length === 0, "VALIDITY: without a ticket it waits");
+    await docTicket(dir, "pip", "rule.json", raw, sha, "wav", WAV.length);
+    const t3 = tg([]), u3 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { files: true, auto_send: true }), TG, undefined, TNOW, t3.call, all, { upload: u3.upload });
+    assertEquals(u3.calls.map((c) => (c.form.get("document") as File).name), ["answer.wav"]);
+    // Email: an attachment of type audio/wav.
+    Deno.writeTextFileSync(`${outbox}/approved/e.json`, emApproved({ file: "speech/answer.wav", file_sha256: sha, file_ext: "wav", file_bytes: WAV.length }));
+    const box = mailbox([]);
+    await emailPass(dir, emSettings(dir, { files: true }), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, box.io, all, {});
+    assertEquals(box.sent.length, 1);
+    assert(/Content-Disposition: attachment; filename="answer\.wav"/.test(box.sent[0].mime) && /Content-Type: audio\/wav/.test(box.sent[0].mime), box.sent[0].mime.slice(0, 600));
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+/* ---- Files in: text files that come with a message ------------------------------------------------------------------ */
+
+import {
+  fileInExt, fileInName, fileInVerdict, takeFiles, fetchCapped, discordFileCandidates, telegramFileRef,
+  FILE_IN_MAX_BYTES, FILES_IN_PER_MESSAGE, FILES_IN_PER_DAY, FILE_IN_EXTS, type FileCandidate,
+} from "./images.ts";
+import { discordPass } from "./courier.ts";
+
+const fileCand = (ext: "txt" | "md" | "csv" | "json", bytes: Uint8Array | { error: string }, declared?: number): FileCandidate & { asked: () => number } => {
+  let n = 0;
+  return { ext, ...(declared !== undefined ? { declared } : {}), get: () => { n++; return Promise.resolve(bytes instanceof Uint8Array ? { bytes } : bytes); }, asked: () => n };
+};
+
+Deno.test("files in: a text file is taken by the last extension of its sender's name and its own bytes: UTF-8, no NUL, not empty, within 4 MB; its name is the courier's", async () => {
+  assertEquals([FILE_IN_MAX_BYTES, FILES_IN_PER_MESSAGE, FILES_IN_PER_DAY, [...FILE_IN_EXTS]], [4 * 1024 * 1024, 4, 40, ["txt", "md", "csv", "json"]]);
+  // Taken: each of the four, upper case too, and a name with a path in it gives only its extension.
+  assertEquals(["a.txt", "b.md", "c.csv", "d.json", "NOTES.TXT", "Plan.Md", "../../etc/passwd.txt", "C:\\Users\\x\\data.CSV", "dir/sub/.json"].map(fileInExt),
+    ["txt", "md", "csv", "json", "txt", "md", "txt", "csv", "json"]);
+  // Not taken: any other extension, one that only looks like it, none at all.
+  assertEquals(["a.pdf", "a.txt.exe", "a.html", "txt", "a.txt.", "a.txt ", "a.markdown", "", "a.js", "a.jsonl"].map(fileInExt), [null, null, null, null, null, null, null, null, null, null]);
+  assertEquals([fileInExt(undefined), fileInExt(7), fileInExt("x".repeat(1001) + ".txt")], [null, null, null]);
+  assertEquals(fileInName("123", 2, "csv"), "123-f2.csv");
+  // The bytes decide whether it is text.
+  assertEquals(fileInVerdict(te.encode("plain words, é ✓")), { ok: true });
+  assertEquals(fileInVerdict(new Uint8Array(0)), { error: "it is empty" });
+  assertEquals(fileInVerdict(Uint8Array.from([0x61, 0x00, 0x62])), { error: "it holds a NUL byte, so it is not text" });
+  assertEquals(fileInVerdict(Uint8Array.from([0x61, 0xff, 0xfe, 0x62])), { error: "it is not UTF-8 text" });
+  assertEquals(fileInVerdict(Uint8Array.from([0xe2, 0x82])), { error: "it is not UTF-8 text" }, "a sequence cut short");
+  assert("error" in fileInVerdict(new Uint8Array(FILE_IN_MAX_BYTES + 1).fill(0x61)), "one byte past the size");
+  assertEquals(fileInVerdict(new Uint8Array(FILE_IN_MAX_BYTES).fill(0x61)), { ok: true }, "VALIDITY: exactly the size is taken");
+  const dir = tmp();
+  try {
+    // Five candidates: four looked at, the fifth said; one declared too large is never fetched; one not UTF-8 is a note.
+    const big = fileCand("txt", te.encode("never"), FILE_IN_MAX_BYTES + 1);
+    const c = [fileCand("txt", te.encode("one")), big, fileCand("csv", Uint8Array.from([0xff, 0x00])), fileCand("json", te.encode("{\"a\":1}")), fileCand("md", te.encode("# five"))];
+    const r = await takeFiles(dir, "77", c, 0);
+    assertEquals(r.files, ["77-f1.txt", "77-f4.json"]);
+    assertEquals(r.notes, ["file 2 not taken: it is larger than 4.0 MB", "file 3 not taken: it holds a NUL byte, so it is not text", "1 more not taken: at most 4 files a message"]);
+    assertEquals([r.taken, big.asked(), c[4].asked()], [2, 0, 0], "the large one and the fifth were never asked for");
+    assertEquals(ls(dir), ["77-f1.txt", "77-f4.json"]);
+    // An existing file is never written over.
+    Deno.writeTextFileSync(dir + "78-f1.md", "already here");
+    const r2 = await takeFiles(dir, "78", [fileCand("md", te.encode("new words"))], 0);
+    assertEquals([r2.files, r2.taken, Deno.readTextFileSync(dir + "78-f1.md")], [["78-f1.md"], 0, "already here"]);
+    // The day's count: the 40th is taken, the 41st is not.
+    const r3 = await takeFiles(dir, "79", [fileCand("txt", te.encode("40th")), fileCand("txt", te.encode("41st"))], FILES_IN_PER_DAY - 1);
+    assertEquals([r3.files, r3.notes, r3.taken], [["79-f1.txt"], ["file 2 and any after it not taken: today's limit of 40 files is reached"], 1]);
+    // A download that fails is a note.
+    const r4 = await takeFiles(dir, "80", [fileCand("txt", { error: "it could not be downloaded" })], 0);
+    assertEquals([r4.files, r4.notes], [[], ["file 1 not taken: it could not be downloaded"]]);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+  // Read up to the cap and no further, whatever was declared: a body longer than it is cut and refused.
+  let pulled = 0;
+  const endless = new ReadableStream<Uint8Array>({ pull(ctl) { pulled++; ctl.enqueue(new Uint8Array(1024 * 1024).fill(0x61)); } });
+  const got = await fetchCapped("https://cdn.discordapp.com/attachments/1/2/x.txt", FILE_IN_MAX_BYTES, () => Promise.resolve(new Response(endless, { status: 200, headers: { "content-length": "10" } })));
+  assert("error" in got && /larger than 4\.0 MB/.test(got.error) && pulled <= 6, `${JSON.stringify(got)}, ${pulled} chunks`);
+  let init: RequestInit | null = null;
+  await fetchCapped("https://cdn.discordapp.com/attachments/1/2/x.txt", FILE_IN_MAX_BYTES, (_u, i) => { init = i; return Promise.resolve(answer(te.encode("ok"))); });
+  assertEquals((init as unknown as RequestInit).redirect, "error", "a redirect is never followed");
+});
+
+Deno.test("discord (files in): with Files on, a Prop channel's or a hall's text files come in beside the message from Discord's CDN only; never a support channel's or an issue desk's; Files off takes none even with Images on", async () => {
+  const root = tmp();
+  try {
+    const files = { "notes.TXT": te.encode("line one\nline two\n"), "data.csv": te.encode("a,b\n1,2\n"), "shot.png": pic("png", 900), "paper.pdf": te.encode("%PDF-1.7"), "bad.md": Uint8Array.from([0xff, 0xfe]) };
+    const link = `https://cdn.discordapp.com/attachments/${CH}/9/linked.txt?ex=1`;
+    const m = dmsg(1, { content: `see ${link}`, embeds: [{ url: link }], attachments: [att("notes.TXT", 18), att("shot.png", 900), att("data.csv", 8), att("paper.pdf", 8), att("bad.md", 2)] });
+    // Files on, Images off: the text files and no picture.
+    const c1 = cdn(files), d1 = root + "files";
+    const r1 = await readChannel(dest("butler", d1), BOT_TOKEN, freshReadState("home", now), now, d1, botList([m]).call, { on: false, files: true, fetch: c1.fetch });
+    assertEquals(ls(d1), [`${sf(1)}-f1.txt`, `${sf(1)}-f2.csv`, `${sf(1)}.json`], "named by the courier, the extension in lower case");
+    const j = readJson(`${d1}/${sf(1)}.json`);
+    assertEquals([j.files, j.file_notes, "images" in j], [[`${sf(1)}-f1.txt`, `${sf(1)}-f2.csv`], ["file 3 not taken: it is not UTF-8 text"], false]);
+    assertEquals(j.attachments, ["notes.TXT", "shot.png", "data.csv", "paper.pdf", "bad.md"], "the names it always carried");
+    assert(same(Deno.readFileSync(`${d1}/${sf(1)}-f1.txt`), files["notes.TXT"]));
+    assertEquals(c1.urls.map((u) => new URL(u).pathname.split("/").pop()), ["notes.TXT", "data.csv", "bad.md"], "only the text files were asked for; never the picture, the PDF, the link in the text or the embed");
+    assertEquals(r1.rs.files_in, 2, "counted toward the day, apart from images");
+    assertEquals(r1.rs.images ?? 0, 0);
+    // Both on: the picture as an image, the text files as files; a text file is not tried as an image as well.
+    const c2 = cdn(files), d2 = root + "both";
+    await readChannel(dest("butler", d2), BOT_TOKEN, freshReadState("home", now), now, d2, botList([m]).call, { on: true, files: true, fetch: c2.fetch });
+    const j2 = readJson(`${d2}/${sf(1)}.json`);
+    assertEquals([j2.images, j2.image_notes, j2.files], [[`${sf(1)}-1.png`], ["image 2 not taken: it is not a PNG, JPEG, GIF or WebP image"], [`${sf(1)}-f1.txt`, `${sf(1)}-f2.csv`]]);
+    // Files off, Images on: no file, exactly as before.
+    const c3 = cdn(files), d3 = root + "imgonly";
+    await readChannel(dest("butler", d3), BOT_TOKEN, freshReadState("home", now), now, d3, botList([m]).call, { on: true, files: false, fetch: c3.fetch });
+    assert(!ls(d3).some((n) => /-f\d/.test(n)) && !("files" in readJson(`${d3}/${sf(1)}.json`)), "Files off: no text file, whatever Images says: " + ls(d3).join(" "));
+    // A hall takes them too.
+    const d4 = root + "hall";
+    await readChannel(dest("hall", d4), BOT_TOKEN, freshReadState("home", now), now, d4, botList([m]).call, { on: false, files: true, fetch: cdn(files).fetch });
+    assertEquals(readJson(`${d4}/${sf(1)}.json`).files, [`${sf(1)}-f1.txt`, `${sf(1)}-f2.csv`]);
+    // A support channel: strangers. Never fetched.
+    const c5 = cdn(files), d5 = root + "support";
+    await readChannel(dest("support", d5), BOT_TOKEN, freshReadState("home", now), now, d5, botList([m]).call, { on: true, files: true, fetch: c5.fetch });
+    assertEquals([c5.urls.length, ls(d5)], [0, [`${sf(1)}.json`]], "a support question's text file is never fetched");
+    // An issue desk with Screenshots on: pictures only, never a text file.
+    const c6 = cdn(files), d6 = root + "desk";
+    const desk: DiscordDestination = { name: "desk", mine: false, kind: "bot", channel: CH, read: { mode: "issues", project: "Home", allow_from: [], per_author_hour: 5, daily_files: 500, reply_daily_cap: 200, screenshots: true, shots_per_ticket: 4 } as DiscordRead };
+    await readChannel(desk, BOT_TOKEN, freshReadState("desk", now), now, d6, botList([dmsg(1, { content: "it crashes", attachments: [att("notes.TXT", 18), att("shot.png", 900)] })]).call, { on: true, files: true, fetch: c6.fetch });
+    assert(!ls(d6).some((n) => /-f\d/.test(n)) && !("files" in readJson(`${d6}/${sf(1)}.json`)), "an issue desk takes no text file: " + ls(d6).join(" "));
+    // An attachment address off the CDN, or another path on it, is never fetched, whatever its name.
+    const c7 = cdn(files), d7 = root + "elsewhere";
+    await readChannel(dest("butler", d7), BOT_TOKEN, freshReadState("home", now), now, d7, botList([dmsg(1, { attachments: [
+      { filename: "notes.TXT", size: 18, url: "https://evil.example/attachments/1/2/notes.TXT" },
+      { filename: "notes.TXT", size: 18, url: "https://cdn.discordapp.com/ephemeral/1/2/notes.TXT" },
+      { filename: "notes.TXT", size: 18, url: "http://cdn.discordapp.com/attachments/1/2/notes.TXT" },
+    ] })]).call, { on: false, files: true, fetch: c7.fetch });
+    assertEquals([c7.urls.length, ls(d7)], [0, [`${sf(1)}.json`]]);
+    assertEquals(discordFileCandidates([{ filename: "a.txt", url: "https://cdn.discordapp.com.evil.example/attachments/1/2/a.txt" }]).length, 0);
+    // The 41st of the day: the message arrives, with the note.
+    const d8 = root + "day";
+    const r8 = await readChannel(dest("butler", d8), BOT_TOKEN, { ...freshReadState("home", now), files_in: FILES_IN_PER_DAY }, now, d8, botList([dmsg(1, { attachments: [att("data.csv", 8)] })]).call, { on: false, files: true, fetch: cdn(files).fetch });
+    assertEquals([r8.written, readJson(`${d8}/${sf(1)}.json`).file_notes], [[sf(1)], ["file 1 and any after it not taken: today's limit of 40 files is reached"]]);
+    // A new day starts the count again.
+    const r9 = await readChannel(dest("butler", root + "newday"), BOT_TOKEN, { ...freshReadState("home", now), day: "2026-10-11", files_in: FILES_IN_PER_DAY }, now, root + "newday", botList([dmsg(1, { attachments: [att("data.csv", 8)] })]).call, { on: false, files: true, fetch: cdn(files).fetch });
+    assertEquals(r9.rs.files_in, 1);
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("discord (files in): the courier asks for the CDN when Files is on for a channel read into a Prop, takes files only where it may reach it, and says a restart is needed where it may not", async () => {
+  const root = tmp(), inbox = root + "inbox";
+  try {
+    const cpath = `${root}connectors.json`;
+    const write = (d: Record<string, unknown>) => Deno.writeTextFileSync(cpath, JSON.stringify({ discord: { enabled: true, destinations: [dest("butler", inbox)], mine_daily_cap: 20, ...d }, routes: [] }));
+    const cfg = { alerts: "x", gotify_url: "http://127.0.0.1:1", gotify_token: "t", poll_seconds: 15, heartbeat_minutes: 30, digest_hour: null, include_detail: false, routes: [], discord_bot_token: BOT_TOKEN };
+    const st0 = { last_seq: 0, last_hash: null, last_heartbeat: null, silent_since: null, last_digest_day: null, counts: {} };
+    const asked: Deno.PermissionDescriptor[] = [];
+    const m = dmsg(1, { attachments: [att("data.csv", 8)] });
+    const pass = async (cdnOk: boolean) => {
+      const c = cdn({ "data.csv": te.encode("a,b\n") });
+      const r = await discordPass(cfg as never, cpath, { ...st0, discord_read: { [CH]: freshReadState("home", now) } } as never, now, noPost, undefined,
+        (d) => { asked.push(d); return d.name === "net" && (d as { host?: string }).host === "cdn.discordapp.com:443" ? cdnOk : true; }, botList([m]).call, { fetch: c.fetch });
+      return { r, urls: c.urls };
+    };
+    write({ files: true });
+    const ok = await pass(true);
+    assert(asked.some((d) => d.name === "net" && (d as { host?: string }).host === "cdn.discordapp.com:443"), "the CDN is asked for with Files on and Images off");
+    assertEquals([ok.urls.length, ls(inbox).filter((n) => n.includes("-f"))], [1, [`${sf(1)}-f1.csv`]], "VALIDITY: the pass read the channel and took the file");
+    Deno.removeSync(inbox, { recursive: true });
+    const stale = await pass(false);
+    assertEquals([stale.urls.length, ls(inbox).filter((n) => n.includes("-f")), (stale.r.status as { restart_needed?: boolean }).restart_needed], [0, [], true], "no reach: nothing fetched, a restart is said");
+    asked.length = 0;
+    write({});
+    await pass(true);
+    assert(!asked.some((d) => (d as { host?: string }).host === "cdn.discordapp.com:443"), "Files and Images off: the CDN is never asked for");
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+const docUpdate = (uid: number, from: string, doc: Record<string, unknown>, o: Record<string, unknown> = {}) => ({
+  update_id: uid,
+  message: { message_id: uid + 70, date: 1791540000, chat: { id: Number(from), type: "private" }, from: { id: Number(from), first_name: "Ann" }, document: { file_id: `doc_${uid}`, ...doc }, ...o },
+});
+
+Deno.test("telegram (files in): with Files on, a text document from someone on the list is a message, its caption its text, the file beside it; without a caption still a message; Files off, a stranger, or a path that climbs takes none", async () => {
+  const text = te.encode("name,score\nann,3\n");
+  const fetchOf = (urls: string[], bytes: Uint8Array = text): ImageFetch => (u) => { urls.push(u); return Promise.resolve(answer(bytes)); };
+  const docFile = () => ({ status: 200, body: { ok: true, result: { file_path: "documents/file_3.csv" } } });
+  const dir = tmp();
+  try {
+    const urls: string[] = [];
+    const t1 = tg([
+      docUpdate(41, ME, { file_name: "Scores.CSV", mime_type: "text/csv", file_size: text.length }, { caption: "@pip sum these" }),
+      docUpdate(42, ME, { file_name: "../../notes.md", mime_type: "text/markdown" }),
+      docUpdate(43, STRANGER, { file_name: "x.txt" }, { caption: "let me in" }),
+      docUpdate(44, ME, { file_name: "big.txt", file_size: FILE_IN_MAX_BYTES + 1 }, { caption: "too big" }),
+      docUpdate(45, ME, { file_name: "paper.pdf", mime_type: "application/pdf" }, { caption: "a pdf" }),
+    ], docFile);
+    const r1 = await telegramPass(dir, tgSettings(dir, { images: false, files: true }), TG, undefined, TNOW, t1.call, all, { fetch: fetchOf(urls) });
+    const j = readJson(`${dir}${TELEGRAM_IN_DIR}/41.json`);
+    assertEquals([j.text, j.files, "images" in j], ["@pip sum these", ["41-f1.csv"], false], "the caption is the text");
+    assertEquals([readJson(`${dir}${TELEGRAM_IN_DIR}/42.json`).text, readJson(`${dir}${TELEGRAM_IN_DIR}/42.json`).files], ["", ["42-f1.md"]], "no caption: still a message, its file named by the courier, never by its path");
+    assertEquals(readJson(`${dir}${TELEGRAM_IN_DIR}/44.json`).file_notes, ["file 1 not taken: it is larger than 4.0 MB"]);
+    assertEquals(ls(dir + TELEGRAM_IN_DIR), ["41-f1.csv", "41.json", "42-f1.md", "42.json", "44.json"], "a PDF is no text file: ignored as any document always was");
+    assert(same(Deno.readFileSync(`${dir}${TELEGRAM_IN_DIR}/41-f1.csv`), text));
+    assertEquals(t1.calls.filter((c) => c.method === "getFile").map((c) => c.body.file_id), ["doc_41", "doc_42"], "the stranger's, the too large one's and the PDF's never asked for");
+    assertEquals(urls, [`https://api.telegram.org/file/bot${TG}/documents/file_3.csv`, `https://api.telegram.org/file/bot${TG}/documents/file_3.csv`], "Telegram's own host, by the path it answered");
+    assertEquals(r1.state.files_in, 2);
+    // Files off: a text document is ignored as any document always was, caption or none.
+    const dir2 = tmp();
+    try {
+      const u2: string[] = [];
+      const t2 = tg([docUpdate(41, ME, { file_name: "a.txt" }), docUpdate(42, ME, { file_name: "b.txt" }, { caption: "hi" })], docFile);
+      const r2 = await telegramPass(dir2, tgSettings(dir2, { images: true, files: false }), TG, undefined, TNOW, t2.call, all, { fetch: fetchOf(u2) });
+      assertEquals([ls(dir2 + TELEGRAM_IN_DIR), r2.state.ignored, u2.length], [[], 2, 0]);
+    } finally { Deno.removeSync(dir2, { recursive: true }); }
+    // A path that climbs never goes into an address; the message still arrives, with a note.
+    for (const bad of ["../../../etc/passwd", "documents/../x.txt", "http://evil.example/x.txt"]) {
+      const dir3 = tmp();
+      try {
+        const u3: string[] = [];
+        const t3 = tg([docUpdate(51, ME, { file_name: "a.txt" }, { caption: "hi" })], () => ({ status: 200, body: { ok: true, result: { file_path: bad } } }));
+        await telegramPass(dir3, tgSettings(dir3, { files: true }), TG, undefined, TNOW, t3.call, all, { fetch: fetchOf(u3) });
+        assertEquals([u3.length, ls(dir3 + TELEGRAM_IN_DIR), readJson(`${dir3}${TELEGRAM_IN_DIR}/51.json`).file_notes], [0, ["51.json"], ["file 1 not taken: Telegram did not say where it is"]], bad);
+      } finally { Deno.removeSync(dir3, { recursive: true }); }
+    }
+    // Bytes that are not text, whatever the name says: a note, no file.
+    const dir4 = tmp();
+    try {
+      const t4 = tg([docUpdate(61, ME, { file_name: "a.txt" }, { caption: "x" })], docFile);
+      await telegramPass(dir4, tgSettings(dir4, { files: true }), TG, undefined, TNOW, t4.call, all, { fetch: fetchOf([], Uint8Array.from([0x4d, 0x5a, 0x00, 0x90])) });
+      assertEquals([ls(dir4 + TELEGRAM_IN_DIR), readJson(`${dir4}${TELEGRAM_IN_DIR}/61.json`).file_notes], [["61.json"], ["file 1 not taken: it holds a NUL byte, so it is not text"]]);
+    } finally { Deno.removeSync(dir4, { recursive: true }); }
+    // No size said, and more sent than the cap: the courier reads up to the cap and no further, then says why.
+    const dir5 = tmp();
+    try {
+      const chunk = 64 * 1024, total = 8 * 1024 * 1024;
+      let pulled = 0;
+      const long: ImageFetch = () => Promise.resolve(new Response(new ReadableStream<Uint8Array>({
+        pull(c) { if (pulled >= total) { c.close(); return; } pulled += chunk; c.enqueue(new Uint8Array(chunk).fill(0x61)); },
+      }), { status: 200 }));
+      const t5 = tg([docUpdate(71, ME, { file_name: "long.txt" }, { caption: "x" })], docFile);
+      await telegramPass(dir5, tgSettings(dir5, { files: true }), TG, undefined, TNOW, t5.call, all, { fetch: long });
+      assertEquals([ls(dir5 + TELEGRAM_IN_DIR), readJson(`${dir5}${TELEGRAM_IN_DIR}/71.json`).file_notes], [["71.json"], ["file 1 not taken: it is larger than 4.0 MB"]]);
+      assert(pulled <= FILE_IN_MAX_BYTES + 4 * chunk, `read ${pulled} bytes where the cap is ${FILE_IN_MAX_BYTES}`);
+    } finally { Deno.removeSync(dir5, { recursive: true }); }
+    // A document its sender marked as an image, with Images on, is a picture and not a file as well.
+    assertEquals(telegramFileRef({ document: { file_id: "d1", file_name: "a.txt" } }), { file_id: "d1", ext: "txt" });
+    assertEquals(telegramFileRef({ document: { file_id: "bad id!", file_name: "a.txt" } }), null);
+    assertEquals(telegramFileRef({ photo: [{ file_id: "p" }] }), null);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("email (files in): the text attachments of the operator's own authenticated mail are kept beside it, base64 or quoted-printable; another charset is dropped with its note; off, or a stranger's, stay named and dropped", async () => {
+  const csv = te.encode("a,b\n1,2\n");
+  const parts = [
+    { type: "text/csv; charset=utf-8", name: "data.csv", bytes: csv },
+    { type: "text/plain; charset=windows-1252", name: "old.txt", bytes: te.encode("plain") },
+    { type: "application/pdf", name: "paper.pdf", bytes: te.encode("%PDF-1.7") },
+    { type: "application/octet-stream", name: "list.JSON", bytes: te.encode("[1,2]") },
+  ];
+  const walked = messageText(mailWith(parts));
+  assertEquals(walked.files.map((f) => [f.note, f.ext]), [["attachment omitted: data.csv", "csv"], ["attachment omitted: old.txt", "txt"], ["attachment omitted: list.JSON", "json"]]);
+  assertEquals(walked.omitted.length, 4, "each still named as omitted");
+  const dir = tmp();
+  try {
+    const r = await emailPass(dir, emSettings(dir, { images: false, files: true }), PASS, placed(), TNOW, NOLEGACY, mailbox([[mailWith(parts)]]).io, all, {});
+    assertEquals(ls(dir + EMAIL_IN_DIR), ["e1-f1.csv", "e1-f3.json", "e1.json"]);
+    const j = readJson(`${dir}${EMAIL_IN_DIR}/e1.json`);
+    assertEquals([j.files, j.file_notes], [["e1-f1.csv", "e1-f3.json"], ["file 2 not taken: its character set is windows-1252, not UTF-8"]]);
+    const t = String(j.text);
+    assert(t.includes("[attachment omitted: old.txt]") && t.includes("[attachment omitted: paper.pdf]") && !t.includes("data.csv") && !t.includes("list.JSON"), t);
+    assert(same(Deno.readFileSync(`${dir}${EMAIL_IN_DIR}/e1-f1.csv`), csv));
+    assertEquals(r.state.files_in, 2);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+  // Quoted-printable, as a mailer writes a text attachment.
+  const qpBody = "# Plan\r\nCaf=C3=A9 cr=C3=A8me =E2=80=94 fine\r\n" + "x".repeat(70) + "=\r\n" + "y".repeat(10) + "\r\n";
+  const qpMail = te.encode([
+    "Delivered-To: " + BOT,
+    `Authentication-Results: mx.google.com;\r\n       spf=pass smtp.mailfrom=x;\r\n       dmarc=pass (p=NONE sp=QUARANTINE dis=NONE) header.from=gmail.com`,
+    `From: Owner <${OWNER}>`, `To: ${BOT}`, "Subject: @pip the plan", "Message-ID: <qp1@mail.gmail.com>", "Date: Mon, 12 Oct 2026 10:00:00 +0000",
+    "MIME-Version: 1.0", 'Content-Type: multipart/mixed; boundary="QB"', "",
+    "--QB", "Content-Type: text/plain; charset=UTF-8", "", "Read the plan.",
+    "--QB", 'Content-Type: text/markdown; charset="UTF-8"; name="plan.md"', "Content-Transfer-Encoding: quoted-printable", 'Content-Disposition: attachment; filename="plan.md"', "", qpBody,
+    "--QB", 'Content-Type: text/plain; charset=us-ascii; name="a.txt"', "Content-Transfer-Encoding: 7bit", 'Content-Disposition: attachment; filename="a.txt"', "", "seven bit",
+    "--QB--", "",
+  ].join("\r\n"));
+  const dq = tmp();
+  try {
+    await emailPass(dq, emSettings(dq, { files: true }), PASS, placed(), TNOW, NOLEGACY, mailbox([[qpMail]]).io, all, {});
+    assertEquals(ls(dq + EMAIL_IN_DIR), ["e1-f1.md", "e1-f2.txt", "e1.json"]);
+    assertEquals(Deno.readTextFileSync(`${dq}${EMAIL_IN_DIR}/e1-f1.md`), "# Plan\r\nCafé crème — fine\r\n" + "x".repeat(70) + "y".repeat(10) + "\r\n");
+    assertEquals(Deno.readTextFileSync(`${dq}${EMAIL_IN_DIR}/e1-f2.txt`), "seven bit");
+  } finally { Deno.removeSync(dq, { recursive: true }); }
+  // An empty text file (no base64 at all) is not taken, and the note says it is empty.
+  const de = tmp();
+  try {
+    await emailPass(de, emSettings(de, { files: true }), PASS, placed(), TNOW, NOLEGACY, mailbox([[mailWith([{ type: "text/plain; charset=utf-8", name: "empty.txt", bytes: new Uint8Array(0) }])]]).io, all, {});
+    assertEquals([ls(de + EMAIL_IN_DIR), readJson(`${de}${EMAIL_IN_DIR}/e1.json`).file_notes], [["e1.json"], ["file 1 not taken: it is empty"]]);
+  } finally { Deno.removeSync(de, { recursive: true }); }
+  // OFF: as before, byte for byte in what is written.
+  const d2 = tmp();
+  try {
+    await emailPass(d2, emSettings(d2, { files: false }), PASS, placed(), TNOW, NOLEGACY, mailbox([[mailWith(parts)]]).io, all, {});
+    const j = readJson(`${d2}${EMAIL_IN_DIR}/e1.json`);
+    assertEquals([ls(d2 + EMAIL_IN_DIR), "files" in j, String(j.text).includes("[attachment omitted: data.csv]")], [["e1.json"], false, true]);
+  } finally { Deno.removeSync(d2, { recursive: true }); }
+  // A stranger's mail is a support question: its text file is never kept.
+  const d3 = tmp();
+  try {
+    await emailPass(d3, emSettings(d3, { files: true }), PASS, placed(), TNOW, NOLEGACY, mailbox([[mailWith(parts, { from: "Someone <someone@example.org>", subject: "help" })]]).io, all, {});
+    assertEquals([ls(d3 + EMAIL_IN_DIR), ls(d3 + SUPPORT_IN_DIR)], [[], ["e1.json"]]);
+    assertEquals("files" in readJson(`${d3}${SUPPORT_IN_DIR}/e1.json`), false);
+  } finally { Deno.removeSync(d3, { recursive: true }); }
+});
+
+/* ---- Word and PowerPoint files in: their words, as a text file ------------------------------------------------------ */
+
+import { fileInKind, fileInCap } from "./images.ts";
+import { OFFICE_IN_MAX_BYTES } from "./office.ts";
+
+/** A .docx or .pptx built here, its parts stored (office_test.ts builds them every other way). */
+function officeZip(parts: [string, string][]): Uint8Array {
+  const crcT = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+  const crc = (b: Uint8Array) => { let c = 0xffffffff; for (const x of b) c = crcT[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+  const le = (v: number, n: number) => Array.from({ length: n }, (_, i) => (v >>> (8 * i)) & 255);
+  const out: number[] = [], cd: number[] = [];
+  for (const [name, text] of parts) {
+    const d = te.encode(text), nm = te.encode(name), off = out.length, c = crc(d);
+    out.push(...le(0x04034b50, 4), ...le(20, 2), 0, 0, 0, 0, 0, 0, 0, 0, ...le(c, 4), ...le(d.length, 4), ...le(d.length, 4), ...le(nm.length, 2), 0, 0, ...nm, ...d);
+    cd.push(...le(0x02014b50, 4), ...le(20, 2), ...le(20, 2), 0, 0, 0, 0, 0, 0, 0, 0, ...le(c, 4), ...le(d.length, 4), ...le(d.length, 4), ...le(nm.length, 2), 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, ...le(off, 4), ...nm);
+  }
+  const at = out.length;
+  out.push(...cd, ...le(0x06054b50, 4), 0, 0, 0, 0, ...le(parts.length, 2), ...le(parts.length, 2), ...le(cd.length, 4), ...le(at, 4), 0, 0);
+  return Uint8Array.from(out);
+}
+const OFFICE_RELS = (main: string) => `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="${main}"/></Relationships>`;
+const wordFile = (...paras: string[]) => officeZip([["_rels/.rels", OFFICE_RELS("word/document.xml")],
+  ["word/document.xml", `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${paras.map((p) => `<w:p><w:r><w:t>${p}</w:t></w:r></w:p>`).join("")}</w:body></w:document>`]]);
+const deckFile = (...titles: string[]) => officeZip([["_rels/.rels", OFFICE_RELS("ppt/presentation.xml")],
+  ["ppt/presentation.xml", `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst>${titles.map((_, i) => `<p:sldId r:id="s${i}"/>`).join("")}</p:sldIdLst></p:presentation>`],
+  ["ppt/_rels/presentation.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${titles.map((_, i) => `<Relationship Id="s${i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/s${i}.xml"/>`).join("")}</Relationships>`],
+  ...titles.map((t, i): [string, string] => [`ppt/slides/s${i}.xml`, `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:p><a:r><a:t>${t}</a:t></a:r></a:p></p:sld>`])]);
+const officeNote = async (n: number, kind: "Word" | "PowerPoint", b: Uint8Array) =>
+  `file ${n} is the text of a ${kind} file (${Math.max(1, Math.round(b.length / 1024))} KB, sha256 ${(await sha256Hex(b)).slice(0, 16)}): pictures, layout, comments and notes are not in it`;
+
+Deno.test("office in: a Word or PowerPoint file's words are taken as a text file under the files' name, counts and day; the original is never written; refused ones say why and the rest go on", async () => {
+  assertEquals([fileInKind("a.DOCX"), fileInKind("x/../deck.pptx"), fileInKind("a.md"), fileInKind("a.docm"), fileInKind("a.doc"), fileInKind("a.xlsx")],
+    [{ ext: "txt", office: "docx" }, { ext: "txt", office: "pptx" }, { ext: "md" }, null, null, null]);
+  assertEquals([fileInCap({ office: "docx" }), fileInCap({}), OFFICE_IN_MAX_BYTES], [20 * 1048576, FILE_IN_MAX_BYTES, 20 * 1048576]);
+  const word = wordFile("Hello", "World"), deck = deckFile("One", "Two");
+  const cand = (office: "docx" | "pptx", bytes: Uint8Array | { error: string }, declared?: number) => ({ ...fileCand("txt", bytes, declared), office });
+  const dir = tmp();
+  try {
+    const big = cand("docx", word, OFFICE_IN_MAX_BYTES + 1);
+    const r = await takeFiles(dir, "41", [cand("docx", word), cand("pptx", te.encode("not a zip")), big, cand("pptx", deck), fileCand("csv", te.encode("a,b\n"))], 0);
+    assertEquals(r.files, ["41-f1.txt", "41-f4.txt"]);
+    assertEquals(ls(dir), ["41-f1.txt", "41-f4.txt"], "only the words, never the original");
+    assertEquals([Deno.readTextFileSync(dir + "41-f1.txt"), Deno.readTextFileSync(dir + "41-f4.txt")], ["Hello\nWorld", "Slide 1\nOne\n\nSlide 2\nTwo"]);
+    assertEquals(r.notes, [await officeNote(1, "Word", word), "file 2 not taken: it is not a Word or PowerPoint file (not a zip)", "file 3 not taken: it is larger than 20.0 MB", await officeNote(4, "PowerPoint", deck), "1 more not taken: at most 4 files a message"]);
+    assertEquals([r.taken, big.asked()], [2, 0], "counted as files; one said to be larger than the cap is never downloaded");
+    // Larger than a text file may be (5 MB) is no reason by itself: the original's own cap is 20 MB.
+    const five = cand("docx", word, 5 * 1048576);
+    assertEquals((await takeFiles(dir, "42", [five], 0)).files, ["42-f1.txt"]);
+    assertEquals(five.asked(), 1);
+    // The day: the 41st is not taken, whatever kind it is.
+    assertEquals((await takeFiles(dir, "43", [cand("docx", word)], FILES_IN_PER_DAY)).notes, ["file 1 and any after it not taken: today's limit of 40 files is reached"]);
+    // A file already there is never written over.
+    Deno.writeTextFileSync(dir + "44-f1.txt", "first");
+    const again = await takeFiles(dir, "44", [cand("docx", word)], 0);
+    assertEquals([again.files, again.taken, Deno.readTextFileSync(dir + "44-f1.txt")], [["44-f1.txt"], 0, "first"]);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("discord (office in): with Files on, a Word or PowerPoint attachment from a Prop channel comes in as its words, downloaded up to 20 MB; never tried as a picture; off, or an older kind, never downloaded", async () => {
+  const root = tmp();
+  try {
+    const word = wordFile("from Discord"), files = { "Notes.DOCX": word, "deck.pptx": te.encode("PK\x03\x04" + "broken ".repeat(8)), "old.doc": te.encode("x"), "shot.png": pic("png", 900) };
+    const m = dmsg(1, { content: "read these", attachments: [att("Notes.DOCX", word.length), att("deck.pptx", 60), att("old.doc", 1), att("shot.png", 900)] });
+    const c = cdn(files), d = root + "on";
+    const r = await readChannel(dest("butler", d), BOT_TOKEN, freshReadState("home", now), now, d, botList([m]).call, { on: false, files: true, fetch: c.fetch });
+    const j = readJson(`${d}/${sf(1)}.json`);
+    assertEquals([j.files, j.file_notes, "images" in j], [[`${sf(1)}-f1.txt`], [await officeNote(1, "Word", word), "file 2 not taken: it is cut short or damaged (it has no end record)"], false]);
+    assertEquals(Deno.readTextFileSync(`${d}/${sf(1)}-f1.txt`), "from Discord");
+    assertEquals(ls(d), [`${sf(1)}-f1.txt`, `${sf(1)}.json`], "only the words, never the original");
+    assertEquals(c.urls.map((u) => new URL(u).pathname.split("/").pop()), ["Notes.DOCX", "deck.pptx"], "the .doc and the picture are never downloaded as files");
+    assertEquals(r.rs.files_in, 1);
+    // Images on as well: the Office files are files, never tried as pictures (the .doc is, as any other attachment is).
+    const cb = cdn(files), db = root + "both";
+    await readChannel(dest("butler", db), BOT_TOKEN, freshReadState("home", now), now, db, botList([m]).call, { on: true, files: true, fetch: cb.fetch });
+    const jb = readJson(`${db}/${sf(1)}.json`);
+    assertEquals([jb.files, jb.images, jb.image_notes], [[`${sf(1)}-f1.txt`], [`${sf(1)}-2.png`], ["image 1 not taken: it is not a PNG, JPEG, GIF or WebP image"]]);
+    assertEquals(cb.urls.map((u) => new URL(u).pathname.split("/").pop()).filter((x) => x !== "old.doc" && x !== "shot.png"), ["Notes.DOCX", "deck.pptx"], "each Office file asked for once, as a file");
+    assertEquals(discordFileCandidates([att("a.docx", OFFICE_IN_MAX_BYTES)])[0].declared, OFFICE_IN_MAX_BYTES);
+    // Files off: never downloaded.
+    const c2 = cdn(files), d2 = root + "off";
+    await readChannel(dest("butler", d2), BOT_TOKEN, freshReadState("home", now), now, d2, botList([m]).call, { on: false, files: false, fetch: c2.fetch });
+    assertEquals([c2.urls.length, ls(d2)], [0, [`${sf(1)}.json`]]);
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("telegram (office in): a Word or PowerPoint document from someone on the list is a message with its words beside it, with a caption or without; a broken one says why; one said to be over 20 MB is never asked for", async () => {
+  const word = wordFile("from Telegram"), deck = deckFile("Slide title");
+  const byPath: Record<string, Uint8Array> = { "documents/w.docx": word, "documents/d.pptx": deck, "documents/b.docx": te.encode("nope") };
+  const urls: string[] = [];
+  const fetch: ImageFetch = (u) => { urls.push(u); return Promise.resolve(answer(byPath[u.split(`/file/bot${TG}/`)[1]] ?? new Uint8Array(0))); };
+  const path: Record<string, string> = { doc_41: "documents/w.docx", doc_42: "documents/d.pptx", doc_43: "documents/b.docx", doc_44: "documents/w.docx" };
+  const dir = tmp();
+  try {
+    const t = tg([
+      docUpdate(41, ME, { file_name: "Report.docx", file_size: word.length }, { caption: "@pip summarise" }),
+      docUpdate(42, ME, { file_name: "deck.PPTX" }),
+      docUpdate(43, ME, { file_name: "broken.docx" }, { caption: "this one" }),
+      docUpdate(44, ME, { file_name: "huge.docx", file_size: OFFICE_IN_MAX_BYTES + 1 }, { caption: "too big" }),
+      docUpdate(45, STRANGER, { file_name: "x.docx" }, { caption: "let me in" }),
+    ], (id) => ({ status: 200, body: { ok: true, result: { file_path: path[id] } } }));
+    const r = await telegramPass(dir, tgSettings(dir, { files: true }), TG, undefined, TNOW, t.call, all, { fetch });
+    const at = (n: number) => readJson(`${dir}${TELEGRAM_IN_DIR}/${n}.json`);
+    assertEquals([at(41).text, at(41).files, at(41).file_notes], ["@pip summarise", ["41-f1.txt"], [await officeNote(1, "Word", word)]]);
+    assertEquals([at(42).text, at(42).files, at(42).file_notes], ["", ["42-f1.txt"], [await officeNote(1, "PowerPoint", deck)]], "without a caption, still a message");
+    assertEquals([at(43).files, at(43).file_notes], [undefined, ["file 1 not taken: it is not a Word or PowerPoint file (not a zip)"]]);
+    assertEquals(at(44).file_notes, ["file 1 not taken: it is larger than 20.0 MB"]);
+    assertEquals([Deno.readTextFileSync(`${dir}${TELEGRAM_IN_DIR}/41-f1.txt`), Deno.readTextFileSync(`${dir}${TELEGRAM_IN_DIR}/42-f1.txt`)], ["from Telegram", "Slide 1\nSlide title"]);
+    assertEquals(t.calls.filter((c) => c.method === "getFile").map((c) => c.body.file_id), ["doc_41", "doc_42", "doc_43"], "the one over 20 MB and the stranger's are never asked for");
+    assertEquals(r.state.files_in, 2);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+  // No size said, and more sent than 20 MB: read up to the cap and no further, then said.
+  const dir2 = tmp();
+  try {
+    const chunk = 64 * 1024, total = 24 * 1048576;
+    let pulled = 0;
+    const long: ImageFetch = () => Promise.resolve(new Response(new ReadableStream<Uint8Array>({
+      pull(c) { if (pulled >= total) { c.close(); return; } pulled += chunk; c.enqueue(new Uint8Array(chunk)); },
+    }), { status: 200 }));
+    const t2 = tg([docUpdate(46, ME, { file_name: "long.docx" }, { caption: "x" })], () => ({ status: 200, body: { ok: true, result: { file_path: "documents/l.docx" } } }));
+    await telegramPass(dir2, tgSettings(dir2, { files: true }), TG, undefined, TNOW, t2.call, all, { fetch: long });
+    assertEquals([ls(dir2 + TELEGRAM_IN_DIR), readJson(`${dir2}${TELEGRAM_IN_DIR}/46.json`).file_notes], [["46.json"], ["file 1 not taken: it is larger than 20.0 MB"]]);
+    assert(pulled > FILE_IN_MAX_BYTES && pulled <= OFFICE_IN_MAX_BYTES + 4 * chunk, `read ${pulled} bytes where the cap is ${OFFICE_IN_MAX_BYTES}`);
+  } finally { Deno.removeSync(dir2, { recursive: true }); }
+});
+
+Deno.test("email (office in): a base64 Word or PowerPoint attachment of the operator's own mail comes in as its words, whatever character set the part names; a broken one stays named, with why", async () => {
+  const word = wordFile("from email"), deck = deckFile("mailed");
+  const parts = [
+    { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", name: "Plan.docx", bytes: word },
+    { type: "application/vnd.openxmlformats-officedocument.presentationml.presentation; charset=binary", name: "talk.pptx", bytes: deck },
+    { type: "application/octet-stream", name: "bad.docx", bytes: te.encode("not a zip at all") },
+    { type: "application/msword", name: "old.doc", bytes: te.encode("x") },
+  ];
+  const dir = tmp();
+  try {
+    const r = await emailPass(dir, emSettings(dir, { files: true }), PASS, placed(), TNOW, NOLEGACY, mailbox([[mailWith(parts)]]).io, all, {});
+    assertEquals(ls(dir + EMAIL_IN_DIR), ["e1-f1.txt", "e1-f2.txt", "e1.json"]);
+    const j = readJson(`${dir}${EMAIL_IN_DIR}/e1.json`);
+    assertEquals([j.files, j.file_notes], [["e1-f1.txt", "e1-f2.txt"], [await officeNote(1, "Word", word), await officeNote(2, "PowerPoint", deck), "file 3 not taken: it is not a Word or PowerPoint file (not a zip)"]]);
+    assertEquals([Deno.readTextFileSync(`${dir}${EMAIL_IN_DIR}/e1-f1.txt`), Deno.readTextFileSync(`${dir}${EMAIL_IN_DIR}/e1-f2.txt`)], ["from email", "Slide 1\nmailed"]);
+    const t = String(j.text);
+    assert(t.includes("[attachment omitted: bad.docx]") && t.includes("[attachment omitted: old.doc]") && !t.includes("Plan.docx") && !t.includes("talk.pptx"), t);
+    assertEquals(r.state.files_in, 2);
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });

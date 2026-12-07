@@ -585,3 +585,23 @@ Deno.test("slack progress: the daily cap, the edit gap and the edit cap hold for
     assertEquals(edits() - e1, 2, "the last line still goes");
   } finally { cleanup(); }
 });
+
+Deno.test("slack (files): text only: a Prop's request that names a file never goes by itself, and an approved one is refused, never sent as its words alone", async () => {
+  forgetSlackAuth();
+  const { dir, outbox, cleanup } = setup();
+  try {
+    const settings = parseSlackSettings({ enabled: true, allow_ids: [ME], members: [{ address: "pip", project: "proj", outbox }], daily_cap: 5, auto_send: true })!;
+    const f = fakeSlack({ D0ME: [] });
+    Deno.writeTextFileSync(`${outbox}/a1.json`, JSON.stringify({ kind: "slack", text: "one" }));
+    Deno.writeTextFileSync(`${outbox}/a2.json`, JSON.stringify({ kind: "slack", text: "a file", file: "notes/plan.md" }));
+    const r = await slackPass(dir, settings, TOKEN, undefined, NOW, f.call, allowed);
+    assertEquals(f.calls.filter((c) => c.method === "chat.postMessage").map((c) => c.args.text), ["@pip: one"], "VALIDITY: the plain one went by itself");
+    assert(exists(`${outbox}/a2.json`), "the one that names a file waits");
+    Deno.mkdirSync(`${outbox}/approved`, { recursive: true });
+    Deno.writeTextFileSync(`${outbox}/approved/b1.json`, JSON.stringify({ kind: "slack", text: "a file", file: "notes/plan.md", file_sha256: "a".repeat(64), decided: "approve", decided_by: "operator" }));
+    const g = fakeSlack({ D0ME: [] });
+    await slackPass(dir, settings, TOKEN, r.state, NOW, g.call, allowed);
+    assertEquals(g.calls.filter((c) => c.method === "chat.postMessage").length, 0, "nothing posted");
+    assertEquals(JSON.parse(Deno.readTextFileSync(`${outbox}/failed/b1.json`)).courier.detail, "Slack takes text only for now: no file is sent");
+  } finally { cleanup(); }
+});

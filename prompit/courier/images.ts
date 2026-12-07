@@ -25,6 +25,8 @@
 //
 // Pure where it can be; the network and the disk come in as arguments, so the tests run offline.
 
+import { officeKind, officeText, OFFICE_IN_MAX_BYTES, type OfficeKind } from "./office.ts";
+
 /** The largest image taken or sent: what a model's `view` takes (PROMPIT's LOOP_VIEW_MAX_BYTES; pinned by a test). */
 export const IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 /** Images taken from one message at most; the rest are named and dropped. */
@@ -85,7 +87,12 @@ export type ImageFetch = (url: string, init: RequestInit) => Promise<Response>;
 /** Download one image: at most IMAGE_MAX_BYTES, in IMAGE_FETCH_TIMEOUT_MS, never following a redirect (the address was
  *  checked; where it points next was not). The reason on failure names no address: Discord's carries a signature and
  *  Telegram's carries the bot's token. */
-export async function fetchImage(url: string, doFetch: ImageFetch = fetch): Promise<{ bytes: Uint8Array } | { error: string }> {
+export function fetchImage(url: string, doFetch: ImageFetch = fetch): Promise<{ bytes: Uint8Array } | { error: string }> {
+  return fetchCapped(url, IMAGE_MAX_BYTES, doFetch);
+}
+
+/** Download one file the way fetchImage does, at most `cap` bytes (Files in: FILE_IN_MAX_BYTES). */
+export async function fetchCapped(url: string, cap: number, doFetch: ImageFetch = fetch): Promise<{ bytes: Uint8Array } | { error: string }> {
   let res: Response;
   try {
     res = await doFetch(url, { method: "GET", redirect: "error", signal: AbortSignal.timeout(IMAGE_FETCH_TIMEOUT_MS) });
@@ -94,9 +101,9 @@ export async function fetchImage(url: string, doFetch: ImageFetch = fetch): Prom
   }
   if (res.status !== 200) { try { await res.body?.cancel(); } catch { /* already closed */ } return { error: `it could not be downloaded (the server answered ${res.status})` }; }
   let bytes: Uint8Array | null;
-  try { bytes = await readCapped(res, IMAGE_MAX_BYTES); }
+  try { bytes = await readCapped(res, cap); }
   catch { return { error: "it could not be downloaded" }; }
-  if (!bytes) return { error: `it is larger than ${mb(IMAGE_MAX_BYTES)}` };
+  if (!bytes) return { error: `it is larger than ${mb(cap)}` };
   return { bytes };
 }
 
@@ -155,6 +162,100 @@ export async function takeImages(dir: string, stem: string, candidates: ImageCan
   return { images, notes, taken };
 }
 
+/* ---- Files in: text files that come with a message -------------------------------------------------------------------
+ *
+ * With a connector's Files switch on (VOLKS, 7 December 2026), everything a picture does on the way in, a text file does
+ * too: only with a message from someone who may already give that Prop instructions, named by the courier
+ * (<message id>-f<n>.<ext>, never by its sender), read up to the cap and no further, written once and never over a file.
+ * A file is taken when its sender's name ends in .txt, .md, .csv or .json and its bytes are real text: valid UTF-8, no NUL
+ * byte, not empty. The sender's name decides only which of the four the saved file is called; it is never a path, and no
+ * model is shown it. Anything else stays named and dropped, as before. The limits are the pictures', counted apart. */
+
+/** The largest text file taken in (PROMPIT's CONNECTOR_FILE_IN_MAX_BYTES; pinned by a test). */
+export const FILE_IN_MAX_BYTES = 4 * 1024 * 1024;
+/** Text files taken from one message at most; the rest are said (PROMPIT's CONNECTOR_FILES_IN_PER_MESSAGE; pinned). */
+export const FILES_IN_PER_MESSAGE = 4;
+/** Text files a connector takes in a day at most, apart from pictures (PROMPIT's CONNECTOR_FILES_IN_PER_DAY; pinned). */
+export const FILES_IN_PER_DAY = 40;
+/** What a file taken in may be called (PROMPIT's FILE_IN_EXTS; pinned). */
+export const FILE_IN_EXTS = ["txt", "md", "csv", "json"] as const;
+export type FileInExt = typeof FILE_IN_EXTS[number];
+
+/** The one of the four a sender's file name ends in, lower case, or null. Only its last extension is read: a name with a
+ *  path in it is never a path here. */
+export function fileInExt(name: unknown): FileInExt | null {
+  if (typeof name !== "string" || name.length > 1000) return null;
+  const e = /\.([A-Za-z]{2,4})$/.exec(name)?.[1]?.toLowerCase() ?? "";
+  return (FILE_IN_EXTS as readonly string[]).includes(e) ? e as FileInExt : null;
+}
+
+/** Word and PowerPoint files in: which of the four a sender's file is taken as, and, for a .docx or .pptx (office.ts), that
+ *  its words are what is taken: they are written as a .txt. null for anything else, which stays named and dropped. */
+export function fileInKind(name: unknown): { ext: FileInExt; office?: OfficeKind } | null {
+  const ext = fileInExt(name);
+  if (ext) return { ext };
+  const office = officeKind(name);
+  return office ? { ext: "txt", office } : null;
+}
+
+/** A file's name on disk: the message's own file name without ".json", then -f1 to -f4, then which of the four it is. */
+export function fileInName(stem: string, n: number, ext: FileInExt): string {
+  return `${stem}-f${n}.${ext}`;
+}
+
+/** Whether bytes are text a Prop may be handed: not empty, within the size, no NUL byte, valid UTF-8 (a fatal decode). */
+export function fileInVerdict(bytes: Uint8Array): { ok: true } | { error: string } {
+  if (bytes.length === 0) return { error: "it is empty" };
+  if (bytes.length > FILE_IN_MAX_BYTES) return { error: `it is larger than ${mb(FILE_IN_MAX_BYTES)}` };
+  if (bytes.includes(0)) return { error: "it holds a NUL byte, so it is not text" };
+  try { new TextDecoder("utf-8", { fatal: true }).decode(bytes); } catch { return { error: "it is not UTF-8 text" }; }
+  return { ok: true };
+}
+
+/** One text file a message came with, before it is fetched: which of the four its name says, where its bytes are, and the
+ *  size its sender's side stated, when it did. `office`: a Word or PowerPoint file, whose words are taken (as a .txt). */
+export interface FileCandidate { ext: FileInExt; office?: OfficeKind; get: () => Promise<{ bytes: Uint8Array } | { error: string }>; declared?: number }
+
+/** The most a candidate is downloaded: a text file's cap, or a Word or PowerPoint file's own. */
+export function fileInCap(c: { office?: OfficeKind }): number {
+  return c.office ? OFFICE_IN_MAX_BYTES : FILE_IN_MAX_BYTES;
+}
+
+/** Take a message's text files as takeImages takes its pictures: the first FILES_IN_PER_MESSAGE, each fetched, checked and
+ *  written as <stem>-f<n>.<ext> in `dir`, until the day's count is used up. One note for each not taken, by its place among
+ *  the message's text files. Never throws: the message is delivered all the same. */
+export async function takeFiles(dir: string, stem: string, candidates: FileCandidate[], takenToday: number): Promise<{ files: string[]; notes: string[]; taken: number }> {
+  const files: string[] = [], notes: string[] = [];
+  let taken = 0;
+  for (let i = 0; i < candidates.length; i++) {
+    const n = i + 1;
+    if (n > FILES_IN_PER_MESSAGE) { notes.push(`${candidates.length - FILES_IN_PER_MESSAGE} more not taken: at most ${FILES_IN_PER_MESSAGE} files a message`); break; }
+    if (takenToday + taken >= FILES_IN_PER_DAY) { notes.push(`file ${n} and any after it not taken: today's limit of ${FILES_IN_PER_DAY} files is reached`); break; }
+    const c = candidates[i];
+    const cap = fileInCap(c);
+    if (typeof c.declared === "number" && c.declared > cap) { notes.push(`file ${n} not taken: it is larger than ${mb(cap)}`); continue; }
+    let got: { bytes: Uint8Array } | { error: string };
+    try { got = await c.get(); } catch { got = { error: "it could not be downloaded" }; }
+    if ("error" in got) { notes.push(`file ${n} not taken: ${got.error}`); continue; }
+    // Word and PowerPoint: the words, never the file. The note says where they came from, and the original's size and
+    // the start of its SHA-256, which PROMPIT's file-in audit line repeats.
+    let bytes = got.bytes, from = "";
+    if (c.office) {
+      const r = await officeText(got.bytes, c.office);
+      if ("error" in r) { notes.push(`file ${n} not taken: ${r.error}`); continue; }
+      from = `file ${n} is the text of a ${c.office === "docx" ? "Word" : "PowerPoint"} file (${Math.max(1, Math.round(got.bytes.length / 1024))} KB, sha256 ${(await sha256Hex(got.bytes)).slice(0, 16)}): pictures, layout, comments and notes are not in it`;
+      bytes = new TextEncoder().encode(r.text);
+    }
+    const v = fileInVerdict(bytes);
+    if ("error" in v) { notes.push(`file ${n} not taken: ${v.error}`); continue; }
+    const name = fileInName(stem, n, c.ext);
+    const w = writeNewBytes(dir, name, bytes);
+    if (w === "written" || w === "exists") { files.push(name); if (from) notes.push(from); if (w === "written") taken++; }
+    else notes.push(`file ${n} not taken: it could not be written here`);
+  }
+  return { files, notes, taken };
+}
+
 /* ---- Discord ------------------------------------------------------------------------------------------------------- */
 
 /** The one host a Discord attachment is downloaded from (the courier's run line carries it only while Discord images are
@@ -180,12 +281,14 @@ export const DISCORD_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "ima
 /** A Discord message's attachments as candidates: each with a usable address; the others are left to the names list
  *  the message already carries. `skipNonImages` (an issue desk, where anyone may post): one Discord says is something
  *  other than the four image types keeps its place but is never downloaded. */
-export function discordCandidates(attachments: unknown, doFetch: ImageFetch = fetch, skipNonImages = false): ImageCandidate[] {
+export function discordCandidates(attachments: unknown, doFetch: ImageFetch = fetch, skipNonImages = false, leaveFiles = false): ImageCandidate[] {
   const out: ImageCandidate[] = [];
   for (const x of Array.isArray(attachments) ? attachments : []) {
     const a = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
     const url = discordImageUrl(a.url);
     if (!url) continue;
+    // Files in: with Files on, a text file is one of the message's files (discordFileCandidates), not a picture that fails.
+    if (leaveFiles && fileInKind(a.filename)) continue;
     const size = Number(a.size);
     const said = typeof a.content_type === "string" ? a.content_type.split(";")[0].trim().toLowerCase() : "";
     if (skipNonImages && said && !DISCORD_IMAGE_TYPES.includes(said)) {
@@ -193,6 +296,21 @@ export function discordCandidates(attachments: unknown, doFetch: ImageFetch = fe
       continue;
     }
     out.push({ get: () => fetchImage(url, doFetch), ...(Number.isFinite(size) && size >= 0 ? { declared: size } : {}) });
+  }
+  return out;
+}
+
+/** Files in: a Discord message's text files as candidates, from its own `attachments` only, each through discordImageUrl's
+ *  checks (https, exactly the CDN host, the attachments path; never a link in the text or an embed). */
+export function discordFileCandidates(attachments: unknown, doFetch: ImageFetch = fetch): FileCandidate[] {
+  const out: FileCandidate[] = [];
+  for (const x of Array.isArray(attachments) ? attachments : []) {
+    const a = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+    const kind = fileInKind(a.filename);
+    const url = discordImageUrl(a.url);
+    if (!kind || !url) continue;
+    const size = Number(a.size);
+    out.push({ ...kind, get: () => fetchCapped(url, fileInCap(kind), doFetch), ...(Number.isFinite(size) && size >= 0 ? { declared: size } : {}) });
   }
   return out;
 }
@@ -221,6 +339,17 @@ export function telegramImageRef(m: Record<string, unknown>): { file_id: string;
     return { file_id: d.file_id, ...(Number.isFinite(s) ? { declared: s } : {}) };
   }
   return null;
+}
+
+/** Files in: the text file a Telegram message carries as a document, or null: its sender's name ends in one of the four,
+ *  or in .docx or .pptx (its words are taken). What it really is is decided by its bytes, after the download. */
+export function telegramFileRef(m: Record<string, unknown>): { file_id: string; ext: FileInExt; office?: OfficeKind; declared?: number } | null {
+  const d = m.document && typeof m.document === "object" && !Array.isArray(m.document) ? m.document as Record<string, unknown> : null;
+  if (!d || typeof d.file_id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(d.file_id)) return null;
+  const kind = fileInKind(d.file_name);
+  if (!kind) return null;
+  const s = Number(d.file_size);
+  return { file_id: d.file_id, ...kind, ...(Number.isFinite(s) && d.file_size !== undefined && d.file_size !== null ? { declared: s } : {}) };
 }
 
 /* ---- sending -------------------------------------------------------------------------------------------------------- */
@@ -253,11 +382,20 @@ export async function frozenImage(dir: string, sha: unknown, ext: unknown): Prom
   return { bytes, ext: ext as ImageExt, name: `image.${ext}` };
 }
 
+/** Next version ("Prop: Record a page as a GIF"): whether a request names a page for PROMPIT to record as a GIF (`gif`).
+ *  Its picture is the GIF PROMPIT recorded and froze, never the page: the courier sends it exactly as an image (the frozen
+ *  file an approval or a ticket names). A courier that did not know this field sent such a request's words alone by the
+ *  operator's rule; PROMPIT asks for this function by name before it lets one into outbox/ (prompit_gif.ts). */
+export function namesGif(o: Record<string, unknown>): boolean {
+  return o.gif !== undefined && o.gif !== null && o.gif !== "";
+}
+
 /** Whether a request, pending or approved, names an image: the path a model wrote (`image`), or what PROMPIT put beside
  *  it at the approval (`image_sha256`, `image_ext`). A request that names one goes out without the operator only by
- *  their own rule and with PROMPIT's ticket (ruledImage, v12.54); otherwise never. */
+ *  their own rule and with PROMPIT's ticket (ruledImage, v12.54); otherwise never. Next version: a GIF of a page is a
+ *  picture too (namesGif). */
 export function namesImage(o: Record<string, unknown>): boolean {
-  return (o.image !== undefined && o.image !== null && o.image !== "") || "image_sha256" in o || "image_ext" in o;
+  return (o.image !== undefined && o.image !== null && o.image !== "") || "image_sha256" in o || "image_ext" in o || namesGif(o);
 }
 
 export type FrozenImage = { bytes: Uint8Array; ext: ImageExt; name: string };
@@ -353,7 +491,10 @@ export async function ruleImage(dir: string, project: string, name: string, requ
  *  leave it in the outbox for a person. */
 export async function ruledImage(dir: string, on: boolean, byRule: boolean, project: string, name: string, request: Uint8Array, o: Record<string, unknown>): Promise<{ img: FrozenImage; sha256: string } | null> {
   if (!on || !byRule) return null;
-  if (typeof o.image !== "string" || !o.image || "image_sha256" in o || "image_ext" in o || "image_bytes" in o) return null;
+  // Its image by a path, or (next version) the page of its GIF; one of the two, never both.
+  const byPath = typeof o.image === "string" && !!o.image, byPage = typeof o.gif === "string" && !!o.gif;
+  if (byPath === byPage) return null;
+  if ("image_sha256" in o || "image_ext" in o || "image_bytes" in o) return null;
   const got = await ruleImage(dir, project, name, request);
   return got && !("error" in got) ? got : null;
 }
@@ -402,12 +543,12 @@ export function isWebm(b: Uint8Array): boolean {
 
 /** A video as it is sent: the frozen bytes, under the courier's own name for them. */
 export type FrozenVideo = { bytes: Uint8Array; ext: "webm"; name: string };
-/** What an upload carries: one image, or one video (v12.85). */
-export type FrozenFile = FrozenImage | FrozenVideo;
+/** What an upload carries: one image, or one video (v12.85), or one file (Files). */
+export type FrozenFile = FrozenImage | FrozenVideo | FrozenDoc;
 
 /** The type a file is sent as: decided by what the courier checked it to be, never by a request. */
 export function fileMime(f: FrozenFile): string {
-  return f.ext === "webm" ? VIDEO_MIME : IMAGE_MIME[f.ext];
+  return f.ext === "webm" ? VIDEO_MIME : isDocExt(f.ext) ? DOC_MIME[f.ext] : IMAGE_MIME[f.ext];
 }
 
 /** Whether a request, pending or approved, names a video: the path a model wrote (`video`), or what PROMPIT put beside it
@@ -449,4 +590,167 @@ export async function approvedVideo(dir: string, o: Record<string, unknown>, on:
   if (sentToday >= VIDEOS_PER_DAY) return { error: `today's limit of ${VIDEOS_PER_DAY} videos through ${label} is reached, so it was not sent` };
   const f = await frozenVideo(dir, o.video_sha256, cap, label);
   return "error" in f ? f : { video: f };
+}
+
+/* ---- Files: one file out ---------------------------------------------------------------------------------------------
+ *
+ * A Prop's reply may carry ONE text file or ONE page (VOLKS, 7 December 2026), under this connector's Files switch, off until
+ * the operator ticks it. PROMPIT's half is prompit_outfiles.ts, which says why; the walls are the video's, with one
+ * difference: a file goes the way its reply goes. Where the reply waits for approval, the operator approves it in OUTBOX
+ * and PROMPIT freezes the bytes then (`file_sha256`, `file_ext`, `file_bytes` beside the request). Where the operator's
+ * rule sends the reply without approval, PROMPIT freezes the bytes and leaves a ticket for exactly that request
+ * (outbox-files/by-rule/); without the ticket the request waits for a person. Either way the courier sends the frozen
+ * bytes (outbox-files/<sha256>.<ext>) after checking them again, or nothing; it never opens a project for a file. A page
+ * was locked by PROMPIT before it was frozen: what is here is PROMPIT's outer page, never the Prop's file as it is.
+ * A request may name a folder instead (`folder`): PROMPIT zips its documents, pictures and sound, and the zip is frozen and
+ * sent the same way, as <the folder's name>.zip. A `file` may also be a speech file (.wav), frozen and sent the same way
+ * after the courier checks its WAV header. */
+
+/** What a frozen file may be (PROMPIT's SENT_EXTS; pinned by a test). */
+export const DOC_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav"] as const;
+export type DocExt = typeof DOC_EXTS[number];
+export const DOC_MIME: Record<DocExt, string> = { txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8", csv: "text/csv; charset=utf-8", json: "application/json; charset=utf-8", html: "text/html; charset=utf-8", zip: "application/zip", wav: "audio/wav" };
+export function isDocExt(x: unknown): x is DocExt { return typeof x === "string" && (DOC_EXTS as readonly string[]).includes(x); }
+/** Files one connector sends in a day at most, by approval and by rule together (PROMPIT's FILES_PER_DAY; pinned). */
+export const FILES_PER_DAY = 10;
+/** Where PROMPIT freezes the bytes of a file that goes, in this courier's own folder (PROMPIT's OUTBOX_FILES_DIR; pinned). */
+export const OUTBOX_FILES_DIR = "outbox-files";
+/** Where PROMPIT keeps the tickets for files that go by the operator's rule (PROMPIT's FILE_TICKETS_DIR; pinned). */
+export const FILE_TICKETS_DIR = "by-rule";
+/** What each connector sends of a file at most: what it sends of a video (a page or a file is never more). */
+export const FILE_CAP_BYTES = { telegram: TELEGRAM_VIDEO_MAX_BYTES, discord: DISCORD_VIDEO_MAX_BYTES, email: EMAIL_VIDEO_MAX_BYTES } as const;
+
+/** A file as it is sent: the frozen bytes, under the name the request gave it, held to [A-Za-z0-9._-]. */
+export type FrozenDoc = { bytes: Uint8Array; ext: DocExt; name: string };
+
+/** Whether a request, pending or approved, names a file: the path a model wrote (`file`), or what PROMPIT put beside it
+ *  at the approval (`file_sha256`, `file_ext`, `file_bytes`). */
+export function namesFile(o: Record<string, unknown>): boolean {
+  return (o.file !== undefined && o.file !== null && o.file !== "") || (o.folder !== undefined && o.folder !== null && o.folder !== "") || "file_sha256" in o || "file_ext" in o || "file_bytes" in o;
+}
+
+const namesPath = (v: unknown): boolean => typeof v === "string" && v !== "";
+
+/** What a request's file is named from: its `file`, or its `folder` with ".zip" after it (PROMPIT names the zip so), or
+ *  null when it names neither or both. */
+export function docRefOf(o: Record<string, unknown>): string | null {
+  const file = typeof o.file === "string" && o.file ? o.file : null;
+  const folder = typeof o.folder === "string" && o.folder ? o.folder.replace(/[\\/]+$/, "") : null;
+  if (file && folder) return null;
+  if (file) return file;
+  return folder ? `${folder}.zip` : null;
+}
+
+/** The name a file is sent under (PROMPIT's sentName; held equal by a test): the request's own base name held to
+ *  [A-Za-z0-9._-], never a leading dot, at most 100 characters; a name that does not end in what the file is gets
+ *  file.<ext>. Decided here from the request, never trusted from a field PROMPIT did not check. */
+export function sentName(rel: unknown, ext: DocExt): string {
+  const base = (String(rel ?? "").split("/").pop() ?? "").replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[.]+/, "");
+  let name = base;
+  if (name.length > 100) {
+    const dot = name.lastIndexOf(".");
+    const e = dot > 0 && name.length - dot <= 6 ? name.slice(dot) : "";
+    name = name.slice(0, 100 - e.length) + e;
+  }
+  const own = /\.([A-Za-z]{2,4})$/.exec(name)?.[1]?.toLowerCase() ?? "";
+  return name && (own === ext || (ext === "html" && own === "htm")) ? name.replace(/\.htm$/i, ".html") : `file.${ext}`;
+}
+
+/** Speech-wav-strict (7 December 2026): whether the WHOLE file is the plain WAV PROMPIT's own speech files are, as
+ *  PROMPIT's plainWav decides it (a test runs one table of cases through both): RIFF (size N - 8), WAVE, a 16-byte PCM
+ *  fmt block (1 or 2 channels, 8,000 to 48,000 Hz, 16 bits, its byte rate and block align as they must be), then ONE
+ *  data block of N - 44 bytes (more than 0, whole frames) to the end, and nothing else. PROMPIT asks for this function by
+ *  name before it lets a request with a file into outbox/ (courierKnowsFiles). */
+export function plainWavOk(bytes: Uint8Array): boolean {
+  const size = bytes.length;
+  if (size < 46) return false;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, 44);
+  const is = (at: number, s: string) => s.split("").every((c, i) => bytes[at + i] === c.charCodeAt(0));
+  const channels = dv.getUint16(22, true), rate = dv.getUint32(24, true), align = channels * 2, data = size - 44;
+  return is(0, "RIFF") && dv.getUint32(4, true) === size - 8 && is(8, "WAVE") && is(12, "fmt ") && dv.getUint32(16, true) === 16
+    && dv.getUint16(20, true) === 1 && (channels === 1 || channels === 2) && rate >= 8_000 && rate <= 48_000
+    && dv.getUint32(28, true) === rate * align && dv.getUint16(32, true) === align && dv.getUint16(34, true) === 16
+    && is(36, "data") && dv.getUint32(40, true) === data && data > 0 && data % align === 0;
+}
+
+/** A speech file's check, by its Part D name: now the whole-file rule (plainWavOk). */
+export function wavHeadOk(bytes: Uint8Array): boolean {
+  return plainWavOk(bytes);
+}
+
+/** Whether the bytes are what a frozen file of this kind must be: valid UTF-8 with no NUL byte; a zip begins with a zip's
+ *  first entry and ends with its end record (PROMPIT's zips carry no comment); a speech file is a plain WAV (plainWavOk). */
+function docBytesOk(bytes: Uint8Array, ext: DocExt): boolean {
+  if (ext === "wav") return plainWavOk(bytes);
+  if (ext === "zip") {
+    const n = bytes.length;
+    return n >= 22 + 30 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04
+      && bytes[n - 22] === 0x50 && bytes[n - 21] === 0x4b && bytes[n - 20] === 0x05 && bytes[n - 19] === 0x06;
+  }
+  if (bytes.includes(0)) return false;
+  try { new TextDecoder("utf-8", { fatal: true }).decode(bytes); return true; } catch { return false; }
+}
+
+/** The file PROMPIT froze for a request, from this courier's own folder: a plain file, within what `label` takes (`cap`),
+ *  its SHA-256 the one its name says, and of the kind its name says. The size is read before the bytes are. */
+export async function frozenFile(dir: string, sha: unknown, ext: unknown, rel: unknown, cap: number, label: string): Promise<FrozenDoc | { error: string }> {
+  if (typeof sha !== "string" || !IMAGE_SHA_RE.test(sha) || !isDocExt(ext)) return { error: "the request's file is not named the way PROMPIT names one" };
+  // A zip is a folder's, and only a folder's (a `file` never ends in .zip: PROMPIT refuses one).
+  if ((ext === "zip") !== /\.zip$/i.test(String(rel ?? ""))) return { error: "the request's file is not named the way PROMPIT names one" };
+  const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_FILES_DIR}/${sha}.${ext}`;
+  let bytes: Uint8Array;
+  try {
+    const st = Deno.lstatSync(path);
+    if (!st.isFile || st.isSymlink) return { error: "the file PROMPIT kept for this request is not a plain file" };
+    if (st.size === 0) return { error: "the file PROMPIT kept for this request is empty" };
+    if (st.size > cap) return { error: `the file is ${mb(st.size)}; ${label} takes ${mb(cap)} at most` };
+    bytes = Deno.readFileSync(path);
+  } catch { return { error: "the file PROMPIT kept for this request is not there (approve it again)" }; }
+  if (bytes.length > cap) return { error: `the file is ${mb(bytes.length)}; ${label} takes ${mb(cap)} at most` };
+  if (await sha256Hex(bytes) !== sha) return { error: "the file is not the one that was approved" };
+  if (!docBytesOk(bytes, ext)) return { error: "the file is not the kind its name says" };
+  return { bytes, ext, name: sentName(rel, ext) };
+}
+
+/** The file an APPROVED request carries, or why the request cannot go; null when it names none. `on` is this courier's own
+ *  copy of the Files switch, read again every pass; `cap` what the connector takes; `sentToday` the files it sent today. */
+export async function approvedFile(dir: string, o: Record<string, unknown>, on: boolean, label: string, cap: number, sentToday: number): Promise<null | { file: FrozenDoc } | { error: string }> {
+  if (!namesFile(o)) return null;
+  const both = docRefOf(o) === null && namesPath(o.file) && namesPath(o.folder);
+  if (namesImage(o) || namesVideo(o) || both) return { error: "a request carries one of image, video, file or folder, never two" };
+  if (!on) return { error: `files are switched off for ${label} (DEPLOY, ${label})` };
+  if (o.file_sha256 === undefined) return { error: "its file was not approved in PROMPIT's OUTBOX" };
+  if (sentToday >= FILES_PER_DAY) return { error: `today's limit of ${FILES_PER_DAY} files through ${label} is reached, so it was not sent` };
+  const f = await frozenFile(dir, o.file_sha256, o.file_ext, docRefOf(o), cap, label);
+  return "error" in f ? f : { file: f };
+}
+
+/** The file name of the ticket for one request (PROMPIT's fileTicketName; the two are held equal by a test). */
+export async function fileTicketName(project: string, name: string, requestSha: string): Promise<string> {
+  return await sha256Hex(new TextEncoder().encode(`file\n${project.slice(0, RULE_PROJECT_MAX)}\n${name}\n${requestSha}`)) + ".json";
+}
+
+/** Whether the auto path may take a PENDING request that names a file, and with which bytes. Only when this connector's
+ *  Files switch is on (`on`, this courier's own copy), the request names its file by a path and carries none of the fields
+ *  PROMPIT adds at an approval, today's count has room, and PROMPIT left a ticket for exactly these request bytes whose
+ *  file is still what it froze. Null means: leave it in the outbox for a person. */
+export async function ruledFile(dir: string, on: boolean, project: string, name: string, request: Uint8Array, o: Record<string, unknown>, cap: number, label: string, sentToday: number): Promise<{ file: FrozenDoc; sha256: string } | null> {
+  if (!on || sentToday >= FILES_PER_DAY) return null;
+  if (!docRefOf(o) || "file_sha256" in o || "file_ext" in o || "file_bytes" in o || namesImage(o) || namesVideo(o)) return null;
+  // Ruling R2 (7 December 2026): a page never goes without a person, whatever PROMPIT left: Chrome and Edge ignore the
+  // page's `webrtc 'block'`, so a script in it can still reach a server once it is opened.
+  if (typeof o.file === "string" && /\.html?$/i.test(o.file)) return null;
+  const requestSha = await sha256Hex(request);
+  const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_FILES_DIR}/${FILE_TICKETS_DIR}/${await fileTicketName(project, name, requestSha)}`;
+  let t: Record<string, unknown>;
+  try {
+    const st = Deno.lstatSync(path);
+    if (!st.isFile || st.isSymlink || st.size > 4000) return null;
+    const x = JSON.parse(Deno.readTextFileSync(path));
+    if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+    t = x;
+  } catch { return null; }
+  if (t.v !== 1 || t.project !== project.slice(0, RULE_PROJECT_MAX) || t.name !== name || t.request_sha256 !== requestSha || t.file_ext === "html") return null;
+  const f = await frozenFile(dir, t.file_sha256, t.file_ext, docRefOf(o), cap, label);
+  return "error" in f ? null : { file: f, sha256: String(t.file_sha256) };
 }

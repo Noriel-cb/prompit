@@ -22,7 +22,7 @@ import { imagePromptRefusal, IMAGE_PROMPT_MAX } from "./prompit_imagegen.ts";
 import { videoPromptRefusal, VIDEO_PROMPT_MAX } from "./prompit_videogen.ts";
 import { joinPath, writeFileAtomic, statSafe, isFile } from "./prompit_core.ts";
 import { safeTarget } from "./prompit_paths.ts";
-import { messageImages, carryImages, routedImageFields, dropImagesOf, sweepOrphanImages } from "./prompit_images.ts";
+import { messageAttachments, carryImages, routedImageFields, dropImagesOf, sweepOrphanImages } from "./prompit_images.ts";
 import { profileByName, imageSetupProblem, videoSetupProblem, PICTURES, VIDEOS } from "./prompit_profiles.ts";
 import { discordReaderOf, PROP_QUEUE_MAX, type PropState, type TaskReply } from "./prompit_propstate.ts";
 
@@ -709,8 +709,8 @@ export function hallIntake(courierDir: string, deps: HallDeps, now = Date.now())
         // v12.53: its images first (each checked again: the name, a plain file, the size, its own bytes), then the
         // message's own file, which is what a task is made from. The courier's own list of them is never copied.
         const inboxDir = safeTarget(root!, "inbox/discord");
-        const carried = inboxDir ? carryImages(dir, id, inboxDir, id, messageImages(dir, id, o)) : [];
-        const { images: _i, image_notes: _n, ...rest } = o;
+        const carried = inboxDir ? carryImages(dir, id, inboxDir, id, messageAttachments(dir, id, o)) : [];
+        const { images: _i, image_notes: _n, files: _f, file_notes: _fn, ...rest } = o;   // Files in: nor its list of text files
         writeFileAtomic(target, JSON.stringify({ ...rest, text: parsed.text, hall: dest, routed_to: parsed.member.address, ...(via ? { routed_by: via.via } : {}), ...routedImageFields(carried, o) }, null, 2) + "\n");
       } catch (e) { keep(name, `it could not be written into @${parsed.member.address}'s inbox/discord/ (${(e as Error).name})`); continue; }
       // v12.48: where it went, said once (only when this pass wrote the copy), within the same hourly count as an ask-back, and

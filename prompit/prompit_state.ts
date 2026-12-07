@@ -1903,6 +1903,8 @@ export interface TelegramState {
   progress?: true;
   /** v12.85: a reply may carry one video, which always waits for approval (see `videos` under ConnectorsState). */
   videos?: true;
+  /** Files: a reply may carry one file, which goes the way the reply goes (see `files` under ConnectorsState). */
+  files?: true;
   daily_cap: number;
   /** v12.50 hardening (B4): six digits made at each save, told to the courier. Someone not on the list who sends exactly
    *  this to the bot is marked in the pairing list, and only they are offered **add**. Not a secret: it lets no one in. */
@@ -1957,6 +1959,8 @@ export interface EmailState {
   images_auto?: true;
   /** v12.85: a Prop's email to the operator may carry one video, which always waits for approval. */
   videos?: true;
+  /** Files: a Prop's email to the operator may carry one file, which goes the way the email goes. */
+  files?: true;
   support?: EmailSupport;
 }
 export interface EmailSupport { project: string; per_author_hour: number; reply_daily_cap: number; queue_max: number; answer_max: number; daily_in: number }
@@ -1992,6 +1996,16 @@ export const CONNECTOR_IMAGES_PER_MESSAGE = 4;
  *  it a message arrives with its images named and dropped, and says so. (An inbox is not in a project's rollback store:
  *  the walk leaves inbox/<app>/ out, so images there cost it nothing.) */
 export const CONNECTOR_IMAGES_PER_DAY = 40;
+/** Files in (VOLKS, 7 December 2026): with a connector's Files switch on, a text file that comes with a message is taken as
+ *  a picture is, from the same people, with limits of its own counted apart from pictures (courier/images.ts
+ *  FILE_IN_MAX_BYTES, FILES_IN_PER_MESSAGE, FILES_IN_PER_DAY, FILE_IN_EXTS; pinned by a test). */
+export const CONNECTOR_FILE_IN_MAX_BYTES = 4 * 1024 * 1024;
+export const CONNECTOR_FILES_IN_PER_MESSAGE = 4;
+export const CONNECTOR_FILES_IN_PER_DAY = 40;
+export const FILE_IN_EXTS = ["txt", "md", "csv", "json"] as const;
+/** Word and PowerPoint files in: the largest .docx or .pptx the courier reads for its words (courier/office.ts
+ *  OFFICE_IN_MAX_BYTES; pinned by a test). Only the words are written, as a text file within CONNECTOR_FILE_IN_MAX_BYTES. */
+export const CONNECTOR_OFFICE_IN_MAX_BYTES = 20 * 1024 * 1024;
 
 /** v12.70, `progress` (the operator, 24 October 2026: "I can't even see or know if the agent received the message or is
  *  working on it already"). One switch per connector, Discord and Telegram (and Slack, 26 November 2026), absent = off. On, the courier reacts with a
@@ -2003,11 +2017,15 @@ export const CONNECTOR_IMAGES_PER_DAY = 40;
  *  per connector, Discord, Telegram and Email, absent = off, kept only as the boolean true, as `images` is. On, a Prop's
  *  reply may carry ONE WebM video in its project, and that reply ALWAYS waits for the operator in OUTBOX: there is no
  *  second switch, and no rule sends a video unseen. Out only: no video is ever taken in. The sizes, the count and the
- *  checks are prompit_images.ts's (VIDEO_CAP_BYTES, VIDEOS_PER_DAY, readOutVideo), the courier's the same. */
+ *  checks are prompit_images.ts's (VIDEO_CAP_BYTES, VIDEOS_PER_DAY, readOutVideo), the courier's the same.
+ *
+ *  Files, `files` (VOLKS, 7 December 2026: files and folders out, safely). One switch per connector, Discord, Telegram and
+ *  Email, absent = off, kept only as the boolean true. On, a Prop's reply may carry ONE text file or page from its project
+ *  (prompit_outfiles.ts), and it goes the way the reply goes: no second switch. */
 export interface ConnectorsState {
   // 26 November 2026: `app_id`, the Discord app's Application ID, for the invite link the DISCORD window shows. Not a secret,
   // never sent to the courier.
-  discord: { enabled: boolean; destinations: ConnectorDestination[]; mine_daily_cap: number; images?: true; images_auto?: true; progress?: true; videos?: true; app_id?: string };
+  discord: { enabled: boolean; destinations: ConnectorDestination[]; mine_daily_cap: number; images?: true; images_auto?: true; progress?: true; videos?: true; files?: true; app_id?: string };
   /** v12.50: Telegram, a private channel to the Props (absent until it is set up). */
   telegram?: TelegramState;
   /** v12.50: Email (prompit_email.ts); absent until first saved. */
@@ -2156,7 +2174,7 @@ export function sanitizeConnectors(raw: unknown): ConnectorsState | null {
   const telegram = sanitizeTelegram(r.telegram);
   const email = sanitizeEmail(r.email);
   const slack = sanitizeSlack(r.slack);
-  return { discord: { enabled: d.enabled === true, destinations, mine_daily_cap, ...(d.images === true ? { images: true as const } : {}), ...(d.images === true && d.images_auto === true ? { images_auto: true as const } : {}), ...(d.progress === true ? { progress: true as const } : {}), ...(d.videos === true ? { videos: true as const } : {}), ...(typeof d.app_id === "string" && DISCORD_ID_RE.test(d.app_id) ? { app_id: d.app_id } : {}) }, grants, applied, ...(telegram ? { telegram } : {}), ...(email ? { email } : {}), ...(slack ? { slack } : {}) };
+  return { discord: { enabled: d.enabled === true, destinations, mine_daily_cap, ...(d.images === true ? { images: true as const } : {}), ...(d.images === true && d.images_auto === true ? { images_auto: true as const } : {}), ...(d.progress === true ? { progress: true as const } : {}), ...(d.videos === true ? { videos: true as const } : {}), ...(d.files === true ? { files: true as const } : {}), ...(typeof d.app_id === "string" && DISCORD_ID_RE.test(d.app_id) ? { app_id: d.app_id } : {}) }, grants, applied, ...(telegram ? { telegram } : {}), ...(email ? { email } : {}), ...(slack ? { slack } : {}) };
 }
 
 /** Telegram's settings (v12.50), or null when they hold nothing usable. The same rules as a hall's members: each project
@@ -2194,6 +2212,7 @@ export function sanitizeTelegram(raw: unknown): TelegramState | null {
     ...(t.images === true && t.images_auto === true ? { images_auto: true as const } : {}),
     ...(t.progress === true ? { progress: true as const } : {}),
     ...(t.videos === true ? { videos: true as const } : {}),
+    ...(t.files === true ? { files: true as const } : {}),
     ...(pair_code ? { pair_code } : {}),
   };
 }
@@ -2276,6 +2295,7 @@ export function sanitizeEmail(raw: unknown): EmailState | null {
     ...(t.images === true ? { images: true as const } : {}),
     ...(t.images === true && t.images_auto === true ? { images_auto: true as const } : {}),
     ...(t.videos === true ? { videos: true as const } : {}),
+    ...(t.files === true ? { files: true as const } : {}),
     ...(support ? { support } : {}),
   };
 }

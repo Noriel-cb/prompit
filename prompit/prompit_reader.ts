@@ -26,6 +26,11 @@
  * DIGEST_HEAD_BYTES bytes, and never its content: the outbox's video check needs no more, and a 50 MB video then never
  * crosses into PROMPIT's process. It is started with the deny list, as `text` and `bytes` are.
  *
+ * A `piece` (Planning's ruling R1, a speech file that goes by the operator's rule) answers at most PIECE_MAX_BYTES of a
+ * file's bytes from a given byte, with the file's size, after digest's own steps. PROMPIT asks the pieces in order after a
+ * digest and keeps the bytes only if what it put together hashes to the digest's SHA-256, so a file larger than one reply
+ * still crosses only through this reader, and no reply is larger than a 4 MiB image's. Started with the deny list.
+ *
  * A file's text and an image's bytes come back as base64, so the answer's size is known before it is sent: a
  * 5,000,000-byte text is at most 6,666,668 characters and a 4 MiB image 5,592,408, both under the server's reply cap.
  * JSON escaping of a text (a control character as \u00XX) could otherwise have made one six times its size.
@@ -39,7 +44,8 @@ type Req =
   | { op: "bytes"; root: string; rel: string; maxBytes: number }
   | { op: "list"; root: string; rel: string; cap: number; locale?: unknown }
   | { op: "search"; root: string; needle: string; files: SearchFile[]; limits: SearchLimits }
-  | { op: "digest"; root: string; rel: string; maxBytes: number };
+  | { op: "digest"; root: string; rel: string; maxBytes: number }
+  | { op: "piece"; root: string; rel: string; at: number; maxBytes: number };
 
 /** Which check refused: this file's own (lexical, link, outside, credential) or the runtime's (NotCapable). */
 type Layer = "lexical" | "link" | "outside" | "credential" | "runtime";
@@ -209,6 +215,45 @@ async function doDigest(req: Extract<Req, { op: "digest" }>): Promise<{ ok: true
   } finally { try { f?.close(); } catch { /* closed already */ } }
 }
 
+/** The most one `piece` answers: the reader's own constant (a test pins it equal to prompit_sandbox.ts
+ *  READER_PIECE_MAX_BYTES). A request that asks for more is refused, never cut down: the asker has it wrong. */
+const PIECE_MAX_BYTES = 4 * 1024 * 1024;
+
+/** Up to `maxBytes` of a file's bytes from byte `at`, with its size. `checked` as `digest` is, then digest's steps: lstat,
+ *  a plain file, not empty, the very file lstat saw opened; then `at` inside it, and the piece read to its full length. */
+function doPiece(req: Extract<Req, { op: "piece" }>): { ok: true; b64: string; size: number; at: number } | Refusal | Failure {
+  const at = checked(req.root, req.rel, { nameCheck: true });
+  if (!("abs" in at)) return at;
+  const max = req.maxBytes, from = req.at;
+  if (!Number.isSafeInteger(max) || max < 1 || max > PIECE_MAX_BYTES) return { ok: false, error: `a piece is 1 to ${PIECE_MAX_BYTES} bytes` };
+  if (!Number.isSafeInteger(from) || from < 0) return { ok: false, error: "a piece starts at a byte of the file" };
+  let f: Deno.FsFile | null = null;
+  try {
+    const st = Deno.lstatSync(at.abs);
+    if (st.isSymlink || !st.isFile) return { ok: false, error: "file not found", notFile: true };
+    if (st.size === 0) return { ok: false, error: "the file is empty", empty: true };
+    if (from >= st.size) return { ok: false, error: `a piece starts past the file's end (${st.size} bytes)` };
+    f = Deno.openSync(at.abs, { read: true });
+    const o = f.statSync();
+    const same = o.isFile && (st.ino !== null && o.ino !== null ? o.ino === st.ino && o.dev === st.dev : o.size === st.size && o.mtime?.getTime() === st.mtime?.getTime());
+    if (!same || o.size !== st.size) return { ok: false, error: "the file changed while it was read", changed: true };
+    f.seekSync(from, Deno.SeekMode.Start);
+    const bytes = new Uint8Array(Math.min(max, st.size - from));
+    let n = 0;
+    while (n < bytes.length) {
+      const got = f.readSync(bytes.subarray(n));
+      if (got === null) break;
+      n += got;
+    }
+    if (n !== bytes.length) return { ok: false, error: "the file changed while it was read", changed: true };
+    return { ok: true, b64: toBase64(bytes), size: st.size, at: from };
+  } catch (e) {
+    if (isRuntimeRefusal(e)) return refusal("runtime", `the runtime refused ${req.rel}`);
+    if ((e as Error)?.name === "NotFound") return { ok: false, error: "file not found", missing: true };
+    return { ok: false, error: `${(e as Error).name}: ${(e as Error).message}` };
+  } finally { try { f?.close(); } catch { /* closed already */ } }
+}
+
 /** Whether the link at `abs` leads to a place inside the project (W7). MEASURED on Deno 2.9.8: under
  *  --allow-read=<root>, a stat, a read and a folder listing all FOLLOW a link inside the root to a target outside it, and
  *  realPath names that target without asking for any permission. So this is the reader's own rule, the same with and
@@ -346,6 +391,7 @@ async function main(): Promise<void> {
     else if (req.op === "list") console.log(JSON.stringify(doList(req)));
     else if (req.op === "search") console.log(JSON.stringify(doSearch(req)));
     else if (req.op === "digest") console.log(JSON.stringify(await doDigest(req)));
+    else if (req.op === "piece") console.log(JSON.stringify(doPiece(req)));
     else console.log(JSON.stringify({ ok: false, error: "unknown op" }));
   } catch (e) {
     console.log(JSON.stringify({ ok: false, error: `${(e as Error).name}: ${(e as Error).message}` }));
