@@ -86844,7 +86844,7 @@ Deno.test({
   name: "Pep compacts (saved record, the review hub's C11-C15): a chat read back through loadChat keeps a note's record only when sound: a summary over the cap, a count under 1 or not whole, a file list too long or with a bad name, or a record on a turn that is not a note, loads with none",
   sanitizeResources: false, sanitizeOps: false,
   fn: async () => {
-    await withPep4Project(async (project) => {
+    await withPep4Project((project) => {
       const rec = (o: Record<string, unknown>) => ({ summary: "fine", turns: 2, files: ["a.md"], ...o });
       const note = (k: number, o: Record<string, unknown> = {}) => ({ role: "note", content: `Compacted: ${k}`, ts: k, compact: rec(o) });
       const cases: [string, Record<string, unknown>, boolean][] = [
@@ -86872,6 +86872,7 @@ Deno.test({
       cases.forEach(([label, , kept], i) => assertEquals(!!notes[i].compact, kept, label));
       assert(back.filter((m) => m.role !== "note").every((m) => !("compact" in m)), "a record on an operator turn or a reply is dropped");
       assertEquals(notes[0].compact, rec({}), "a sound record exactly as it was");
+      return Promise.resolve();
     });
   },
 });
@@ -87067,7 +87068,10 @@ Deno.test({
       // The page's own loaders (Local's check, 8 December 2026): a folder opened afresh (loadChat) and a chat reopened from
       // HISTORY (openChat) keep a sound record, so the card is drawn; a record that is not sound is a plain note.
       var bad = { role: "note", content: "Compacted: 0 earlier turn(s)", ts: 7, compact: { summary: "x", turns: 0, files: [] } };
-      var saved = [u("one", 1), a("two", 2), note, u("three", 3), a("four", 4), bad];
+      // The review hub's E6 and E7: a record on an operator turn or a reply, and a note whose summary is empty, are not kept.
+      var onTurn = function (m) { m.compact = { summary: "on a turn", turns: 2, files: [] }; return m; };
+      var empty = { role: "note", content: "Compacted: 2 earlier turn(s)", ts: 8, compact: { summary: "", turns: 2, files: [] } };
+      var saved = [u("one", 1), a("two", 2), note, onTurn(u("three", 3)), onTurn(a("four", 4)), bad, empty];
       var t = setup({ alpha: [], keep: 50 });
       t.messages = [];
       ANSWERS["/api/chat?project=alpha"] = { ok: true, data: { messages: saved, usage: { in: 0, out: 0, think: 0 } } };
@@ -87098,7 +87102,7 @@ Deno.test({
     for (const k of ["loaded", "opened"]) {
       const c = r[k] as Record<string, unknown>;
       assertEquals([c.at, c.tag, c.body, c.folded], [2, "▾Compacted: 2 earlier turn(s)", "Line one <b>not bold</b>\nLine two", true], k + ": the card, from the saved note");
-      assertEquals(r[k + "Kept"], [false, false, true, false, false, false], k + ": only the sound record is kept");
+      assertEquals(r[k + "Kept"], [false, false, true, false, false, false, false], k + ": only the sound record is kept, on a note");
     }
   },
 });
