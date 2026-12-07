@@ -68177,8 +68177,11 @@ Deno.test("office in: no new sentence anywhere: the protocol and every channel g
   assertEquals(await Promise.all(protos.map(hex)), ["04e79215c2ba5ee7e07c14e1ea36e91b29622a794c40c51ab2307e55b98774ae", "ed756292adc60b37dee16b7f736c9aee6fdc6cacf72cb575e0b8a2c5ac109c78", "e4a3325e4398650c263db4513ddf37cb4ca5df8176d25dbdf6f45cb37392d4e6", "aa2152a48d1ed9991a134df0cc2be3be7c8857ac52c58afe6bef41fffe4c6e45"], "the protocol");
   // Re-measured (PR 29, Prop: Send a folder as a zip): its Files sentence changes the goals with every switch on.
   // Re-measured (PR 30, Prop: Send a speech file): its speech sentence changes the goals with every switch on.
-  assertEquals(await Promise.all(goals.map(hex)), ["e514b2248504875c9ea4e0c4c802eb247e39729c6f2c789e5d4811b028a0a767", "43af7a643f3afad3de31f229e02149adf274f90bd3a813f38eaef1a90250855a", "cd2589a6fdf68d8c8067f393863eaabd2ce7fdf47b2a6be630a0776979778733"], "the goals, every switch on");
-  for (const t of [...protos, ...goals]) assert(!/Word|PowerPoint|docx|pptx/.test(t), t);
+  // Re-measured (Prop: Send Word and PowerPoint files): its officeHowTo sentence changes the goals with every switch on.
+  assertEquals(await Promise.all(goals.map(hex)), ["537aa790c1a72f8686e903d8c538354477e354ba1c55420265da1e94ec0ca345", "17951306525837c8e223842b9017fe18fbef87f284f918008d8339333b888aa8", "523153863f8ee692acca47f1ec235aff505ebf58f198090c24bb52b2742964ac"], "the goals, every switch on");
+  // Re-aimed (Prop: Send Word and PowerPoint files): its one sentence (officeHowTo) names them; nothing else does.
+  for (const g of goals) assertEquals(g.split(SUP.officeHowTo()).length - 1, 1);
+  for (const t of [...protos, ...goals.map((g) => g.replace(SUP.officeHowTo(), ""))]) assert(!/Word|PowerPoint|docx|pptx/.test(t), t);
 });
 
 Deno.test("files (page): each connector's window has a Files switch titled Files with no sentence under it, right after Videos; it opens on what is saved, counts as a change, and Save sends it; OUTBOX says with a file or with a page and the approval names the hash it showed", () => {
