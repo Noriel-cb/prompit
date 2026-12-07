@@ -1820,6 +1820,31 @@ Deno.test("files: the courier sends a file only as PROMPIT froze it: by its hash
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });
 
+Deno.test("files (R2): the courier never sends a page by rule, on its own check: a hand-made ticket for a .html or .htm request, or one naming a page's bytes under a text file's name, sends nothing", async () => {
+  const dir = tmp();
+  try {
+    const page = te.encode("<!doctype html><p>play</p>");
+    const sha = await frozenDoc(dir, page, "html");
+    for (const file of ["game/index.html", "game/PLAY.HTM", "a.htm"]) {
+      const raw = JSON.stringify({ kind: "telegram", text: "the game", file });
+      await docTicket(dir, "pip", "p.json", raw, sha, "html", page.length);
+      assertEquals(await ruledFile(dir, true, "pip", "p.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0), null, file);
+      // The request's own name decides, whatever the ticket says it froze.
+      const tsha = await frozenDoc(dir, PLAN, "txt");
+      await docTicket(dir, "pip", "p.json", raw, tsha, "txt", PLAN.length);
+      assertEquals(await ruledFile(dir, true, "pip", "p.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0), null, file + " with a text file's ticket");
+    }
+    const raw = JSON.stringify({ kind: "telegram", text: "the plan", file: "notes/plan.txt" });
+    await docTicket(dir, "pip", "t.json", raw, sha, "html", page.length);
+    assertEquals(await ruledFile(dir, true, "pip", "t.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0), null, "a page's bytes under a text file's name");
+    // VALIDITY: the same hand-made ticket for a text file's own bytes goes.
+    const psha = await frozenDoc(dir, PLAN, "txt");
+    await docTicket(dir, "pip", "t.json", raw, psha, "txt", PLAN.length);
+    const ok = await ruledFile(dir, true, "pip", "t.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0);
+    assert(ok && ok.sha256 === psha, "a text file still goes by its ticket");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
 Deno.test("telegram (files): an approved reply with a file goes by sendDocument, its text as the caption, the frozen bytes exactly under the request's own name; refused when off, never approved or over today's ten; by rule only with PROMPIT's ticket", async () => {
   const dir = tmp(); const outbox = dir + "pip/outbox";
   try {

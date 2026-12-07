@@ -4902,7 +4902,10 @@ async function decideOutbox(name, decision, item, sha, owner, video) {
       if (!f) { prompitAlert((r && r.data && r.data.error) || "This request's file could not be read, so it cannot be approved. Look at OUTBOX again."); return; }
       if (!await prompitConfirm("Send this, with this file?",
         where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : "text") + ", " + f.bytes + " bytes)\n\n" + body +
-        "\n\n" + after + " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n" + String(f.text),
+        "\n\n" + after + " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n" +
+        // Ruling R2 (VOLKS, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
+        (f.kind === "page" ? "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.\n\n" : "") +
+        String(f.text),
         "APPROVE")) return;
       doc = f.sha256;
     } else if (!await prompitConfirm(

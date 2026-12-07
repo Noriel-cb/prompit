@@ -652,6 +652,9 @@ export async function fileTicketName(project: string, name: string, requestSha: 
 export async function ruledFile(dir: string, on: boolean, project: string, name: string, request: Uint8Array, o: Record<string, unknown>, cap: number, label: string, sentToday: number): Promise<{ file: FrozenDoc; sha256: string } | null> {
   if (!on || sentToday >= FILES_PER_DAY) return null;
   if (typeof o.file !== "string" || !o.file || "file_sha256" in o || "file_ext" in o || "file_bytes" in o || namesImage(o) || namesVideo(o)) return null;
+  // Ruling R2 (7 December 2026): a page never goes without a person, whatever PROMPIT left: Chrome and Edge ignore the
+  // page's `webrtc 'block'`, so a script in it can still reach a server once it is opened.
+  if (/\.html?$/i.test(o.file)) return null;
   const requestSha = await sha256Hex(request);
   const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_FILES_DIR}/${FILE_TICKETS_DIR}/${await fileTicketName(project, name, requestSha)}`;
   let t: Record<string, unknown>;
@@ -662,7 +665,7 @@ export async function ruledFile(dir: string, on: boolean, project: string, name:
     if (!x || typeof x !== "object" || Array.isArray(x)) return null;
     t = x;
   } catch { return null; }
-  if (t.v !== 1 || t.project !== project.slice(0, RULE_PROJECT_MAX) || t.name !== name || t.request_sha256 !== requestSha) return null;
+  if (t.v !== 1 || t.project !== project.slice(0, RULE_PROJECT_MAX) || t.name !== name || t.request_sha256 !== requestSha || t.file_ext === "html") return null;
   const f = await frozenFile(dir, t.file_sha256, t.file_ext, o.file, cap, label);
   return "error" in f ? null : { file: f, sha256: String(t.file_sha256) };
 }
