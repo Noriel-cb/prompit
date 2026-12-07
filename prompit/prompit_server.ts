@@ -239,7 +239,7 @@ import {
 import {
   snapshotsListEndpoint, snapshotDiffEndpoint, snapshotClearEndpoint, buildChatExport,
   workspaceDeleteEndpoint, deleteCensus, deleteUndoVerdict, DELETE_COUNT_MAX,
-  exportFileName, chatsHomeRollbackRefusal, clearAuditLog, noteImageMigration,
+  exportFileName, chatsHomeRollbackRefusal, clearAuditLog, noteImageMigration, noteCriticalPassesReset,
 } from "./prompit_api.ts";
 import {
   loopControllers, releaseSessionRuns, handler, setupSocket,
@@ -639,6 +639,8 @@ if (import.meta.main) {
   // The alert hold was taken at the top of main, before the integrity check.
   // v12.73: a v12.72 state's image profile became the IMAGE setup as it was read: said once, here, before any task runs.
   noteImageMigration();
+  // CRITICAL PASSES became opt-in: a saved 2 was set to 0 as the state was read, once; said here, before any task runs.
+  noteCriticalPassesReset();
   startPropScheduler();
   // The Resources tab's sampler may now run (prompit_meter.ts). This starts nothing: it samples only while the tab is
   // open or, on the Steam Deck, while a task runs.
