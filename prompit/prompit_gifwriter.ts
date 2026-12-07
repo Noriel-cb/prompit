@@ -50,13 +50,29 @@ function crc32(b: Uint8Array, from: number, to: number): number {
 
 const u32 = (b: Uint8Array, at: number) => ((b[at] << 24) | (b[at + 1] << 16) | (b[at + 2] << 8) | b[at + 3]) >>> 0;
 
-/** Inflate a zlib stream (PNG's IDAT) to exactly `want` bytes; null when it is not a zlib stream, or gives more or fewer. */
-async function inflateExactly(data: Uint8Array, want: number): Promise<Uint8Array | null> {
+/** The packed picture data goes to the inflater this many bytes at a time, each piece only when it asks for the next. */
+const INFLATE_SLICE_BYTES = 4096;
+
+/** Inflate a zlib stream (PNG's IDAT) to exactly `want` bytes; null when it is not a zlib stream, or gives more or fewer.
+ *  The packed bytes are handed over a slice at a time, pulled as the loop below takes what came out, so data built to
+ *  inflate without end is stopped at the first piece past `want`: handed over in one piece, all of it is inflated
+ *  before the first count. `fed` counts the packed bytes handed over, so the suite can see that it is stopped early. */
+export async function inflateExactly(data: Uint8Array<ArrayBuffer>, want: number, fed?: { bytes: number }): Promise<Uint8Array | null> {
   const out = new Uint8Array(want);
   let at = 0;
+  let from = 0;
+  const packed = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(c) {
+      if (from >= data.length) { c.close(); return; }
+      const slice = data.subarray(from, from + INFLATE_SLICE_BYTES);
+      from += slice.length;
+      if (fed) fed.bytes = from;
+      c.enqueue(slice);
+    },
+  }, { highWaterMark: 0 });
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   try {
-    reader = new Blob([data as BlobPart]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
+    reader = packed.pipeThrough(new DecompressionStream("deflate")).getReader();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;

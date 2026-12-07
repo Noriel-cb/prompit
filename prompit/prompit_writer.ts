@@ -583,10 +583,26 @@ function crc32(parts: Uint8Array[]): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
+/** The packed picture data goes to the inflater this many bytes at a time, each piece only when it asks for the next. */
+const INFLATE_SLICE_BYTES = 4096;
+
 /** Inflate zlib data to EXACTLY `want` bytes, never more: a picture whose data says it is small but inflates without end
- *  (a decompression bomb) is stopped at the first byte past its size, and one that is short is refused. */
-async function inflateExact(data: Uint8Array<ArrayBuffer>, want: number): Promise<Uint8Array> {
-  const r = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate")).getReader();
+ *  (a decompression bomb) is stopped at the first piece that goes past its size, and one that is short is refused.
+ *  The packed bytes are handed over a slice at a time, pulled as the loop below takes what came out: handed over in one
+ *  piece, all of it is inflated before the first count, and a 2 MB file takes 4 GB of memory before it is refused.
+ *  `fed` counts the packed bytes handed over, so the suite can see that a bomb is stopped early. */
+export async function inflateExact(data: Uint8Array<ArrayBuffer>, want: number, fed?: { bytes: number }): Promise<Uint8Array> {
+  let at = 0;
+  const packed = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    pull(c) {
+      if (at >= data.length) { c.close(); return; }
+      const slice = data.subarray(at, at + INFLATE_SLICE_BYTES);
+      at += slice.length;
+      if (fed) fed.bytes = at;
+      c.enqueue(slice);
+    },
+  }, { highWaterMark: 0 });
+  const r = packed.pipeThrough(new DecompressionStream("deflate")).getReader();
   const out = new Uint8Array(want);
   let n = 0;
   let over = false;
