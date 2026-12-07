@@ -66923,7 +66923,11 @@ Deno.test("gif: while the installed courier's code does not know a GIF request, 
     // SOURCE PIN: every door a request comes into outbox/ by asks it (a step's write, a move or copy, Pep, a held reply at
     // the task's end), and so does the ticket and OUTBOX's reader.
     const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url)), prj = Deno.readTextFileSync(new URL("./prompit_projects.ts", import.meta.url));
-    assert(run.split("gifWriteRefusal(").length - 1 >= 4, "the run's doors: " + (run.split("gifWriteRefusal(").length - 1));
+    // Each door by its own line: a count of calls would let a door go unasked once the ticket's call is counted with them.
+    for (const door of ["const old = why || !isOutboxRequest(f.rel) ? null : gifWriteRefusal(f.content);", "const old = gifWriteRefusal(text);",
+      "?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) : null), pepWalls);", "const old = gifWriteRefusal(p.text); if (old) failed.push("]) {
+      assert(run.includes(door), "the run's door: " + door);
+    }
     assert(run.includes("const oldGif = gifWriteRefusal(raw, courier);\n  if (oldGif) return oldGif;") && prj.includes("old ? { error: GIF_OLD_COURIER } : gifRecordingFor(project, name, raw, page)"), "the ticket (by the same question) and OUTBOX's reader");
   } finally { Deno.removeSync(old, { recursive: true }); Deno.removeSync(now, { recursive: true }); }
 });
