@@ -84,7 +84,9 @@ export function judgeRecordAsk(ask: RecordAsk): RecordSpec | { error: string } {
       const m = /^(\d{1,2}(?:\.\d{1,3})?)\s*(?:s|sec|secs|seconds?)?$/i.exec(String(ask.at).trim());
       const s = m ? Number(m[1]) : NaN;
       if (!(s >= 0 && s <= RECORD_AT_MAX_S)) return { error: `at: ${String(ask.at)} is not a page time from 0 to ${RECORD_AT_MAX_S} seconds, such as at: 2s` };
-      atMs = Math.round(s * 1000);
+      // At least 1 ms: the browser never takes its screenshot under a page clock of 0 (measured, Chrome 158: it hangs until
+      // the render's timeout), and 1 ms is the page's first moment all the same.
+      atMs = Math.max(1, Math.round(s * 1000));
     }
     return { rel, kind, w, h, page, seconds: 0, fps: 0, frames: 1, sound: null, atMs };
   }

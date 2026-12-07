@@ -2468,6 +2468,8 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       // STATE line: Gemma 26B read "wrote 1 file(s)" after an image as the notes.md it never wrote (measured).
       const imagesThisStep: string[] = [];
       const videosThisStep: string[] = [];
+      // Next version: the page this step recorded, counted in wroteThisStep and named apart in the STATE line, as images are.
+      const recordedThisStep: string[] = [];
       // AUD: the transcripts this step wrote, counted in wroteThisStep and named apart in the STATE line, as images are.
       const transcriptsThisStep: string[] = [];
       // AUD: and the speech files it wrote, likewise.
@@ -2667,6 +2669,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           let r: Awaited<ReturnType<NonNullable<LoopDeps["recordPage"]>>>;
           try { r = await deps.recordPage(ask); } catch (e) { r = { ok: false, rel: ask.rel, error: (e as Error).message }; }
           if (r.ok) {
+            recordedThisStep.push(r.rel);
             filesWritten++; wroteThisStep++; noteWritten(r.rel); deps.onFileWritten(r.rel);
             ledger.delete(r.rel);
             placedThisRun.add(fileOpKey(r.rel));
@@ -3920,10 +3923,11 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       // cost this exists to remove. Counts are of writes that reached disk,
       // never of what was asked for; a refusal is its own line below.
       const imagesNote = (imagesThisStep.length ? ` · made ${imagesThisStep.length} image(s) (landed: ${imagesThisStep.join(", ")})` : "")
-        + (videosThisStep.length ? ` · made ${videosThisStep.length} video(s) (landed: ${videosThisStep.join(", ")})` : "");
+        + (videosThisStep.length ? ` · made ${videosThisStep.length} video(s) (landed: ${videosThisStep.join(", ")})` : "")
+        + (recordedThisStep.length ? ` · recorded ${recordedThisStep.length} page(s) (landed: ${recordedThisStep.join(", ")})` : "");
       const transcriptsNote = (transcriptsThisStep.length ? ` · PROMPIT wrote ${transcriptsThisStep.length} transcript(s) (landed: ${transcriptsThisStep.join(", ")})` : "")
         + (speechThisStep.length ? ` · PROMPIT wrote ${speechThisStep.length} speech file(s) (landed: ${speechThisStep.join(", ")})` : "");
-      const stateLine = `[STATE after cycle ${cycle} step ${it + 1}: wrote ${wroteThisStep - imagesThisStep.length - videosThisStep.length - transcriptsThisStep.length - speechThisStep.length} file(s) (landed)${imagesNote}${transcriptsNote} · patched ${patchedThisStep} (landed) · ${testNote} · next step thinking: ${stepThinkPolicy(false, lastTestFailed, lastStepCut)}]`;
+      const stateLine = `[STATE after cycle ${cycle} step ${it + 1}: wrote ${wroteThisStep - imagesThisStep.length - videosThisStep.length - recordedThisStep.length - transcriptsThisStep.length - speechThisStep.length} file(s) (landed)${imagesNote}${transcriptsNote} · patched ${patchedThisStep} (landed) · ${testNote} · next step thinking: ${stepThinkPolicy(false, lastTestFailed, lastStepCut)}]`;
 
       // What actually happened, not what was requested. A read that failed, a
       // write that was refused, and a write whose bytes were already on disk
