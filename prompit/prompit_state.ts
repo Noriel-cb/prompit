@@ -1996,6 +1996,13 @@ export const CONNECTOR_IMAGES_PER_MESSAGE = 4;
  *  it a message arrives with its images named and dropped, and says so. (An inbox is not in a project's rollback store:
  *  the walk leaves inbox/<app>/ out, so images there cost it nothing.) */
 export const CONNECTOR_IMAGES_PER_DAY = 40;
+/** Files in (VOLKS, 7 December 2026): with a connector's Files switch on, a text file that comes with a message is taken as
+ *  a picture is, from the same people, with limits of its own counted apart from pictures (courier/images.ts
+ *  FILE_IN_MAX_BYTES, FILES_IN_PER_MESSAGE, FILES_IN_PER_DAY, FILE_IN_EXTS; pinned by a test). */
+export const CONNECTOR_FILE_IN_MAX_BYTES = 4 * 1024 * 1024;
+export const CONNECTOR_FILES_IN_PER_MESSAGE = 4;
+export const CONNECTOR_FILES_IN_PER_DAY = 40;
+export const FILE_IN_EXTS = ["txt", "md", "csv", "json"] as const;
 
 /** v12.70, `progress` (the operator, 24 October 2026: "I can't even see or know if the agent received the message or is
  *  working on it already"). One switch per connector, Discord and Telegram (and Slack, 26 November 2026), absent = off. On, the courier reacts with a

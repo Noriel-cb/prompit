@@ -15,7 +15,7 @@ import { loopAudit } from "./prompit_record.ts";
 import { EMAIL_CH, courierEpochOf, takeCourierEpoch, inboxPlace } from "./prompit_support.ts";
 import { joinPath, writeFileAtomic, statSafe } from "./prompit_core.ts";
 import { safeTarget } from "./prompit_paths.ts";
-import { messageImages, carryImages, routedImageFields, dropImagesOf, sweepOrphanImages } from "./prompit_images.ts";
+import { messageAttachments, carryImages, routedImageFields, dropImagesOf, sweepOrphanImages } from "./prompit_images.ts";
 import { discordReaderOf } from "./prompit_propstate.ts";
 
 /** The courier's folder for the operator's emails, in its own folder (courier/email.ts EMAIL_IN_DIR; pinned by a test). */
@@ -100,7 +100,7 @@ export function emailIntake(courierDir: string): { routed: number; dropped: numb
         // v12.53: its images first (checked again: the name, a plain file, the size, its own bytes), named for the
         // file the email has here (e12 is 12.json, so 12-1.png), then the email's own file.
         const inboxDir = safeTarget(root, "inbox/email");
-        const carried = inboxDir ? carryImages(dir, id, inboxDir, place.name, messageImages(dir, id, o)) : [];
+        const carried = inboxDir ? carryImages(dir, id, inboxDir, place.name, messageAttachments(dir, id, o)) : [];
         writeFileAtomic(target, JSON.stringify({
           ...body,
           routed_to: route.member.address, ...(route.named ? {} : { routed_by: route.unknown ? `the default: @${route.unknown} names no Prop` : "the default" }),

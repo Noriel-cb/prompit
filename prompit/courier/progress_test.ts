@@ -536,7 +536,8 @@ Deno.test("progress v12.70 (source pins): the main loop keeps mail and Email at 
   assert(main.includes("const waitMs = passIntervalMs(cfg.poll_seconds, connNow, cfg.discord_bot_token ?? \"\");"), "the wait between passes");
   assert(main.includes("    if (tgAsk) tgWoke = await telegramWait(tgToken, state.telegram?.offset ?? 0, waitMs, tgWoke);\n    else await new Promise((r) => setTimeout(r, waitMs));"), "a Telegram long poll as the wait, else a sleep");
   // Re-aimed for an issue desk's screenshots (PR 2): the images flag is worked out per channel (imgOn) just above the call.
-  assert(main.includes("{ on: imgOn, fetch: imageIO.fetch }, conn.discord.progress === true);") || src.includes("{ on: imgOn, fetch: imageIO.fetch }, conn.discord.progress === true);"), "receipts only with this courier's own copy of the switch");
+  // Re-aimed (files in): and the Files flag beside it (filesOn).
+  assert(main.includes("{ on: imgOn, files: filesOn, fetch: imageIO.fetch }, conn.discord.progress === true);") || src.includes("{ on: imgOn, files: filesOn, fetch: imageIO.fetch }, conn.discord.progress === true);"), "receipts only with this courier's own copy of the switch");
 });
 
 Deno.test("progress v12.70: through the courier's own pass: receipts only with its copy of the switch, and status lines wait while Discord cannot be reached", async () => {

@@ -23,7 +23,7 @@ import { redactSecrets } from "./prompit_secrets.ts";
 import { TELEGRAM_CH, SLACK_CH, courierEpochOf, takeCourierEpoch, inboxPlace, type ReadChannel } from "./prompit_support.ts";
 import { joinPath, writeFileAtomic, statSafe } from "./prompit_core.ts";
 import { safeTarget } from "./prompit_paths.ts";
-import { messageImages, carryImages, routedImageFields, dropImagesOf, sweepOrphanImages } from "./prompit_images.ts";
+import { messageAttachments, carryImages, routedImageFields, dropImagesOf, sweepOrphanImages } from "./prompit_images.ts";
 import { discordReaderOf } from "./prompit_propstate.ts";
 import { parseHallMessage, runHallCommand, hallUnknownAnswer, hallAffinityNote, hallCmdMark, hallLastProp, rememberAffinity, commandAllowed, commandRan, recordCommandRan, HALL_ANSWER_HEAD, HALL_COMMANDS_PER_HOUR, HALL_MAKE_VERBS, type HallDeps } from "./prompit_hall.ts";
 
@@ -322,8 +322,8 @@ function chatIntake(c: PrivateChat, courierDir: string, deps: HallDeps, now: num
         // v12.53: its image first (checked again: the name, a plain file, the size, its own bytes), then the message's
         // own file, which is what a task is made from. The courier's own list is never copied.
         const inboxDir = safeTarget(root, c.inbox);
-        const carried = inboxDir ? carryImages(dir, id, inboxDir, place.name, messageImages(dir, id, o)) : [];
-        const { images: _i, image_notes: _n, ...rest } = o;
+        const carried = inboxDir ? carryImages(dir, id, inboxDir, place.name, messageAttachments(dir, id, o)) : [];
+        const { images: _i, image_notes: _n, files: _f, file_notes: _fn, ...rest } = o;   // Files in: nor its list of text files
         writeFileAtomic(target, JSON.stringify({ ...rest, text: parsed.text, routed_to: parsed.member.address, ...(via ? { routed_by: via.via } : {}), ...routedImageFields(carried, o) }, null, 2) + "\n");
       } catch (e) { keep(name, `it could not be written into @${parsed.member.address}'s ${c.inbox}/ (${(e as Error).name})`); continue; }
       // Where it went, said once (only when this pass wrote the copy), within the hourly count for answers, under the rule.

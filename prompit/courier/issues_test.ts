@@ -425,7 +425,8 @@ Deno.test("issues (courier, screenshots): a Prop channel and a hall take picture
   // The courier's main loop: the host is wanted for a desk's switch, and each channel's flag is its own.
   const main = Deno.readTextFileSync(new URL("./courier.ts", import.meta.url));
   assert(main.includes(`x.kind === "bot" && x.read?.mode === "issues" && x.read.screenshots === true));`), "a desk with Screenshots on wants the host");
-  assert(main.includes("const imagesNet = wantsImages || wantsShots ? q({ name: \"net\", host: `${DISCORD_IMAGE_HOST}:443` }) : true;"), "asked for either");
+  // Re-aimed (files in): the host is also asked for under the Files switch (wantsFilesIn); images_test.ts proves that pass.
+  assert(main.includes("const imagesNet = wantsImages || wantsShots || wantsFilesIn ? q({ name: \"net\", host: `${DISCORD_IMAGE_HOST}:443` }) : true;"), "asked for either");
   assert(main.includes(`const imgOn = (x.read.mode === "issues" ? x.read.screenshots === true : wantsImages) && imagesNet;`), "a desk by its own switch, the others by Images");
 });
 

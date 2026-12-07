@@ -25,7 +25,7 @@
  * Gotify message.
  */
 
-import { discordCandidates, takeImages, approvedImage, ruledImage, namesImage, imageForm, type ImageFetch, type FrozenImage,
+import { discordCandidates, discordFileCandidates, takeFiles, takeImages, approvedImage, ruledImage, namesImage, imageForm, type ImageFetch, type FrozenImage,
   approvedVideo, namesVideo, DISCORD_VIDEO_MAX_BYTES, type FrozenFile, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, isDocExt, type FrozenDoc } from "./images.ts";
 
 export const DISCORD_TEXT_MAX = 1_900;
@@ -1122,6 +1122,8 @@ export interface DiscordReadState {
   closed_today?: number;
   /** v12.53: images taken today from this channel's messages (the day's limit is IMAGES_PER_DAY). */
   images?: number;
+  /** Files in: text files taken today from this channel's messages, apart from images (the limit is FILES_IN_PER_DAY). */
+  files_in?: number;
   /** v12.39: not placed yet. The courier's own pass makes a channel's first state with this set, and the first read
    *  places `after` at the channel's newest message (Discord's numbering, not this machine's clock) before reading. */
   unplaced?: boolean;
@@ -1312,7 +1314,8 @@ function ticketShotCap(read: DiscordRead, rs: DiscordReadState, of: string): { m
 export async function readChannel(
   dest: DiscordDestination, token: string, rsIn: DiscordReadState, now: Date, dir: string, call: DiscordBotCall = discordBotCall,
   // v12.53: whether the operator switched images on for Discord, and what downloads one (a test hands in its own).
-  img: { on: boolean; fetch?: ImageFetch } = { on: false },
+  // Files in: `files`, whether text files are taken (this courier's copy of the Files switch, and the CDN reachable).
+  img: { on: boolean; files?: boolean; fetch?: ImageFetch } = { on: false },
   // v12.70: this courier's copy of the operator's progress switch for Discord.
   progress = false,
 ): Promise<{ rs: DiscordReadState; written: string[] }> {
@@ -1329,7 +1332,7 @@ export async function readChannel(
   };
   const today = localDay(now);
   // v12.39: a day stamped later than today (the clock moved back since) keeps its counts, relabelled as today (keepsDay).
-  if (!keepsDay(rs.day, today)) { rs.written = 0; rs.dropped = 0; rs.capped = 0; rs.empty = 0; rs.not_allowed = 0; rs.closed_today = 0; rs.images = 0; delete rs.issue_day; }
+  if (!keepsDay(rs.day, today)) { rs.written = 0; rs.dropped = 0; rs.capped = 0; rs.empty = 0; rs.not_allowed = 0; rs.closed_today = 0; rs.images = 0; rs.files_in = 0; delete rs.issue_day; }
   rs.day = today;
   const written: string[] = [];
   const read = dest.read;
@@ -1477,17 +1480,27 @@ export async function readChannel(
     // pictures, at most `shots_per_ticket` for a ticket and its follow-ups together. One Discord says is not an image is
     // never downloaded. With the switch off its attachments stay names only.
     const deskShots = img.on && read.mode === "issues" && read.screenshots === true;
+    // Files in: with Files on, a Prop channel's or a hall's text files are taken as its pictures are, from the same people.
+    // Never a support channel's or an issue desk's: their writers are strangers.
+    const takesFiles = img.files === true && (read.mode === "butler" || read.mode === "hall");
+    const takesPics = (img.on && (read.mode === "butler" || read.mode === "hall")) || deskShots;
     let shots = 0;
-    if (((img.on && (read.mode === "butler" || read.mode === "hall")) || deskShots) && attachments.length) {
+    if ((takesPics || takesFiles) && attachments.length) {
       let there = false;
       try { Deno.lstatSync(`${dir}/${id}.json`); there = true; } catch { /* not written yet */ }
-      if (!there) {
+      if (!there && takesPics) {
         const cap = deskShots ? ticketShotCap(read, rs, followUpOf) : undefined;
-        const took = await takeImages(dir, id, discordCandidates(m.attachments, img.fetch, deskShots), rs.images ?? 0, cap);
+        const took = await takeImages(dir, id, discordCandidates(m.attachments, img.fetch, deskShots, takesFiles), rs.images ?? 0, cap);
         rs.images = (rs.images ?? 0) + took.taken;
         shots = took.images.length;
         if (took.images.length) file.images = took.images;
         if (took.notes.length) file.image_notes = took.notes;
+      }
+      if (!there && takesFiles) {
+        const took = await takeFiles(dir, id, discordFileCandidates(m.attachments, img.fetch), rs.files_in ?? 0);
+        rs.files_in = (rs.files_in ?? 0) + took.taken;
+        if (took.files.length) file.files = took.files;
+        if (took.notes.length) file.file_notes = took.notes;
       }
     }
     const w = writeNew(dir, `${id}.json`, JSON.stringify(file, null, 2) + "\n");
