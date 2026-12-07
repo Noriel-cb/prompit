@@ -28,7 +28,7 @@
  * framing (the legacy reader, retired in v12.69, decoded first). Nothing in a message is executed, followed or used as a path.
  */
 
-import { NOTIFY_LINK_RE, SUPPORT_IN_DIR, receiptPath, stampClaim, scrubAddresses, keepsDay, newEpoch, DISCORD_CLAIM_STALE_MS } from "./discord.ts";
+import { NOTIFY_LINK_RE, SUPPORT_IN_DIR, receiptPath, stampClaim, scrubAddresses, keepsDay, newEpoch, DISCORD_CLAIM_STALE_MS, REMINDER_SEND_RE, parseReminderSend, type ReminderSend } from "./discord.ts";
 import { connDeadlines, connectTimedOut, connectWithin, IMAP_LIMITS, SMTP_LIMITS, smtpSend, type Approved, type NetLimits, type SmtpConfig } from "./outbox.ts";
 import { takeImages, takeFiles, fileInExt, FILE_IN_MAX_BYTES, type FileInExt, approvedImage, ruledImage, namesImage, base64Bytes, base64Lines, mb, IMAGE_MAX_BYTES, type FrozenImage,
   approvedVideo, namesVideo, fileMime, EMAIL_VIDEO_MAX_BYTES, type FrozenVideo, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, type FrozenDoc } from "./images.ts";
@@ -1245,7 +1245,8 @@ export async function emailPass(
   const outBase = dir + EMAIL_OUT_DIR;
   staleClaims(outBase);
   for (const name of sorted(`${outBase}/approved`)) {
-    if (!going || !nameOk(name)) continue;
+    // A reminder (rem-*.json) is sent below, by its own rules, never as an answer.
+    if (!going || !nameOk(name) || REMINDER_SEND_RE.test(name)) continue;
     const src = `${outBase}/approved/${name}`;
     let o: Record<string, unknown>;
     try { o = JSON.parse(Deno.readTextFileSync(src)); } catch { continue; }
@@ -1270,6 +1271,33 @@ export async function emailPass(
       const mid = newId();
       return { to: [ref!.to], id: mid, mime: buildMail({ from: settings.address, to: [ref!.to], subject: re(ref!.subject), body: (t as { text: string }).text, messageId: mid, inReplyTo: ref!.msgid || undefined, references: ref!.references, auto, date: now }) };
     }, auto, () => { if (auto) { st.support_auto++; st.auto_done = [...st.auto_done, id].slice(-EMAIL_REFS_MAX); } });
+  }
+
+  // Prop: Set a reminder when asked: the reminders PROMPIT filed in email-out/ (rem-*.json), each only to the operator's own
+  // address the asking email came from (`to`, the same as `person`), and only while it is one of theirs. One let go by the rule
+  // only while approval is off for Email, never with a link, within the daily cap. Subject "Reminder", the words as the body.
+  for (const name of sorted(`${outBase}/approved`)) {
+    if (!going || !REMINDER_SEND_RE.test(name)) continue;
+    const src = `${outBase}/approved/${name}`;
+    let o: Record<string, unknown>;
+    try { o = JSON.parse(Deno.readTextFileSync(src)); } catch { continue; }
+    if (!o || typeof o !== "object" || Array.isArray(o)) continue;
+    const claimed = `${src}.sending`;
+    try { Deno.renameSync(src, claimed); } catch { continue; }
+    stampClaim(claimed, now);
+    const p = parseReminderSend(o);
+    const rule = "item" in p && p.item.by === "rule";
+    const to = "item" in p ? p.item.to.toLowerCase() : "";
+    const why = "error" in p ? p.error
+      : to !== p.item.person.toLowerCase() || !settings.mine.includes(to) ? "a reminder goes only to your own address it was asked from (DEPLOY, Email); this one is not among them"
+      : rule && !settings.auto_send ? "approval is on for Email now; a reminder set by the rule waits for it"
+      : rule && NOTIFY_LINK_RE.test(p.item.text) ? "a reminder that goes without approval may not hold a link"
+      : rule && st.auto >= settings.daily_cap ? `over the daily cap of ${settings.daily_cap} sends without approval`
+      : null;
+    going = await deliver(outBase, name, claimed, o, src, why, () => {
+      const mid = newId();
+      return { to: [to], id: mid, mime: buildMail({ from: settings.address, to: [to], subject: "Reminder", body: (p as { item: ReminderSend }).item.text, messageId: mid, auto: rule, date: now }) };
+    }, rule, () => { if (rule) st.auto++; });
   }
 
   // The Props' email, only to the operator's own addresses.

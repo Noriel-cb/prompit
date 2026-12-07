@@ -30,6 +30,8 @@ import { safeTarget, pathRefusalReason, isInsideRoot, writeRefusedReason, PROMPI
 import { hallPendingRows, hallAnswerDecide } from "./prompit_hall.ts";
 import { telegramPendingRows, telegramAnswerDecide, slackPendingRows, slackAnswerDecide } from "./prompit_telegram.ts";
 import { deployDirs } from "./prompit_deploy.ts";
+import { judgeReminderRows, reminderWaitingRows, reminderSendDecide, approveReminderRequest, dropReminderTicket } from "./prompit_reminders.ts";
+import { loadProp } from "./prompit_propstate.ts";
 import { gifRecordingFor, courierKnowsGifs, sweepGifRecordings, GIF_OLD_COURIER } from "./prompit_gif.ts";
 
 /** v12.53: what reads the image an outbox request names, for the operator's own look and decision: the project's read
@@ -313,8 +315,13 @@ export function outboxListEndpoint(url: URL, file?: (rel: string) => PreparedOut
   // v12.44: PROMPIT's answers to a hall's commands that wait for approval, in the OUTBOX of the hall's default Prop.
   // v12.50: and PROMPIT's answers in Telegram, in the OUTBOX of Telegram's default Prop.
   // And Slack's, in the OUTBOX of Slack's default Prop.
-  const hall = [...hallPendingRows(project, deployDirs().courier), ...telegramPendingRows(project, deployDirs().courier), ...slackPendingRows(project, deployDirs().courier)];
-  return json({ ok: true, ...list, ...(hall.length ? { pending: [...list.pending, ...hall] } : {}), held: heldRows(project, grants, running, outboxImageReader(root), videos, gifs, file) });
+  // Prop: Set a reminder when asked: a reminder request is judged by PROMPIT's record of exactly its bytes (judgeReminderRows),
+  // and a reminder set by the reply rule whose send now waits for approval is a row of its own.
+  const held = heldRows(project, grants, running, outboxImageReader(root), videos, gifs, file);
+  judgeReminderRows(project, list.pending);
+  judgeReminderRows(project, held);
+  const hall = [...hallPendingRows(project, deployDirs().courier), ...telegramPendingRows(project, deployDirs().courier), ...slackPendingRows(project, deployDirs().courier), ...reminderWaitingRows(loadProp(project))];
+  return json({ ok: true, ...list, ...(hall.length ? { pending: [...list.pending, ...hall] } : {}), held });
 }
 
 export async function outboxDecideEndpoint(req: Request): Promise<Response> {
@@ -378,14 +385,30 @@ export async function outboxDecideEndpoint(req: Request): Promise<Response> {
   // one, is approved only for exactly that text. A hall's or Telegram's answer is PROMPIT's own words in the courier's
   // folder, which no model writes, and needs none.
   const shownRequest = typeof body.request_sha256 === "string" && IMAGE_SHA_RE.test(body.request_sha256) ? body.request_sha256 : "";
+  // Prop: Set a reminder when asked. APPROVE of a reminder request (waiting in outbox/, or held by a task that did not finish)
+  // stores it as the operator's, from PROMPIT's record of exactly the bytes shown; nothing is sent now. A rejection goes the
+  // usual way, and PROMPIT's record of it goes with it. A send that waits ("reminder/<id>") is decided on the Prop's state.
+  const held = /^held\/(\d{1,9})\/([^/]+)$/.exec(name);
+  const reqSrc = held ? (OUTBOX_NAME_RE.test(held[2]) ? joinPath(heldTaskDir(project, Number(held[1])), held[2]) : null) : OUTBOX_NAME_RE.test(name) ? safeTarget(root, `outbox/${name}`) : null;
+  let reqRaw: string | null = null;
+  try { if (reqSrc && isFile(reqSrc)) reqRaw = readTextCapped(reqSrc, 200_000); } catch { reqRaw = null; }
+  const reqParsed = reqRaw === null ? null : parseOutboxItem(reqRaw);
+  const isReminder = !!reqParsed && "item" in reqParsed && reqParsed.item.kind === "reminder";
+  if (isReminder && decision === "approve" && held && running === Number(held[1])) return json({ error: "it is held until the task that wrote it ends" }, 400);
   // v12.44: an answer to a hall's command (its key starts with "hall/") is decided in the courier's hall-out/.
-  const r = name.startsWith("held/")
+  const r = name.startsWith("reminder/") ? await reminderSendDecide(project, deployDirs().courier, name, decision)
+    : isReminder && decision === "approve" ? await approveReminderRequest(project, reqSrc!, shownRequest, () => {
+      Deno.removeSync(reqSrc!);
+      if (held) { try { Deno.removeSync(heldTaskDir(project, Number(held[1]))); } catch { /* it holds others */ } }
+    })
+    : name.startsWith("held/")
     ? heldDecide(root, project, name, decision, String(body.note ?? ""), grants, running, picture, shownRequest, clip, doc)
     : name.startsWith("hall/") ? hallAnswerDecide(project, deployDirs().courier, name, decision)
     : name.startsWith("telegram/") ? telegramAnswerDecide(project, deployDirs().courier, name, decision)
     : name.startsWith("slack/") ? slackAnswerDecide(project, deployDirs().courier, name, decision)
     : outboxDecide(root, name, decision, String(body.note ?? ""), grants, picture, shownRequest, clip, doc);
   if (!r.ok) return json({ error: r.error }, 400);
+  if (isReminder && decision === "reject" && reqRaw !== null) dropReminderTicket(project, sha256HexSync(reqRaw));
   // Next version: a decided request's recording is not needed any more (an approved GIF is frozen for the courier).
   try { sweepGifRecordings(project, root); } catch { /* next time */ }
   loopAudit(project, `outbox-${decision}d`, `${name}${r.summary ? ` -> ${r.summary}` : ""}`);
