@@ -3795,9 +3795,14 @@ is why it exists: eighteen of twenty edits to one page were made before the mode
 usefully seen it, while the PNG sat on disk each time.
 
 **CRITICAL PASSES** (next version, in the ENGINE popover right after SHOW RENDERS, and on every
-engine profile) sets the most times PROMPIT sends finished work back for a critical pass when
-there is no `## PROMPIT-DONE` section: **0** (none: the first [TASK_COMPLETE] is accepted),
-**1**, or **2**, the default. It is a limit, not a target: the usual skips still apply, a task
+engine profile) sets how many review passes (quality assurance) the model does on its finished
+work: the most times PROMPIT sends it back for a critical pass when there is no
+`## PROMPIT-DONE` section. **0** is the default (no review pass: the first [TASK_COMPLETE] is
+accepted), **1** adds one review pass, **2** allows a second and takes the most time. It is
+opt-in since 8 December 2026 (it was 2): at the first start after that update, a saved 2 in
+ENGINE settings and in each engine profile was set to 0, once, with one alert and one audit
+line (`critical-passes`) saying where; a saved 1 or 0 was kept, and a 2 picked afterwards
+stays. It is a limit, not a target: the usual skips still apply, a task
 from Discord or Telegram gets at most 1, and a paired Prop or a prompt DCN is sure only asks a
 question gets none. A Prop on an engine profile uses the profile's own setting; Pump, and a
 Prop with no profile, use the ENGINE one. It applies from the next message (a profile's, from
@@ -4866,14 +4871,15 @@ be told nothing about them, which is why a fifty-cycle run could finish in one a
 most of the budget back.
 
 On top of that, when the model claims completion and there is **no `## PROMPIT-DONE`
-section** to check it against, PROMPIT sends it back for **one critical pass**: re-read what
+section** to check it against, and CRITICAL PASSES is 1 or 2 (it is 0, none, by default),
+PROMPIT sends it back for **one critical pass**: re-read what
 you actually wrote, name the weakest part against the mission, fix it, verify it. If it
 comes back saying there is nothing to improve, that is accepted. From v12.2 the request first
 states the test's standing: if it passes, whatever the model changes must keep it passing
 (and the passing files are kept, above); if it failed, that failure is named as the weakest
 part to fix first. Across the stored runs, 2 of 9 review rounds that began with a passing
 test ended with it failing. A second pass is asked for only if the first changed something.
-It is sent back up to **CRITICAL PASSES** times (2 by default; 0 = none); a Prop task made from
+It is sent back up to **CRITICAL PASSES** times (0 by default = none); a Prop task made from
 Discord or Telegram messages gets one pass at most (v12.38).
 
 **What counts as claiming completion (v12.75).** `[TASK_COMPLETE]` (capitals or not, a space
@@ -6135,7 +6141,7 @@ one is saved until the next start, since PROMPIT does not know what the running 
 started with for them; a reload forgets that mark. A START or RESTART that went through also
 clears the "last request was allowed ..." line under MAX REPLY, which described the engine
 run that ended. The last group is folded until you open it, and PROMPIT keeps your choice;
-while folded, its header names any of the four that is not at its default (2 for CRITICAL PASSES, else 0). **RESTART** and
+while folded, its header names any of the four that is not at its default (0 for each). **RESTART** and
 **START** are on the title row at the top right, with `changed, restart to apply` just left
 of them while either group's words show. **Engine paths** (the same button) is on that row too,
 just left of the words and RESTART, so the order is Engine paths, the words, RESTART, START; in
@@ -7684,8 +7690,8 @@ written into the project's `outbox/` while the Prop is still working. PROMPIT ke
 the task's own folder beside PROMPIT (`.prompit_loop/<project>/outbox-held/<task>/`), where
 neither the model nor the courier can reach it, and tells the Prop so ("held until this
 task ends"). Writing the same name again replaces it, so the **critical passes** PROMPIT
-runs after a first [TASK_COMPLETE] (up to CRITICAL PASSES before it accepts the finish, 2 by
-default; 0 = none; at most one for a task made from Discord messages, since v12.38) can correct the reply, and only the last version
+runs after a first [TASK_COMPLETE] (up to CRITICAL PASSES before it accepts the finish, 0 by
+default = none; at most one for a task made from Discord messages, since v12.38) can correct the reply, and only the last version
 is sent. (A request of that name already waiting in
 `outbox/` is left where it is, and the held one takes a free name when it is sent.) The
 held reply is put into `outbox/` through the same sandboxed writer as every other file the
