@@ -5649,6 +5649,33 @@ whole.
   are sent as before. The summary is a folded **Compacted** card in the chat. If it cannot be
   made, the turns are dropped as above, with a NOTICE that says why.
 
+**Next version: Pep patches, moves, copies and deletes.** Beside whole `file:` blocks, a Pep
+reply may now:
+- **patch** a file by quoting the lines to replace (` ```patch:src/app.js ` with `<<<<`, the
+  lines as the file has them, `====`, the new lines, `>>>>`). The quoted lines must be found
+  exactly once (or once with their indentation corrected); otherwise nothing changes. A patch
+  with a line range (`patch:src/app.js:12-14`) is refused in Pep: a range needs a read, and Pep
+  has none. The file is read through the reader, after your read fences: a file your rules fence
+  from reading cannot be patched.
+- **move**, **copy** and **delete** one file each, as in Pump: onto an existing file a move or
+  copy is refused unless written `move replace` or `copy replace`. In the PROMPIT Chats folder a
+  delete is refused (no rollback point is kept there, so nothing could bring the file back);
+  patch, move and copy work there under the chat's own folder.
+
+In one reply, whole files come first, then moves, copies and deletes, then patches, as in one
+Pump step, and at most 4 moves, copies and deletes and 6 patches. Every one of them, and every
+whole file, is written by the same confined writer Pump uses (a separate process held by Deno's
+permissions, plus the operating system's own walls where available), after the same refusals as
+before. Each gets its card in the chat. Before the first change of a message PROMPIT takes a
+rollback point, with Pump's line, so **ROLLBACK** in PROJECTS covers a Pep message (not in the
+PROMPIT Chats folder). A reply that changes nothing takes none. On your next message the model
+is told, in one line, what of its last reply did NOT land, by name and a short fixed reason
+(`[PROMPIT: from your last reply, NOT applied: patch src/app.js (quoted lines not found exactly
+once).]`), never the words of a rule or a file. When the library shelf holds something, Pep is
+told its names in one sentence, as Pump is. In a folder whose path holds a comma, whole files are
+written as before, by PROMPIT itself, with a NOTICE saying why, and patches, moves, copies and
+deletes are refused.
+
 **In the PROMPIT Chats folder, paths are relative to that chat's own subfolder** (§5), and
 a path that tries to climb out of it is refused with the same message an escape from a
 project root gets. The transcript names the full path either way, so what it says is where
@@ -6898,7 +6925,9 @@ worth knowing exactly what stands between that and trouble.
 Be clear about the limit of the path check in **Pep** mode: it stops *accidents* and a
 bad response, not a model actively trying to get out. Pep mode has no shell of its own —
 every file it writes goes through the same refusals (outside the project, the rules file,
-a protected directory), but those refusals are PROMPIT's own code, not a sandbox.
+a protected directory). Since the next version its writes, patches, moves, copies and deletes
+then also go through the confined writer Pump uses, except in a folder whose path holds a
+comma, where whole files are written by PROMPIT's own code as before and the rest is refused.
 
 **Pump and Prop mode are the exception**, and deliberately so: they have no shell
 either, and their writes and script runs are confined by the layered sandbox (Deno's
