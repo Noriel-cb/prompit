@@ -384,6 +384,19 @@ export interface PropSchedule {
 }
 
 export const PROP_SCHED_MAX = 12;
+
+/** Prop: Ask for a scheduled task (Planning's R3): the `sched` of each Prop's task taken from its queue and not yet ended
+ *  (prompit_run.ts sets it at the take and clears it when the task's run is over). */
+export const schedInFlight = new Map<string, number>();
+/** A new schedule's ID: one more than the highest among the stored schedules, the `sched` of every queued task and of the task
+ *  in flight, so an ID is never given out again while a task still carries it (queueDueSchedule's "already", and the outcome a
+ *  finished task counts against its schedule, go by it). Every place that makes a schedule uses this. */
+export function nextScheduleId(project: string, st: PropState): number {
+  let n = schedInFlight.get(project) ?? 0;
+  for (const s of st.schedules) n = Math.max(n, s.id);
+  for (const t of st.queue) if (typeof t.sched === "number") n = Math.max(n, t.sched);
+  return n + 1;
+}
 /** Prop: Ask for a scheduled task: the most asks a Prop may have waiting for the operator's APPROVE. */
 export const SCHEDULE_ASK_UNAPPROVED_MAX = 3;
 

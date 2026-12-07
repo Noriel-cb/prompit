@@ -42,7 +42,7 @@ import { THINK_BUF_FLUSH_BYTES, appendThinking, THINK_LOG_FILE } from "./prompit
 import { writePepFiles, pepTranscript, pepTurnFigures, type PepVerdict } from "./prompit_pep.ts";
 import { redactSecrets, secretHoldBack } from "./prompit_secrets.ts";
 import { engineMatches, ProfileRefused, taskNeedsSwitch, pickWithProfiles, engineProfiles, effectiveProfileName, profileByName, profileRunFields, imageProfileForModels, videoProfileForModels } from "./prompit_profiles.ts";
-import { loadProp, type PropState, type PropTask, type TaskReply, avatarById, sanitizeInk, ceilingWords } from "./prompit_propstate.ts";
+import { loadProp, schedInFlight, type PropState, type PropTask, type TaskReply, avatarById, sanitizeInk, ceilingWords } from "./prompit_propstate.ts";
 import { propWatchers, propNoteSelfWrite, propLastRunEnd } from "./prompit_watchmatch.ts";
 import { partnerExchangeOver, partnerInboxText, PARTNER_TURN_CYCLES_DEFAULT, writePartnerHandover } from "./prompit_partner.ts";
 import { captureSnapshot } from "./prompit_snapshots.ts";
@@ -4206,6 +4206,8 @@ async function propTurn(pick: { project: string; st: PropState; task: PropTask }
     if (propNoteWait(project, why)) { propRelease(project); propBroadcast(); propWake(); return; }
   }
   st.queue = st.queue.filter((t) => t.id !== task.id);
+  // Prop: Ask for a scheduled task (R3): out of the queue, its schedule's ID is still carried until the run is over.
+  if (typeof task.sched === "number") schedInFlight.set(project, task.sched); else schedInFlight.delete(project);
   // A paired Prop's turn (v11.39): a turn queued for a message that has
   // since become DONE runs nothing, and what this turn is about to read is
   // stamped so a second write of the same message cannot queue it again.
@@ -4213,14 +4215,14 @@ async function propTurn(pick: { project: string; st: PropState; task: PropTask }
   // says (the first run of this refused an operator's own follow-up).
   if (st.partner && task.src === "watch") {
     await saveProp(project, st);
-    if (partnerExchangeOver(project, st)) { propRelease(project); propBroadcast(); propWake(); return; }
+    if (partnerExchangeOver(project, st)) { schedInFlight.delete(project); propRelease(project); propBroadcast(); propWake(); return; }
     const text = partnerInboxText(project, st);
     if (text !== null) st.inboxSeen = sha256HexSync(text);
   }
   // v12.75 (review g3 R2): the queue without this task must be on disk before the task runs. When it could not be saved
   // (saveProp has said so in the audit and as an alert) the task is not started: it is still queued on disk, and the next pass
   // tries again. Started anyway, the queue read back when it ended still held the task, and it ran a second time.
-  if (await saveProp(project, st) !== null) { propRelease(project); propBroadcast(); return; }
+  if (await saveProp(project, st) !== null) { schedInFlight.delete(project); propRelease(project); propBroadcast(); return; }
 
   const steps: string[] = [];
   // v12.75 (review g3 R13): the paths the task touched, once each (`touchedSeen` is the once), up to PROP_TOUCHED_KEEP_MAX. It
@@ -4693,6 +4695,7 @@ async function propTurn(pick: { project: string; st: PropState; task: PropTask }
       } catch { /* the lock below is what matters */ }
     } finally {
     propRuns.delete(project);
+    schedInFlight.delete(project);
     propRelease(project);
     // Guard 2: the cooldown runs from HERE. The filesystem is still delivering
     // events for writes this run made, and they must not become a new task.

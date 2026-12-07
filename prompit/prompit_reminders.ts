@@ -23,7 +23,7 @@ import { joinPath, writeFileAtomic, sha256HexSync, statSafe, isFile } from "./pr
 import { safeTarget } from "./prompit_paths.ts";
 import { loopAudit } from "./prompit_record.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
-import { loadProp, propNextRun, strictTimeOf, REMINDER_PROP_MAX, REMINDER_PERSON_MAX, PROP_SCHED_MAX, SCHEDULE_ASK_UNAPPROVED_MAX, type PropReminder, type PropState, type ReminderVia, type PropSchedule } from "./prompit_propstate.ts";
+import { loadProp, propNextRun, nextScheduleId, strictTimeOf, REMINDER_PROP_MAX, REMINDER_PERSON_MAX, PROP_SCHED_MAX, SCHEDULE_ASK_UNAPPROVED_MAX, type PropReminder, type PropState, type ReminderVia, type PropSchedule } from "./prompit_propstate.ts";
 import { saveProp } from "./prompit_propstore.ts";
 import { connectorGrantsFor, autoSendDest, parseOutboxItem, reminderDateOf, dropHeld, NOTIFY_LINK_RE, REMINDER_NOT_HERE, SCHEDULE_NOT_HERE, type ConnectorGrants, type ReminderItem, type ScheduleItem, type HeldItem } from "./prompit_outbox.ts";
 
@@ -678,7 +678,7 @@ export async function settleScheduleAsks(project: string, taskId: number, held: 
     if (!st?.selfsched) { drop("Self-scheduling is off for this Prop"); continue; }
     const over = scheduleLimitRefusal(st);
     if (over) { drop(over); continue; }
-    const id = st.schedules.reduce((n, x) => Math.max(n, x.id), 0) + 1;
+    const id = nextScheduleId(project, st);
     const sch: PropSchedule = { id, goal: tk.goal, kind: tk.kind, at: tk.at, hours: tk.hours, on: false, next: tk.next, fails: 0, asked: { by: tk.by, at: tk.asked }, unapproved: true };
     st.schedules.push(sch);
     const bad = await saveProp(project, st);

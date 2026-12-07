@@ -16008,7 +16008,8 @@ Deno.test("partner: the turn cap is stored, bounds the run, and PROMPIT hands ov
     // Re-aimed next version: asked of the run's own Prop, as several may run at once.
     assert(/otherWorkWaiting: \(\) => propWorkWaiting\(\) \|\| propRunPaired\(project\),/.test(src), "a paired butler gets no critical pass (v11.39)");
     // Re-aimed next version: one claim and one task in flight per Prop (propRelease, propRuns, propRunOf, propWorking).
-    assert(/if \(st\.partner && task\.src === "watch"\) \{\n    await saveProp\(project, st\);\n    if \(partnerExchangeOver\(project, st\)\) \{ propRelease\(project\);/.test(src), "a WATCH turn queued for a DONE runs nothing; a typed task always runs");
+    // Re-aimed (Prop: Ask for a scheduled task, R3): the early return also clears the schedule ID the task carried.
+    assert(/if \(st\.partner && task\.src === "watch"\) \{\n    await saveProp\(project, st\);\n    if \(partnerExchangeOver\(project, st\)\) \{ schedInFlight\.delete\(project\); propRelease\(project\);/.test(src), "a WATCH turn queued for a DONE runs nothing; a typed task always runs");
     assertEquals(partnerHandoverNote("Ada", "done", 3, { learned: [], files: [], next: [], blocked: [] }).split("\n")[0], "Ada (written by PROMPIT: ended its turn without writing to you):");
   } finally {
     for (const p of made) { try { stopPropWatch(p); } catch { /* none */ } try { Deno.removeSync(propFile(p)); } catch { /* gone */ } try { Deno.removeSync(loopDirFor(p), { recursive: true }); } catch { /* gone */ } }
@@ -53147,6 +53148,7 @@ Deno.test("reminder: the run hands the check the task's own handed messages, and
  * A Prop task the operator typed, or one started by a message from someone on that connector's May command list, asks for a
  * schedule: never in outbox/, kept OFF and unapproved only when its task ends cleanly, inside the counts, with an alert; it
  * runs only after APPROVE in ACTIVE TASKS names the goal the page showed. */
+import { schedInFlight as schedInFlightSch } from "./prompit_propstate.ts";
 import { PROP_GOAL_MAX as GOAL_MAX_SCH, SCHEDULE_ASK_UNAPPROVED_MAX, sanitizeSchedule as sanitizeSch, scheduleDue as scheduleDueSch, propNextRun as nextRunSch, type PropSchedule as PropScheduleSch } from "./prompit_propstate.ts";
 import { SCHEDULE_NOT_HERE } from "./prompit_outbox.ts";
 import { propApproveSchedule as approveSch, propToggleSchedule as toggleSch, propAddSchedule as addSch, queueDueSchedule as queueDueSch, afterScheduleFired as afterFiredSch } from "./prompit_propdesk.ts";
@@ -53506,6 +53508,55 @@ Deno.test("schedule ask: a one-time one held back by a full queue stays, said on
   });
 });
 
+Deno.test("schedule ask: a schedule's ID is never given out again while a task carries it, queued or running; \"already\" for a one-time one's own task removes it and queues nothing more", async () => {
+  await withRem(async ({ P }) => {
+    const now = Date.now();
+    const pass = (st: PropStateRem, t: number) => {
+      for (const sch of st.schedules) {
+        if (scheduleDueSch(sch, t) !== "fire") continue;
+        sch.next = nextRunSch(sch, t);
+        afterFiredSch(P, st, sch, queueDueSch(P, st, sch, t));
+      }
+    };
+    for (const where of ["queued", "running"] as const) {
+      const id = await schPut(P, { kind: "once", next: now - 60_000, goal: "once " + where, unapproved: undefined, on: true });
+      let st = loadProp(P)!;
+      st.queue = [];
+      pass(st, now);
+      assertEquals([st.schedules.some((x) => x.id === id), st.queue.map((q) => q.sched)], [false, [id]], `${where}: fired and removed, its task waits`);
+      if (where === "running") { st.queue = []; schedInFlightSch.set(P, id); }
+      await saveProp(P, st);
+      try {
+        // A Prop's ask and the operator's form, each made first once: each gets an ID no task carries.
+        const ask = async () => {
+          schHold(remTask(P, "typed", [], 40 + (where === "queued" ? 0 : 1)), schReq({ in_minutes: 5, goal: "asked " + where }));
+          await finishHeldRem(P, 40 + (where === "queued" ? 0 : 1), "done_verified");
+          return loadProp(P)!.schedules.find((x) => x.goal === "asked " + where)!.id;
+        };
+        const desk = async () => (await schPost(addSch, { project: P, goal: "desk " + where, kind: "every", hours: 1 })).body.schedule.id as number;
+        let askId: number, deskId: number;
+        if (where === "queued") { askId = await ask(); deskId = await desk(); } else { deskId = await desk(); askId = await ask(); }
+        assert(deskId !== id && askId !== id && askId !== deskId, `${where}: ${id} ${deskId} ${askId}`);
+        // Approved and due, the new one-time one runs (it is not answered "already").
+        st = loadProp(P)!;
+        const asked = st.schedules.find((x) => x.id === askId)!;
+        delete asked.unapproved; asked.on = true; asked.next = now - 1;
+        const before = st.queue.length;
+        pass(st, now);
+        assertEquals([st.queue.length - before, st.queue.at(-1)?.goal, st.schedules.some((x) => x.id === askId)], [1, "asked " + where, false], where);
+        st.schedules = []; st.queue = [];
+        await saveProp(P, st);
+      } finally { schedInFlightSch.delete(P); }
+    }
+    // "already": its own task waits in the queue (a save lost after the queue took it): removed, nothing queued again.
+    const own = await schPut(P, { kind: "once", next: now - 60_000, goal: "own", unapproved: undefined, on: true });
+    const st = loadProp(P)!;
+    st.queue = [{ id: 900, goal: "own", src: "sched", at: now, sched: own }];
+    pass(st, now);
+    assertEquals([st.schedules.some((x) => x.id === own), st.queue.length], [false, 1]);
+  });
+});
+
 Deno.test("schedule ask: the run settles a task's asks before its release, takes them at the step, and the tick removes a one-time one after it fires (SOURCE PIN)", () => {
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
   const fin = run.slice(run.indexOf("export async function finishHeldOutbox("), run.indexOf("loopAudit(project, \"outbox-released\""));
@@ -53519,6 +53570,13 @@ Deno.test("schedule ask: the run settles a task's asks before its release, takes
   const desk = Deno.readTextFileSync(new URL("./prompit_propdesk.ts", import.meta.url));
   const tick = desk.slice(desk.indexOf("export function propSchedulerTick("), desk.indexOf("export function propSchedulerTick(") + 12000);
   assert(tick.includes("sch.next = propNextRun(sch, now);\n      changed = true;\n      afterScheduleFired(row.project, row.st, sch, queueDueSchedule(row.project, row.st, sch, now));"), "the tick");
+  // R3: the task taken from the queue carries its schedule's ID until its run is over; both makers use the one rule.
+  assert(run.includes("if (typeof task.sched === \"number\") schedInFlight.set(project, task.sched); else schedInFlight.delete(project);"), "set at the take");
+  assert(run.includes("    } finally {\n    propRuns.delete(project);\n    schedInFlight.delete(project);"), "cleared when the run is over");
+  assertEquals((run.match(/schedInFlight\.delete\(project\)/g) ?? []).length, 4, "and at each early return after the take");
+  assert(desk.includes("const id = nextScheduleId(project, st);"), "the operator's form");
+  assert(Deno.readTextFileSync(new URL("./prompit_reminders.ts", import.meta.url)).includes("const id = nextScheduleId(project, st);"), "a Prop's ask");
+  assert(!/schedules\.reduce\(\(n, \w+\) => Math\.max\(n, \w+\.id\), 0\) \+ 1/.test(desk + run), "no other rule");
 });
 
 /* ---- v12.70: quick answers ------------------------------------------------------------------------------------------- */
@@ -61263,7 +61321,8 @@ Deno.test("Prop v12.75 (addendum g3-R2): a Prop queue that could not be saved sa
   // A task is taken off the queue and the queue saved before it runs; when that save fails the task is not started (a pin: the tick runs a real task).
   const tick = g3Between(g3Src("prompit_run.ts"), "export async function propTick(", "export const PROP_ENGINE_GRACE_MS");
   // Re-aimed next version: one claim and one task in flight per Prop (propRelease, propRuns, propRunOf, propWorking).
-  assert(tick.includes("if (await saveProp(project, st) !== null) { propRelease(project); propBroadcast(); return; }"), "SOURCE PIN: the task waits in its queue when the queue could not be saved");
+  // Re-aimed (Prop: Ask for a scheduled task, R3): the early return also clears the schedule ID the task carried.
+  assert(tick.includes("if (await saveProp(project, st) !== null) { schedInFlight.delete(project); propRelease(project); propBroadcast(); return; }"), "SOURCE PIN: the task waits in its queue when the queue could not be saved");
 });
 
 Deno.test("Prop v12.75 (addendum g3-R3): a schedule that comes due while its last task is still queued does not queue another; a full queue still skips it; the tick uses that one step", async () => {

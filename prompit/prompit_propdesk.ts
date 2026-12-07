@@ -12,7 +12,7 @@ import { hallIntake, hallReceipts, HALL_IN, forgetCommandsRan, type HallDeps } f
 import { telegramIntake, telegramReceipts, TELEGRAM_IN, slackIntake, slackReceipts, SLACK_IN } from "./prompit_telegram.ts";
 import { emailIntake, EMAIL_IN } from "./prompit_email.ts";
 import { llama, modelsDir, fitVerdict, stopLlama, startLlama, crashRestartHeld, LLAMA_LOAD_TIMEOUT_MS, engineParked, engineLastStartBy, engineKindOf, vllmStartPlan, vllmParsersOf, strataUnsupported, strataBinaries } from "./prompit_engine.ts";
-import { propNextRun, scheduleDue, PROP_QUEUE_MAX, type PropTask, type PropSchedule, loadProp, PROP_GOAL_MAX, avatarById, PROP_NAME_MAX, sanitizeInk, PROP_CEILING_DEFAULT_M, PARTNER_TURN_CYCLES_MAX, type PropState, PROP_CEILING_MAX_M, PROP_CEILING_MIN_M, ceilingWords, PROP_SCHED_MAX, sanitizeSchedule } from "./prompit_propstate.ts";
+import { propNextRun, nextScheduleId, scheduleDue, PROP_QUEUE_MAX, type PropTask, type PropSchedule, loadProp, PROP_GOAL_MAX, avatarById, PROP_NAME_MAX, sanitizeInk, PROP_CEILING_DEFAULT_M, PARTNER_TURN_CYCLES_MAX, type PropState, PROP_CEILING_MAX_M, PROP_CEILING_MIN_M, ceilingWords, PROP_SCHED_MAX, sanitizeSchedule } from "./prompit_propstate.ts";
 import { loopAudit, recordSelfTest, verifyAuditChain, verifyAlertChain } from "./prompit_record.ts";
 import { PORT, LOOP_DIR } from "./prompit_config.ts";
 import { joinPath, sha256HexSync, isDir, ensureParentDir, statSafe, isFile, notInFuture, keepsDay, waitHolds } from "./prompit_core.ts";
@@ -1401,7 +1401,7 @@ export async function propAddSchedule(req: Request): Promise<Response> {
   if (st.schedules.length >= PROP_SCHED_MAX) {
     return json({ error: `that Prop already has ${PROP_SCHED_MAX} schedules` }, 409);
   }
-  const id = st.schedules.reduce((n, sc) => Math.max(n, sc.id), 0) + 1;
+  const id = nextScheduleId(project, st);
   // Prop: Ask for a scheduled task: the desk's own form makes the schedules it always made: never "asked by the Prop", never one-time.
   const sch = sanitizeSchedule({ ...body, id, next: 0, fails: 0, asked: undefined, unapproved: undefined, kind: body.kind === "every" ? "every" : "daily" }, id);
   if (!sch) return json({ error: "a schedule needs a task to run" }, 400);
