@@ -31254,7 +31254,8 @@ Deno.test("run v12.37 (source pins): a butler task's writes are held before anyt
   const at = (s: string, from = 0) => { const i = run.indexOf(s, from); assert(i >= 0, "prompit_run.ts holds: " + s); return i; };
   // Re-aimed next version: one claim and one task in flight per Prop (propRelease, propRuns, propRunOf, propWorking).
   at("const propTask = tabId === PROP_TAB && project ? propRunOf(project) : null;\n      const holdTask = propTask ? propTask.taskId : null;");
-  const divert = at("divertHeldWrites(project, holdTask, batch, refusedAt, connectorGrantsFor(state().connectors, chatKey(project)), isOutboxRequest, canonicalRel, heldRels)");
+  // Re-aimed (Prop: Set a reminder when asked): the run's grants carry a reminder's check for this task (reminderGrants).
+  const divert = at("divertHeldWrites(project, holdTask, batch, refusedAt, reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), reminderTask()), isOutboxRequest, canonicalRel, heldRels)");
   const toWrite = at("const toWrite = allowed.filter((_, k) => !heldAt.has(allowedAt[k]));", divert);
   const write = at("await sandboxWrite(root, toWrite,", toWrite);
   assert(divert < toWrite && toWrite < write, "the diversion is decided before the sandbox is asked to write, and what it holds is not written");
@@ -31300,7 +31301,8 @@ Deno.test("run v12.37 (source pins): a butler task's writes are held before anyt
   // Re-aimed in v12.85: and how a held request's video is read (the list) and checked (the decision).
   // Re-aimed next version (GIF): and how a held request's GIF recording is found (the list).
   // Re-aimed (files out): and how a held request's file is read (the list) and checked and kept (the decision).
-  assert(proj.includes("held: heldRows(project, grants, running, outboxImageReader(root), videos, gifs, file)") && proj.includes('name.startsWith("held/")') && proj.includes("? heldDecide(root, project, name, decision, String(body.note ?? \"\"), grants, running, picture, shownRequest, clip, doc)"), "OUTBOX lists them and decides them");
+  // Re-aimed (Prop: Set a reminder when asked): the held rows are named first, so a held reminder is judged by PROMPIT's record.
+  assert(proj.includes("const held = heldRows(project, grants, running, outboxImageReader(root), videos, gifs, file);") && proj.includes("judgeReminderRows(project, held);") && proj.includes(", held });") && proj.includes('name.startsWith("held/")') && proj.includes("? heldDecide(root, project, name, decision, String(body.note ?? \"\"), grants, running, picture, shownRequest, clip, doc)"), "OUTBOX lists them and decides them");
   assertEquals(proj.split("const running = propRunOf(project)?.taskId ?? null;").length - 1, 2, "both endpoints know the task in flight, so a running task's request cannot be decided");
 });
 
@@ -41644,7 +41646,8 @@ Deno.test("support v12.53: the sentence a goal gains about images fits the room 
   // Re-aimed in v12.85: and the videos' room beside it (its own test below). Re-aimed next version (GIF): and the GIFs'.
   // Re-aimed (files out): and the files' room beside them (its own test).
   // Re-aimed (files in): and the room of the sentence on files that come in, under the same switch (its own test).
-  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM : 0)), pics, vids, gifs, docs)"), "the queue takes the room from the quotes (SOURCE PIN)");
+  // Re-aimed (Prop: Set a reminder when asked): and the reminder sentence's room beside them (its own test).
+  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM : 0) - (rem ? REMINDER_GOAL_ROOM : 0)), pics, vids, gifs, docs, rem)"), "the queue takes the room from the quotes (SOURCE PIN)");
   const ids = (len: number) => Array.from({ length: batch }, (_, i) => String(10 ** (len - 1) + i));
   for (const [name, goal, idLen] of [["discord", SUP.discordGoal, 20], ["telegram", SUP.telegramGoal, 20], ["email", SUP.emailGoal, 15]] as const) {
     const withPics = "Q".repeat(2_400 - SUP.IMAGES_HOWTO_ROOM), without = "Q".repeat(2_400);
@@ -52750,6 +52753,541 @@ Deno.test("v12.70 (source pins): a Prop task's line begins when it does, follows
   const prog = Deno.readTextFileSync(new URL("./prompit_progress.ts", import.meta.url));
   const w = prog.slice(prog.indexOf("export function writeProgress("), prog.indexOf("function sweepStatusOut("));
   assert(w.includes("const o: Record<string, unknown> = { kind: \"status\", via: t.via, to: t.to, reply_to: t.anchor, phase: line.phase };") && w.includes("for (const k of [\"step\", \"mins\", \"retry_mins\"] as const)"), "the only fields a line has");
+});
+
+/* ---- Prop: Set a reminder when asked ---------------------------------------------------------------------------------
+ * PROMPIT's half: the request's shape, who may set one and for whom (PROMPIT's record of the message, never the Prop's),
+ * approval by the reply's own rule, the limits, the pass that sends it when due, and the file it hands the courier (whose
+ * half is in courier/discord_test.ts, telegram_test.ts, slack_test.ts and email_test.ts). */
+import * as REM from "./prompit_reminders.ts";
+import { REMINDER_MINUTES_MAX, REMINDER_NOT_HERE, reminderDateOf, goesOutByItself as goesOutRem, divertHeldWrites as divertRem, heldItems as heldItemsRem } from "./prompit_outbox.ts";
+import { REMINDER_PROP_MAX, REMINDER_PERSON_MAX, PROP_SCHED_MAX as PROP_SCHED_MAX_REM, type PropState as PropStateRem } from "./prompit_propstate.ts";
+import { propSetSelfSched as propSetSelfSchedRem, propToggleReminder as propToggleRem, propDropReminder as propDropRem } from "./prompit_propdesk.ts";
+import { finishHeldOutbox as finishHeldRem, propStatus as propStatusRem, propRuns as propRunsRem } from "./prompit_run.ts";
+import { propPending as propPendingRem } from "./prompit_propstate.ts";
+import { parseReminderSend as courierReminderSend, REMINDER_SEND_RE as COURIER_REMINDER_SEND_RE } from "./courier/discord.ts";
+import { HALL_OUT as HALL_OUT_REM } from "./prompit_hall.ts";
+import { TELEGRAM_OUT as TELEGRAM_OUT_REM, SLACK_OUT as SLACK_OUT_REM } from "./prompit_telegram.ts";
+
+const DUSER_REM = "111111111111111111", DMSG_REM = "523456789012345678", TUSER_REM = "222222222", SUSER_REM = "U0ANN", ME_REM = "owner@example.com";
+type RemCtx = { P: string; root: string; courier: string };
+/** A registered Prop (Self-scheduling on unless `off`) reached by a Discord bot channel "pipchan" (Ann may write), Telegram
+ *  (Tom), Slack (U0ANN) and Email (the operator's own address), each holding one message from that person in inbox/; a
+ *  scratch courier folder with this folder's discord.ts (a courier that knows reminders) unless `oldCourier`. `auto` switches
+ *  approval off for that connector (Discord: "pipchan" is the operator's own channel with approval off). */
+async function withRem(fn: (c: RemCtx) => Promise<void> | void, o: { off?: boolean; auto?: ("discord" | "telegram" | "slack" | "email")[]; oldCourier?: boolean } = {}): Promise<void> {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_rem_" }).replaceAll("\\", "/");
+  const courier = Deno.makeTempDirSync({ prefix: "prompit_remC_" }).replaceAll("\\", "/");
+  const P = "zzrem_" + Math.random().toString(36).slice(2, 8);
+  const before = { connectors: state().connectors, deploy: state().deploy };
+  const code = Deno.readTextFileSync(new URL("./courier/discord.ts", import.meta.url));
+  Deno.writeTextFileSync(joinPath(courier, "discord.ts"), o.oldCourier ? code.replace("export async function reminderPass(", "export async function somethingElse(") : code);
+  const auto = new Set(o.auto ?? []);
+  try {
+    mutateState((m) => { m.projects[P] = root; });
+    const key = chatKey(P);
+    mutateState((m) => {
+      m.connectors = sanitizeConnectors({
+        discord: { enabled: true, mine_daily_cap: 5, destinations: [{ name: "pipchan", mine: true, ...(auto.has("discord") ? { auto_send: true } : {}), kind: "bot", channel: "123456789012345678", read: { mode: "butler", project: key, allow_from: [DUSER_REM] } }] },
+        grants: { [key]: ["pipchan"] },
+        telegram: { enabled: true, allow_ids: [TUSER_REM], may_command: [], members: [{ project: key, address: "pip" }], project: key, daily_cap: 5, ...(auto.has("telegram") ? { auto_send: true } : {}) },
+        slack: { enabled: true, allow_ids: [SUSER_REM], may_command: [], members: [{ project: key, address: "pip" }], project: key, daily_cap: 5, ...(auto.has("slack") ? { auto_send: true } : {}) },
+        email: { enabled: true, address: "prompit.bot@example.com", mine: [ME_REM], members: [{ project: key, address: "pip" }], project: key, daily_cap: 5, ...(auto.has("email") ? { auto_send: true } : {}) },
+      })!;
+      m.deploy = { ...(m.deploy ?? {}), courier_dir: courier };
+    });
+    await saveProp(P, { name: "Pip", seq: 30, queue: [], schedules: [], ceilingM: 10, spentToday: 0, spentDay: "", ...(o.off ? {} : { selfsched: true }) } as PropStateRem);
+    const put = (rel: string, body: Record<string, unknown>) => { Deno.mkdirSync(joinPath(root, rel.slice(0, rel.lastIndexOf("/"))), { recursive: true }); Deno.writeTextFileSync(joinPath(root, rel), JSON.stringify(body)); };
+    put(`inbox/discord/${DMSG_REM}.json`, { from: "discord", destination: "pipchan", message_id: DMSG_REM, author_id: DUSER_REM, author_name: "Ann", text: "remind me" });
+    put("inbox/telegram/41.json", { from: "telegram", message_id: "41", author_id: TUSER_REM, author_name: "Tom", text: "remind me" });
+    put("inbox/slack/settled/7.json", { from: "slack", message_id: "7", author_id: SUSER_REM, author_name: SUSER_REM, text: "remind me" });
+    put("inbox/email/3.json", { from: "email", message_id: "e3", author: ME_REM, author_name: "Me", text: "remind me" });
+    await fn({ P, root, courier });
+  } finally {
+    try { Deno.removeSync(loopDirFor(P), { recursive: true }); } catch { /* none */ }
+    mutateState((m) => {
+      delete m.projects[P];
+      if (before.connectors) m.connectors = before.connectors; else delete m.connectors;
+      if (before.deploy) m.deploy = before.deploy; else delete m.deploy;
+    });
+    for (const d of [root, courier]) Deno.removeSync(d, { recursive: true });
+  }
+}
+/** The task each source would give, handed `handed`. */
+const remTask = (P: string, src: string, handed: string[], task = 7): REM.ReminderTask => ({ project: P, task, src, handed });
+const HANDED_REM: Record<string, [string, string]> = { discord: [DMSG_REM, DMSG_REM], telegram: ["41", "41"], slack: ["7", "7"], email: ["3", "e3"] };
+/** The step's check of one request, as the run makes it (prompit_run.ts checkOutbox): the run's grants with a reminder's,
+ *  and the reminder taken by takeReminderAsk. */
+function remCheck(t: REM.ReminderTask, raw: string, held = false, now = Date.now(), rel = "outbox/r.json") {
+  const g = REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(t.project)), t, () => now);
+  return outboxRequestCheck(rel, raw, g, 5, held, undefined, undefined, undefined, undefined, undefined, (item, r, h) => REM.takeReminderAsk(t, rel, item, r, h, now));
+}
+const remReq = (o: Record<string, unknown>) => JSON.stringify({ kind: "reminder", text: "water the plants", ...o });
+const remAudit = (P: string) => { try { return Deno.readTextFileSync(joinPath(loopDirFor(P), "audit.log")).split("\n").filter(Boolean); } catch { return [] as string[]; } };
+const remStored = (P: string) => loadProp(P)?.reminders ?? [];
+/** A stored reminder, as storeReminder keeps one, for the when-due tests. */
+function remPut(P: string, r: Partial<NonNullable<PropStateRem["reminders"]>[number]> & { due: number }): Promise<string | null> {
+  const st = loadProp(P)!;
+  st.reminders = [...(st.reminders ?? []), { id: (st.reminders ?? []).length + 1, text: "water the plants", via: "telegram", place: "telegram", person: TUSER_REM, person_name: "Tom", ask: "41", on: true, by: "operator", asked: 1, ...r }];
+  return saveProp(P, st);
+}
+const remSends = (courier: string, folder: string) => { try { return [...Deno.readDirSync(joinPath(courier, `${folder}/approved`))].map((e) => e.name).sort(); } catch { return [] as string[]; } };
+
+Deno.test("reminder: the request's shape: words, the message it was asked in, and exactly one time; nothing else is taken", () => {
+  const p = (o: Record<string, unknown>) => parseOutboxItem(remReq({ reply_to: "41", ...o }));
+  assertEquals(p({ in_minutes: 5 }), { item: { kind: "reminder", reply_to: "41", text: "water the plants", in_minutes: 5 } });
+  assertEquals(p({ at: "2027-03-04 09:30" }), { item: { kind: "reminder", reply_to: "41", text: "water the plants", at: "2027-03-04 09:30" } });
+  assertEquals(p({ daily: "7:05" }), { item: { kind: "reminder", reply_to: "41", text: "water the plants", daily: "07:05" } });
+  assertEquals(REMINDER_MINUTES_MAX, 527_040, "366 days in minutes");
+  assert("item" in p({ in_minutes: REMINDER_MINUTES_MAX }), "the most");
+  for (const [why, o] of [
+    ["no time", {}], ["two times", { in_minutes: 5, daily: "08:00" }], ["three times", { in_minutes: 5, daily: "08:00", at: "2027-03-04 09:30" }],
+    ["minute 0", { in_minutes: 0 }], ["one past the most", { in_minutes: REMINDER_MINUTES_MAX + 1 }], ["a fraction", { in_minutes: 1.5 }], ["words", { in_minutes: "5" }],
+    ["no such day", { at: "2027-02-30 10:00" }], ["no such hour", { at: "2027-03-04 24:00" }], ["another spelling", { at: "2027-03-04T09:30" }],
+    ["daily 24:00", { daily: "24:00" }], ["daily 12:60", { daily: "12:60" }], ["daily words", { daily: "noon" }], ["daily 0830", { daily: "0830" }],
+    ["an image", { in_minutes: 5, image: "a.png" }], ["a video", { in_minutes: 5, video: "a.webm" }], ["a file", { in_minutes: 5, file: "a.txt" }], ["a GIF", { in_minutes: 5, gif: "a.gif" }],
+    ["no message", { in_minutes: 5, reply_to: "" }], ["a name for a message", { in_minutes: 5, reply_to: "Ann" }], ["no words", { in_minutes: 5, text: " " }],
+  ] as [string, Record<string, unknown>][]) assert("error" in p(o), why);
+  // A person or a place in the request is not read: the item has no field for either.
+  const sly = p({ in_minutes: 5, to: "general", person: "999999999999999999", chat_id: 5 });
+  assert("item" in sly && !("to" in sly.item) && !("person" in sly.item), JSON.stringify(sly));
+  // A local date that does not exist is none; the step does the arithmetic, and holds the window.
+  assertEquals(reminderDateOf("2028-02-29 10:00") !== null, true, "a leap day");
+  assertEquals(reminderDateOf("2027-02-29 10:00"), null);
+  const now = new Date(2027, 2, 4, 9, 0).getTime();
+  const due = (o: Record<string, unknown>) => { const x = parseOutboxItem(remReq({ reply_to: "41", ...o })); assert("item" in x && x.item.kind === "reminder", JSON.stringify(x)); return REM.reminderDueAt(x.item, now); };
+  assertEquals(due({ in_minutes: 90 }), { due: now + 90 * 60_000 });
+  assertEquals(due({ at: "2027-03-04 09:01" }), { due: now + 60_000 }, "a minute ahead");
+  assert("error" in due({ at: "2027-03-04 09:00" }), "under a minute ahead");
+  assert("error" in due({ at: "2027-03-03 09:00" }), "in the past");
+  assert("error" in due({ at: "2028-03-05 09:00" }), "367 days ahead");
+  assert("due" in due({ at: "2028-03-04 09:00" }), "366 days ahead");
+  assertEquals(due({ daily: "08:00" }), { due: new Date(2027, 2, 5, 8, 0).getTime(), daily: "08:00" }, "tomorrow's 08:00");
+  assertEquals(due({ daily: "10:00" }), { due: new Date(2027, 2, 4, 10, 0).getTime(), daily: "10:00" }, "today's 10:00");
+});
+
+Deno.test("reminder: only a task started by a Discord, Telegram, Slack or email message sets one, for the person and place of a message handed to that very task; the switch off refuses it", async () => {
+  await withRem(({ P }) => {
+    const ok = (src: string) => remCheck(remTask(P, src, [HANDED_REM[src][0]]), remReq({ reply_to: HANDED_REM[src][1], in_minutes: 30 }));
+    for (const src of ["discord", "telegram", "slack", "email"]) assert(/a reminder for .* due \d{4}-\d\d-\d\d \d\d:\d\d \(UTC[+-]\d\d:\d\d\)/.test(ok(src).note), `${src}: ${ok(src).note}`);
+    // Each refused source: the run's grants carry no reminder, so the request is refused, and the kinds it is told hold none.
+    for (const src of ["typed", "sched", "watch", "support", "issues", "image", "video", "partner", ""]) {
+      const r = remCheck(remTask(P, src, ["41"]), remReq({ reply_to: "41", in_minutes: 30 }));
+      assert(r.note.includes("will NOT be set") && r.note.includes(REMINDER_NOT_HERE), `${src}: ${r.note}`);
+      const bad = remCheck(remTask(P, src, ["41"]), "{");
+      assert(!bad.note.includes('"reminder"'), `${src}: told nothing of reminders`);
+      // And the taking itself refuses it, whatever grants it is reached through: no record is kept.
+      const raw = remReq({ reply_to: "41", in_minutes: 30, text: "src " + src });
+      const took = REM.takeReminderAsk(remTask(P, src, ["41"]), "outbox/r.json", JSON.parse(raw), raw, false);
+      assert(took.note.includes(REMINDER_NOT_HERE) && REM.reminderTicket(P, sha256HexSync(raw)) === null, `${src}: ${took.note}`);
+    }
+    // A message not handed to this task, or handed and of another connector: refused.
+    const other = remCheck(remTask(P, "telegram", ["41"]), remReq({ reply_to: "42", in_minutes: 30 }));
+    assert(/reply_to is not one of the messages handed to this task/.test(other.note), other.note);
+    const notHanded = remCheck(remTask(P, "telegram", []), remReq({ reply_to: "41", in_minutes: 30 }));
+    assert(/will NOT be set: reply_to is not one/.test(notHanded.note), notHanded.note);
+    const cross = remCheck(remTask(P, "telegram", [DMSG_REM]), remReq({ reply_to: DMSG_REM, in_minutes: 30 }));
+    assert(/will NOT be set/.test(cross.note), "a Discord message handed to a Telegram task is not Telegram's: " + cross.note);
+    // Who and where are PROMPIT's record's, whatever the request says.
+    const raw = remReq({ reply_to: DMSG_REM, in_minutes: 30, to: "general", person: "999999999999999999" });
+    remCheck(remTask(P, "discord", [DMSG_REM]), raw);
+    const tk = REM.reminderTicket(P, sha256HexSync(raw))!;
+    assertEquals([tk.via, tk.place, tk.person, tk.person_name, tk.ask, tk.task], ["discord", "pipchan", DUSER_REM, "Ann", DMSG_REM, 7]);
+    const em = remReq({ reply_to: "e3", in_minutes: 30 });
+    remCheck(remTask(P, "email", ["3"]), em);
+    assertEquals([REM.reminderTicket(P, sha256HexSync(em))!.place, REM.reminderTicket(P, sha256HexSync(em))!.person], [ME_REM, ME_REM], "email: the operator's own address it came from");
+    // Someone no longer allowed to write there: refused at the step.
+    mutateState((m) => { m.connectors!.telegram!.allow_ids = []; });
+    assert(/no longer on Telegram's list/.test(ok("telegram").note), ok("telegram").note);
+  });
+  await withRem(({ P }) => {
+    const off = remCheck(remTask(P, "telegram", ["41"]), remReq({ reply_to: "41", in_minutes: 30 }));
+    assert(off.note.includes("will NOT be set") && off.note.includes(REMINDER_NOT_HERE), off.note);
+    assert(!remCheck(remTask(P, "telegram", ["41"]), "{").note.includes('"reminder"'), "the switch off: told nothing of reminders");
+    assertEquals(REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(P)), remTask(P, "telegram", ["41"])).reminder, undefined);
+  }, { off: true });
+});
+
+Deno.test("reminder: with approval on it waits in OUTBOX as a REMINDER and APPROVE keeps it as the operator's; one PROMPIT did not take, or other bytes, can never be approved", async () => {
+  await withRem(async ({ P, root }) => {
+    const raw = remReq({ reply_to: "41", in_minutes: 30 });
+    const note = remCheck(remTask(P, "telegram", ["41"]), raw).note;
+    assert(/waits for the operator's approval in OUTBOX/.test(note), note);
+    Deno.mkdirSync(joinPath(root, "outbox"), { recursive: true });
+    Deno.writeTextFileSync(joinPath(root, "outbox/r.json"), raw);
+    // One written by hand (or by a Pep, or copied): no record of PROMPIT's.
+    Deno.writeTextFileSync(joinPath(root, "outbox/hand.json"), remReq({ reply_to: "41", in_minutes: 31 }));
+    const list = async () => (await outboxListEndpoint(new URL("http://x/api/outbox?project=" + encodeURIComponent(P))).json()).pending as { name: string; blocked?: string; auto?: true; sha256: string; reminder?: REM.ReminderRowInfo }[];
+    const rows = await list();
+    const r = rows.find((x) => x.name === "r.json")!, h = rows.find((x) => x.name === "hand.json")!;
+    assert(r && !r.blocked && !r.auto && r.reminder?.via === "telegram" && r.reminder.person_name === "Tom" && /^\d{4}-/.test(r.reminder.due_words), JSON.stringify(r));
+    assertEquals(h.blocked, REM.REMINDER_NO_TICKET, "shown refused");
+    const decide = async (name: string, sha: string, decision = "approve") => await (await outboxDecideEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ project: P, name, decision, request_sha256: sha }) }))).json();
+    const refused = await decide("hand.json", h.sha256);
+    assert(refused.error && /no record/.test(refused.error), JSON.stringify(refused));
+    // Changed after OUTBOX listed it: the bytes shown are not the bytes there.
+    Deno.writeTextFileSync(joinPath(root, "outbox/r.json"), remReq({ reply_to: "41", in_minutes: 1 }));
+    const changed = await decide("r.json", r.sha256);
+    assert(changed.error && /not the one shown/.test(changed.error), JSON.stringify(changed));
+    assertEquals(remStored(P).length, 0, "nothing set by either");
+    Deno.writeTextFileSync(joinPath(root, "outbox/r.json"), raw);
+    assertEquals(await decide("r.json", r.sha256), { ok: true });
+    const s = remStored(P);
+    assertEquals(s.map((x) => [x.by, x.on, x.via, x.person, x.place, x.text]), [["operator", true, "telegram", TUSER_REM, "telegram", "water the plants"]]);
+    assert(!exists(joinPath(root, "outbox/r.json")) && REM.reminderTicket(P, sha256HexSync(raw)) === null, "the request and PROMPIT's record of it go");
+    assert(remAudit(P).some((l) => l.includes("reminder-set") && l.includes("approved by the operator")), remAudit(P).slice(-3).join("\n"));
+    // REJECT drops one, and its record.
+    const raw2 = remReq({ reply_to: "41", in_minutes: 45 });
+    remCheck(remTask(P, "telegram", ["41"]), raw2, false, Date.now(), "outbox/r2.json");
+    Deno.writeTextFileSync(joinPath(root, "outbox/r2.json"), raw2);
+    assertEquals(await decide("r2.json", sha256HexSync(raw2), "reject"), { ok: true });
+    assertEquals([remStored(P).length, REM.reminderTicket(P, sha256HexSync(raw2))], [1, null]);
+  });
+});
+
+Deno.test("reminder: with approval off it is held while the task works and kept only when the task ends cleanly; a link waits; approved after its time it goes at once, marked late", async () => {
+  await withRem(async ({ P, root, courier }) => {
+    const t = remTask(P, "telegram", ["41"], 12);
+    const g = REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(P)), t);
+    const raw = remReq({ reply_to: "41", in_minutes: 30 });
+    const it = parseOutboxItem(raw);
+    assert("item" in it && goesOutRem(it.item, g), "approval off: it goes by itself, so it is held");
+    const link = parseOutboxItem(remReq({ reply_to: "41", in_minutes: 30, text: "see https://x.example" }));
+    assert("item" in link && !goesOutRem(link.item, g), "a link waits");
+    const heldSet = new Set<string>();
+    const v = divertRem(P, 12, [{ rel: "outbox/r.json", content: raw }], new Set(), g, isOutboxRequest, canonicalRel, heldSet);
+    assert(v.get(0)?.ok && v.get(0)?.held, JSON.stringify([...v.values()]));
+    const note = remCheck(t, raw, true).note;
+    assert(/It is set when this task ends, without waiting/.test(note), note);
+    assert(!exists(joinPath(root, "outbox/r.json")), "never in outbox/");
+    // A task that does not end cleanly keeps it held, set by nothing.
+    assertEquals((await finishHeldRem(P, 12, "halted"))?.kept, 1);
+    assertEquals([remStored(P).length, heldItemsRem(P).length], [0, 1]);
+    // Ended cleanly: kept as set by the rule, the held copy gone, nothing in outbox/.
+    const raw13 = remReq({ reply_to: "41", in_minutes: 30, text: "feed the cat" });
+    const t13 = remTask(P, "telegram", ["41"], 13);
+    divertRem(P, 13, [{ rel: "outbox/c.json", content: raw13 }], new Set(), REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(P)), t13), isOutboxRequest, canonicalRel, new Set());
+    remCheck(t13, raw13, true, Date.now(), "outbox/c.json");
+    await finishHeldRem(P, 13, "done_verified");
+    assertEquals(remStored(P).map((x) => [x.text, x.by]), [["feed the cat", "rule"]]);
+    assertEquals(heldItemsRem(P).map((h) => h.task), [12], "task 13's is no longer held; task 12's still is");
+    assert(!exists(joinPath(root, "outbox/c.json")), "and it never reached outbox/");
+    // Approved after its time: due long past, it goes at the next pass, at once, marked late.
+    const due = Date.now() - 60 * 60_000;
+    await remPut(P, { due, text: "late one", by: "operator" });
+    const st = loadProp(P)!;
+    assert(REM.remindersDue(P, st, courier, Date.now()), "changed");
+    const sends = remSends(courier, TELEGRAM_OUT_REM);
+    assertEquals(sends.length, 1, JSON.stringify(sends));
+    const body = JSON.parse(Deno.readTextFileSync(joinPath(courier, `${TELEGRAM_OUT_REM}/approved/${sends[0]}`)));
+    assertEquals(body.text, "Reminder: late one" + REM.reminderLateWords(due));
+    assert(/ \(due \d\d:\d\d, sent late\)$/.test(body.text), body.text);
+  }, { auto: ["telegram"] });
+});
+
+Deno.test("reminder: at most 20 a Prop and 5 a person, said with the count; the Prop's schedules are not counted", async () => {
+  await withRem(async ({ P }) => {
+    const st = loadProp(P)!;
+    st.schedules = Array.from({ length: PROP_SCHED_MAX_REM }, (_, i) => ({ id: i + 1, goal: "g" + i, kind: "daily" as const, at: "08:00", hours: 24, on: true, next: Date.now() + 9e7, fails: 0 }));
+    st.reminders = Array.from({ length: REMINDER_PERSON_MAX - 1 }, (_, i) => ({ id: i + 1, text: "x", due: Date.now() + 9e7, via: "telegram" as const, place: "telegram", person: TUSER_REM, person_name: "Tom", ask: "41", on: true, by: "operator" as const, asked: 1 }));
+    await saveProp(P, st);
+    const ask = (n: number) => remCheck(remTask(P, "telegram", ["41"]), remReq({ reply_to: "41", in_minutes: n })).note;
+    assert(/waits for the operator/.test(ask(30)), "the 5th for a person, with 12 schedules: " + ask(30));
+    const s5 = loadProp(P)!;
+    s5.reminders!.push({ ...s5.reminders![0], id: 99 });
+    await saveProp(P, s5);
+    assert(ask(31).includes(`this person has ${REMINDER_PERSON_MAX} reminders with this Prop already, the most one may have (${REMINDER_PERSON_MAX})`), ask(31));
+    assert(/waits for the operator/.test(remCheck(remTask(P, "discord", [DMSG_REM]), remReq({ reply_to: DMSG_REM, in_minutes: 30 })).note), "another person still may");
+    const full = loadProp(P)!;
+    full.reminders = Array.from({ length: REMINDER_PROP_MAX }, (_, i) => ({ id: i + 1, text: "x", due: Date.now() + 9e7, via: "discord" as const, place: "pipchan", person: String(300000000000000000 + i), person_name: "x", ask: DMSG_REM, on: true, by: "operator" as const, asked: 1 }));
+    await saveProp(P, full);
+    assertEquals(loadProp(P)!.reminders!.length, REMINDER_PROP_MAX, "VALIDITY: all kept");
+    const over = remCheck(remTask(P, "telegram", ["41"]), remReq({ reply_to: "41", in_minutes: 30 })).note;
+    assert(over.includes(`this Prop keeps ${REMINDER_PROP_MAX} reminders already, the most it may (${REMINDER_PROP_MAX})`), over);
+    assertEquals([REMINDER_PROP_MAX, REMINDER_PERSON_MAX], [20, 5]);
+  });
+});
+
+Deno.test("reminder: when due each check runs again and a failing one drops it with the reason; set by the rule while approval is now on, it waits in OUTBOX", async () => {
+  for (const [why, change, words] of [
+    ["the switch", async (P: string) => { const s = loadProp(P)!; delete s.selfsched; await saveProp(P, s); }, "Self-scheduling is off"],
+    ["the connector", (_P: string) => { mutateState((m) => { m.connectors!.telegram!.enabled = false; }); }, "Telegram is switched off"],
+    ["the Prop's place", (_P: string) => { mutateState((m) => { m.connectors!.telegram!.members = []; }); }, "no longer one of Telegram's Props"],
+    ["the person", (_P: string) => { mutateState((m) => { m.connectors!.telegram!.allow_ids = []; }); }, "no longer on Telegram's list"],
+  ] as [string, (P: string) => Promise<void> | void, string][]) {
+    await withRem(async ({ P, courier }) => {
+      await remPut(P, { due: Date.now() - 1000 });
+      await change(P);
+      const st = loadProp(P)!;
+      assert(REM.remindersDue(P, st, courier, Date.now()), why);
+      assertEquals([st.reminders?.length ?? 0, remSends(courier, TELEGRAM_OUT_REM)], [0, []], why);
+      assert(remAudit(P).some((l) => l.includes("reminder-dropped") && l.includes(words)), `${why}: ${remAudit(P).slice(-2).join("\n")}`);
+    });
+  }
+  // Set by the rule, approval switched on since: it waits as an OUTBOX row of its own, and APPROVE hands it over.
+  await withRem(async ({ P, courier }) => {
+    await remPut(P, { due: Date.now() - 1000, by: "rule" });
+    const st = loadProp(P)!;
+    REM.remindersDue(P, st, courier, Date.now());
+    await saveProp(P, st);
+    assertEquals(remSends(courier, TELEGRAM_OUT_REM), [], "not sent");
+    const rows = (await outboxListEndpoint(new URL("http://x/api/outbox?project=" + encodeURIComponent(P))).json()).pending as { name: string; reminder?: unknown }[];
+    assert(rows.some((x) => x.name === "reminder/1" && x.reminder), JSON.stringify(rows));
+    const a = await (await outboxDecideEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ project: P, name: "reminder/1", decision: "approve" }) }))).json();
+    assertEquals(a, { ok: true });
+    const sends = remSends(courier, TELEGRAM_OUT_REM);
+    assertEquals([sends.length, JSON.parse(Deno.readTextFileSync(joinPath(courier, `${TELEGRAM_OUT_REM}/approved/${sends[0]}`))).decided_by], [1, "operator"]);
+    assertEquals(remStored(P).length, 0, "a one-time reminder is gone once handed over");
+  });
+  // Set by the rule and the rule still on: it goes by the rule, no row.
+  await withRem(async ({ P, courier }) => {
+    await remPut(P, { due: Date.now() - 1000, by: "rule" });
+    const st = loadProp(P)!;
+    REM.remindersDue(P, st, courier, Date.now());
+    const sends = remSends(courier, TELEGRAM_OUT_REM);
+    assertEquals([sends.length, JSON.parse(Deno.readTextFileSync(joinPath(courier, `${TELEGRAM_OUT_REM}/approved/${sends[0]}`))).decided_by], [1, "rule"]);
+  }, { auto: ["telegram"] });
+});
+
+Deno.test("reminder: a daily one asleep a week goes once and moves on from now; the late mark is past 10 minutes; filed twice it is one file; an old courier is handed nothing", async () => {
+  await withRem(async ({ P, courier }) => {
+    const now = Date.now();
+    await remPut(P, { due: now - 7 * 24 * 3_600_000, daily: "08:00" });
+    const st = loadProp(P)!;
+    REM.remindersDue(P, st, courier, now);
+    REM.remindersDue(P, st, courier, now + 1000);
+    assertEquals(remSends(courier, TELEGRAM_OUT_REM).length, 1, "once, not seven");
+    assertEquals(st.reminders![0].due, REM.nextDaily("08:00", now), "the next 08:00 from now");
+    assert(st.reminders![0].due > now, "ahead");
+    // The late mark: at 11 minutes, not at 9.
+    const r = { ...st.reminders![0], daily: undefined, id: 5 };
+    const name11 = REM.fileReminderSend(courier, P, { ...r, due: now - 11 * 60_000 }, "operator", now);
+    const name9 = REM.fileReminderSend(courier, P, { ...r, due: now - 9 * 60_000 }, "operator", now);
+    const read = (n: string) => JSON.parse(Deno.readTextFileSync(joinPath(courier, `${TELEGRAM_OUT_REM}/approved/${n}`))).text as string;
+    assert(read(name11).endsWith(", sent late)"), read(name11));
+    assertEquals(read(name9), "Reminder: water the plants");
+    // Filed twice: the same name, one file.
+    const before = remSends(courier, TELEGRAM_OUT_REM).length;
+    assertEquals(REM.fileReminderSend(courier, P, { ...r, due: now - 9 * 60_000 }, "operator", now), name9);
+    assertEquals(remSends(courier, TELEGRAM_OUT_REM).length, before, "replaced, never doubled");
+  });
+  await withRem(async ({ P, courier }) => {
+    await remPut(P, { due: Date.now() - 1000 });
+    assertEquals(REM.courierKnowsReminders(courier), false);
+    const st = loadProp(P)!;
+    REM.remindersDue(P, st, courier, Date.now());
+    assertEquals([remSends(courier, TELEGRAM_OUT_REM), st.reminders!.length], [[], 1], "nothing handed to a courier that would not send it; it stays");
+    await saveProp(P, st);
+    const me = (propStatusRem().butlers as { project: string; reminders_courier?: boolean }[]).find((b) => b.project === P)!;
+    assertEquals(me.reminders_courier, false, "the row says the courier needs update code");
+  }, { oldCourier: true });
+});
+
+Deno.test("reminder: what PROMPIT hands the courier is what the courier's own parser takes, in the folder it reads, under the name it takes; the Discord one names its channel and the one person", async () => {
+  assertEquals(REM.REMINDER_SEND_RE.source, COURIER_REMINDER_SEND_RE.source, "one name rule on both sides");
+  assertEquals(REM.REMINDER_OUT, { discord: HALL_OUT_REM, telegram: TELEGRAM_OUT_REM, slack: SLACK_OUT_REM, email: SUP.EMAIL_OUT }, "the folders PROMPIT's own answers use");
+  await withRem(({ P, courier }) => {
+    const now = Date.now();
+    const r = { id: 3, text: "stand-up", due: now, via: "discord" as const, place: "pipchan", person: DUSER_REM, person_name: "Ann", ask: DMSG_REM, on: true, by: "rule" as const, asked: 1 };
+    const name = REM.fileReminderSend(courier, P, r, "rule", now);
+    assert(REM.REMINDER_SEND_RE.test(name), name);
+    const o = JSON.parse(Deno.readTextFileSync(joinPath(courier, `${HALL_OUT_REM}/approved/${name}`)));
+    assertEquals(courierReminderSend(o), { item: { to: "pipchan", person: DUSER_REM, text: "Reminder: stand-up", by: "rule" } });
+    assertEquals([o.project, o.reminder], [P, 3]);
+    // The receipt the courier files comes back into this Prop's audit, then goes.
+    Deno.mkdirSync(joinPath(courier, `${HALL_OUT_REM}/sent`), { recursive: true });
+    Deno.writeTextFileSync(joinPath(courier, `${HALL_OUT_REM}/sent/${name}`), JSON.stringify({ ...o, courier: { at: "t", outcome: "sent", detail: "Discord message 1" } }));
+    assertEquals(REM.reminderReceipts(courier), 1);
+    assert(remAudit(P).some((l) => l.includes("reminder-sent") && l.includes("#3")), remAudit(P).slice(-2).join("\n"));
+    assert(!exists(joinPath(courier, `${HALL_OUT_REM}/sent/${name}`)), "read once");
+  });
+});
+
+Deno.test("reminder: Self-scheduling keeps only true and says each change; ACTIVE TASKS' ON/OFF and x; ON reminders are in the Prop's status", async () => {
+  await withRem(async ({ P }) => {
+    const post = async (f: (r: Request) => Promise<Response>, body: unknown) => await (await f(new Request("http://x/", { method: "POST", body: JSON.stringify(body) }))).json();
+    assertEquals(await post(propSetSelfSchedRem, { project: P, on: false }), { ok: true, selfsched: false });
+    assert(!("selfsched" in JSON.parse(Deno.readTextFileSync(propFile(P)))), "off is not kept");
+    assert((await post(propSetSelfSchedRem, { project: P, on: "yes" })).error, "on is true or false");
+    assertEquals(await post(propSetSelfSchedRem, { project: P, on: true }), { ok: true, selfsched: true });
+    assertEquals(JSON.parse(Deno.readTextFileSync(propFile(P))).selfsched, true);
+    assertEquals(remAudit(P).filter((l) => l.includes("butler-selfsched")).length, 2, "each change said");
+    await remPut(P, { due: Date.now() + 9e6, daily: "08:00" });
+    const me = () => (propStatusRem().butlers as { project: string; selfsched: boolean; reminders: { id: number; on: boolean; due_words: string }[] }[]).find((b) => b.project === P)!;
+    assertEquals([me().selfsched, me().reminders.length, /^\d{4}-/.test(me().reminders[0].due_words)], [true, 1, true]);
+    assertEquals((await post(propToggleRem, { project: P, id: 1 })).reminder.on, false);
+    assertEquals(remStored(P)[0].on, false);
+    assertEquals((await post(propToggleRem, { project: P, id: 1 })).reminder.on, true);
+    assertEquals(await post(propDropRem, { project: P, id: 1 }), { ok: true });
+    assertEquals(remStored(P).length, 0);
+    assert(remAudit(P).some((l) => l.includes("reminder-dropped") && l.includes("removed by the operator")));
+  });
+});
+
+Deno.test("reminder: the goal's sentence is there only while Self-scheduling is on, with the shape and the local time, inside its room", async () => {
+  const now = new Date(2027, 2, 4, 9, 0).getTime();
+  const line = REM.reminderGoalLine(now);
+  assert(line.length <= REM.REMINDER_GOAL_ROOM, `${line.length} > ${REM.REMINDER_GOAL_ROOM}`);
+  assert(line.includes('"kind": "reminder"') && line.includes('"in_minutes"') && line.includes('"at"') && line.includes('"daily"') && line.includes(REM.dueWords(now)), line);
+  await withProgress1270(({ T, rootT }) => {
+    const goalWith = (selfsched: boolean, id: string) => {
+      const st = mkSt1270() as unknown as PropStateRem;
+      if (selfsched) st.selfsched = true;
+      try { const rec = SUP.loadRead(SUP.TELEGRAM_CH, T); if (rec.task !== null) SUP.channelTaskEnded(SUP.TELEGRAM_CH, T, rec.task, "done", Date.now()); } catch { /* none */ }
+      tgMsg1270(rootT, id);
+      st.seq = 100 + Number(id);
+      assertEquals(SUP.channelEnqueue(SUP.TELEGRAM_CH, T, st as unknown as Parameters<typeof SUP.channelEnqueue>[2], { busy: false, running: false }), true, "VALIDITY: queued");
+      return st.queue[0].goal;
+    };
+    assert(goalWith(true, "51").includes('"kind": "reminder"'), "on: told");
+    assert(!goalWith(false, "52").includes("reminder"), "off: the goal says nothing of it");
+  });
+});
+
+// Review (hub, merge check of main a9398a5): each channel's goal is pinned on its own, with every other piece on, so a goal
+// that loses the sentence (or cuts it) fails here, not only Telegram's queue.
+Deno.test("reminder: each channel's goal (Discord, Telegram, Slack, Email) carries the sentence it is given, whole and before the quotes, with every other piece on; none without it", () => {
+  const line = REM.reminderGoalLine(new Date(2027, 2, 4, 9, 0).getTime());
+  const quoted = "the quoted words";
+  for (const [name, goal] of [["Discord", SUP.discordGoal], ["Telegram", SUP.telegramGoal], ["Slack", SUP.slackGoal], ["Email", SUP.emailGoal]] as const) {
+    const on = goal("home", ["41"], false, quoted, true, true, true, true, line);
+    assert(on.includes(line), `${name}: told, whole`);
+    assert(on.indexOf(line) < on.indexOf(quoted), `${name}: before the quotes, so the quotes are what a long goal loses`);
+    assert(!goal("home", ["41"], false, quoted, true, true, true, true).includes('"kind": "reminder"'), `${name}: not told without it`);
+  }
+});
+
+Deno.test("reminder: who and where are judged against today's connector settings at the step and when due: Discord's Who may write and the channel the Prop reads, Email's own addresses", async () => {
+  const cases: [string, () => void, string, string][] = [
+    ["W7 Discord: off Who may write", () => mutateState((m) => { const d = m.connectors!.discord.destinations[0] as { read: { allow_from: string[] } }; d.read.allow_from = []; }), "discord", "no longer under that channel's Who may write"],
+    ["W8 Discord: a channel this Prop no longer reads", () => mutateState((m) => { const d = m.connectors!.discord.destinations[0] as { read: { project: string } }; d.read.project = "someone-else"; }), "discord", "pipchan"],
+    ["W9 Email: no longer the operator's address", () => mutateState((m) => { m.connectors!.email!.mine = ["other@example.com"]; }), "email", "Email"],
+  ];
+  for (const [why, change, via, words] of cases) {
+    await withRem(async ({ P, courier }) => {
+      const [handed, reply] = HANDED_REM[via];
+      const ok = remCheck(remTask(P, via, [handed]), remReq({ reply_to: reply, in_minutes: 30 })).note;
+      assert(/waits for the operator/.test(ok), `${why}: VALIDITY, set before the change: ${ok}`);
+      change();
+      const at = remCheck(remTask(P, via, [handed]), remReq({ reply_to: reply, in_minutes: 31 })).note;
+      assert(at.includes("will NOT be set") && at.includes(words), `${why}, at the step: ${at}`);
+      // When due, the same judgement drops one stored before the change.
+      await remPut(P, via === "discord"
+        ? { due: Date.now() - 1000, via: "discord", place: "pipchan", person: DUSER_REM, person_name: "Ann", ask: DMSG_REM }
+        : { due: Date.now() - 1000, via: "email", place: ME_REM, person: ME_REM, person_name: "Me", ask: "e3" });
+      const st = loadProp(P)!;
+      REM.remindersDue(P, st, courier, Date.now());
+      assertEquals(st.reminders?.length ?? 0, 0, `${why}: dropped when due`);
+      assert(remAudit(P).some((l) => l.includes("reminder-dropped") && l.includes(words)), `${why}: ${remAudit(P).slice(-2).join("\n")}`);
+    });
+  }
+});
+
+Deno.test("reminder: with approval on a reminder is never held at the step; held by a running task it cannot be approved in OUTBOX until that task ends", async () => {
+  await withRem(({ P }) => {
+    const g = REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(P)), remTask(P, "telegram", ["41"]));
+    const it = parseOutboxItem(remReq({ reply_to: "41", in_minutes: 30 }));
+    assert("item" in it && !goesOutRem(it.item, g), "approval on: the reply's rule says wait, so it is written to outbox/ for OUTBOX");
+  });
+  await withRem(async ({ P }) => {
+    const raw = remReq({ reply_to: "41", in_minutes: 30 });
+    const g = REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(P)), remTask(P, "telegram", ["41"], 12));
+    divertRem(P, 12, [{ rel: "outbox/r.json", content: raw }], new Set(), g, isOutboxRequest, canonicalRel, new Set());
+    remCheck(remTask(P, "telegram", ["41"], 12), raw, true);
+    const decide = async () => await (await outboxDecideEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ project: P, name: "held/12/r.json", decision: "approve", request_sha256: sha256HexSync(raw) }) }))).json();
+    propRunsRem.set(P, { project: P, taskId: 12, goal: "g", src: "telegram", started: Date.now(), controller: new AbortController() });
+    try {
+      const r = await decide();
+      assert(/held until the task that wrote it ends/.test(r.error ?? ""), JSON.stringify(r));
+      assertEquals(remStored(P).length, 0);
+    } finally { propRunsRem.delete(P); }
+    assertEquals(await decide(), { ok: true }, "once that task has ended");
+    assertEquals(remStored(P).map((x) => x.by), ["operator"]);
+  }, { auto: ["telegram"] });
+});
+
+Deno.test("reminder: at a clean end each held one is judged again as it is stored (one task writing past the limits); what is not stored stays held, never in outbox/; one held before a newer message is not set", async () => {
+  await withRem(async ({ P, root }) => {
+    const st = loadProp(P)!;
+    st.reminders = Array.from({ length: REMINDER_PERSON_MAX - 1 }, (_, i) => ({ id: i + 1, text: "x", due: Date.now() + 9e7, via: "telegram" as const, place: "telegram", person: TUSER_REM, person_name: "Tom", ask: "41", on: true, by: "operator" as const, asked: 1 }));
+    await saveProp(P, st);
+    const t = remTask(P, "telegram", ["41"], 13);
+    const g = REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(P)), t);
+    const raws = ["one", "two"].map((w) => remReq({ reply_to: "41", in_minutes: 30, text: "write " + w }));
+    raws.forEach((raw, i) => {
+      divertRem(P, 13, [{ rel: `outbox/r${i}.json`, content: raw }], new Set(), g, isOutboxRequest, canonicalRel, new Set());
+      assert(/It is set when this task ends/.test(remCheck(t, raw, true, Date.now(), `outbox/r${i}.json`).note), "VALIDITY: each passed at its step (the 5th each time)");
+    });
+    await finishHeldRem(P, 13, "done_verified");
+    assertEquals(remStored(P).length, REMINDER_PERSON_MAX, "the 5th is stored, the 6th is not");
+    assertEquals(heldItemsRem(P).filter((h) => h.task === 13).length, 1, "the one not stored stays held");
+    assert(!exists(joinPath(root, "outbox/r0.json")) && !exists(joinPath(root, "outbox/r1.json")), "neither is released into outbox/");
+    // Held before the task was handed a newer message: not set at the end.
+    const s = loadProp(P)!; s.reminders = []; await saveProp(P, s);
+    const t14 = remTask(P, "telegram", ["41"], 14);
+    const raw = remReq({ reply_to: "41", in_minutes: 30, text: "before the newer message" });
+    divertRem(P, 14, [{ rel: "outbox/e.json", content: raw }], new Set(), REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(P)), t14), isOutboxRequest, canonicalRel, new Set());
+    remCheck(t14, raw, true, Date.now(), "outbox/e.json");
+    await finishHeldRem(P, 14, "done_verified", 0, Date.now() + 60_000);
+    assertEquals(remStored(P).length, 0, "not set");
+    assert(!exists(joinPath(root, "outbox/e.json")), "and not released into outbox/");
+  }, { auto: ["telegram"] });
+});
+
+Deno.test("reminder: a send waiting in OUTBOX is judged again on APPROVE; a daily one whose next time is more than 25 hours ahead is worked out again from now; the scheduler looks at reminders (SOURCE PIN)", async () => {
+  await withRem(async ({ P, courier }) => {
+    await remPut(P, { due: Date.now() - 1000, by: "rule" });
+    const st = loadProp(P)!;
+    REM.remindersDue(P, st, courier, Date.now());
+    await saveProp(P, st);
+    assert(loadProp(P)!.reminders![0].waiting, "VALIDITY: it waits");
+    mutateState((m) => { m.connectors!.telegram!.enabled = false; });
+    const r = await (await outboxDecideEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ project: P, name: "reminder/1", decision: "approve" }) }))).json();
+    assert(/cannot approve: Telegram is switched off/.test(r.error ?? ""), JSON.stringify(r));
+    assertEquals(remSends(courier, TELEGRAM_OUT_REM), [], "nothing handed over");
+  });
+  await withRem(async ({ P, courier }) => {
+    const now = Date.now();
+    await remPut(P, { due: now + 10 * 24 * 3_600_000, daily: "08:00" });
+    const st = loadProp(P)!;
+    assert(REM.remindersDue(P, st, courier, now), "changed");
+    assertEquals(st.reminders![0].due, REM.nextDaily("08:00", now));
+    assertEquals(remSends(courier, TELEGRAM_OUT_REM), [], "worked out again, not sent");
+  });
+  const desk = Deno.readTextFileSync(new URL("./prompit_propdesk.ts", import.meta.url));
+  const tick = desk.slice(desk.indexOf("export function propSchedulerTick("), desk.indexOf("export function propSchedulerTick(") + 12000);
+  assert(tick.includes("try { if (remindersDue(row.project, row.st, deployDirs().courier, now)) changed = true; }"), "the tick hands each Prop's reminders to remindersDue, on its own save");
+});
+
+Deno.test("reminder: on load only true keeps Self-scheduling on; a reminder is kept only with a person its connector could name, an email one only to the address it came from, and at most 20", async () => {
+  await withRem(async ({ P }) => {
+    await remPut(P, { due: Date.now() + 9e6 });
+    const raw = JSON.parse(Deno.readTextFileSync(propFile(P)));
+    const base = raw.reminders[0];
+    const put = (o: Record<string, unknown>) => { Deno.writeTextFileSync(propFile(P), JSON.stringify({ ...raw, ...o })); propPendingRem.delete(P); return loadProp(P)!; };
+    assertEquals(put({}).reminders!.length, 1, "VALIDITY: the one written is read");
+    assertEquals(put({ selfsched: true }).selfsched, true);
+    for (const v of ["yes", 1, "true", {}]) assertEquals(put({ selfsched: v }).selfsched, undefined, JSON.stringify(v));
+    const kept = (r: Record<string, unknown>) => put({ reminders: [{ ...base, ...r }] }).reminders!.length;
+    assertEquals(kept({}), 1);
+    assertEquals([kept({ person: "abc" }), kept({ via: "discord", place: "pipchan", person: "12" }), kept({ via: "slack", place: "slack", person: "u0ann" })], [0, 0, 0], "a person its connector could not name");
+    assertEquals(kept({ via: "email", place: ME_REM, person: ME_REM }), 1, "VALIDITY: an email one to the address it came from");
+    assertEquals(kept({ via: "email", place: ME_REM, person: "other@example.com" }), 0, "an email one to another address");
+    const many = Array.from({ length: REMINDER_PROP_MAX + 5 }, (_, i) => ({ ...base, id: i + 1 }));
+    assertEquals(put({ reminders: many }).reminders!.length, REMINDER_PROP_MAX);
+  });
+});
+
+Deno.test("reminder: the run hands the check the task's own handed messages, and keeps held reminders only on a clean end (SOURCE PIN)", () => {
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  const rt = run.slice(run.indexOf("const reminderTask = (): ReminderTask | null => {"), run.indexOf("// v12.41: a task made from Discord messages takes the newer"));
+  assert(rt.includes("if (holdTask === null || !propTask) return null;") && rt.includes("if (rec.task === holdTask) handed = rec.ids.slice();"), rt);
+  const fin = run.slice(run.indexOf("export async function finishHeldOutbox("), run.indexOf("loopAudit(project, \"outbox-released\""));
+  assert(fin.indexOf('if (root && (stop === "done_verified" || stop === "done_unverified")) {') < fin.indexOf("await storeHeldReminders(") && fin.indexOf("await storeHeldReminders(") < fin.indexOf("releasePlan(root"), "stored on a clean end only, before the release");
+  // Both the hold and the check take the task's grants (remGrants, outside the check, whose closure keeps under 5,000 characters).
+  assert(run.includes("const remGrants = (t: ReminderTask | null) => reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), t);"), "the grants");
+  assert(run.includes("reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), reminderTask()), isOutboxRequest") && run.includes("const grants = remGrants(remTask);"), "both the hold and the check take the task's grants");
+  assert(run.includes("const remTake = (t: ReminderTask | null, rel: string) => (item: ReminderItem, raw: string, isHeld: boolean) => takeReminderAsk(t!, rel, item, raw, isHeld);") && run.includes("fileAnswer(wants, dgot), remTake(remTask, rel));"), "and the check takes what it passed");
 });
 
 /* ---- v12.70: quick answers ------------------------------------------------------------------------------------------- */
@@ -64692,6 +65230,8 @@ const SW_ROWS: [string, string][] = [
   ["edcn-route-prop", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="edcn-route-prop" checked onchange="dcnToggleRouteProp().catch(oops)"> Route questions, picture-only and video-only tasks in Prop (on by default)</label>`],
   ["eemb-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="eemb-on" checked onchange="embToggleOn().catch(oops)"> Pump and Prop may search by meaning</label>`],
   ["butler-quick", `<label class="btl-quick"><input id="butler-quick" type="checkbox" class="cw-switch" role="switch" onchange="savePropQuick().catch(oops)"> Answer at once when a message needs no work</label>`],
+  // Prop: Set a reminder when asked: SELF-SCHEDULING, off until ticked; its title is the section's, so the box carries its name.
+  ["butler-selfsched", `<input id="butler-selfsched" type="checkbox" class="cw-switch" role="switch" aria-label="Self-scheduling" onchange="savePropSelfSched().catch(oops)">`],
   ["prof-fa", `<label class="prof-chk" id="prof-fa-row"><input id="prof-fa" type="checkbox" class="cw-switch" role="switch" checked> flash attention</label>`],
   ["prof-auto", `<label class="prof-chk"><input id="prof-auto" type="checkbox" class="cw-switch" role="switch" checked onchange="onProfAuto()"> handoff auto</label>`],
 ];
@@ -67706,7 +68246,8 @@ Deno.test("gif: a run records once a step and 6 at most, only where its render w
   assert(run.includes("recordForRequest({ project, root, enforce, render: renderState, steps: gifSteps, signal: controller.signal, boundary,") && run.includes("audit: (kind, line) => loopAudit(project, kind, line) }"), "the run's context");
   assert(run.includes("const gifGot = wants.gif !== null ? await recordGifFor(rel, content, wants.gif, step) : { error: \"it could not be recorded\" };")
     // Re-aimed (merged with files out): the file's answer follows it.
-    && run.includes("(page) => page === wants.gif ? gifGot : { error: \"it could not be recorded\" }, fileAnswer(wants, dgot));"), "the check is handed the recording of the page it asked for");
+    // Re-aimed (Prop: Set a reminder when asked): a reminder's taker follows the files' answer.
+    && run.includes("(page) => page === wants.gif ? gifGot : { error: \"it could not be recorded\" }, fileAnswer(wants, dgot), remTake(remTask, rel));"), "the check is handed the recording of the page it asked for");
   assert(Deno.readTextFileSync(new URL("./prompit_loop.ts", import.meta.url)).includes("const v = await deps.checkOutbox(rel, content, `${cycle}.${it}`);"), "the loop names the step");
 });
 

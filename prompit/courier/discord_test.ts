@@ -2315,7 +2315,8 @@ Deno.test("discord v12.39: a rate-limit wait holds while it is no further ahead 
   assertEquals(src.match(/retry_at && Date\.parse/g), null, "no raw check left");
   // v12.44 re-aimed: the hall answers pass (deliverHallAnswers) reads a wait the same way. Re-aimed for the issue desk: so
   // does the receipts pass (deliverIssueReceipts).
-  assertEquals((src.match(/rateLimitHolds\((day|rs)\.retry_at, now\)/g) ?? []).length, 7, "the seven places a wait is read");
+  // Re-aimed (Prop: Set a reminder when asked): and the reminders pass (deliverDiscordReminders).
+  assertEquals((src.match(/rateLimitHolds\((day|rs)\.retry_at, now\)/g) ?? []).length, 8, "the eight places a wait is read");
   // v12.53 re-aimed: the upload of a message with an image (discordUpload) sets one too.
   assertEquals((src.match(/Math\.min\(RETRY_AFTER_MAX_MS, /g) ?? []).length, 3, "and the three that set one are held to the same cap");
 });
@@ -2603,6 +2604,111 @@ Deno.test("discord v12.44: a rate limit puts an answer back and waits; a claim l
     const r = await deliverHallAnswers(dir, hallConn1244(), TOKEN1230X, day1244(), now, bot.call);
     assertEquals([bot.calls.length, r.stuck.length, ls1230(`${dir}/approved`)], [0, 1, []]);
     assertEquals(JSON.parse(Deno.readTextFileSync(`${dir}/failed/${R1244}`)).courier.outcome, "interrupted");
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+/* --- Prop: Set a reminder when asked: the courier's half ---
+ * PROMPIT files a due reminder in hall-out/approved/ as rem-<prop>-<id>-<due>.json (prompit_reminders.ts fileReminderSend; its
+ * half is in prompit_test.ts). The courier takes this kind only from there and only by that name, checks the person against
+ * its own list, and pings that one person and no one else. */
+import { deliverDiscordReminders, reminderPass, parseReminderSend, REMINDER_SEND_RE, REMINDER_SEND_MAX } from "./discord.ts";
+
+const REM_NAME = "rem-0a1b2c3d-4-1790000000000.json";
+const rem1300 = (over: Record<string, unknown> = {}) => JSON.stringify({ kind: "reminder", to: "pipchan", person: USER1230, text: "Reminder: water the plants", decided: "approve", decided_by: "operator", decided_at: "t", project: "Shop", reminder: 4, ...over });
+function remConn1300(o: { mine?: boolean; auto?: boolean; cap?: number; mode?: "butler" | "hall" | "support"; allow?: string[] } = {}): ConnectorsFile {
+  const read = o.mode === "hall" ? hallRead1244({ allow_from: o.allow ?? [USER1230] })
+    : { mode: o.mode ?? "butler", project: "Shop", allow_from: o.allow ?? [USER1230], per_author_hour: 30, daily_files: 300, reply_daily_cap: 200 };
+  return {
+    discord: {
+      enabled: true, mine_daily_cap: o.cap ?? 2, destinations: [
+        { name: "pipchan", mine: o.mine ?? false, ...(o.auto ? { auto_send: true } : {}), kind: "bot", channel: CH1230, read } as ConnectorsFile["discord"]["destinations"][number],
+        { name: "team", mine: false, kind: "bot", channel: CH1230C },
+      ],
+    },
+    routes: [],
+  };
+}
+/** One pass of deliverDiscordReminders over `files` (name -> body) in a fresh hall-out/. */
+async function remPass1300(files: Record<string, string>, c: ConnectorsFile = remConn1300(), dayIn: DiscordDay = day1244(), bot = botRec1230()) {
+  const root = tmp1230(); const dir = `${root}/${HALL_OUT_DIR}`;
+  Deno.mkdirSync(`${dir}/approved`, { recursive: true });
+  try {
+    for (const [n, body] of Object.entries(files)) Deno.writeTextFileSync(`${dir}/approved/${n}`, body);
+    const r = await deliverDiscordReminders(dir, c, TOKEN1230X, dayIn, now, bot.call);
+    const receipt = (folder: string, n: string) => { try { return JSON.parse(Deno.readTextFileSync(`${dir}/${folder}/${n}`)); } catch { return null; } };
+    return { ...r, calls: bot.calls, approved: ls1230(`${dir}/approved`), sentDir: ls1230(`${dir}/sent`), receipts: Object.fromEntries(Object.keys(files).map((n) => [n, receipt("sent", n) ?? receipt("failed", n)])) };
+  } finally { Deno.removeSync(root, { recursive: true }); }
+}
+
+Deno.test("reminder (courier): only rem-<prop>-<id>-<due>.json in an out folder is a reminder send, approved and with a place, a person and words in the limit", () => {
+  for (const n of [REM_NAME, "rem-ffffffff-1-1.json"]) assert(REMINDER_SEND_RE.test(n), n);
+  for (const n of ["rem-0a1b2c3d-4-1790000000000.json.sending", "rem-0A1B2C3D-4-1.json", "rem-0a1b2c3-4-1.json", "x-rem-0a1b2c3d-4-1.json", "1234.json", "rem-0a1b2c3d-4-.json"]) assert(!REMINDER_SEND_RE.test(n), n);
+  const ok = parseReminderSend(JSON.parse(rem1300()));
+  assertEquals(ok, { item: { to: "pipchan", person: USER1230, text: "Reminder: water the plants", by: "operator" } });
+  for (const [why, over] of [
+    ["another kind", { kind: "reply" }], ["not approved", { decided: "reject" }], ["no decider", { decided_by: "hall-auto" }],
+    ["no words", { text: "  " }], ["too long", { text: "a".repeat(REMINDER_SEND_MAX + 1) }], ["a control character", { text: "a\u0007b" }],
+    ["no person", { person: "" }], ["no place", { to: "" }],
+  ] as [string, Record<string, unknown>][]) assert("error" in parseReminderSend(JSON.parse(rem1300(over))), why);
+  assert(!("error" in parseReminderSend(JSON.parse(rem1300({ text: "a".repeat(REMINDER_SEND_MAX) })))), "at the limit");
+});
+
+Deno.test("reminder (courier): Discord pings the one person it is for and no one else, in the channel it was asked in, only while they may write there", async () => {
+  // Words that try to ping others: only the asker's ID may ping (allowed_mentions), whatever the words say.
+  const r = await remPass1300({ [REM_NAME]: rem1300({ text: `Reminder: tell <@${USER1230B}> and @everyone` }) });
+  assertEquals([r.sent, r.calls.length], [[REM_NAME], 1]);
+  const c = r.calls[0];
+  assertEquals([c.method, c.path], ["POST", `/channels/${CH1230}/messages`]);
+  const body = c.body as Record<string, unknown>;
+  assertEquals(body.content, `<@${USER1230}> Reminder: tell <@${USER1230B}> and @everyone`);
+  assertEquals(body.allowed_mentions, { parse: [], users: [USER1230] }, "that one ID and no other");
+  assert(!("message_reference" in body), "it answers no message");
+  assertEquals([r.approved, r.receipts[REM_NAME].courier.outcome, r.day.sent, r.day.auto], [[], "sent", 1, 0], "filed sent; by the operator: not counted as without approval");
+  // Someone not under Who may write, a channel not read for a Prop, a person that is not an ID: refused, nothing posted.
+  for (const [why, files, conn] of [
+    ["not on the list", { [REM_NAME]: rem1300() }, remConn1300({ allow: [USER1230B] })],
+    ["a support channel", { [REM_NAME]: rem1300() }, remConn1300({ mode: "support" })],
+    ["a channel the bot does not read", { [REM_NAME]: rem1300({ to: "team" }) }, remConn1300()],
+    ["a name not an ID", { [REM_NAME]: rem1300({ person: "@ann" }) }, remConn1300({ allow: ["@ann"] })],
+  ] as [string, Record<string, string>, ConnectorsFile][]) {
+    const x = await remPass1300(files, conn);
+    assertEquals([x.sent, x.calls.length, x.failed.length, x.receipts[REM_NAME].courier.outcome], [[], 0, 1, "failed"], why);
+  }
+  // A hall's member Prop: the same.
+  const hall = await remPass1300({ [REM_NAME]: rem1300() }, remConn1300({ mode: "hall" }));
+  assertEquals(hall.sent, [REM_NAME], "a hall");
+});
+
+Deno.test("reminder (courier): one let go by the rule goes only while approval is off for that channel, never with a link, within the daily cap; the operator's goes either way", async () => {
+  const rule = (o: Record<string, unknown> = {}) => rem1300({ decided_by: "rule", ...o });
+  const on = await remPass1300({ [REM_NAME]: rule() }, remConn1300({ mine: true }));
+  assertEquals([on.sent, on.calls.length, /approval is on/.test(on.failed[0]?.why ?? "")], [[], 0, true], "approval on now: not sent");
+  const link = await remPass1300({ [REM_NAME]: rule({ text: "Reminder: see https://x.example" }) }, remConn1300({ mine: true, auto: true }));
+  assertEquals([link.sent, link.calls.length, /link/.test(link.failed[0]?.why ?? "")], [[], 0, true], "a link: not without approval");
+  const second = "rem-0a1b2c3d-5-1790000000000.json", third = "rem-0a1b2c3d-6-1790000000000.json";
+  const capped = await remPass1300({ [REM_NAME]: rule(), [second]: rule(), [third]: rule() }, remConn1300({ mine: true, auto: true, cap: 2 }));
+  assertEquals([capped.sent, capped.calls.length, capped.day.auto], [[REM_NAME, second], 2, 2], "two inside the cap, counted");
+  assert(/daily cap of 2/.test(capped.failed[0]?.why ?? ""), JSON.stringify(capped.failed));
+  const byOp = await remPass1300({ [REM_NAME]: rem1300({ text: "Reminder: see https://x.example" }) }, remConn1300({ mine: false }));
+  assertEquals(byOp.sent, [REM_NAME], "approved by the operator: goes with its link, approval on or off");
+});
+
+Deno.test("reminder (courier): a send is claimed once: a stale claim is filed as interrupted and never sent again; a rate limit puts it back; any other name is left alone", async () => {
+  const root = tmp1230(); const dir = `${root}/${HALL_OUT_DIR}`;
+  try {
+    Deno.mkdirSync(`${dir}/approved`, { recursive: true });
+    Deno.writeTextFileSync(`${dir}/approved/${REM_NAME}.sending`, rem1300());
+    const old = new Date(now.getTime() - DISCORD_CLAIM_STALE_MS - 1000);
+    Deno.utimeSync(`${dir}/approved/${REM_NAME}.sending`, old, old);
+    Deno.writeTextFileSync(`${dir}/approved/${REPLY1230}.json`, answer1244());
+    const seen: string[] = [];
+    const r = await reminderPass(dir, now, (x) => { seen.push(x.text); return Promise.resolve({ ok: true, detail: "x" }); });
+    assertEquals([seen, r.sent], [[], []], "the stale claim is not sent again");
+    assertEquals(JSON.parse(Deno.readTextFileSync(`${dir}/failed/${REM_NAME}`)).courier.outcome, "interrupted");
+    assertEquals(ls1230(`${dir}/approved`), [`${REPLY1230}.json`], "a hall answer is not this pass's");
+    Deno.writeTextFileSync(`${dir}/approved/${REM_NAME}`, rem1300());
+    const limited = await reminderPass(dir, now, () => Promise.resolve({ ok: false, retryAfterMs: 4000, error: "rate limited" }));
+    assertEquals([limited.retryAfterMs, ls1230(`${dir}/approved`)], [4000, [`${REPLY1230}.json`, REM_NAME]], "put back for the next pass");
   } finally { Deno.removeSync(root, { recursive: true }); }
 });
 

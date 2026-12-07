@@ -1684,6 +1684,22 @@ function renderActiveTasks() {
     });
   }
 
+  // Prop: Set a reminder when asked: one row each, marked "set by the Prop". Its words and the asker's name came from a
+  // chat and a model: textContent only (sepText builds text nodes).
+  const VIA = { discord: "Discord", telegram: "Telegram", slack: "Slack", email: "Email" };
+  for (const rm of (b.reminders || [])) {
+    const parts = ["set by the Prop", "for " + rm.person_name, VIA[rm.via] || rm.via,
+      (rm.daily ? "daily " + rm.daily + ", next " : "due ") + (rm.due_words || "")];
+    rows.push({
+      key: "rem" + rm.id, badge: parts.join(" · "), parts,
+      goal: rm.text, on: !!rm.on, fails: 0,
+      hint: rm.on && b.reminders_courier === false ? "the courier needs update code" : "",
+      toggle: () => post("/api/butler/reminder/toggle", { project: b.project, id: rm.id }),
+      drop: () => post("/api/butler/reminder/drop", { project: b.project, id: rm.id }),
+      dropTitle: "Delete this reminder",
+    });
+  }
+
   if (!rows.length) {
     const e = document.createElement("div");
     e.className = "empty";
@@ -1699,7 +1715,7 @@ function renderActiveTasks() {
     const goal = document.createElement("div");
     goal.className = "btl-rulegoal";
     goal.textContent = r.goal;                     // textContent: it came off disk
-    foldGoal(goal, "act:" + b.project + "#" + r.badge);
+    foldGoal(goal, "act:" + b.project + "#" + (r.key || r.badge));
     card.appendChild(goal);
 
     const acts = document.createElement("div");
@@ -1715,6 +1731,12 @@ function renderActiveTasks() {
       f.className = "hint";
       f.textContent = r.fails + " failed";
       acts.appendChild(f);
+    }
+    if (r.hint) {
+      const h = document.createElement("span");
+      h.className = "hint";
+      h.textContent = r.hint;
+      acts.appendChild(h);
     }
     const spacer = document.createElement("span");
     spacer.className = "grow";

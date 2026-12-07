@@ -4762,6 +4762,8 @@ async function loadOutbox(t) {
     // Parts (sepText): the subject, the address and the reasons are not PROMPIT's words, so only its separators are green.
     const by = (p.hall ? ["PROMPIT's answer to a command"] : []), auto = (p.auto ? ["goes out by itself"] : []);
     const line = !it ? [p.name, "cannot be sent: " + (p.error || "malformed")]
+      // Prop: Set a reminder when asked: who it is for, where, and when, from PROMPIT's record (none: it cannot be approved).
+      : it.kind === "reminder" ? reminderLine(p, p.name.startsWith("reminder/") ? "its time came while your approval is on" : "")
       : it.kind === "message" ? ["Discord", it.to, ...by, ...auto]
       : it.kind === "notify" ? ["Discord", "a note to you"]
       // v12.50: a Telegram message, or PROMPIT's answer to a command there.
@@ -4791,7 +4793,7 @@ async function loadOutbox(t) {
     // v12.75 (review g6 G7): each row hands over the folder it was drawn for (the last argument), so a press acts on that
     // folder whatever tab is on screen by then.
     // v12.85: with the video the row listed, whose hash the approval must name.
-    if (it && !p.blocked) acts.appendChild(mk("approve", () => decideOutbox(p.name, "approve", p.item, p.sha256, t, p.video).catch(oops)));
+    if (it && !p.blocked) acts.appendChild(mk("approve", () => decideOutbox(p.name, "approve", p.item, p.sha256, t, p.video, p.reminder).catch(oops)));
     acts.appendChild(mk("reject", () => decideOutbox(p.name, "reject", p.item, undefined, t).catch(oops)));
     row.appendChild(head); row.appendChild(what); row.appendChild(acts);
     list.appendChild(row);
@@ -4805,6 +4807,7 @@ async function loadOutbox(t) {
     const it = h.item;
     // Parts (sepText), as for a waiting one.
     const line = !it ? [h.name, "cannot be sent: " + (h.error || "malformed")]
+      : it.kind === "reminder" ? reminderLine(h, "")
       : it.kind === "message" ? ["Discord", it.to] : it.kind === "notify" ? ["Discord", "a note to you"]
       : it.kind === "telegram" ? ["Telegram", ...(it.reply_to ? ["a reply"] : [])] : it.kind === "slack" ? ["Slack", ...(it.reply_to ? ["a reply"] : [])]
       : [it.to.length ? it.to.join(", ") : "you", it.subject];
@@ -4829,7 +4832,7 @@ async function loadOutbox(t) {
     const mkb = (label, fn) => { const b = document.createElement("button"); b.className = "linkbtn"; b.textContent = label; b.onclick = fn; return b; };
     if (it && h.image) acts.appendChild(mkb("view image", () => askWithPicture(t.name, h.key, "The image", [h.image.rel, { sep: true }, Math.max(1, Math.round(h.image.bytes / 1024)) + " KB"], "CLOSE", false, true).catch(oops)));
     if (h.state !== "running") {
-      if (it && !h.blocked) acts.appendChild(mkb("approve", () => decideOutbox(h.key, "approve", h.item, h.sha256, t, h.video).catch(oops)));
+      if (it && !h.blocked) acts.appendChild(mkb("approve", () => decideOutbox(h.key, "approve", h.item, h.sha256, t, h.video, h.reminder).catch(oops)));
       acts.appendChild(mkb("reject", () => decideOutbox(h.key, "reject", h.item, undefined, t).catch(oops)));
     }
     row.appendChild(head); row.appendChild(what); row.appendChild(acts);
@@ -4845,6 +4848,14 @@ async function loadOutbox(t) {
   sepText(counts, (waiting ? waiting + " waiting for you" : "nothing waiting") + (autoWords.length ? " · " + autoWords[0] : "") + (heldWords.length ? " · " + heldWords.join(" · ") : "") + (parts.length ? " · " + parts.join(" · ") : ""));
 }
 
+/** Prop: Set a reminder when asked. A REMINDER row's parts (sepText): the asker's name is a chat's, so only PROMPIT's
+ *  separators are green. `row.reminder` is PROMPIT's record of it; a row without one says only that it is a reminder. */
+const REMINDER_VIA = { discord: "Discord", telegram: "Telegram", slack: "Slack", email: "Email" };
+function reminderLine(row, extra) {
+  const rm = row.reminder;
+  return ["REMINDER", ...(rm ? ["for " + rm.person_name, REMINDER_VIA[rm.via] || rm.via, (rm.daily ? "daily " + rm.daily + ", first " : "due ") + rm.due_words] : []), ...(extra ? [extra] : [])];
+}
+
 // v12.69 (S3): `sha` is the hash of the request text this row shows (the list's `sha256`). An approval carries it, and
 // the server approves only that text: one the model rewrote after the list loaded is refused, not sent unseen.
 // v12.75 (review g6 G7): `owner` is the folder the row was drawn for. It was read from the tab on screen at the moment of
@@ -4853,7 +4864,8 @@ async function loadOutbox(t) {
 // still gets the one on screen.
 // v12.85: `video` is what the row listed of the video its request names (path, size, hash). An approval names that hash,
 // and the server approves only those bytes; with none listed there is no approval.
-async function decideOutbox(name, decision, item, sha, owner, video) {
+// Prop: Set a reminder when asked: `rem` is a REMINDER row's record (who, where, when), named in the approval.
+async function decideOutbox(name, decision, item, sha, owner, video, rem) {
   const t = owner || AT(); if (!t) return;
   let shown = "";
   let clip = "";
@@ -4865,7 +4877,15 @@ async function decideOutbox(name, decision, item, sha, owner, video) {
   // v12.6: a Discord message or note names its destination nickname instead.
   // Built only when approving: a malformed request has no item and can still
   // be rejected.
-  if (decision === "approve") {
+  if (decision === "approve" && item.kind === "reminder") {
+    if (!rem) { prompitAlert("This reminder has no record of PROMPIT's, so it cannot be approved. Look at OUTBOX again."); return; }
+    const where = "For " + rem.person_name + " in " + (REMINDER_VIA[rem.via] || rem.via) + ", in the chat it was asked in\n"
+      + (name.startsWith("reminder/") ? "Due " + rem.due_words : rem.daily ? "Every day at " + rem.daily + ", first " + rem.due_words : "Due " + rem.due_words);
+    const after = name.startsWith("reminder/")
+      ? "The courier sends it now, with \"Reminder: \" before these words."
+      : "PROMPIT keeps it and sends these words at that time, with \"Reminder: \" before them, with no model and no second look. If that time has passed, it goes at once, marked late.";
+    if (!await prompitConfirm(name.startsWith("reminder/") ? "Send this reminder?" : "Set this reminder?", where + "\n\n" + item.text + "\n\n" + after, "APPROVE")) return;
+  } else if (decision === "approve") {
     const body = item.kind === "email" ? item.body : item.text;
     // v12.69 (S4): every field the courier sends is named, and the whole text is shown (the window scrolls). Until
     // v12.68 an email's Reply-To, which steers where the answers go, was sent and never shown, and a body past 600

@@ -406,6 +406,40 @@ Deno.test("email v12.50: under the operator's rule a Prop's email to you goes st
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });
 
+Deno.test("email (Prop: Set a reminder when asked): a reminder goes from email-out only, to your own address it was asked from, subject Reminder; by the rule only with approval off, no link, within the cap; never as an answer", async () => {
+  const dir = tmp();
+  try {
+    const ap = dir + EMAIL_OUT_DIR + "/approved/";
+    Deno.mkdirSync(ap, { recursive: true });
+    const rem = (o: Record<string, unknown> = {}) => JSON.stringify({ kind: "reminder", to: ME, person: ME, text: "Reminder: renew the domain", decided: "approve", decided_by: "operator", project: "pip", reminder: 1, ...o });
+    Deno.writeTextFileSync(ap + "rem-0a1b2c3d-1-100.json", rem());
+    Deno.writeTextFileSync(ap + "rem-0a1b2c3d-2-100.json", rem({ to: "other@example.com", person: "other@example.com" }));
+    Deno.writeTextFileSync(ap + "rem-0a1b2c3d-3-100.json", rem({ to: "other@example.com" }));
+    Deno.writeTextFileSync(ap + "rem-0a1b2c3d-4-100.json", rem({ decided_by: "rule" }));
+    Deno.mkdirSync(dir + "pip/outbox", { recursive: true });
+    Deno.writeTextFileSync(dir + "pip/outbox/r.json", rem({ text: "FROM-OUTBOX" }));
+    const f = fakeIO([]);
+    const st = { ...placed(), pass_n: 1 };
+    const r = await telegramLikeRun(dir, f.io, settings(dir, { auto_send: true }), st);
+    assertEquals(f.sent.map((x) => [x.to, bodyOf(x.mime)]), [[[ME], "Reminder: renew the domain"], [[ME], "Reminder: renew the domain"]], "the operator's and the rule's, to you");
+    assert(/Subject: Reminder\r\n/.test(f.sent[0].mime), "subject Reminder");
+    assertEquals(ls(dir + EMAIL_OUT_DIR + "/sent"), ["rem-0a1b2c3d-1-100.json", "rem-0a1b2c3d-4-100.json"]);
+    assertEquals(ls(dir + EMAIL_OUT_DIR + "/failed"), ["rem-0a1b2c3d-2-100.json", "rem-0a1b2c3d-3-100.json"], "an address not yours; a place not the asker's");
+    assertEquals(r.state.auto, 1, "the rule's counted");
+    assert(!f.sent.some((x) => bodyOf(x.mime).includes("FROM-OUTBOX")), "nothing from a Prop's outbox");
+    for (const [why, o, s] of [
+      ["approval on", {}, { auto_send: false }],
+      ["a link", { text: "Reminder: https://x.example" }, { auto_send: true }],
+      ["the cap", {}, { auto_send: true, daily_cap: 0 }],
+    ] as [string, Record<string, unknown>, Partial<EmailSettings>][]) {
+      Deno.writeTextFileSync(ap + "rem-0a1b2c3d-9-100.json", rem({ decided_by: "rule", ...o }));
+      const g = fakeIO([]);
+      await telegramLikeRun(dir, g.io, settings(dir, s), { ...placed(), pass_n: 1 });
+      assertEquals(g.sent.length, 0, why);
+    }
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
 Deno.test("email v12.50: a passing failure puts the mail back and tries again, five times at most; a refused sign-in is said as one; no network permission is a restart", async () => {
   const dir = tmp();
   try {

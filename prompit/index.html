@@ -2086,6 +2086,14 @@ script: test/run.js</pre>
               </div>
             </div>
 
+            <!-- Prop: Set a reminder when asked. SELF-SCHEDULING, per Prop, off until ticked. -->
+            <div class="btl-sec">
+              <div class="btl-sechd">SELF-SCHEDULING</div>
+              <div class="btl-secb">
+                <input id="butler-selfsched" type="checkbox" class="cw-switch" role="switch" aria-label="Self-scheduling" onchange="savePropSelfSched().catch(oops)">
+              </div>
+            </div>
+
             <div class="btl-sec">
               <div class="btl-sechd">ENGINE PROFILES
                 <span class="hw"><button class="q" onclick="toggleHelp(event)" title="What a profile is">?</button><span class="pop">
