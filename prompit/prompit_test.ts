@@ -67296,6 +67296,28 @@ Deno.test("office in: a Word file's words go to the Prop as a text file, with th
   assertEquals([SUP.OFFICE_NOTE_RE.exec("file 1 is the text of a Excel file (1 KB, sha256 00112233aabbccdd): x"), SUP.OFFICE_NOTE_RE.exec("xfile 1 is the text of a Word file (1 KB, sha256 00112233aabbccdd): x")], [null, null]);
 });
 
+// Review (hub): with two files, the note is read only for the file it names: the plain text file's line says nothing of Word.
+Deno.test("office in (review): the record's file-in line repeats the Word file's size and hash only on the file the courier's note names", async () => {
+  await withTelegram1250(({ A, rootA, courier, drop, deps, stA }) => {
+    const now = Date.now();
+    const inDir = joinPath(courier, TG1250.TELEGRAM_IN), inbox = joinPath(rootA, "inbox/telegram");
+    const plain = new TextEncoder().encode("plain notes"), words = new TextEncoder().encode("# Plan\nStep one");
+    const note = "file 2 is the text of a Word file (37 KB, sha256 0123456789abcdef): pictures, layout, comments and notes are not in it";
+    SUP.channelFirstLook(SUP.TELEGRAM_CH, A, now);
+    drop("7822", "@pip summarise both", { files: ["7822-f1.txt", "7822-f2.txt"], file_notes: [note] });
+    Deno.writeFileSync(joinPath(inDir, "7822-f1.txt"), plain);
+    Deno.writeFileSync(joinPath(inDir, "7822-f2.txt"), words);
+    assertEquals(TG1250.telegramIntake(courier, deps, now), { routed: 1, commands: 0, dropped: 0 });
+    assertEquals(ls1253(inbox), ["7822-f1.txt", "7822-f2.txt", "7822.json"], "VALIDITY: both files came in");
+    const st = stA as unknown as Parameters<typeof SUP.channelEnqueue>[2];
+    assert(SUP.channelEnqueue(SUP.TELEGRAM_CH, A, st, { busy: false, running: false }, now), "VALIDITY: queued");
+    const task = (st as unknown as { queue: { id: number; goal: string }[] }).queue[0];
+    const audit = auditOf1253(A);
+    assert(audit.includes(`file-in\t#${task.id}: inbox/telegram/7822-f1.txt (1 KB, sha256 ${sha256HexBytes(plain).slice(0, 16)}) came with Telegram message 7822`), "file 1 is plain text: " + audit.slice(-600));
+    assert(audit.includes(`file-in\t#${task.id}: inbox/telegram/7822-f2.txt (1 KB, sha256 ${sha256HexBytes(words).slice(0, 16)}, from a Word file of 37 KB, sha256 0123456789abcdef) came with Telegram message 7822`), "file 2 came from Word: " + audit.slice(-600));
+  }, { files: true });
+});
+
 Deno.test("office in: no new sentence anywhere: the protocol and every channel goal are byte for byte what they were before Word and PowerPoint files came in", async () => {
   const hex = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
   const two = ["a@example.com", "b@example.com"];

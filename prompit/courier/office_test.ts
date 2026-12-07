@@ -136,6 +136,19 @@ Deno.test("office in: what is not read: a field code (DDEAUTO), deleted text, a 
     { name: "word/comments.xml", data: `<w:comments xmlns:w="${W}"><w:comment><w:p><w:r><w:t>a comment</w:t></w:r></w:p></w:comment></w:comments>` },
   ];
   assertEquals(await textOf(await docx(body, { extra })), "before\nshown\nkept\nhidden\nbox\na<b");
+  // Review (hub): text moved away in tracked changes is not read twice; only where it was moved to is read.
+  assertEquals(await textOf(await docx(`<w:p><w:moveFrom w:id="2"><w:r><w:t>moved away</w:t></w:r></w:moveFrom><w:moveTo w:id="3"><w:r><w:t>moved here</w:t></w:r></w:moveTo></w:p>`)), "moved here");
+  // Review (hub): an entry in the deck's own slide list that names notes, not a slide, is not read: speaker notes never are.
+  assertEquals(await textOf(await zip([
+    { name: "_rels/.rels", data: rels([{ id: "r1", type: "officeDocument", target: "ppt/p.xml" }]) },
+    { name: "ppt/p.xml", data: `<p:presentation xmlns:p="${P}" xmlns:r="${R}"><p:sldIdLst><p:sldId r:id="s"/><p:sldId r:id="n"/></p:sldIdLst></p:presentation>` },
+    { name: "ppt/_rels/p.xml.rels", data: rels([{ id: "s", type: "slide", target: "s/one.xml" }, { id: "n", type: "notesSlide", target: "n/one.xml" }]) },
+    { name: "ppt/s/one.xml", data: `<p:sld xmlns:p="${P}" xmlns:a="${A}"><a:p><a:r><a:t>on the slide</a:t></a:r></a:p></p:sld>` },
+    { name: "ppt/n/one.xml", data: `<p:notes xmlns:p="${P}" xmlns:a="${A}"><a:p><a:r><a:t>speaker note</a:t></a:r></a:p></p:notes>` },
+  ]), "pptx"), "Slide 1\non the slide");
+  // Review (hub): control characters written as they are (not by number) are dropped too, NUL among them, so the words are
+  // still taken as a text file.
+  assertEquals(await textOf(await docx(para("a\u0000b\u0001c\u001bd\u000be"))), "abcde");
 });
 
 Deno.test("office in: refused with a reason, never thrown: not a zip, cut short, damaged; zip64, several disks, encrypted, another packing; too many parts, two parts with one name; a directory or part outside the file", async () => {
