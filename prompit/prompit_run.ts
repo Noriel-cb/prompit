@@ -10,6 +10,7 @@ import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
 import { connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
+import { recordPageGif, keepGifRecording, gifRecordingFor, carryGifRecording, gifWriteRefusal, courierKnowsGifs, gifRefusal, GIF_FRAMES, GIF_OLD_COURIER, type GifImage } from "./prompit_gif.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
 import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
@@ -1748,6 +1749,29 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // for every other run (propTask and holdTask are read above, for CRITICAL PASSES); `heldRels` is what this run
       // has held, so the note after the step can say so.
       const heldRels = new Set<string>();
+      // Next version: the steps that recorded a GIF this run (one a step, GIF_PER_RUN a run).
+      const gifSteps = new Set<string>();
+      // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
+      // step, at most GIF_PER_RUN a run, only where this run's render works; each write of the request by a step records it
+      // again. The recording is kept beside PROMPIT for exactly this request (its name and text), never in the project.
+      const recordGifFor = async (rel: string, content: string, page: string, step?: string): Promise<GifImage | { error: string }> => {
+        const refusal = gifRefusal(renderState, gifSteps, step);
+        let got: GifImage | { error: string };
+        if (refusal) got = { error: refusal };
+        else {
+          gifSteps.add(step ?? `#${gifSteps.size}`);
+          emit({ event: "SHELL_OUTPUT", payload: `● recording ${page} as a GIF for ${rel} (${GIF_FRAMES} frames)`, is_error: false });
+          const r = await recordPageGif(project, root, enforce, page, controller.signal, boundary);
+          if (r.ok) {
+            const kept = keepGifRecording(project, rel.split("/").pop() ?? rel, content, r.img);
+            got = kept.ok ? r.img : { error: kept.error };
+            const sha16 = r.img.sha256.slice(0, 16);
+            if (kept.ok) loopAudit(project, "gif", `${rel}: ${page}, ${r.img.frames} frame(s)${r.img.moved ? "" : " (nothing moved in 6 seconds)"}, ${r.img.bytes.length} bytes, sha256 ${sha16}, ${(r.ms / 1000).toFixed(1)} s`);
+          } else got = { error: r.error };
+        }
+        if ("error" in got) loopAudit(project, "gif-refused", `${rel}: ${page}: ${redactSecrets(got.error).slice(0, 300)}`);
+        return got;
+      };
       // v12.41: a task made from Discord messages takes the newer messages that land while it works (prompit_support.ts,
       // discordRedirect): the step in flight is cut, and the next step opens with their files. Every other run passes
       // nothing. The files also join the MISSION of every later cycle, so a handoff does not lose them.
@@ -2055,7 +2079,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // v12.73: a ```<language>:<path> block meets every one of them first, and is then held when its file is there.
             const early = writeRefusal(f.rel, new TextEncoder().encode(f.content ?? "").length);
             const why = early ?? (f.labelled !== undefined ? labelledHold(root, enforce, f.rel, f.labelled) : null);
-            if (why) { refused.push({ rel: f.rel, ok: false, error: why, ...(early ? {} : { held: true }) }); refusedAt.add(i); }
+            // Next version: a request naming a GIF is not put where a courier too old to know one would send its words alone.
+            const old = why || !isOutboxRequest(f.rel) ? null : gifWriteRefusal(f.content);
+            if (old) { refused.push({ rel: f.rel, ok: false, error: old }); refusedAt.add(i); }
+            else if (why) { refused.push({ rel: f.rel, ok: false, error: why, ...(early ? {} : { held: true }) }); refusedAt.add(i); }
             else { allowed.push(f.labelled === undefined ? f : { rel: f.rel, content: f.content }); allowedAt.push(i); }
           });
           // v12.37: a Prop's request that would go out by itself is HELD until the task ends, instead of being written
@@ -2164,13 +2191,15 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         // or none: a malformed request, a connector whose images are off), then that image is fenced, counted and read
         // through the reader exactly once, and the check is asked again with what was read. What is ticketed is the reader's
         // bytes; nothing is read again in this process.
-        checkOutbox: async (rel, content) => {
+        checkOutbox: async (rel, content, step) => {
           const grants = connectorGrantsFor(state().connectors, chatKey(project));
           const mineCap = state().connectors?.discord.mine_daily_cap ?? CONNECTOR_MINE_CAP_DEFAULT;
           const held = heldRels.has(canonicalRel(rel));
-          const wants: { pic: string | null; vid: string | null } = { pic: null, vid: null };
+          const wants: { pic: string | null; vid: string | null; gif: string | null } = { pic: null, vid: null, gif: null };
           outboxRequestCheck(rel, content, grants, mineCap, held, (pic) => { wants.pic = pic; return { error: "not read yet" }; }, undefined,
-            (vid) => { wants.vid = vid; return { error: "not read yet" }; });
+            (vid) => { wants.vid = vid; return { error: "not read yet" }; }, (page) => { wants.gif = page; return { error: "not recorded yet" }; });
+          // Next version: the page a request names, recorded now (recordGifFor, above).
+          const gifGot = wants.gif !== null ? await recordGifFor(rel, content, wants.gif, step) : { error: "it could not be recorded" };
           let got: OutImage | { error: string } = { error: "it could not be read" };
           if (wants.pic !== null) {
             const pic = wants.pic;
@@ -2218,7 +2247,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           // read is not one it may send. The request waits for the operator whatever this finds (a video always does). Its
           // hash is kept while the file is unchanged, as OUTBOX's list keeps it. Next version (the outbox's pictures and
           // videos): checked above, through the reader, never read in this process.
-          (vid) => vid === wants.vid ? vgot : { error: "it could not be read" });
+          (vid) => vid === wants.vid ? vgot : { error: "it could not be read" },
+          (page) => page === wants.gif ? gifGot : { error: "it could not be recorded" });
         },
         ...(toolSet.tools.length ? {
           runTool: async (name: string, args: string) => {
@@ -2521,6 +2551,13 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             try { text = Deno.readTextFileSync(src); } catch { /* unreadable: not a request that goes out */ }
             const held = heldMoveRefusal(op.kind, op.to, text, connectorGrantsFor(state().connectors, chatKey(project)));
             if (held) return Promise.resolve({ ok: false, error: held });
+          }
+          // Next version: nor, by a move or a copy, a request naming a GIF while the courier is too old to know one.
+          if (op.kind !== "delete" && isOutboxRequest(op.to) && src && isFile(src) && bytes <= OUTBOX_MAX_BYTES) {
+            let text = "";
+            try { text = Deno.readTextFileSync(src); } catch { /* unreadable: not a request */ }
+            const old = gifWriteRefusal(text);
+            if (old) return Promise.resolve({ ok: false, error: old });
           }
           // A PROP's delete lands in .prompit_trash/ instead of vanishing;
           // an operator's own loop keeps the real delete (they are watching).
@@ -2936,9 +2973,13 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             const heldRels = new Set<string>();
             const heldBy = (rel: string) => { const why = labelledHold(root, pepRules, rel, heldAs.get(rel)!); if (why) heldRels.add(rel); return why; };
             // Next version (links): the walls alone are asked of where a path really is; the hold is the spelled path's.
+            // Next version: the text each path gets (the last block wins), so a request naming a GIF is not written while a
+            // courier too old to know one is installed (gifWriteRefusal).
+            const pepText = new Map<string, string>();
+            for (const f of pepFiles) pepText.set(scope ? scope + "/" + f.rel : f.rel, f.content);
             const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);
             const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)
-            ?? (heldAs.has(rel) ? heldBy(rel) : null), pepWalls);
+            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) : null), pepWalls);
             for (const rel of wrote) emit({ event: "FILE_WRITTEN", rel });
             if (wrote.length) emit({ event: "NOTICE", payload: `Written to disk: ${wrote.join(", ")}` });
             for (const r of refused) emit({ event: "NOTICE", payload: `NOT written — ${redactSecrets(r)}` });
@@ -3269,6 +3310,8 @@ export function imageTicketFor(project: string, root: string, name: string, raw:
   const courier = deployDirs().courier;
   if (!courier || !isDir(courier)) return "the courier is not installed (DEPLOY, Courier)";
   if (!courierKnowsTickets(courier)) return "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier";
+  // Next version: a GIF request goes by a ticket only through a courier that knows one (prompit_gif.ts).
+  if (/"gif"/.test(raw) && !courierKnowsGifs(courier)) { const p = parseOutboxItem(raw); if ("item" in p && p.item.kind !== "notify" && p.item.gif) return GIF_OLD_COURIER; }
   const src = safeTarget(root, `${OUTBOX_DIR}/${name}`);
   if (!src) return "the request is not in this project's outbox";
   let request: Uint8Array;
@@ -3369,13 +3412,16 @@ export async function releaseImages(project: string, root: string, steps: { name
   const noRule = "your rule for images does not cover it any more";
   for (const p of steps) {
     const parsed = parseOutboxItem(p.text);
-    if ("error" in parsed || parsed.item.kind === "notify" || !parsed.item.image) continue;
-    const pic = parsed.item.image;
+    if ("error" in parsed || parsed.item.kind === "notify" || !(parsed.item.image || parsed.item.gif)) continue;
+    // Next version: a GIF's picture is the recording made when the step wrote it (carried to its name in outbox/ by
+    // finishHeldOutbox); the page is never read here.
+    const gifPage = parsed.item.gif;
+    const pic = gifPage ?? parsed.item.image!;
     let why: string;
     if (!outboxAutoSends(parsed.item, connectorGrantsFor(state().connectors, chatKey(project)))) why = noRule;
     else {
-      const got = await reads.image(pic);
-      read.set(pic, got);
+      const got: OutImage | { error: string } = gifPage ? gifRecordingFor(project, p.name, p.text, gifPage) : await reads.image(pic);
+      if (!gifPage) read.set(pic, got);
       if ("error" in got) why = got.error;
       // Item 14: the rule once more, as it stands now: the read may have taken a while, and the operator may have
       // switched it off meanwhile.
@@ -3384,14 +3430,14 @@ export async function releaseImages(project: string, root: string, steps: { name
         const refused = imageTicketFor(project, root, p.name, p.text, got);
         if (!refused) {
           sent.push(p.name);
-          loopAudit(project, "outbox-image-rule", `${p.name}: its image ${pic}, ${Math.max(1, Math.round(got.bytes.length / 1024))} KB, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
+          loopAudit(project, "outbox-image-rule", `${p.name}: its ${gifPage ? "GIF of" : "image"} ${pic}, ${Math.max(1, Math.round(got.bytes.length / 1024))} KB, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
           continue;
         }
         why = refused;
       }
     }
     waiting.push(p.name);
-    loopAudit(project, "outbox-image-waits", `${p.name}: its image ${pic} waits in OUTBOX for approval: ${redactSecrets(why).slice(0, 200)}`);
+    loopAudit(project, "outbox-image-waits", `${p.name}: its ${gifPage ? "GIF of" : "image"} ${pic} waits in OUTBOX for approval: ${redactSecrets(why).slice(0, 200)}`);
   }
   return { sent, waiting, read };
 }
@@ -3414,7 +3460,9 @@ export async function finishHeldOutbox(project: string, taskId: number, stop: st
   // a new file time, and goes out as usual.
   const stale = redirectedAt ? mine.filter((h) => h.at < redirectedAt).length : 0;
   if (root && (stop === "done_verified" || stop === "done_unverified")) {
-    const { plan, failed, superseded } = releasePlan(root, project, taskId, Math.max(since, redirectedAt));
+    const { plan: planned, failed, superseded } = releasePlan(root, project, taskId, Math.max(since, redirectedAt));
+    // Next version: a reply naming a GIF stays held while the courier is too old to know one (it would send the words alone).
+    const plan = planned.filter((p) => { const old = gifWriteRefusal(p.text); if (old) failed.push({ name: p.held.name, error: old }); return !old; });
     const released: string[] = [];
     let results: SandboxWriteResult[] = [];
     if (plan.length) {
@@ -3423,7 +3471,8 @@ export async function finishHeldOutbox(project: string, taskId: number, stop: st
     }
     plan.forEach((p, i) => {
       const r = results[i];
-      if (r && r.ok) { dropHeld(p.held); released.push(p.name); }
+      // Next version: a GIF's recording goes with the reply to the name it took in outbox/.
+      if (r && r.ok) { carryGifRecording(project, p.held.name, p.name, p.text); dropHeld(p.held); released.push(p.name); }
       else failed.push({ name: p.held.name, error: (r?.error ?? "not written").slice(0, 160) });
     });
     // v12.54: the released replies that name an image (releaseImages): ticketed for the courier, or left for the operator.

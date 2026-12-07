@@ -493,6 +493,15 @@ export function requestVideoPath(v: unknown): string | null {
 
 export interface OutVideo { rel: string; bytes: Uint8Array; sha256: string }
 
+/** Next version ("Prop: Record a page as a GIF"): the page a request names for PROMPIT to record as a GIF: an image's path
+ *  rules (requestImagePath), and a name ending in .html or .htm. "" when it names none; null when what it names is not one
+ *  PROMPIT will record. */
+export function requestGifPath(v: unknown): string | null {
+  const rel = requestImagePath(v);
+  if (rel === null || rel === "") return rel;
+  return /\.html?$/i.test(rel) ? rel : null;
+}
+
 /** The video a request names, read from the project. `fenced` is the project's own read rules, asked BEFORE anything is
  *  opened, as for an image (readOutImage): a file a model may not read is not one it may send. Then the name, safeTarget
  *  (inside the project, no link out of it), a plain file that is no link, its size before a byte is read, and its bytes,

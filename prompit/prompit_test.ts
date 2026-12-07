@@ -31296,7 +31296,8 @@ Deno.test("run v12.37 (source pins): a butler task's writes are held before anyt
   // Re-aimed in v12.54: both calls also hand in how a held request's image is read (the list) and checked (the decision).
   // Re-aimed in v12.69 (S3): and the decision the hash of the text the page showed.
   // Re-aimed in v12.85: and how a held request's video is read (the list) and checked (the decision).
-  assert(proj.includes("held: heldRows(project, grants, running, outboxImageReader(root), videos)") && proj.includes('name.startsWith("held/")') && proj.includes("? heldDecide(root, project, name, decision, String(body.note ?? \"\"), grants, running, picture, shownRequest, clip)"), "OUTBOX lists them and decides them");
+  // Re-aimed next version (GIF): and how a held request's GIF recording is found (the list).
+  assert(proj.includes("held: heldRows(project, grants, running, outboxImageReader(root), videos, gifs)") && proj.includes('name.startsWith("held/")') && proj.includes("? heldDecide(root, project, name, decision, String(body.note ?? \"\"), grants, running, picture, shownRequest, clip)"), "OUTBOX lists them and decides them");
   assertEquals(proj.split("const running = propRunOf(project)?.taskId ?? null;").length - 1, 2, "both endpoints know the task in flight, so a running task's request cannot be decided");
 });
 
@@ -36534,7 +36535,8 @@ Deno.test("support v12.47: the wall stands in every model's write path, as a bou
   // Re-aimed next version (links): the two walls are one closure (pepWalls), asked before the hold and passed again,
   // alone, for where a path really is.
   assert(src.includes("const scope = chatWriteScope(project, prompt);") &&
-    src.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null), pepWalls);"), "and Pep's write");
+    // Re-aimed next version (GIF): and, after the hold, a request naming a GIF while the courier is too old to know one.
+    src.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) : null), pepWalls);"), "and Pep's write");
 });
 
 Deno.test("pep v12.69: support knowledge is walled from a Pep write too; allow-write opens it; an ordinary support/ stays a folder", () => {
@@ -40660,7 +40662,8 @@ Deno.test("outbox v12.53: what the model is told when it writes a request with a
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
   // Re-aimed next version (read wall 2, W1): the closure answers a promise; the image is fenced, counted and read by the reader
   // once, between the check's two passes.
-  const at = run.indexOf("checkOutbox: async (rel, content) => {"), end = run.indexOf("...(toolSet.tools.length ? {", at);
+  // Re-aimed next version (GIF): the loop names the step that wrote the request.
+  const at = run.indexOf("checkOutbox: async (rel, content, step) => {"), end = run.indexOf("...(toolSet.tools.length ? {", at);
   const closure = run.slice(at, end);
   // Re-aimed in v12.85: the closure also reads a request's video, under the same fences. Re-aimed next version (the
   // outbox's pictures and videos): the video is checked by the reader between the same two passes.
@@ -41634,8 +41637,8 @@ Deno.test("support v12.53: the sentence a goal gains about images fits the room 
   const src = Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url));
   const batch = Number(/export const DISCORD_TASK_BATCH = (\d+)/.exec(src)?.[1] ?? 0);
   assert(batch >= 5, "VALIDITY: the batch size was found: " + batch);
-  // Re-aimed in v12.85: and the videos' room beside it (its own test below).
-  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0)), pics, vids)"), "the queue takes the room from the quotes (SOURCE PIN)");
+  // Re-aimed in v12.85: and the videos' room beside it (its own test below). Re-aimed next version (GIF): and the GIFs'.
+  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0)), pics, vids, gifs)"), "the queue takes the room from the quotes (SOURCE PIN)");
   const ids = (len: number) => Array.from({ length: batch }, (_, i) => String(10 ** (len - 1) + i));
   for (const [name, goal, idLen] of [["discord", SUP.discordGoal, 20], ["telegram", SUP.telegramGoal, 20], ["email", SUP.emailGoal, 15]] as const) {
     const withPics = "Q".repeat(2_400 - SUP.IMAGES_HOWTO_ROOM), without = "Q".repeat(2_400);
@@ -42896,7 +42899,8 @@ Deno.test("run v12.54: the ticket is for the bytes the sandboxed writer put on d
   const loop = Deno.readTextFileSync(new URL("./prompit_loop.ts", import.meta.url));
   const sets = [loop.indexOf('if (isOutboxRequest(r.rel)) outboxChecks.set(r.rel, plan.files[i]?.content ?? "");'), loop.indexOf("if (isOutboxRequest(p.rel)) outboxChecks.set(p.rel, res.next);"), loop.indexOf("if (isOutboxRequest(p.rel)) outboxChecks.set(p.rel, next);")];
   // Re-aimed next version (read wall 2, W1): the check may answer a promise (the image is read by the reader), so it is awaited.
-  const ask = loop.indexOf("const v = await deps.checkOutbox(rel, content);");
+  // Re-aimed next version (GIF): with the step that wrote it.
+  const ask = loop.indexOf("const v = await deps.checkOutbox(rel, content, `${cycle}.${it}`);");
   assert(sets.every((i) => i > 0) && ask > Math.max(...sets), "queued at the three writes, asked after them: " + sets.join(",") + " / " + ask);
   assertEquals(loop.split("outboxChecks.set(").length - 1, 3, "no fourth door queues a check for something that was not written");
   const landed = loop.lastIndexOf("} else if (r.ok) {", sets[0]);
@@ -43179,7 +43183,8 @@ Deno.test("page v12.54: a held OUTBOX row with an image says so and offers a loo
   assertEquals(decided.map((d) => d.slice(0, 2)), [["held/3/a.json", "approve"]], "VALIDITY: approve is the row's own approval, by its key");
   // The approval of anything that names an image goes through the picture window with that same name (a held key too).
   const dec = grab("decideOutbox");
-  assert(/if \(item\.image\) \{[\s\S]{0,400}askWithPicture\(t\.name, name,/.test(dec), "decideOutbox shows the picture for the name it was given");
+  // Re-aimed next version (GIF): a GIF of a page is a picture there too.
+  assert(/if \(item\.image \|\| item\.gif\) \{[\s\S]{0,400}askWithPicture\(t\.name, name,/.test(dec), "decideOutbox shows the picture for the name it was given");
 });
 
 /* --- v12.55 (register §4.6eu): TASKS, one desk view for the three task lists; the Prop and DEPLOY panels tighter;
@@ -54686,7 +54691,8 @@ Deno.test("run v12.73: labelledHold holds only a file that is there and may be r
   assert(run.includes("const heldBy = (rel: string) => { const why = labelledHold(root, pepRules, rel, heldAs.get(rel)!); if (why) heldRels.add(rel); return why; };") &&
     // Re-aimed next version (links): the two walls are one closure (pepWalls), the hold after it; the walls alone are
     // passed again for where a path really is.
-    run.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null), pepWalls);"), "Pep: the support wall, the issue desk's wall, then the hold (labelledHold, noting what it held)");
+    // Re-aimed next version (GIF): and, after the hold, a request naming a GIF while the courier is too old to know one.
+    run.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) : null), pepWalls);"), "Pep: the support wall, the issue desk's wall, then the hold (labelledHold, noting what it held)");
   assert(run.includes("const pepFiles = [...plan.labelledFiles.map((l) => ({ rel: l.rel, content: l.content, label: l.label })), ...plan.files];") &&
     run.includes("writePepFiles(root, pepFiles, scope, pepRules,"), "Pep writes them, first, through its one writer");
   assert(run.includes("if (label !== null) heldAs.set(scope ? scope + \"/\" + rel : rel, label);"), "held by the path from the project root, as the wall is asked");
@@ -66435,6 +66441,452 @@ Deno.test("support v12.85: a channel's goal says how to send a video back only w
     assert(!goal("d", ids, true, "", true, false).includes('"video"'), name + ": nothing about videos while they are off");
   }
   for (const ch of [SUP1285.DISCORD_CH, SUP1285.TELEGRAM_CH, SUP1285.EMAIL_CH]) assertEquals(typeof ch.videos, "function", "each channel says whether its videos are on");
+});
+
+/* ---- Next version ("Prop: Record a page as a GIF"): a request may name a page, and PROMPIT records it as its picture ---- */
+import * as GIF from "./prompit_gif.ts";
+import * as GW from "./prompit_gifwriter.ts";
+import { renderSeedShim, GIF_RANDOM_SEED } from "./prompit_preview.ts";
+
+/** A PNG of `w` by `h` (8-bit, colour type 2 RGB or 6 RGBA), made here and nowhere else: zlib through CompressionStream,
+ *  every scanline filter 0, each chunk's CRC-32 worked out by the table below. `over` changes the header or the chunks. */
+const CRC_GIFT = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crcGifT(b: Uint8Array): number { let c = 0xffffffff; for (const x of b) c = CRC_GIFT[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+async function pngGifT(rgb: Uint8Array, w = 480, h = 360, over: { type?: number; depth?: number; interlace?: number; badCrc?: boolean; extra?: [string, Uint8Array]; rows?: Uint8Array } = {}): Promise<Uint8Array> {
+  const type = over.type ?? 2, ch = type === 6 ? 4 : 3;
+  const raw = over.rows ?? new Uint8Array(h * (w * ch + 1));
+  if (!over.rows) for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < ch; c++) raw[y * (w * ch + 1) + 1 + x * ch + c] = c < 3 ? rgb[(y * w + x) * 3 + c] : 255;
+  const z = new Uint8Array(await new Response(new Blob([raw as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+  const chunk = (name: string, data: Uint8Array) => {
+    const out = new Uint8Array(12 + data.length), v = new DataView(out.buffer);
+    v.setUint32(0, data.length); out.set(new TextEncoder().encode(name), 4); out.set(data, 8);
+    v.setUint32(8 + data.length, crcGifT(out.subarray(4, 8 + data.length)) ^ (over.badCrc && name === "IDAT" ? 1 : 0));
+    return out;
+  };
+  const ihdr = new Uint8Array(13), iv = new DataView(ihdr.buffer);
+  iv.setUint32(0, w); iv.setUint32(4, h); ihdr.set([over.depth ?? 8, type, 0, 0, over.interlace ?? 0], 8);
+  const parts = [Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), ...(over.extra ? [chunk(over.extra[0], over.extra[1])] : []), chunk("IDAT", z), chunk("IEND", new Uint8Array(0))];
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0; for (const p of parts) { all.set(p, at); at += p.length; }
+  return all;
+}
+/** A frame of `w` by `h`, one colour, with a box of another at (bx, by) of size bw by bh. */
+function frameGifT(bg: number[], box: number[], bx: number, by: number, bw: number, bh: number, w = 480, h = 360): Uint8Array {
+  const f = new Uint8Array(w * h * 3);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) f.set(x >= bx && x < bx + bw && y >= by && y < by + bh ? box : bg, (y * w + x) * 3);
+  return f;
+}
+/** A small GIF reader, written for this test from the GIF89a specification and no other code: the frames as the screen
+ *  shows them (each laid over the last, its transparent index left as it was), each frame's box and delay, and whether
+ *  the file loops. */
+function readGifT(b: Uint8Array): { w: number; h: number; loops: boolean; frames: { x: number; y: number; w: number; h: number; delay: number; transparent: number; screen: Uint8Array; idx: number[] }[] } {
+  const txt = new TextDecoder().decode(b.subarray(0, 6));
+  if (txt !== "GIF89a") throw new Error("not a GIF89a: " + txt);
+  const u16 = (i: number) => b[i] | (b[i + 1] << 8);
+  const w = u16(6), h = u16(8), flags = b[10];
+  let p = 13, gct: Uint8Array = new Uint8Array(0);
+  if (flags & 0x80) { const n = 3 * (1 << ((flags & 7) + 1)); gct = b.subarray(p, p + n); p += n; }
+  const screen = new Uint8Array(w * h * 3);
+  const frames: { x: number; y: number; w: number; h: number; delay: number; transparent: number; screen: Uint8Array; idx: number[] }[] = [];
+  let loops = false, delay = 0, transparent = -1;
+  const blocks = () => { const out: number[] = []; for (let n = b[p++]; n; n = b[p++]) { for (let i = 0; i < n; i++) out.push(b[p + i]); p += n; } return Uint8Array.from(out); };
+  for (;;) {
+    const t = b[p++];
+    if (t === 0x3b) break;
+    if (t === 0x21) {
+      const label = b[p++];
+      const data = blocks();
+      if (label === 0xf9) { delay = data[1] | (data[2] << 8); transparent = data[0] & 1 ? data[3] : -1; }
+      if (label === 0xff && new TextDecoder().decode(data.subarray(0, 11)) === "NETSCAPE2.0") loops = true;
+      continue;
+    }
+    if (t !== 0x2c) throw new Error("unexpected block " + t + " at " + (p - 1));
+    const fx = u16(p), fy = u16(p + 2), fw = u16(p + 4), fh = u16(p + 6), ff = b[p + 8]; p += 9;
+    if (ff & 0x80) throw new Error("a local colour table, which PROMPIT's writer never writes");
+    const min = b[p++];
+    const data = blocks();
+    // LZW, variable width, least significant bit first.
+    const clear = 1 << min, eoi = clear + 1;
+    let size = min + 1, dict: number[][] = [], prev: number[] | null = null, bit = 0;
+    const reset = () => { dict = []; for (let i = 0; i < clear; i++) dict.push([i]); dict.push([], []); size = min + 1; prev = null; };
+    reset();
+    const px: number[] = [];
+    for (;;) {
+      let code = 0;
+      for (let i = 0; i < size; i++, bit++) code |= ((data[bit >> 3] >> (bit & 7)) & 1) << i;
+      if (code === clear) { reset(); continue; }
+      if (code === eoi) break;
+      let entry: number[];
+      if (code < dict.length) entry = dict[code];
+      else if (prev && code === dict.length) entry = [...prev, prev[0]];
+      else throw new Error("a bad LZW code " + code);
+      px.push(...entry);
+      if (prev && dict.length < 4096) { dict.push([...prev, entry[0]]); if (dict.length === (1 << size) && size < 12) size++; }
+      prev = entry;
+    }
+    if (px.length !== fw * fh) throw new Error(`frame of ${fw}x${fh} gave ${px.length} pixels`);
+    for (let y = 0; y < fh; y++) for (let x = 0; x < fw; x++) {
+      const k = px[y * fw + x];
+      if (k === transparent) continue;
+      screen.set(gct.subarray(k * 3, k * 3 + 3), ((fy + y) * w + fx + x) * 3);
+    }
+    frames.push({ x: fx, y: fy, w: fw, h: fh, delay, transparent, screen: screen.slice(), idx: px });
+  }
+  return { w, h, loops, frames };
+}
+
+Deno.test("gif: one size, one frame count and one cap, on both sides of the child; PROMPIT's picture cap is the GIF's", () => {
+  assertEquals([GIF.GIF_SIZE.w, GIF.GIF_SIZE.h, GIF.GIF_FRAMES], [GW.GIF_W, GW.GIF_H, GW.GIF_MAX_FRAMES]);
+  assertEquals([GIF.GIF_SIZE.w, GIF.GIF_SIZE.h, GIF.GIF_FRAMES, GIF.GIF_STEP_MS, GIF.GIF_PER_RUN], [480, 360, 24, 250, 6], "about 6 seconds: 24 frames 250 ms apart, 6 recordings a run");
+  assertEquals(GW.GIF_MAX_BYTES, IMG_MAX1253, "the GIF is a picture, and a picture is 4 MB at most");
+  assertEquals(GW.GIF_DELAY_CS * 10, GIF.GIF_STEP_MS, "each frame is shown as long as the page time between two");
+  assertEquals(GIF.GIF_WRITER_SCRIPT, "prompit_gifwriter.ts");
+  const sign = Deno.readTextFileSync(new URL("./prompit_sign.ts", import.meta.url));
+  const mods = [...(/INTEGRITY_SERVER_MODULES = \[([^\]]*)\]/.exec(sign)?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+  assert(mods.includes("prompit_gif.ts") && !mods.includes("prompit_gifwriter.ts"), "the recording is a server module; the writer is a child no server module imports: " + mods.length);
+  assert(/INTEGRITY_REQUIRED[\s\S]*"prompit_gifwriter\.ts"/.test(sign), "and the writer is signed all the same");
+  const src = Deno.readTextFileSync(new URL("./prompit_gifwriter.ts", import.meta.url));
+  assert(!/^\s*import\s/m.test(src), "the writer imports nothing: no library, no module of PROMPIT's");
+});
+
+Deno.test("gif: a request may name ONE page by its path in the project; it is a picture from then on: the Images switch, the image rule, one per request, never on a note or Slack", () => {
+  const parse = (o: Record<string, unknown>) => OUT1253.parseOutboxItem(JSON.stringify(o));
+  assertEquals(parse({ kind: "telegram", text: "the game", gif: "game/index.html" }), { item: { kind: "telegram", text: "the game", gif: "game/index.html" } });
+  assertEquals(parse({ kind: "message", to: "team", text: "hi", gif: "./game\\index.htm" }), { item: { kind: "message", to: "team", text: "hi", gif: "game/index.htm" } }, "written the one way PROMPIT writes a path");
+  assertEquals(parse({ kind: "email", to: [OWNER1250], subject: "s", body: "b", gif: "a.html" }), { item: { kind: "email", to: [OWNER1250], subject: "s", body: "b", gif: "a.html" } });
+  for (const none of [undefined, null, ""]) assertEquals("gif" in (parse({ kind: "telegram", text: "t", gif: none }) as unknown as { item: Record<string, unknown> }).item, false, "none named: none");
+  for (const bad of ["../outside.html", "a/../../b.html", "game/shot.png", "index.html.png", "index", 7, ["a.html"], { path: "a.html" }, "a\u0000.html", "x".repeat(301) + ".html", true]) {
+    const r = parse({ kind: "telegram", text: "t", gif: bad });
+    assert("error" in r && /gif must be the path of one page \(\.html\) in this project/.test(r.error), JSON.stringify([bad, r]).slice(0, 200));
+  }
+  for (const kind of ["telegram", "message", "email"]) {
+    const base = { kind, to: kind === "message" ? "team" : [OWNER1250], text: "t", subject: "s", body: "b" };
+    for (const other of [{ image: "a.png" }, { video: "a.webm" }]) {
+      const two = parse({ ...base, ...other, gif: "a.html" });
+      assert("error" in two && /a request carries one image, one video or one GIF, never two/.test(two.error), kind + ": " + JSON.stringify(two));
+    }
+    assert("item" in parse({ ...base, gif: "a.html" }), kind + ": VALIDITY: the page alone is a request");
+  }
+  const note = parse({ kind: "notify", text: "fyi", gif: "a.html" });
+  assert("error" in note && /a note carries no GIF/.test(note.error), JSON.stringify(note));
+  const slack = parse({ kind: "slack", text: "t", gif: "a.html" });
+  assert("error" in slack && /Slack takes text only for now: leave "gif" out/.test(slack.error), JSON.stringify(slack));
+  const long = parse({ kind: "telegram", text: "x".repeat(OUT1253.OUTBOX_CAPTION_MAX + 1), gif: "a.html" });
+  assert("error" in long && /the most that goes with an image in Telegram/.test(long.error), "a GIF's text is its caption: " + JSON.stringify(long).slice(0, 200));
+  assert(/ with a GIF of game\/index\.html$/.test(OUT1253.outboxSummary({ kind: "telegram", text: "t", gif: "game/index.html" })), "the summary names the page, never content");
+
+  // The grant: the IMAGES switch of each connector, in its words, and an email with one only to the operator's own.
+  const gOff = OUT1253.connectorGrantsFor(allConn1285(), "K1"), gOn = OUT1253.connectorGrantsFor(allConn1285({ images: true }), "K1");
+  const tgItem = { kind: "telegram" as const, text: "t", gif: "a.html" }, msgItem = { kind: "message" as const, to: "me", text: "t", gif: "a.html" }, emItem = { kind: "email" as const, to: [OWNER1250], subject: "s", body: "b", gif: "a.html" };
+  assertEquals([OUT1253.outboxGrantVerdict(tgItem, gOff), OUT1253.outboxGrantVerdict(msgItem, gOff), OUT1253.outboxGrantVerdict(emItem, gOff)],
+    ["images are switched off for Telegram (DEPLOY, Telegram)", "images are switched off for Discord (DEPLOY, Discord)", "images are switched off for Email (DEPLOY, Email)"]);
+  assertEquals([OUT1253.outboxGrantVerdict(tgItem, gOn), OUT1253.outboxGrantVerdict(msgItem, gOn), OUT1253.outboxGrantVerdict(emItem, gOn)], [null, null, null]);
+  assertEquals(OUT1253.outboxGrantVerdict({ ...emItem, to: [OWNER1250, "someone@example.org"] }, gOn), "an email with an image goes only to the operator's own addresses");
+  assertEquals(OUT1253.outboxGrantVerdict(tgItem, OUT1253.connectorGrantsFor(allConn1285({ videos: true }), "K1")), "images are switched off for Telegram (DEPLOY, Telegram)", "Videos on opens no GIF");
+  assertEquals(OUT1253.outboxGrantVerdict({ kind: "telegram", text: "t", gif: "a.html", image: "a.png" }, gOn), "a request carries one image, one video or one GIF, never two", "an item made by hand with two is refused by the grant too");
+  assertEquals(OUT1253.outboxGrantVerdict({ kind: "slack", text: "t", gif: "a.html" } as never, gOn), "Slack is not on for this project (DEPLOY, Slack)");
+  // The rule for pictures: a GIF waits for a person as an image does, and goes by the operator's rule for images as one does.
+  const gRule = OUT1253.connectorGrantsFor(allConn1285({ images: true, images_auto: true }), "K1");
+  for (const [plain, withGif] of [[{ kind: "telegram", text: "t" }, tgItem], [{ kind: "message", to: "me", text: "t" }, msgItem], [{ kind: "email", to: [OWNER1250], subject: "s", body: "b" }, emItem]] as [OUT1253.OutboxItem, OUT1253.OutboxItem][]) {
+    assertEquals([OUT1253.hasPicture(plain), OUT1253.hasPicture(withGif)], [false, true], plain.kind);
+    assertEquals([OUT1253.outboxAutoSends(withGif, gOn), OUT1253.imageGoesByRule(withGif, gOn)], [false, false], plain.kind + ": without the rule for images it waits, as an image does");
+    assertEquals([OUT1253.outboxAutoSends(plain, gRule), OUT1253.outboxAutoSends(withGif, gRule), OUT1253.imageGoesByRule(withGif, gRule)], [true, true, true], plain.kind + ": under it, as the text would");
+  }
+});
+
+Deno.test("gif: the writer turns made-up frames into one looping GIF of one palette, the screen exactly what the frames were, each frame cut to what changed and the rest left transparent", async () => {
+  const dir = tmp1253("gifw");
+  try {
+    const red = [230, 40, 40], blue = [20, 40, 200], bg = [10, 12, 14];
+    const f0 = frameGifT(bg, red, 10, 20, 40, 30), f1 = frameGifT(bg, red, 100, 20, 40, 30), f2 = frameGifT(bg, blue, 100, 20, 40, 30);
+    const frames = [f0, f1, f1, f2];
+    for (const [i, f] of frames.entries()) Deno.writeFileSync(joinPath(dir, `frame-0${i}.png`), await pngGifT(f));
+    // RGBA is read too (its alpha is ignored: a screenshot is opaque).
+    Deno.writeFileSync(joinPath(dir, "frame-04.png"), await pngGifT(f2, 480, 360, { type: 6 }));
+    const said = await GW.writeGifFrom(dir, joinPath(dir, "out.gif"), 5);
+    assertEquals(said, { ok: true, frames: 3, of: 5, bytes: Deno.statSync(joinPath(dir, "out.gif")).size, delay: 25, moved: true }, "5 frames, 3 that differ");
+    const g = readGifT(Deno.readFileSync(joinPath(dir, "out.gif")));
+    assertEquals([g.w, g.h, g.loops, g.frames.length], [480, 360, true, 3], "480 by 360, looping, one frame for each picture that differs");
+    assertEquals(g.frames.map((f) => f.delay), [25, 50, 50], "a frame the same as the last is not written again: the last one is shown longer");
+    for (const [i, want] of [f0, f1, f2].entries()) assert(same1253(g.frames[i].screen, want), `frame ${i}: the screen is exactly the frame`);
+    assertEquals([g.frames[0].x, g.frames[0].y, g.frames[0].w, g.frames[0].h], [0, 0, 480, 360], "the first frame is whole");
+    assertEquals([g.frames[1].x, g.frames[1].y, g.frames[1].w, g.frames[1].h], [10, 20, 130, 30], "the second only where the box left and arrived");
+    assertEquals([g.frames[2].x, g.frames[2].y, g.frames[2].w, g.frames[2].h], [100, 20, 40, 30], "the third only where the colour changed");
+    const t1 = g.frames[1].idx.filter((k) => k === g.frames[1].transparent).length;
+    assert(g.frames[1].transparent >= 0 && t1 === 130 * 30 - 2 * 40 * 30, "what did not change between the two boxes is the transparent index: " + t1);
+    // A recording of a page where nothing moves is one picture.
+    const still = tmp1253("gifs");
+    try {
+      for (let i = 0; i < 3; i++) Deno.writeFileSync(joinPath(still, `frame-0${i}.png`), await pngGifT(f0));
+      const s = await GW.writeGifFrom(still, joinPath(still, "out.gif"), 3);
+      assertEquals([s.ok, s.frames, s.moved], [true, 1, false]);
+      // The writer never overwrites: its out file must be new.
+      const again = await GW.writeGifFrom(still, joinPath(still, "out.gif"), 3);
+      assert(again.ok === false && /could not be written/.test(String(again.error)), JSON.stringify(again));
+    } finally { Deno.removeSync(still, { recursive: true }); }
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("gif: over 4 MB every second frame is dropped and each shown twice as long; still over, the recording fails and says so; more than 256 colours are fitted into 255 and one transparent", () => {
+  const w = 48, h = 36;
+  let s = 7;
+  const noise = () => { const f = new Uint8Array(w * h * 3); for (let i = 0; i < f.length; i++) { s = (s * 1103515245 + 12345) & 0x7fffffff; f[i] = s >> 16; } return f; };
+  const frames = Array.from({ length: 24 }, noise);
+  const full = GW.gifOf(frames, Infinity, w, h);
+  assert(!("error" in full) && full.frames === 24 && full.delay === 25, "VALIDITY: with room, all 24");
+  const half = GW.gifOf(frames, full.bytes.length - 1, w, h);
+  assert(!("error" in half) && half.frames === 12 && half.delay === 50 && half.bytes.length < full.bytes.length, "one byte over: 12 frames at 50 cs: " + JSON.stringify("error" in half ? half : [half.frames, half.delay]));
+  const none = GW.gifOf(frames, 1000, w, h);
+  assert("error" in none && /^the GIF is \d+\.\d MB even with every second frame dropped; a picture may be 0\.0 MB at most$/.test(none.error), JSON.stringify(none));
+  const p = GW.paletteOf(frames);
+  assert(!p.exact && p.palette.length / 3 <= 255 && p.transparent === p.palette.length / 3, "quantized: at most 255 colours, and the next index is the transparent one: " + [p.palette.length / 3, p.transparent]);
+  assert(p.idx.every((f) => f.every((k) => k !== p.transparent)), "no pixel of a frame is the transparent index itself");
+});
+
+Deno.test("gif: the writer reads only the PNGs a headless browser writes (480 by 360, 8-bit RGB or RGBA, not interlaced), each chunk's CRC right; anything else is refused by name", async () => {
+  const f = frameGifT([1, 2, 3], [4, 5, 6], 0, 0, 10, 10);
+  assert((await GW.decodePng(await pngGifT(f))) instanceof Uint8Array, "VALIDITY: the made-up PNG is read");
+  const cases: [string, Uint8Array, RegExp][] = [
+    ["a palette PNG", await pngGifT(f, 480, 360, { type: 3, rows: new Uint8Array(360 * 481) }), /not 8-bit RGB or RGBA/],
+    ["16 bits a channel", await pngGifT(f, 480, 360, { depth: 16 }), /not 8-bit RGB or RGBA/],
+    ["interlaced", await pngGifT(f, 480, 360, { interlace: 1 }), /interlaced/],
+    ["another size", await pngGifT(frameGifT([1, 2, 3], [4, 5, 6], 0, 0, 1, 1, 64, 48), 64, 48), /480 by 360/],
+    ["a bad CRC", await pngGifT(f, 480, 360, { badCrc: true }), /CRC/],
+    ["an unknown critical chunk", await pngGifT(f, 480, 360, { extra: ["ZZZZ", new Uint8Array(4)] }), /ZZZZ/],
+    ["a palette chunk", await pngGifT(f, 480, 360, { extra: ["PLTE", new Uint8Array(3)] }), /PLTE/],
+    ["not a PNG", pic1253("gif", 200), /not a PNG/],
+  ];
+  for (const [what, b, why] of cases) {
+    const r = await GW.decodePng(b);
+    assert(!(r instanceof Uint8Array) && why.test(r.error), what + ": " + JSON.stringify(r instanceof Uint8Array ? "read" : r));
+  }
+  const cut = await pngGifT(f);
+  const r = await GW.decodePng(cut.subarray(0, cut.length - 40));
+  assert(!(r instanceof Uint8Array), "a cut file is refused");
+});
+
+Deno.test("gif: the seeded random sequence goes only into a recording's frames: an ordinary render of the same page gets none, and the sequence is the same in every load", async () => {
+  const root = tmp1253("gifseed");
+  const name = "zz_gifseed_" + Math.random().toString(36).slice(2, 8);
+  mutateState((m) => { m.projects[name] = root; });
+  const seeded = crypto.randomUUID(), plain = crypto.randomUUID();
+  try {
+    Deno.writeTextFileSync(joinPath(root, "p.html"), "<!doctype html><title>p</title><script>document.title=Math.random()</script>");
+    renderNonces.set(seeded, { project: name, nonce: seeded, enforce: parseEnforce(""), refused: [], canary: [], seeded: true });
+    renderNonces.set(plain, { project: name, nonce: plain, enforce: parseEnforce(""), refused: [], canary: [] });
+    const get = (n: string) => previewHandlerFor(name, 8001, new Request("http://127.0.0.1:8001/preview/" + encodeURIComponent(name) + "/p.html", {
+      headers: { host: "127.0.0.1:8001", "user-agent": RENDER_UA_PREFIX + n, "sec-fetch-dest": "document", "sec-fetch-mode": "navigate" },
+    })).text();
+    const shim = renderSeedShim();
+    const a = await get(seeded), b = await get(plain);
+    assert(a.includes(shim) && a.indexOf(shim) < a.indexOf("Math.random()"), "a recording's frame gets it, before the page's own code");
+    assert(!b.includes("mulberry") && !b.includes(String(GIF_RANDOM_SEED)) && !b.includes(shim), "an ordinary render of the same page does not");
+    assert(b.includes("Math.random()"), "VALIDITY: the ordinary render served the page");
+  } finally {
+    renderNonces.delete(seeded); renderNonces.delete(plain);
+    mutateState((m) => { delete m.projects[name]; });
+    Deno.removeSync(root, { recursive: true });
+  }
+  // The shim itself, run where a page would run it: the same numbers in every load, and only integer arrays filled.
+  const body = /^<script>([\s\S]*)<\/script>$/.exec(renderSeedShim())?.[1] ?? "";
+  assert(body.length > 100, "VALIDITY: the shim's code was found");
+  const run = (): Promise<string> => new Promise((resolve, reject) => {
+    const code = `globalThis.window = globalThis;${body};var u = new Uint32Array(3); crypto.getRandomValues(u); var f = "ok"; try { crypto.getRandomValues(new Float64Array(2)); } catch (e) { f = e.name; }` +
+      `postMessage(JSON.stringify([Math.random(), Math.random(), Array.from(u), f]));`;
+    const wk = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })), { type: "module" });
+    wk.onmessage = (e) => { wk.terminate(); resolve(e.data); };
+    wk.onerror = (e) => { wk.terminate(); reject(new Error(e.message)); };
+  });
+  const [r1, r2] = [await run(), await run()];
+  assertEquals(r1, r2, "two loads, one sequence");
+  const v = JSON.parse(r1);
+  assert(v[0] >= 0 && v[0] < 1 && v[0] !== v[1] && v[2].length === 3 && v[3] === "TypeError", r1);
+});
+
+Deno.test("gif: a recording renders the page 24 times at 250 to 6,000 ms in a 480 by 360 window, stops at the first fenced request, and is kept beside PROMPIT, never under the project", async () => {
+  const root = tmp1253("gifrec");
+  const name = "zz_gifrec_" + Math.random().toString(36).slice(2, 8);
+  mutateState((m) => { m.projects[name] = root; });
+  try {
+    const asked: { at: number; w: number; h: number; out: string }[] = [];
+    const png = await pngGifT(frameGifT([0, 0, 0], [255, 255, 255], 0, 0, 8, 8));
+    const render = ((_p: string, _r: string, _e: unknown, _page: string, _s: unknown, _b: unknown, opts: { frame: { at: number; out: string; w: number; h: number } }) => {
+      asked.push(opts.frame); Deno.writeFileSync(opts.frame.out, png); return Promise.resolve({ ok: true });
+    }) as unknown as Parameters<typeof GIF.recordPageGif>[6];
+    const r = await GIF.recordPageGif(name, root, parseEnforce(""), "game/index.html", undefined, undefined, render);
+    assert(r.ok, JSON.stringify(r));
+    assertEquals(asked.map((a) => a.at), Array.from({ length: 24 }, (_, i) => 250 * (i + 1)), "24 loads, at 250 ms to 6 s of page time");
+    assert(asked.every((a) => a.w === 480 && a.h === 360), "in a 480 by 360 window");
+    const gifDir = GIF.gifDirFor(name);
+    assert(asked.every((a) => a.out.startsWith(gifDir) && !a.out.startsWith(root)), "the frames are written beside PROMPIT: " + asked[0].out);
+    assertEquals([r.img.frames, r.img.moved, r.img.ext, r.img.rel], [1, false, "gif", "game/index.html"], "one still picture, named by its page");
+    assert(!ls1253(gifDir).some((n) => n.startsWith("frames-")), "the frames go once the GIF is made");
+    const kept = GIF.keepGifRecording(name, "a.json", "{\"t\":1}", r.img);
+    assert(kept.ok && has1253(joinPath(gifDir, r.img.sha256 + ".gif")) && !has1253(joinPath(root, r.img.sha256 + ".gif")), "kept in the loop folder, not the project");
+    const walk = (d: string): string[] => [...Deno.readDirSync(d)].flatMap((e) => e.isDirectory ? walk(joinPath(d, e.name)) : [e.name]);
+    assert(!walk(root).some((n) => n.endsWith(".gif") || n.endsWith(".png")), "nothing of it is anywhere under the project root: " + walk(root).join(","));
+    // A fenced or bait request on the first frame: stopped, the run charged once, never 24 times.
+    let n = 0;
+    const fenced = (() => { n++; return Promise.resolve({ ok: true, refused: [".env"] }); }) as unknown as Parameters<typeof GIF.recordPageGif>[6];
+    const f = await GIF.recordPageGif(name, root, parseEnforce(""), "game/index.html", undefined, undefined, fenced);
+    assert(!f.ok && /the page asked for \.env, which the project's read rules refuse; nothing was recorded/.test(f.error) && n === 1, JSON.stringify([f, n]));
+    const failed = (() => Promise.resolve({ ok: false, error: "the browser timed out" })) as unknown as Parameters<typeof GIF.recordPageGif>[6];
+    const t = await GIF.recordPageGif(name, root, parseEnforce(""), "game/index.html", undefined, undefined, failed);
+    assert(!t.ok && t.error === "frame 1 of 24 (page time 250 ms): the browser timed out", JSON.stringify(t));
+  } finally {
+    mutateState((m) => { delete m.projects[name]; });
+    try { Deno.removeSync(loopDirFor(name), { recursive: true }); } catch { /* none */ }
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+Deno.test("gif: a run records once a step and 6 at most, only where its render works; the reason is said", () => {
+  const on = { ok: true }, steps = new Set<string>();
+  assertEquals(GIF.gifRefusal(on, steps, "1.1"), null, "VALIDITY: the first may");
+  assert(/^renders are off for this run \(no Chrome\), so no page can be recorded$/.test(String(GIF.gifRefusal({ ok: false, error: "no Chrome" }, steps, "1.1"))));
+  steps.add("1.1");
+  assert(/this step already recorded a page, and one step records one/.test(String(GIF.gifRefusal(on, steps, "1.1"))), "one a step");
+  assertEquals(GIF.gifRefusal(on, steps, "1.2"), null, "the next step may");
+  for (const s of ["1.2", "1.3", "2.1", "2.2", "2.3"]) steps.add(s);
+  assertEquals(GIF.gifRefusal(on, steps, "3.1"), "this run already recorded 6 GIFs, the most one run records");
+  // SOURCE PIN: the run asks this before it records, and the loop names the step.
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  const at = run.indexOf("const recordGifFor = async (rel: string, content: string, page: string, step?: string)");
+  assert(at > 0 && run.indexOf("const refusal = gifRefusal(renderState, gifSteps, step);", at) > at && run.indexOf("gifSteps.add(", at) > run.indexOf("const refusal = gifRefusal(", at), "the run asks, then counts");
+  assert(Deno.readTextFileSync(new URL("./prompit_loop.ts", import.meta.url)).includes("const v = await deps.checkOutbox(rel, content, `${cycle}.${it}`);"), "the loop names the step");
+});
+
+Deno.test("gif: OUTBOX shows a request's recording as its picture; one with no recording, or rewritten since, is never offered approve and says why; approval freezes the very bytes shown", async () => {
+  const root = tmp1253("gifout"), courier = tmp1253("gifoutc");
+  const name = "zz_gifout_" + Math.random().toString(36).slice(2, 8);
+  mutateState((m) => { m.projects[name] = root; });
+  const g = OUT1253.connectorGrantsFor(tgConn1253("K1"), "K1");
+  try {
+    Deno.mkdirSync(joinPath(root, "outbox"));
+    const req = (n: string, o: Record<string, unknown>) => { const raw = JSON.stringify({ kind: "telegram", ...o }); Deno.writeTextFileSync(joinPath(root, "outbox/" + n), raw); return raw; };
+    const raw1 = req("g1.json", { text: "the game", gif: "game/index.html" });
+    req("g2.json", { text: "written in Pep", gif: "game/index.html" });
+    const bytes = pic1253("gif", 3000), sha = sha256HexBytes(bytes);
+    const img = { rel: "game/index.html", bytes, ext: "gif" as const, sha256: sha, frames: 12, moved: true };
+    assert(GIF.keepGifRecording(name, "g1.json", raw1, img).ok);
+    const reader = (n: string, raw: string, page: string) => GIF.gifRecordingFor(name, n, raw, page);
+    const rows = (gr?: typeof reader) => Object.fromEntries(OUT1253.outboxList(root, g, undefined, undefined, gr).pending.map((p) => [p.name, p]));
+    const list = rows(reader);
+    assertEquals(list["g1.json"].image, { rel: "game/index.html", bytes: 3000, ext: "gif", sha256: sha }, "the recording, shown as a picture is");
+    assertEquals(list["g2.json"].blocked, "its GIF of game/index.html: " + GIF.GIF_NONE, "no recording: blocked, and why");
+    assert(/GIFs cannot be checked here/.test(String(rows()["g1.json"].blocked)), "with nothing to find it by, blocked, never waved through");
+    const reqSha = (n: string) => sha256HexSync(Deno.readTextFileSync(joinPath(root, "outbox/" + n)));
+    const decide = (n: string, shown: string) => OUT1253.outboxDecide(root, n, "approve", "", g, { read: () => ({ error: "an image reader must not be asked" }), gif: reader, shown, freeze: (i) => IMG1253.freezeImage(courier, i) }, reqSha(n));
+    const no = decide("g2.json", sha);
+    assert(!no.ok && /cannot approve: its GIF of game\/index\.html: PROMPIT has no recording/.test(String(no.error)), JSON.stringify(no));
+    const noCheck = OUT1253.outboxDecide(root, "g1.json", "approve", "", g, { read: () => ({ error: "x" }), shown: sha, freeze: () => ({ ok: true }) }, reqSha("g1.json"));
+    assert(!noCheck.ok && /cannot approve: this request names a GIF, and no GIF check was handed in/.test(String(noCheck.error)), "an approval with no GIF check is refused, never read as an image: " + JSON.stringify(noCheck));
+    // Rewritten since (not by a step): the recording was of the old text, so there is none for this one.
+    req("g1.json", { text: "the game, rewritten", gif: "game/index.html" });
+    assert(/PROMPIT has no recording/.test(String(rows(reader)["g1.json"].blocked)), "a rewrite needs a new recording");
+    const raw3 = req("g1.json", JSON.parse(raw1));
+    assertEquals(raw3, raw1, "VALIDITY: the very text again");
+    const ok = decide("g1.json", sha);
+    assert(ok.ok, JSON.stringify(ok));
+    const rec = JSON.parse(Deno.readTextFileSync(joinPath(root, "outbox/approved/g1.json")));
+    assertEquals([rec.gif, rec.image_sha256, rec.image_ext, rec.image_bytes], ["game/index.html", sha, "gif", 3000], "the record names the frozen recording, as an image's does");
+    assert(same1253(Deno.readFileSync(joinPath(joinPath(courier, IMG1253.OUTBOX_IMAGES_DIR), sha + ".gif")), bytes), "frozen in the courier's folder");
+    const cdir = courier.replaceAll("\\", "/") + "/";
+    const sent = await CIMG1253.approvedImage(cdir, rec, true, "Telegram");
+    assert(sent && "img" in sent && same1253(sent.img.bytes, bytes) && sent.img.ext === "gif", "the courier, at its interface, sends exactly that");
+    // Swept: the decided request's recording goes; one older than 7 days goes even while its request waits.
+    assertEquals(GIF.sweepGifRecordings(name, root), 1, "the approved one's record goes");
+    const raw4 = req("g4.json", { text: "waits", gif: "game/index.html" });
+    assert(GIF.keepGifRecording(name, "g4.json", raw4, img).ok);
+    assertEquals(GIF.sweepGifRecordings(name, root), 0, "VALIDITY: a waiting one's stays");
+    assert(!("error" in GIF.gifRecordingFor(name, "g4.json", raw4, "game/index.html")), "VALIDITY: found by its page");
+    assertEquals(GIF.gifRecordingFor(name, "g4.json", raw4, "other.html"), { error: GIF.GIF_NONE }, "a recording is of one page: asked for another, there is none");
+    assertEquals(GIF.sweepGifRecordings(name, root, Date.now() + GIF.GIF_KEEP_MS + 1000), 1, "and goes after 7 days");
+  } finally {
+    mutateState((m) => { delete m.projects[name]; });
+    try { Deno.removeSync(loopDirFor(name), { recursive: true }); } catch { /* none */ }
+    Deno.removeSync(root, { recursive: true }); Deno.removeSync(courier, { recursive: true });
+  }
+});
+
+Deno.test("gif: while the installed courier's code does not know a GIF request, none is written into outbox/, approved or ticketed; with the new code, and for any other request, nothing changes", () => {
+  const old = tmp1253("gifc"), now = tmp1253("gifcn");
+  try {
+    Deno.writeTextFileSync(joinPath(old, "images.ts"), "export function namesImage(o) { return false; }\n");
+    Deno.writeTextFileSync(joinPath(now, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+    const gifReq = JSON.stringify({ kind: "telegram", text: "t", gif: "a.html" }), plain = JSON.stringify({ kind: "telegram", text: "t" });
+    assertEquals([GIF.courierKnowsGifs(old), GIF.courierKnowsGifs(now)], [false, true]);
+    assertEquals(GIF.gifWriteRefusal(gifReq, old), GIF.GIF_OLD_COURIER, "an old courier: refused, and the operator is told what to press");
+    assertEquals([GIF.gifWriteRefusal(gifReq, now), GIF.gifWriteRefusal(plain, old), GIF.gifWriteRefusal("not json", old), GIF.gifWriteRefusal(gifReq, joinPath(old, "none"))], [null, null, null, null], "the new code, another request, or no courier at all");
+    // SOURCE PIN: every door a request comes into outbox/ by asks it (a step's write, a move or copy, Pep, a held reply at
+    // the task's end), and so does the ticket and OUTBOX's reader.
+    const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url)), prj = Deno.readTextFileSync(new URL("./prompit_projects.ts", import.meta.url));
+    assert(run.split("gifWriteRefusal(").length - 1 >= 4, "the run's doors: " + (run.split("gifWriteRefusal(").length - 1));
+    assert(run.includes("GIF_OLD_COURIER") && prj.includes("old ? { error: GIF_OLD_COURIER } : gifRecordingFor(project, name, raw, page)"), "the ticket and OUTBOX's reader");
+  } finally { Deno.removeSync(old, { recursive: true }); Deno.removeSync(now, { recursive: true }); }
+});
+
+Deno.test("gif: what the model is told when it writes a request with a GIF: what was recorded, that it records again on each write, or why nothing was", () => {
+  const g = OUT1253.connectorGrantsFor(allConn1285({ images: true }), "K1");
+  const raw = JSON.stringify({ kind: "telegram", text: "the game", gif: "game/index.html" });
+  const img = { rel: "game/index.html", bytes: new Uint8Array(5 * 1024), ext: "gif" as const, sha256: "ab".repeat(32), frames: 24, moved: true };
+  const said = OUT1253.outboxRequestCheck("outbox/g.json", raw, g, 5, false, undefined, undefined, undefined, () => img);
+  assert(/5 KB, a GIF of 24 frame\(s\) PROMPIT recorded just now\. An image always waits for the operator's approval: they see the picture first\. Nothing more to do for it\. PROMPIT records the page again each time a step writes this request\.\]$/.test(said.note), said.note);
+  assert(/^g\.json: .*5 KB, sha256 abababababababab: waits for approval$/.test(said.audit), said.audit);
+  const still = OUT1253.outboxRequestCheck("outbox/g.json", raw, g, 5, false, undefined, undefined, undefined, () => ({ ...img, frames: 1, moved: false }));
+  assert(said.note !== still.note && /a GIF of 1 frame\(s\) PROMPIT recorded just now \(nothing moved in 6 seconds, so it is one still picture\)/.test(still.note), still.note);
+  const no = OUT1253.outboxRequestCheck("outbox/g.json", raw, g, 5, false, undefined, undefined, undefined, () => ({ error: "renders are off for this run (no Chrome), so no page can be recorded" }));
+  assertEquals(no, { note: '[OUTBOX outbox/g.json will NOT be sent: its GIF of game/index.html: renders are off for this run (no Chrome), so no page can be recorded. Fix that and write the request again, or name an "image" instead of the "gif".]', audit: "g.json: gif refused: game/index.html: renders are off for this run (no Chrome), so no page can be recorded" });
+  assert(/GIFs cannot be recorded here/.test(OUT1253.outboxRequestCheck("outbox/g.json", raw, g, 5).note), "with nothing to record it by, refused");
+  const asked: string[] = [];
+  OUT1253.outboxRequestCheck("outbox/g.json", raw, g, 5, false, () => { asked.push("image"); return { error: "x" }; }, undefined, undefined, (p) => { asked.push("gif " + p); return img; });
+  assertEquals(asked, ["gif game/index.html"], "the page is recorded, never read as an image");
+});
+
+Deno.test({
+  name: "gif, REAL (needs Chrome): a recording of a page that moves has frames that differ; two recordings of a page drawn with Math.random and crypto are the same bytes",
+  ignore: !renderBrowserPath(),
+  fn: async () => {
+    const root = freshRoot();
+    const name = "gif_real_" + Math.random().toString(36).slice(2, 8);
+    mutateState((m) => { m.projects[name] = root; });
+    try {
+      Deno.writeTextFileSync(root + "/move.html", `<!doctype html><style>body{margin:0;background:#123}#b{position:absolute;width:40px;height:40px;background:#f80;top:100px}</style><div id=b></div>` +
+        `<script>setInterval(function(){document.getElementById('b').style.left=(Math.round(performance.now()/10)%440)+'px'},50)</script>`);
+      Deno.writeTextFileSync(root + "/rand.html", `<!doctype html><style>body{margin:0;background:#000}</style><canvas id=c width=480 height=360></canvas>` +
+        `<script>var c=document.getElementById('c').getContext('2d'),a=new Uint8Array(3);setInterval(function(){crypto.getRandomValues(a);c.fillStyle='rgb('+a[0]+','+a[1]+','+Math.floor(Math.random()*255)+')';c.fillRect(Math.random()*440,Math.random()*320,40,40)},100)</script>`);
+      const t0 = Date.now();
+      const m = await GIF.recordPageGif(name, root, parseEnforce(""), "move.html");
+      assert(m.ok, "recorded: " + JSON.stringify(m));
+      console.log(`gif REAL: ${(((Date.now() - t0) / 24) / 1000).toFixed(2)} s a frame on this machine`);
+      assert(m.img.moved && m.img.frames > 12, "the frames differ: " + m.img.frames);
+      const a = await GIF.recordPageGif(name, root, parseEnforce(""), "rand.html"), b = await GIF.recordPageGif(name, root, parseEnforce(""), "rand.html");
+      assert(a.ok && b.ok && a.img.moved, JSON.stringify([a, b]).slice(0, 300));
+      assert(same1253(a.img.bytes, b.img.bytes), "the same bytes: " + a.img.sha256.slice(0, 16) + " / " + b.img.sha256.slice(0, 16));
+    } finally {
+      mutateState((m) => { delete m.projects[name]; });
+      try { Deno.removeSync(loopDirFor(name), { recursive: true }); } catch { /* none */ }
+    }
+  },
+});
+
+Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
+  assertEquals(SUP1285.GIF_HOWTO_ROOM, 220);
+  for (const kind of ['"message"', '"telegram"', '"email"']) {
+    const s = SUP1285.gifHowTo(kind);
+    assert(s.length <= SUP1285.GIF_HOWTO_ROOM, `${kind}: ${s.length} characters, room for ${SUP1285.GIF_HOWTO_ROOM}`);
+    assert(s.includes(`"gif": "<path of an .html page in this project>"`) && s.includes(`to the ${kind} request`) && s.includes("about 6 seconds"), s);
+  }
+  const batch = Number(/export const DISCORD_TASK_BATCH = (\d+)/.exec(Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url)))?.[1] ?? 0);
+  assert(batch >= 5, "VALIDITY: the batch size was found: " + batch);
+  const ids = Array.from({ length: batch }, (_, i) => String(10 ** 19 + i));
+  for (const [name, goal] of [["discord", SUP1285.discordGoal], ["telegram", SUP1285.telegramGoal], ["email", SUP1285.emailGoal]] as const) {
+    const quotes = "Q".repeat(2_400 - SUP1285.IMAGES_HOWTO_ROOM - SUP1285.VIDEOS_HOWTO_ROOM - SUP1285.GIF_HOWTO_ROOM);
+    const all = goal("d".repeat(32), ids, true, quotes, true, true, true);
+    assert(all.includes('"gif": "<path of an .html page') && all.endsWith(quotes) && all.length <= GOAL_MAX1253, `${name}: ${all.length} of ${GOAL_MAX1253}`);
+    assert(!goal("d", ids, true, "", true, false, false).includes('"gif"'), name + ": nothing about GIFs where renders do not work");
+    assert(!goal("d", ids, true, "", false, false, true).includes('"gif"'), name + ": nor while Images is off");
+  }
 });
 
 /* ---- v12.85: the review's findings (31 October 2026), each held by a test ---- */
