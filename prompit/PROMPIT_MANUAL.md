@@ -1953,7 +1953,9 @@ The other five buttons decide which view fills the rest of the desk:
     watcher in one list, each row saying what starts it. Switch one off with ON/OFF, or
     delete it with the x. The number beside the heading counts the ones that are ON — a
     schedule the failure backoff switched off still appears in the list, but it is not
-    counted, because it is no longer doing anything.
+    counted, because it is no longer doing anything. A reminder the Prop set when asked (9f)
+    has its own row, marked **set by the Prop**, with who asked, where, when it is due and its
+    words.
 * **LOGS** (DONE before v12.75) is what finished, and what each one did on disk. Under the
   list is the **AUDIT LOG** section, with its **Clear** (in SETUP before).
 * **TRANSCRIPTS** is what it *said*, one collapsed line per task. Nothing opens until you
@@ -7757,6 +7759,28 @@ PROMPIT's instructions; nothing checks it.
   sent to your alerts.
 - **The tokens** count against the Prop's daily ceiling, and a task that runs after a
   hand-over gets what is left.
+
+**A reminder a Prop sets when asked.** With **SELF-SCHEDULING** ticked on a Prop's SETUP (off
+until you tick it), a task started by a Discord, Telegram, Slack or email message may write
+`outbox/<name>.json` holding `{"kind": "reminder", "reply_to": "<the message's ID>", "text":
+"..."}` and one of `"in_minutes": N`, `"at": "YYYY-MM-DD HH:MM"` (this PC's local time, at
+least a minute and at most 366 days ahead) or `"daily": "HH:MM"`. The Prop writes only the
+words and the time: who gets it and where come from PROMPIT's own record of the message it
+names, which must be one handed to that very task, and it goes back to the chat it was asked
+in (on Discord the same channel, pinging only the asker; on Telegram and Slack the asker's own
+chat with the bot; on email the address of yours it came from). Your reply rule decides it:
+with approval on it waits in OUTBOX as a **REMINDER**, and APPROVE keeps it; with approval off
+it is kept when the task ends cleanly, and a link in it always waits. When it comes due PROMPIT
+sends `Reminder: ` and those words itself, with **no model and no second look** unless approval
+is on, after checking again that the switch, the connector, the Prop's place there and the
+person on its list still hold (any of them gone, it is dropped and the audit says why). PROMPIT
+must be running at that time: if it is not, the reminder goes once when it next runs, marked
+`(due HH:MM, sent late)`, and a daily one does not repeat for the days it missed. At most 20 a
+Prop and 5 a person; the courier needs **update code** once (DEPLOY, Courier). A request PROMPIT
+did not take at a task's step, or one changed since, can never be approved. Cancelling by chat
+is not built: remove it in ACTIVE TASKS. With QUICK ANSWERS on, a message asking for one may get
+a quick answer, which sets nothing. The audit says `reminder-set`, `reminder-sent` and
+`reminder-dropped`.
 
 **Seeing that a Prop has your message (v12.70).** The Discord, Telegram and Slack windows
 under DEPLOY (9h) each have a **Show progress** switch, off until you tick it (Slack's since
