@@ -542,7 +542,8 @@ function mailFile(note: string, ext: FileInExt, body: Uint8Array, cte: string, c
       if (cs && cs !== "utf-8" && cs !== "utf8" && cs !== "us-ascii") return { error: `its character set is ${cs.replace(/[^a-z0-9._-]/g, "_").slice(0, 30)}, not UTF-8` };
       const enc = cte.trim().toLowerCase();
       const too = { error: `it is larger than ${mb(FILE_IN_MAX_BYTES)}, or not encoded the way mail encodes a file` };
-      if (enc === "base64") { const b = base64Bytes(latin1(body), FILE_IN_MAX_BYTES); return b ? { bytes: b } : too; }
+      // An empty file is written as no base64 at all: its own bytes (none), so the note says it is empty.
+      if (enc === "base64") { const t = latin1(body); if (!t.trim()) return { bytes: new Uint8Array(0) }; const b = base64Bytes(t, FILE_IN_MAX_BYTES); return b ? { bytes: b } : too; }
       if (enc === "quoted-printable") {
         // Decoded is never longer than written, so a body within three times the cap is all that is decoded.
         if (body.length > FILE_IN_MAX_BYTES * 3 + 4096) return too;

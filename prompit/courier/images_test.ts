@@ -2148,6 +2148,19 @@ Deno.test("telegram (files in): with Files on, a text document from someone on t
       await telegramPass(dir4, tgSettings(dir4, { files: true }), TG, undefined, TNOW, t4.call, all, { fetch: fetchOf([], Uint8Array.from([0x4d, 0x5a, 0x00, 0x90])) });
       assertEquals([ls(dir4 + TELEGRAM_IN_DIR), readJson(`${dir4}${TELEGRAM_IN_DIR}/61.json`).file_notes], [["61.json"], ["file 1 not taken: it holds a NUL byte, so it is not text"]]);
     } finally { Deno.removeSync(dir4, { recursive: true }); }
+    // No size said, and more sent than the cap: the courier reads up to the cap and no further, then says why.
+    const dir5 = tmp();
+    try {
+      const chunk = 64 * 1024, total = 8 * 1024 * 1024;
+      let pulled = 0;
+      const long: ImageFetch = () => Promise.resolve(new Response(new ReadableStream<Uint8Array>({
+        pull(c) { if (pulled >= total) { c.close(); return; } pulled += chunk; c.enqueue(new Uint8Array(chunk).fill(0x61)); },
+      }), { status: 200 }));
+      const t5 = tg([docUpdate(71, ME, { file_name: "long.txt" }, { caption: "x" })], docFile);
+      await telegramPass(dir5, tgSettings(dir5, { files: true }), TG, undefined, TNOW, t5.call, all, { fetch: long });
+      assertEquals([ls(dir5 + TELEGRAM_IN_DIR), readJson(`${dir5}${TELEGRAM_IN_DIR}/71.json`).file_notes], [["71.json"], ["file 1 not taken: it is larger than 4.0 MB"]]);
+      assert(pulled <= FILE_IN_MAX_BYTES + 4 * chunk, `read ${pulled} bytes where the cap is ${FILE_IN_MAX_BYTES}`);
+    } finally { Deno.removeSync(dir5, { recursive: true }); }
     // A document its sender marked as an image, with Images on, is a picture and not a file as well.
     assertEquals(telegramFileRef({ document: { file_id: "d1", file_name: "a.txt" } }), { file_id: "d1", ext: "txt" });
     assertEquals(telegramFileRef({ document: { file_id: "bad id!", file_name: "a.txt" } }), null);
@@ -2196,6 +2209,12 @@ Deno.test("email (files in): the text attachments of the operator's own authenti
     assertEquals(Deno.readTextFileSync(`${dq}${EMAIL_IN_DIR}/e1-f1.md`), "# Plan\r\nCafé crème — fine\r\n" + "x".repeat(70) + "y".repeat(10) + "\r\n");
     assertEquals(Deno.readTextFileSync(`${dq}${EMAIL_IN_DIR}/e1-f2.txt`), "seven bit");
   } finally { Deno.removeSync(dq, { recursive: true }); }
+  // An empty text file (no base64 at all) is not taken, and the note says it is empty.
+  const de = tmp();
+  try {
+    await emailPass(de, emSettings(de, { files: true }), PASS, placed(), TNOW, NOLEGACY, mailbox([[mailWith([{ type: "text/plain; charset=utf-8", name: "empty.txt", bytes: new Uint8Array(0) }])]]).io, all, {});
+    assertEquals([ls(de + EMAIL_IN_DIR), readJson(`${de}${EMAIL_IN_DIR}/e1.json`).file_notes], [["e1.json"], ["file 1 not taken: it is empty"]]);
+  } finally { Deno.removeSync(de, { recursive: true }); }
   // OFF: as before, byte for byte in what is written.
   const d2 = tmp();
   try {
