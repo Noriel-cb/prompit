@@ -1582,6 +1582,8 @@ function depConnChanges(d, draft) {
   if (!!draft.progress !== !!saved.progress) n++;
   // v12.85: and the videos switch.
   if (!!draft.videos !== !!saved.videos) n++;
+  // Files out (txt md csv json, locked pages): and the files switch.
+  if (!!draft.files !== !!saved.files) n++;
   const names = depConnGrantNames(draft);
   for (const p of d.projects) {
     const a = (p.allowed || []).slice().sort().join("\n");
@@ -2237,6 +2239,8 @@ function depConnEditor(d, mk, act) {
       progress: !!d.connectors.discord.progress,
       // v12.85: one video out with a message, each approved; off until ticked.
       videos: !!d.connectors.discord.videos,
+      // Files out: one text file or locked page with a message; off until ticked.
+      files: !!d.connectors.discord.files,
       grants: Object.fromEntries(d.projects.map((p) => [p.name, p.allowed.map(idOf).filter((id) => id)])),
     };
   })());
@@ -2569,6 +2573,8 @@ function depConnEditor(d, mk, act) {
     right.appendChild(depImagesField(field, mk, draft, "Discord", "images", refresh, " In Discord, incoming images work only in Prop channels and halls (never support channels). Enabling this allows the courier to fetch attachments from cdn.discordapp.com and requires a courier restart."));
     // v12.85: one video out with a message, off until ticked; each waits for approval.
     right.appendChild(depVideosField(field, mk, draft, "Discord", "videos", refresh, " In Discord: up to 20 MB per video (Discord's file size limit). It is sent to the chosen destination alongside the message text."));
+    // Files out: one text file or locked page, off until ticked. Label only, no sentence under it.
+    right.appendChild(depFilesField(field, mk, draft, "Discord", "files", refresh));
     // v12.70: receipts and status lines, off until ticked.
     right.appendChild(depProgressField(field, mk, draft, "Discord", "progress", refresh, " In Discord, this works only in Prop channels and halls (never support channels). The bot needs the Add Reactions permission for the receipt reaction; without it, status updates still post and the courier reports why the reaction could not be added."));
 
@@ -2715,7 +2721,7 @@ async function depConnSave(draft, NAME) {
   let res;
   try {
     res = await post("/api/deploy/connectors", {
-      discord: { ...(appId ? { app_id: appId } : {}), enabled: draft.enabled, destinations: dests, mine_daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos },
+      discord: { ...(appId ? { app_id: appId } : {}), enabled: draft.enabled, destinations: dests, mine_daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files },
       grants: depConnGrantNames(draft),
     });
   } catch (e) {
@@ -2831,6 +2837,8 @@ function depTgSaved(d) {
     progress: !!t.progress,
     // v12.85: one video out with a reply, each approved; off until ticked.
     videos: !!t.videos,
+    // Files out: one text file or locked page with a reply; off until ticked.
+    files: !!t.files,
     // B4: the pairing code PROMPIT made at the last save, shown in the window; not a setting.
     code: /^\d{6}$/.test(String(t.pair_code || "")) ? String(t.pair_code) : "",
   };
@@ -2845,6 +2853,7 @@ function depTgSig(x) {
     y: depTgMay(x),
     pr: !!x.progress,
     v: !!x.videos,
+    f: !!x.files,
   });
 }
 
@@ -3264,6 +3273,8 @@ function depTgEditor(d, mk, act) {
     right.appendChild(depImagesField(field, mk, draft, "Telegram", "tg-images", refresh, ""));
     // v12.85: one video out with a reply, off until ticked; each waits for approval.
     right.appendChild(depVideosField(field, mk, draft, "Telegram", "tg-videos", refresh, " In Telegram: up to 50 MB per video, and the message text is sent as its caption (950 characters maximum)."));
+    // Files out: one text file or locked page, off until ticked. Label only, no sentence under it.
+    right.appendChild(depFilesField(field, mk, draft, "Telegram", "tg-files", refresh));
     // v12.70: receipts and status lines, off until ticked.
     right.appendChild(depProgressField(field, mk, draft, "Telegram", "tg-progress", refresh, " In Telegram, this applies only to private chats with users on your allowed list."));
 
@@ -3348,7 +3359,7 @@ async function depTgSave(draft) {
   depTgRedraw();
   let res;
   try {
-    res = await post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos } });
+    res = await post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } });
   } catch (e) {
     depTgSaving = false;
     fail("Not saved: " + (e && e.message ? e.message : "PROMPIT did not answer."));
@@ -3996,6 +4007,8 @@ function depEmSaved(d) {
     images_auto: !!e.images && !!e.images_auto,
     // v12.85: one video out with an email to you, each approved; off until ticked.
     videos: !!e.videos,
+    // Files out: one text file or locked page with an email to you; off until ticked.
+    files: !!e.files,
     support: s ? s.project || "" : "",
     // v12.50 hardening (B6): 30 questions and 20 automatic answers a day unless the operator sets more.
     daily_in: s ? Number(s.daily_in) || 30 : 30,
@@ -4015,6 +4028,7 @@ function depEmSig(x) {
     m: x.members.filter((m) => m.project || m.address).map((m) => [m.project, String(m.address || "").trim().toLowerCase()]),
     s: x.support || "", di: x.support ? Number(x.daily_in) || 30 : 0, rc: x.support ? Number(x.reply_cap) || 20 : 0,
     v: !!x.videos,
+    f: !!x.files,
   });
 }
 
@@ -4386,6 +4400,8 @@ function depEmEditor(d, mk, act) {
     right.appendChild(depImagesField(field, mk, draft, "Email", "em-images", refresh, " For email, only images in your own verified emails are accepted (never support emails), and Props can only send images back to your own addresses. Emails with total images over about 3.5 MB are skipped."));
     // v12.85: one video out with an email to you, off until ticked; each waits for approval.
     right.appendChild(depVideosField(field, mk, draft, "Email", "em-videos", refresh, " For email: up to 18 MB per video so the full email stays under the 25 MB limit used by most providers, and only sent to your own addresses."));
+    // Files out: one text file or locked page, off until ticked. Label only, no sentence under it.
+    right.appendChild(depFilesField(field, mk, draft, "Email", "em-files", refresh));
 
     const xF = field("Secret in courier.json", "Your Gmail app password unlocks the entire mailbox, so it is stored only in courier.json, which PROMPIT never reads. Press enter the app password to type it directly into the courier's own window.");
     const sc = mk("div", "cw-secret");
@@ -4470,7 +4486,7 @@ async function depEmSave(draft) {
   let res;
   try {
     res = await post("/api/deploy/email", { email: {
-      enabled: !!draft.enabled, address, mine, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, videos: !!draft.videos,
+      enabled: !!draft.enabled, address, mine, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, videos: !!draft.videos, files: !!draft.files,
       support: draft.support ? { project: draft.support, daily_in: draft.daily_in, reply_daily_cap: draft.reply_cap, per_author_hour: draft.per_author_hour, queue_max: draft.queue_max, answer_max: draft.answer_max } : null,
     } });
   } catch (e) {
@@ -4591,6 +4607,24 @@ function depVideosField(field, mk, draft, label, key, refresh, extra) {
   r.appendChild(mk("span", "cw-aplab", "One video out with a reply (always with your approval)"));
   f.appendChild(r);
   f.appendChild(sub);
+  return f;
+}
+
+// --- one text file or locked page out through a connector ---
+/** The Files switch of a connector's window: off until ticked, titled "Files" with no sentence under it. On, a Prop's
+ *  reply may carry one text file (txt md csv json) or a page, sent as a locked page; it goes by this connector's own
+ *  approval setting. What it does is the server's and the courier's to decide; this is only the draft. */
+function depFilesField(field, mk, draft, label, key, refresh) {
+  const f = field("Files");
+  const r = mk("label", "cw-rl");
+  const cb = mk("input");
+  cb.type = "checkbox";
+  cb.checked = !!draft.files;
+  cb.setAttribute("aria-label", "Files through " + label);
+  cb.setAttribute("data-cw", key);
+  cb.onchange = () => { draft.files = cb.checked; refresh(); };
+  r.appendChild(cb);
+  f.appendChild(r);
   return f;
 }
 
@@ -4738,9 +4772,13 @@ async function loadOutbox(t) {
       // v12.50: an email with no `to` goes to the operator (Email).
       : [it.to.length ? it.to.join(", ") : "you", it.subject];
     // v12.53: a request that carries an image says so; the picture is one press away, and is shown again at the approval.
-    if (it && p.image) line.push("with an image (" + Math.max(1, Math.round(p.image.bytes / 1024)) + " KB)");
+    // Next version: one that carries a GIF of a page names the page (its picture is PROMPIT's recording of it).
+    if (it && p.image && it.gif) line.push("with a GIF of " + it.gif + " (" + Math.max(1, Math.round(p.image.bytes / 1024)) + " KB)");
+    else if (it && p.image) line.push("with an image (" + Math.max(1, Math.round(p.image.bytes / 1024)) + " KB)");
     // v12.85: one that carries a video says which file and how large, and that it waits for you (no player here).
     if (it && p.video) line.push("with the video " + p.video.rel + " (" + (p.video.bytes / 1048576).toFixed(1) + " MB), which always waits for your approval");
+    // Files: one that carries a text file or a page says so; its whole text is in the approve window.
+    if (it && p.file) line.push(p.file.kind === "page" ? "with a page" : "with a file");
     if (it && p.blocked) line.push("cannot be approved: " + p.blocked);
     sepText(head, line);
     head.title = p.name + " · " + p.bytes + " bytes";
@@ -4775,9 +4813,13 @@ async function loadOutbox(t) {
       : [it.to.length ? it.to.join(", ") : "you", it.subject];
     line.push(h.state === "running" ? "held until the task ends" : "held: the task did not finish");
     // v12.54: a held request that carries an image says so, and the picture is one press away, as for a waiting one.
-    if (it && h.image) line.push("with an image (" + Math.max(1, Math.round(h.image.bytes / 1024)) + " KB)");
+    // Next version: one that carries a GIF of a page names the page (its picture is PROMPIT's recording of it).
+    if (it && h.image && it.gif) line.push("with a GIF of " + it.gif + " (" + Math.max(1, Math.round(h.image.bytes / 1024)) + " KB)");
+    else if (it && h.image) line.push("with an image (" + Math.max(1, Math.round(h.image.bytes / 1024)) + " KB)");
     // v12.85: and one that carries a video, as for a waiting one.
     if (it && h.video) line.push("with the video " + h.video.rel + " (" + (h.video.bytes / 1048576).toFixed(1) + " MB), which always waits for your approval");
+    // Files: and one that carries a file, as for a waiting one.
+    if (it && h.file) line.push(h.file.kind === "page" ? "with a page" : "with a file");
     if (it && h.blocked) line.push("cannot be approved: " + h.blocked);
     sepText(head, line);
     head.title = "task #" + h.task + " · " + h.bytes + " bytes";
@@ -4827,6 +4869,7 @@ async function decideOutbox(name, decision, item, sha, owner, video, rem) {
   const t = owner || AT(); if (!t) return;
   let shown = "";
   let clip = "";
+  let doc = "";
   // Approving names exactly what leaves the machine, and to whom.
   // Title, then body, then the button label: the first version passed the
   // whole message as the TITLE, which the modal renders uppercase in one
@@ -4858,9 +4901,10 @@ async function decideOutbox(name, decision, item, sha, owner, video, rem) {
       : "The courier posts it to that Discord channel, with mentions and link previews off.";
     // v12.53: with an image, the picture is IN this window, and the approval names the hash of the bytes shown here:
     // the server sends exactly those, or refuses (the file changed since).
-    if (item.image) {
+    // Next version: a GIF of a page is the reply's picture, shown here the same way (the recording PROMPIT made of it).
+    if (item.image || item.gif) {
       shown = await askWithPicture(t.name, name, "Send this, with this image?",
-        where + "\nImage: " + item.image + "\n\n" + body +
+        where + (item.gif ? "\nGIF of: " + item.gif : "\nImage: " + item.image) + "\n\n" + body +
         "\n\n" + after + " The picture above is what goes, byte for byte. This cannot be unsent.",
         "APPROVE");
       if (!shown) return;
@@ -4874,6 +4918,21 @@ async function decideOutbox(name, decision, item, sha, owner, video, rem) {
         "\n\n" + after + " The video above is what goes, byte for byte, kept for the courier when you approve. This cannot be unsent.",
         "APPROVE");
       if (!clip) return;
+    } else if (item.file) {
+      // Files: the file is read again now, through the reader, as it would go (a page inside its lock), and its whole
+      // text is shown here (for a page, the Prop's page as read). The approval names the hash of what was read: the
+      // server reads once more, and sends exactly those bytes or refuses (the file changed since).
+      const r = await post("/api/outbox/file", { project: t.name, name }).catch(() => null);
+      const f = r && r.ok && r.data && typeof r.data.sha256 === "string" ? r.data : null;
+      if (!f) { prompitAlert((r && r.data && r.data.error) || "This request's file could not be read, so it cannot be approved. Look at OUTBOX again."); return; }
+      if (!await prompitConfirm("Send this, with this file?",
+        where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : "text") + ", " + f.bytes + " bytes)\n\n" + body +
+        "\n\n" + after + " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n" +
+        // Ruling R2 (VOLKS, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
+        (f.kind === "page" ? "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.\n\n" : "") +
+        String(f.text),
+        "APPROVE")) return;
+      doc = f.sha256;
     } else if (!await prompitConfirm(
       "Send this?",
       where + "\n\n" + body +
@@ -4887,6 +4946,7 @@ async function decideOutbox(name, decision, item, sha, owner, video, rem) {
   if (decision === "approve" && sha) req.request_sha256 = sha;
   if (shown) req.image_sha256 = shown;
   if (clip) req.video_sha256 = clip;   // v12.85
+  if (doc) req.file_sha256 = doc;   // Files
   const r = await post("/api/outbox/decide", req);
   if (!r.ok) { prompitAlert(r.data && r.data.error || "could not record that decision"); return; }
   await loadOutbox(t);

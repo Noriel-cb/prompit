@@ -30,8 +30,8 @@
 
 import { NOTIFY_LINK_RE, SUPPORT_IN_DIR, receiptPath, stampClaim, scrubAddresses, keepsDay, newEpoch, DISCORD_CLAIM_STALE_MS, REMINDER_SEND_RE, parseReminderSend, type ReminderSend } from "./discord.ts";
 import { connDeadlines, connectTimedOut, connectWithin, IMAP_LIMITS, SMTP_LIMITS, smtpSend, type Approved, type NetLimits, type SmtpConfig } from "./outbox.ts";
-import { takeImages, approvedImage, ruledImage, namesImage, base64Bytes, base64Lines, mb, IMAGE_MAX_BYTES, type FrozenImage,
-  approvedVideo, namesVideo, fileMime, EMAIL_VIDEO_MAX_BYTES, type FrozenVideo } from "./images.ts";
+import { takeImages, takeFiles, fileInExt, FILE_IN_MAX_BYTES, type FileInExt, approvedImage, ruledImage, namesImage, base64Bytes, base64Lines, mb, IMAGE_MAX_BYTES, type FrozenImage,
+  approvedVideo, namesVideo, fileMime, EMAIL_VIDEO_MAX_BYTES, type FrozenVideo, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, type FrozenDoc } from "./images.ts";
 
 /** The courier's own folders: instructions in, support answers out (prompit_email.ts EMAIL_IN, EMAIL_OUT; pinned). */
 export const EMAIL_IN_DIR = "email-in";
@@ -89,6 +89,9 @@ export interface EmailSettings {
   /** v12.85: the operator switched videos on for Email: a Prop's APPROVED email to them may carry one, attached (images.ts,
    *  approvedVideo). Absent = off. There is no rule that sends one without approval. */
   videos?: boolean;
+  /** Files: the operator switched Files on for Email: a Prop's email to them may carry one file, attached, which goes the
+   *  way the email goes (images.ts, approvedFile and ruledFile). Absent = off. */
+  files?: boolean;
 }
 
 export function parseEmailSettings(raw: unknown): EmailSettings | null {
@@ -114,7 +117,7 @@ export function parseEmailSettings(raw: unknown): EmailSettings | null {
   return {
     address, mine, members: mine.length ? members : [], default: String(t.default ?? members[0]?.project ?? ""),
     daily_cap: num(t.daily_cap, 20, 200), auto_send: t.auto_send === true, support, images: t.images === true, images_auto: t.images === true && t.images_auto === true,
-    videos: t.videos === true,
+    videos: t.videos === true, files: t.files === true,
   };
 }
 
@@ -523,6 +526,36 @@ function looksLikeImage(type: string, filename: string): boolean {
   return /^image\/(png|jpe?g|gif|webp)$/.test(type) || /\.(png|jpe?g|gif|webp)$/i.test(filename);
 }
 
+/** Files in: a text attachment of a message: the `omitted` line it was given, which of the four its name says, and its
+ *  bytes when asked for, or why not. Kept only when the part names UTF-8 or US-ASCII as its charset, or none; transfer-
+ *  decoded as mail writes a file (base64 within the cap, decided before decoding; quoted-printable; or as it is). Nothing
+ *  is decoded unless the courier takes it: only from the operator's own mail, with Files on. */
+export interface MailFile { note: string; ext: FileInExt; get: () => { bytes: Uint8Array } | { error: string } }
+/** At most this many text parts are listed for one message (four are taken; the rest are said). */
+export const MAIL_FILES_LISTED = 8;
+
+function mailFile(note: string, ext: FileInExt, body: Uint8Array, cte: string, charset: string): MailFile {
+  return {
+    note, ext,
+    get: () => {
+      const cs = charset.trim().replace(/^["']|["']$/g, "").toLowerCase();
+      if (cs && cs !== "utf-8" && cs !== "utf8" && cs !== "us-ascii") return { error: `its character set is ${cs.replace(/[^a-z0-9._-]/g, "_").slice(0, 30)}, not UTF-8` };
+      const enc = cte.trim().toLowerCase();
+      const too = { error: `it is larger than ${mb(FILE_IN_MAX_BYTES)}, or not encoded the way mail encodes a file` };
+      // An empty file is written as no base64 at all: its own bytes (none), so the note says it is empty.
+      if (enc === "base64") { const t = latin1(body); if (!t.trim()) return { bytes: new Uint8Array(0) }; const b = base64Bytes(t, FILE_IN_MAX_BYTES); return b ? { bytes: b } : too; }
+      if (enc === "quoted-printable") {
+        // Decoded is never longer than written, so a body within three times the cap is all that is decoded.
+        if (body.length > FILE_IN_MAX_BYTES * 3 + 4096) return too;
+        const b = transferDecode(body, cte);
+        return b.length > FILE_IN_MAX_BYTES ? too : { bytes: b };
+      }
+      if (enc === "7bit" || enc === "8bit" || enc === "binary" || enc === "") return body.length > FILE_IN_MAX_BYTES ? too : { bytes: body.slice() };
+      return too;
+    },
+  };
+}
+
 function mailImage(note: string, body: Uint8Array, cte: string): MailImage {
   return {
     note,
@@ -538,7 +571,7 @@ function mailImage(note: string, body: Uint8Array, cte: string): MailImage {
 /** The text of a message: its text/plain parts, or, with none, its HTML as text; attachments named and dropped. v12.53:
  *  the parts offered as images are listed too (`images`), still named in `omitted` exactly as before: what a caller does
  *  not take stays said as omitted. */
-export function messageText(raw: Uint8Array, depth = 0): { text: string; html: boolean; omitted: string[]; images: MailImage[] } {
+export function messageText(raw: Uint8Array, depth = 0): { text: string; html: boolean; omitted: string[]; images: MailImage[]; files: MailFile[] } {
   const noHead = raw[0] === 13 && raw[1] === 10 ? 2 : raw[0] === 10 ? 1 : 0;
   const sep = noHead ? -1 : indexOfBytes(raw, [13, 10, 13, 10]);
   const sepLf = noHead || sep >= 0 ? -1 : indexOfBytes(raw, [10, 10]);
@@ -554,12 +587,14 @@ export function messageText(raw: Uint8Array, depth = 0): { text: string; html: b
   const body = raw.subarray(bodyStart);
   if (/^attachment/i.test(disp.trim()) || (filename && !type.startsWith("multipart/"))) {
     const note = `attachment omitted: ${filename.slice(0, 120) || "(no name)"}`;
-    return { text: "", html: false, omitted: [note], images: !type.startsWith("multipart/") && looksLikeImage(type, filename) ? [mailImage(note, body, cte)] : [] };
+    const isImage = !type.startsWith("multipart/") && looksLikeImage(type, filename);
+    const ext = !type.startsWith("multipart/") && !isImage ? fileInExt(filename) : null;
+    return { text: "", html: false, omitted: [note], images: isImage ? [mailImage(note, body, cte)] : [], files: ext ? [mailFile(note, ext, body, cte, param(ct, "charset"))] : [] };
   }
   if (type.startsWith("multipart/") && depth < 6) {
     const boundary = param(ct, "boundary");
     // Printable ASCII, at most 200 characters (RFC 2046 says 70; some mailers write longer). Anything else is not searched for (v12.50 hardening, A1).
-    if (!boundary || boundary.length > 200 || !/^[\x20-\x7e]+$/.test(boundary)) return { text: "", html: false, omitted: ["a multipart part with an unusable boundary omitted"], images: [] };
+    if (!boundary || boundary.length > 200 || !/^[\x20-\x7e]+$/.test(boundary)) return { text: "", html: false, omitted: ["a multipart part with an unusable boundary omitted"], images: [], files: [] };
     // Searched in the body read as Latin-1, where a character is a byte: the engine's own search, never a byte-by-byte rescan.
     const marker = "--" + boundary;
     const bt = latin1(body);
@@ -581,20 +616,21 @@ export function messageText(raw: Uint8Array, depth = 0): { text: string; html: b
     const sub = parts.map((p) => messageText(p, depth + 1));
     const omitted = sub.flatMap((x) => x.omitted);
     const images = sub.flatMap((x) => x.images).slice(0, MAIL_IMAGES_LISTED);
+    const files = sub.flatMap((x) => x.files).slice(0, MAIL_FILES_LISTED);
     const plain = sub.filter((x) => x.text && !x.html).map((x) => x.text);
-    if (plain.length && type === "multipart/alternative") return { text: plain[0], html: false, omitted, images };
-    if (plain.length) return { text: plain.join("\n\n"), html: false, omitted, images };
+    if (plain.length && type === "multipart/alternative") return { text: plain[0], html: false, omitted, images, files };
+    if (plain.length) return { text: plain.join("\n\n"), html: false, omitted, images, files };
     const html = sub.filter((x) => x.text && x.html).map((x) => x.text);
-    return { text: html.join("\n\n"), html: html.length > 0, omitted, images };
+    return { text: html.join("\n\n"), html: html.length > 0, omitted, images, files };
   }
   if (type === "text/plain" || type === "text" || !/^[a-z]+\//.test(type)) {
-    return { text: decoderFor(param(ct, "charset") || "utf-8").decode(transferDecode(body, cte)), html: false, omitted: [], images: [] };
+    return { text: decoderFor(param(ct, "charset") || "utf-8").decode(transferDecode(body, cte)), html: false, omitted: [], images: [], files: [] };
   }
   if (type === "text/html") {
-    return { text: htmlToText(decoderFor(param(ct, "charset") || "utf-8").decode(transferDecode(body, cte))), html: true, omitted: [], images: [] };
+    return { text: htmlToText(decoderFor(param(ct, "charset") || "utf-8").decode(transferDecode(body, cte))), html: true, omitted: [], images: [], files: [] };
   }
   const note = `${type} omitted`;
-  return { text: "", html: false, omitted: [note], images: looksLikeImage(type, "") ? [mailImage(note, body, cte)] : [] };
+  return { text: "", html: false, omitted: [note], images: looksLikeImage(type, "") ? [mailImage(note, body, cte)] : [], files: [] };
 }
 
 export interface ParsedMail {
@@ -608,6 +644,8 @@ export interface ParsedMail {
   automated: string | null; text: string; html: boolean; omitted: string[];
   /** v12.53: the parts offered as images, each still named in `omitted`. */
   images: MailImage[];
+  /** Files in: the parts offered as text files, each still named in `omitted`. */
+  files: MailFile[];
 }
 
 /** One message, as the courier sorts it. Pure. */
@@ -629,7 +667,7 @@ export function parseMail(raw: Uint8Array): ParsedMail {
     message_id: mid, references: (refs || inReply), date: clean(h("date")).slice(0, 80),
     to: addressesIn(hs.filter(([k]) => k === "to").map(([, v]) => v).join(",")), to_headers: hs.filter(([k]) => k === "to").length,
     authenticated: !!from && gmailDmarcPass(hs, from), proven: !!from && gmailSenderProven(hs, from), automated: automatedWhy(hs, from),
-    text: clean(body.text).trim(), html: body.html, omitted: body.omitted.slice(0, 20), images: body.images,
+    text: clean(body.text).trim(), html: body.html, omitted: body.omitted.slice(0, 20), images: body.images, files: body.files,
   };
 }
 
@@ -768,9 +806,11 @@ export function buildMail(o: { from: string; fromName?: string; to: string[]; su
    *  (image.png), never a model's; `boundary` is for a test, and is otherwise random. */
   image?: FrozenImage; boundary?: string;
   /** v12.85: or one video the operator approved, attached the same way as video/webm (video.webm). Never both. */
-  video?: FrozenVideo }): string {
+  video?: FrozenVideo;
+  /** Files: or one file, attached the same way under the name the request gave it (held to [A-Za-z0-9._-]). */
+  doc?: FrozenDoc }): string {
   const name = o.fromName ? `"${o.fromName.replace(/["\\\r\n]/g, "")}" ` : "";
-  const file = o.image ?? o.video;
+  const file = o.image ?? o.video ?? o.doc;
   // A boundary no line of base64 can be: base64 has no "=" before its end and no "_".
   const boundary = file ? (o.boundary ?? `=_prompit_${crypto.randomUUID().replace(/-/g, "")}`) : "";
   const text = b64(o.body).replace(/(.{76})/g, "$1\r\n");
@@ -844,6 +884,10 @@ export interface EmailState {
   images: number;
   /** v12.85: videos sent today (the day's limit is VIDEOS_PER_DAY). Absent in a state from before: none. */
   videos?: number;
+  /** Files: files sent today (the day's limit is FILES_PER_DAY). Absent in a state from before: none. */
+  files?: number;
+  /** Files in: text files taken in today, apart from images (the limit is FILES_IN_PER_DAY). Absent: none. */
+  files_in?: number;
   auto_done: string[]; capped_said: boolean;
   last_ok: string | null; last_error: string | null;
   /** v12.75: the account the place above is in (PROMPIT's Gmail address, as connectors.json gives it). Another account's
@@ -936,7 +980,7 @@ export async function emailPass(
   const today = localDay(now);
   const st: EmailState = keepsDay(st0.day, today)
     ? { ...st0, day: today, refs: { ...st0.refs }, retries: { ...st0.retries }, auto_done: [...st0.auto_done], seen: keptSeen(st0.seen, now) }
-    : { ...st0, day: today, instructions: 0, support: 0, support_capped: 0, automated: 0, ignored: 0, too_large: 0, unauth_mine: 0, mine_refused: 0, refused_why: "", refused_said: false, sent: 0, failed: 0, auto: 0, support_auto: 0, images: 0, videos: 0, retries: {}, auto_done: [...st0.auto_done], capped_said: false, refs: { ...st0.refs }, seen: keptSeen(st0.seen, now) };
+    : { ...st0, day: today, instructions: 0, support: 0, support_capped: 0, automated: 0, ignored: 0, too_large: 0, unauth_mine: 0, mine_refused: 0, refused_why: "", refused_said: false, sent: 0, failed: 0, auto: 0, support_auto: 0, images: 0, videos: 0, files: 0, files_in: 0, retries: {}, auto_done: [...st0.auto_done], capped_said: false, refs: { ...st0.refs }, seen: keptSeen(st0.seen, now) };
   const messages: { title: string; message: string; priority: number }[] = [];
   const sameMailbox = !!settings && !!legacy.imapUser && legacy.imapUser.trim().toLowerCase() === settings.address;
   const today_ = () => ({ instructions: st.instructions, support: st.support, support_capped: st.support_capped, automated: st.automated, ignored: st.ignored, too_large: st.too_large, unauth_mine: st.unauth_mine, ...(st.mine_refused ? { mine_refused: st.mine_refused, refused_why: st.refused_why } : {}), sent: st.sent, failed: st.failed, ...(settings?.images ? { images: st.images } : {}) });
@@ -1055,22 +1099,27 @@ export async function emailPass(
         if (mine && settings.members.length) {
           // v12.53: the images in the operator's own mail (authenticated above), when they switched images on. Written
           // beside the message before its own file; one that is taken is no longer said to be omitted.
+          // Files in: and its text attachments, the same way, with Files on. One that is taken (either kind) is no longer
+          // said to be omitted; the rest are said as before.
           let said = omitted;
           let pics: Record<string, unknown> = {};
+          const left = [...p.omitted];
+          const taken = (note: string | undefined) => { const at = note === undefined ? -1 : left.indexOf(note); if (at >= 0) left.splice(at, 1); };
           if (settings.images && p.images.length) {
             const took = await takeImages(dir + EMAIL_IN_DIR, id, p.images.map((im) => ({
               get: () => { const b = im.get(); return Promise.resolve(b ? { bytes: b } : { error: `it is larger than ${mb(IMAGE_MAX_BYTES)}, or not encoded the way mail encodes a file` }); },
             })), st.images);
             st.images += took.taken;
-            const left = [...p.omitted];
-            for (const name of took.images) {
-              const n = Number(/-(\d+)\.[a-z]+$/.exec(name)?.[1] ?? "0");
-              const at = n >= 1 ? left.indexOf(p.images[n - 1]?.note ?? "\u0000") : -1;
-              if (at >= 0) left.splice(at, 1);
-            }
-            said = left.length ? "\n\n" + left.map((o) => `[${o}]`).join("\n") : "";
+            for (const name of took.images) taken(p.images[Number(/-(\d+)\.[a-z]+$/.exec(name)?.[1] ?? "0") - 1]?.note);
             pics = { ...(took.images.length ? { images: took.images } : {}), ...(took.notes.length ? { image_notes: took.notes } : {}) };
           }
+          if (settings.files && p.files.length) {
+            const took = await takeFiles(dir + EMAIL_IN_DIR, id, p.files.map((f) => ({ ext: f.ext, get: () => Promise.resolve(f.get()) })), st.files_in ?? 0);
+            st.files_in = (st.files_in ?? 0) + took.taken;
+            for (const name of took.files) taken(p.files[Number(/-f(\d+)\.[a-z]+$/.exec(name)?.[1] ?? "0") - 1]?.note);
+            pics = { ...pics, ...(took.files.length ? { files: took.files } : {}), ...(took.notes.length ? { file_notes: took.notes } : {}) };
+          }
+          if (left.length !== p.omitted.length) said = left.length ? "\n\n" + left.map((o) => `[${o}]`).join("\n") : "";
           wrote = write(EMAIL_IN_DIR, {
             from: "email", message_id: id, author: p.from, author_name: p.from_name || p.from.split("@")[0], at: now.toISOString(), date: p.date,
             subject: p.subject, text: text + said, ...(p.html ? { was_html: true } : {}), ...pics,
@@ -1141,7 +1190,7 @@ export async function emailPass(
     }
   };
   /** Send one claimed request; false when the pass should stop (a passing failure, tried again next pass). */
-  const deliver = async (base: string, name: string, claimed: string, o: Record<string, unknown>, back: string, why: string | null, mail: () => { to: string[]; mime: string; id: string }, auto: boolean, onSent: () => void, ruledSha = ""): Promise<boolean> => {
+  const deliver = async (base: string, name: string, claimed: string, o: Record<string, unknown>, back: string, why: string | null, mail: () => { to: string[]; mime: string; id: string }, auto: boolean, onSent: () => void, ruledSha = "", ruledFileSha = ""): Promise<boolean> => {
     const out = why ? { ok: false as const, error: why } : await (async () => { const m = mail(); const r = await io.send(smtp, m.to, m.mime); return r.ok ? { ok: true as const, id: m.id } : r; })();
     // A permanent refusal (5xx) waits; a temporary one (4xx) is retried like any passing failure.
     if (!out.ok && !why && /^AUTH:\s*5\d\d\b/.test(out.error)) {
@@ -1163,7 +1212,7 @@ export async function emailPass(
     try {
       if (out.ok) {
         // v12.54: a picture that went by the rule is named in the receipt, as Telegram's and Discord's are.
-        fileIn(base, "sent", name, o, { courier: { at: now.toISOString(), outcome: "sent", detail: `Email message ${out.id}`, ...(auto ? { auto: true } : {}), ...(ruledSha ? { image_sha256: ruledSha, image_by: "rule" } : {}) } });
+        fileIn(base, "sent", name, o, { courier: { at: now.toISOString(), outcome: "sent", detail: `Email message ${out.id}`, ...(auto ? { auto: true } : {}), ...(ruledSha ? { image_sha256: ruledSha, image_by: "rule" } : {}), ...(ruledFileSha ? { file_sha256: ruledFileSha, file_by: "rule" } : {}) } });
         st.sent++; onSent();
         delete memo.refused;
         st.last_ok = now.toISOString();
@@ -1256,7 +1305,7 @@ export async function emailPass(
     if (!going || legacyHeld.includes(m.project) || unreadable.includes(m.project)) continue;
     staleClaims(m.outbox);
     const approved = `${m.outbox}/approved`;
-    const work: { name: string; src: string; claimed: string; o: Record<string, unknown>; auto: boolean; ruled?: { img: FrozenImage; sha256: string } }[] = [];
+    const work: { name: string; src: string; claimed: string; o: Record<string, unknown>; auto: boolean; ruled?: { img: FrozenImage; sha256: string }; ruledDoc?: { file: FrozenDoc; sha256: string } }[] = [];
     for (const name of sorted(approved)) {
       if (!nameOk(name)) continue;
       const src = `${approved}/${name}`;
@@ -1281,9 +1330,17 @@ export async function emailPass(
         // ticket for exactly this request (images.ts, ruledImage): then it goes with the picture PROMPIT froze.
         let ruled: { img: FrozenImage; sha256: string } | null = null;
         if (namesImage(o)) { ruled = await ruledImage(dir, settings.images, settings.images_auto, m.project, name, bytes, o); if (!ruled) continue; }
+        // Files: a file waits for a person unless Files is on in this courier's own copy and PROMPIT left a ticket for
+        // exactly this request (images.ts, ruledFile). Never the words alone.
+        let ruledDoc: { file: FrozenDoc; sha256: string } | null = null;
+        if (namesFile(o)) {
+          const goingDocs = work.filter((w) => w.auto && w.ruledDoc).length;
+          ruledDoc = await ruledFile(dir, settings.files === true, m.project, name, bytes, o, FILE_CAP_BYTES.email, "Email", (st.files ?? 0) + goingDocs);
+          if (!ruledDoc) continue;
+        }
         if (st.auto + work.filter((w) => w.auto).length >= settings.daily_cap) break;
         try { Deno.mkdirSync(approved, { recursive: true }); } catch { /* exists */ }
-        work.push({ name, src, claimed: `${approved}/${name}.sending`, o, auto: true, ...(ruled ? { ruled } : {}) });
+        work.push({ name, src, claimed: `${approved}/${name}.sending`, o, auto: true, ...(ruled ? { ruled } : {}), ...(ruledDoc ? { ruledDoc } : {}) });
       }
     }
     for (const w of work) {
@@ -1313,21 +1370,28 @@ export async function emailPass(
       const clip: null | { video: FrozenVideo } | { error: string } = why0 || !namesVideo(w.o) ? null
         : w.auto ? { error: "a video never goes without the operator's approval" }
         : await approvedVideo(dir, w.o, settings.videos === true, "Email", EMAIL_VIDEO_MAX_BYTES, st.videos ?? 0);
-      const why = why0 ?? (clip && "error" in clip ? clip.error : null) ?? (pic && "error" in pic ? pic.error : null);
+      // Files: the file an email carries: by approval the bytes PROMPIT froze then, by the auto path only those a ticket
+      // named when the request was taken; attached as an image is.
+      const docGot: null | { file: FrozenDoc } | { error: string } = why0 || !namesFile(w.o) ? null
+        : w.auto ? (w.ruledDoc ? { file: w.ruledDoc.file } : { error: "a file goes without the operator's approval only with PROMPIT's ticket" })
+        : await approvedFile(dir, w.o, settings.files === true, "Email", FILE_CAP_BYTES.email, st.files ?? 0);
+      const why = why0 ?? (docGot && "error" in docGot ? docGot.error : null) ?? (clip && "error" in clip ? clip.error : null) ?? (pic && "error" in pic ? pic.error : null);
       const image = pic && "img" in pic ? pic.img : undefined;
       const video = clip && "video" in clip ? clip.video : undefined;
+      const doc = docGot && "file" in docGot ? docGot.file : undefined;
       going = await deliver(m.outbox, w.name, w.claimed, w.o, w.auto ? w.src : `${approved}/${w.name}`, why, () => {
         const mid = newId();
-        return { to, id: mid, mime: buildMail({ from: settings.address, fromName: `PROMPIT @${m.address}`, to, subject, body: (t as { text: string }).text, messageId: mid, inReplyTo: ref?.msgid || undefined, references: ref?.references, date: now, image, video }) };
-      }, w.auto, () => { if (w.auto) st.auto++; if (video) st.videos = (st.videos ?? 0) + 1; }, w.ruled && image ? w.ruled.sha256 : "");
+        return { to, id: mid, mime: buildMail({ from: settings.address, fromName: `PROMPIT @${m.address}`, to, subject, body: (t as { text: string }).text, messageId: mid, inReplyTo: ref?.msgid || undefined, references: ref?.references, date: now, image, video, doc }) };
+      }, w.auto, () => { if (w.auto) st.auto++; if (video) st.videos = (st.videos ?? 0) + 1; if (doc) st.files = (st.files ?? 0) + 1; }, w.ruled && image ? w.ruled.sha256 : "", w.ruledDoc && doc ? w.ruledDoc.sha256 : "");
     }
   }
-  status.today = { ...today_(), ...(settings.videos ? { videos: st.videos ?? 0 } : {}) };
+  status.today = { ...today_(), ...(settings.videos ? { videos: st.videos ?? 0 } : {}), ...(settings.files ? { files: st.files ?? 0 } : {}) };
   status.last_ok = st.last_ok;
   // v12.53: what THIS courier does with images, so DEPLOY shows the running courier and not what it was asked.
   if (settings.images) status.images = true;
   if (settings.images_auto) status.images_auto = true;   // v12.54
   if (settings.videos) status.videos = true;   // v12.85, and its count today above
+  if (settings.files) status.files = true;   // Files, and its count today above
   return { state: st, messages, status };
 }
 

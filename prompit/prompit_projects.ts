@@ -7,10 +7,11 @@
 
 import { state, appendAlert, cleanPathInput, mutateState, projectRoot, chatKey } from "./prompit_state.ts";
 import { json, broadcast } from "./prompit_wire.ts";
-import { outboxList, outboxDecide, connectorGrantsFor, heldRows, heldDecide, heldTaskDir, parseOutboxItem, OUTBOX_NAME_RE, type DecideImage, type DecideVideo } from "./prompit_outbox.ts";
+import { outboxList, outboxDecide, connectorGrantsFor, heldRows, heldDecide, heldTaskDir, heldItems, parseOutboxItem, OUTBOX_NAME_RE, type DecideImage, type DecideVideo, type DecideFile } from "./prompit_outbox.ts";
+import { keepFileForCourier, sweepFilesFor, hasFileTicket, type PreparedOut } from "./prompit_outfiles.ts";
 import { readOutImage, freezeImage, sweepCourierImages, hasRuleTicket, IMAGE_MIME, IMAGE_SHA_RE, imageKind, type OutImage, readOutVideo, listOutVideo, keepVideoForCourier, type OutVideo } from "./prompit_images.ts";
 import { readFenceVerdict } from "./prompit_looptools.ts";
-import { propRunOf, propWorking } from "./prompit_run.ts";
+import { propRunOf, propWorking, outboxReads } from "./prompit_run.ts";
 import { projectRunHeld } from "./prompit_runs.ts";
 import { loopAudit } from "./prompit_record.ts";
 import { PORT, PREVIEW_PORT_BASE, PREVIEW_PORT_COUNT, SCRIPT_DIR, PROMPIT_VERSION } from "./prompit_config.ts";
@@ -31,6 +32,7 @@ import { telegramPendingRows, telegramAnswerDecide, slackPendingRows, slackAnswe
 import { deployDirs } from "./prompit_deploy.ts";
 import { judgeReminderRows, reminderWaitingRows, reminderSendDecide, approveReminderRequest, dropReminderTicket } from "./prompit_reminders.ts";
 import { loadProp } from "./prompit_propstate.ts";
+import { gifRecordingFor, courierKnowsGifs, sweepGifRecordings, GIF_OLD_COURIER } from "./prompit_gif.ts";
 
 /** v12.53: what reads the image an outbox request names, for the operator's own look and decision: the project's read
  *  rules as the read verb applies them (bait, credentials, deny-read:), then the file itself. Nothing is charged to a
@@ -39,6 +41,15 @@ export function outboxImageReader(root: string): (rel: string) => OutImage | { e
   let rules = parseEnforce("");
   try { rules = parseEnforce(readPrompit(root)); } catch { /* no rules file */ }
   return (rel) => readOutImage(root, rel, (r) => readFenceVerdict(rules, r, true, root)?.why ?? null);
+}
+
+/** Next version: what finds the recording of the page a request names as a GIF, for OUTBOX's list, its look and the
+ *  approval. Never the page itself: the picture is the recording PROMPIT made when a step wrote that very request. A courier
+ *  too old to know a GIF request would send its words alone, so with one installed the request cannot go, and says so. */
+export function outboxGifReader(project: string): (name: string, raw: string, page: string) => OutImage | { error: string } {
+  const courier = deployDirs().courier;
+  const old = !!courier && isDir(courier) && !courierKnowsGifs(courier);
+  return (name, raw, page) => old ? { error: GIF_OLD_COURIER } : gifRecordingFor(project, name, raw, page);
 }
 
 /** v12.85: what reads the video an outbox request names, for the operator's own look and decision: the same read rules,
@@ -76,10 +87,12 @@ export function outboxImageEndpoint(url: URL): Response {
   const src = held ? joinPath(heldTaskDir(project, Number(held[1])), held[2]) : safeTarget(root, `outbox/${name}`);
   if (!src || !isFile(src)) return json({ error: "no such pending request" }, 404);
   let parsed: ReturnType<typeof parseOutboxItem>;
-  try { parsed = parseOutboxItem(readTextCapped(src, 200_000)); } catch { return json({ error: "the request cannot be read" }, 400); }
-  if ("error" in parsed || parsed.item.kind === "notify" || !parsed.item.image) return json({ error: "this request names no image" }, 404);
-  const got = outboxImageReader(root)(parsed.item.image);
-  if ("error" in got) return json({ error: `its image ${parsed.item.image}: ${got.error}` }, 400);
+  let raw: string;
+  try { raw = readTextCapped(src, 200_000); parsed = parseOutboxItem(raw); } catch { return json({ error: "the request cannot be read" }, 400); }
+  if ("error" in parsed || parsed.item.kind === "notify" || !(parsed.item.image || parsed.item.gif)) return json({ error: "this request names no image" }, 404);
+  // Next version: a GIF's picture is its recording, found by the request's own file name and text.
+  const got = parsed.item.gif ? outboxGifReader(project)(held ? held[2] : name, raw, parsed.item.gif) : outboxImageReader(root)(parsed.item.image!);
+  if ("error" in got) return json({ error: parsed.item.gif ? `its GIF of ${parsed.item.gif}: ${got.error}` : `its image ${parsed.item.image}: ${got.error}` }, 400);
   return new Response(got.bytes as BodyInit, {
     status: 200,
     headers: {
@@ -118,7 +131,106 @@ export function outboxVideoEndpoint(url: URL): Response {
   });
 }
 
-export function outboxListEndpoint(url: URL): Response {
+/* ---- Files: what OUTBOX reads of the file a request names ------------------------------------------------------------
+ *
+ * Through the reader, never in this process (prompit_run.ts outboxReads: the project's read rules by name, then the
+ * reader child with the deny list; a refusal is audited, not charged). The list keeps what it read while the file is
+ * unchanged and settled, so OUTBOX does not start a reader for every file on every look; what is SHOWN for an approval
+ * (outboxFileEndpoint) and what is APPROVED (outboxDecideEndpoint) are read again, every time. */
+
+type FileRead = PreparedOut | { error: string };
+/** The list's memory: the file's identity when it was read (size, time, inode), and what the read made of it. */
+const listedFiles = new Map<string, { id: string; got: FileRead }>();
+const LISTED_FILES_MAX = 200;
+/** A file written this recently may still be being written: it is read again rather than remembered. */
+const LISTED_SETTLE_MS = 2_000;
+
+function fileIdentity(root: string, rel: string): string | null {
+  const abs = safeTarget(root, rel);
+  if (!abs) return null;
+  try {
+    const st = Deno.lstatSync(abs);
+    const t = st.mtime?.getTime() ?? 0;
+    if (!st.isFile || st.isSymlink || Date.now() - t < LISTED_SETTLE_MS) return null;
+    return `${abs}\u0000${st.size}\u0000${t}\u0000${st.ino ?? ""}`;
+  } catch { return null; }
+}
+
+/** The files the requests waiting in outbox/ and the held ones name, each read once through the reader (or remembered). */
+async function outboxFilesOf(project: string, root: string): Promise<Map<string, FileRead>> {
+  const rels = new Set<string>();
+  const add = (raw: string) => {
+    const p = parseOutboxItem(raw);
+    if ("item" in p && p.item.kind !== "notify" && p.item.kind !== "slack" && p.item.file) rels.add(p.item.file);
+  };
+  const dir = safeTarget(root, "outbox");
+  if (dir && isDir(dir)) {
+    try {
+      for (const e of Deno.readDirSync(dir)) {
+        if (!e.isFile || !OUTBOX_NAME_RE.test(e.name)) continue;
+        try { add(readTextCapped(joinPath(dir, e.name), 200_000)); } catch { /* unreadable: the list says so */ }
+      }
+    } catch { /* none */ }
+  }
+  for (const h of heldItems(project)) { try { add(readTextCapped(h.abs, 200_000)); } catch { /* the list says so */ } }
+  const out = new Map<string, FileRead>();
+  if (!rels.size) return out;
+  const reads = outboxReads(project, root, "OUTBOX's list");
+  for (const rel of rels) {
+    const id = fileIdentity(root, rel);
+    const known = id ? listedFiles.get(`${project}\u0000${rel}`) : undefined;
+    if (known && known.id === id) { out.set(rel, known.got); continue; }
+    const got = await reads.file(rel);
+    out.set(rel, got);
+    if (id) {
+      if (listedFiles.size >= LISTED_FILES_MAX) listedFiles.delete(listedFiles.keys().next().value!);
+      listedFiles.set(`${project}\u0000${rel}`, { id, got });
+    }
+  }
+  reads.done();
+  return out;
+}
+
+/** The request a pending name or a held key stands for, parsed; or why there is none. */
+function requestOf(project: string, root: string, name: string): ReturnType<typeof parseOutboxItem> | { missing: string; status: number } {
+  const held = /^held\/(\d{1,9})\/([^/]+)$/.exec(name);
+  if (!held && !OUTBOX_NAME_RE.test(name)) return { missing: "not an outbox file name", status: 400 };
+  if (held && !OUTBOX_NAME_RE.test(held[2])) return { missing: "not a held request", status: 400 };
+  const src = held ? joinPath(heldTaskDir(project, Number(held[1])), held[2]) : safeTarget(root, `outbox/${name}`);
+  if (!src || !isFile(src)) return { missing: "no such pending request", status: 404 };
+  try { return parseOutboxItem(readTextCapped(src, 200_000)); } catch { return { missing: "the request cannot be read", status: 400 }; }
+}
+
+/** Files: the file a pending (or held) request names, as the approve window shows it: read now, through the reader,
+ *  prepared as it would go (a page in its lock), with the hash of the bytes that would go, which the approval must name.
+ *  For a page, `text` is the Prop's page as read. A POST, though it changes nothing: each look starts a reader and may
+ *  write a read-wall line, which a navigation from a preview page must not be able to set off. */
+export async function outboxFileEndpoint(req: Request): Promise<Response> {
+  const body = await req.json().catch(() => ({} as Record<string, unknown>));
+  const project = String(body?.project ?? "");
+  const root = state().projects[project];
+  if (!root) return json({ error: "unknown project" }, 404);
+  const parsed = requestOf(project, root, String(body?.name ?? ""));
+  if ("missing" in parsed) return json({ error: parsed.missing }, parsed.status);
+  if ("error" in parsed || parsed.item.kind === "notify" || parsed.item.kind === "slack" || !parsed.item.file) return json({ error: "this request names no file" }, 404);
+  const reads = outboxReads(project, root, "OUTBOX's look at a file");
+  const got = await reads.file(parsed.item.file);
+  reads.done();
+  if ("error" in got) return json({ error: `its file ${parsed.item.file}: ${got.error}` }, 400);
+  return json({ ok: true, rel: got.rel, kind: got.kind, name: got.name, bytes: got.bytes.length, sha256: got.sha256, text: got.text, ...(got.link ? { link: true } : {}) });
+}
+
+/** Files: the list, with the files its requests name read through the reader first (outboxListEndpoint stays the one
+ *  that builds it). */
+export async function outboxListRoute(url: URL): Promise<Response> {
+  const project = String(url.searchParams.get("project") ?? "");
+  const root = state().projects[project];
+  if (!root) return outboxListEndpoint(url);
+  const files = await outboxFilesOf(project, root);
+  return outboxListEndpoint(url, (rel) => files.get(rel) ?? { error: "it could not be read" });
+}
+
+export function outboxListEndpoint(url: URL, file?: (rel: string) => PreparedOut | { error: string }): Response {
   const project = String(url.searchParams.get("project") ?? "");
   const root = state().projects[project];
   if (!root) return json({ error: "unknown project" }, 404);
@@ -128,11 +240,24 @@ export function outboxListEndpoint(url: URL): Response {
   // v12.85: and the video a request names, read the same way (one reader for the list and the held rows), its hash kept
   // while the file is unchanged.
   const videos = outboxVideoLister(root);
-  const list = outboxList(root, grants, outboxImageReader(root), videos);
+  // Next version: the recordings no waiting request names any more go first (decided, sent, rewritten, older than 7 days).
+  try { sweepGifRecordings(project, root); } catch { /* a sweep that fails keeps files, never loses one */ }
+  const gifs = outboxGifReader(project);
+  const list = outboxList(root, grants, outboxImageReader(root), videos, gifs, file);
   // v12.54: a request with an image is said to go out by itself only while the courier holds PROMPIT's ticket for
   // exactly those bytes. The rule alone is not enough: without the ticket the courier leaves it for the operator, and
   // the row offers them the approval it then needs.
   for (const row of list.pending) {
+    // Files: likewise a request with a file, only while the courier holds PROMPIT's ticket for exactly this request.
+    if (row.auto && row.file) {
+      let ticketed = false;
+      try {
+        const src = safeTarget(root, `outbox/${row.name}`), courier = deployDirs().courier;
+        ticketed = !!src && !!courier && hasFileTicket(courier, project, row.name, Deno.readFileSync(src));
+      } catch { /* unreadable: not ticketed */ }
+      if (!ticketed) delete row.auto;
+      continue;
+    }
     if (!row.auto || !row.image) continue;
     let ticketed = false;
     try {
@@ -146,7 +271,7 @@ export function outboxListEndpoint(url: URL): Response {
   // And Slack's, in the OUTBOX of Slack's default Prop.
   // Prop: Set a reminder when asked: a reminder request is judged by PROMPIT's record of exactly its bytes (judgeReminderRows),
   // and a reminder set by the reply rule whose send now waits for approval is a row of its own.
-  const held = heldRows(project, grants, running, outboxImageReader(root), videos);
+  const held = heldRows(project, grants, running, outboxImageReader(root), videos, gifs, file);
   judgeReminderRows(project, list.pending);
   judgeReminderRows(project, held);
   const hall = [...hallPendingRows(project, deployDirs().courier), ...telegramPendingRows(project, deployDirs().courier), ...slackPendingRows(project, deployDirs().courier), ...reminderWaitingRows(loadProp(project))];
@@ -170,6 +295,7 @@ export async function outboxDecideEndpoint(req: Request): Promise<Response> {
   // check for both doors, since a held request may name an image too.
   const picture: DecideImage = {
     read: outboxImageReader(root),
+    gif: outboxGifReader(project),
     shown: typeof body.image_sha256 === "string" && IMAGE_SHA_RE.test(body.image_sha256) ? body.image_sha256 : "",
     freeze: (img) => {
       const courier = deployDirs().courier;
@@ -188,6 +314,23 @@ export async function outboxDecideEndpoint(req: Request): Promise<Response> {
     read: outboxVideoReader(root),
     shown: typeof body.video_sha256 === "string" && IMAGE_SHA_RE.test(body.video_sha256) ? body.video_sha256 : "",
     freeze: (v) => keepVideoForCourier(deployDirs().courier, v, state().projects),
+  };
+  // Files: what checks, and keeps, the file a request names. `file_sha256` is the hash of the bytes the approve window
+  // showed (outboxFileEndpoint); the file is read again now, through the reader, and approved only if it is exactly those
+  // bytes, which are then frozen in the courier's own folder (keepFileForCourier).
+  let fileNow: FileRead | null = null;
+  if (decision === "approve") {
+    const p = requestOf(project, root, name);
+    if (!("missing" in p) && "item" in p && p.item.kind !== "notify" && p.item.kind !== "slack" && p.item.file) {
+      const reads = outboxReads(project, root, "OUTBOX's approval of a file");
+      fileNow = await reads.file(p.item.file);
+      reads.done();
+    }
+  }
+  const doc: DecideFile = {
+    read: () => fileNow ?? { error: "it was not read for this approval" },
+    shown: typeof body.file_sha256 === "string" && IMAGE_SHA_RE.test(body.file_sha256) ? body.file_sha256 : "",
+    freeze: (f) => keepFileForCourier(deployDirs().courier, f, () => sweepFilesFor(deployDirs().courier, state().projects)),
   };
   // v12.69 (S3): the hash of the request text the page showed (the list's `sha256`). A request in outbox/, or a held
   // one, is approved only for exactly that text. A hall's or Telegram's answer is PROMPIT's own words in the courier's
@@ -210,13 +353,15 @@ export async function outboxDecideEndpoint(req: Request): Promise<Response> {
       if (held) { try { Deno.removeSync(heldTaskDir(project, Number(held[1]))); } catch { /* it holds others */ } }
     })
     : name.startsWith("held/")
-    ? heldDecide(root, project, name, decision, String(body.note ?? ""), grants, running, picture, shownRequest, clip)
+    ? heldDecide(root, project, name, decision, String(body.note ?? ""), grants, running, picture, shownRequest, clip, doc)
     : name.startsWith("hall/") ? hallAnswerDecide(project, deployDirs().courier, name, decision)
     : name.startsWith("telegram/") ? telegramAnswerDecide(project, deployDirs().courier, name, decision)
     : name.startsWith("slack/") ? slackAnswerDecide(project, deployDirs().courier, name, decision)
-    : outboxDecide(root, name, decision, String(body.note ?? ""), grants, picture, shownRequest, clip);
+    : outboxDecide(root, name, decision, String(body.note ?? ""), grants, picture, shownRequest, clip, doc);
   if (!r.ok) return json({ error: r.error }, 400);
   if (isReminder && decision === "reject" && reqRaw !== null) dropReminderTicket(project, sha256HexSync(reqRaw));
+  // Next version: a decided request's recording is not needed any more (an approved GIF is frozen for the courier).
+  try { sweepGifRecordings(project, root); } catch { /* next time */ }
   loopAudit(project, `outbox-${decision}d`, `${name}${r.summary ? ` -> ${r.summary}` : ""}`);
   appendAlert(`outbox-${decision}d`, project, `${name}${r.summary ? `: ${r.summary}` : ""}`, "info");
   broadcast({ event: "OUTBOX_CHANGED", project });

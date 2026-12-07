@@ -7565,6 +7565,30 @@ before: a picture sent to a Prop is named and dropped, and a Prop cannot send on
   credential file, a file your rules fence, or anything that is not one of the four types
   is refused, and the Prop is told why while it can still fix it. In Telegram the text
   beside an image may be 950 characters.
+- **A GIF of a page.** Instead of an image, a request may name one page of its own project,
+  `"gif": "game/index.html"` (`.html` or `.htm`; on a `message`, a `telegram` and an
+  `email`; never beside an image or a video; never on a `notify` or to Slack). When a step
+  of Pump or a Prop writes the request, PROMPIT records the page with the render browser,
+  behind the same walls as a render: 24 fresh loads at 250 ms to 6 s of page time, in a
+  480 by 360 window, with nothing clicked or typed. Each of those loads gets one fixed
+  sequence for `Math.random` and `crypto.getRandomValues`, so a page drawn at random draws
+  the same picture in every frame (ordinary renders never get it). Page time is the
+  browser's own, and how evenly a page moves in it differs by browser build and system:
+  in tests timers moved evenly everywhere, while CSS animations and animation-frame loops
+  recorded smoothly on one system and in uneven steps, or hardly at all, on another. A
+  page whose motion runs on timers records most evenly. The frames become
+  one looping GIF of at most 256 colours; over 4 MB every second frame is dropped, and if
+  it is still over, the request is refused and the Prop is told why. The GIF is kept beside
+  PROMPIT (`.prompit_loop/<project>/gif/`), never in the project, until the request is
+  decided or sent, and 7 days at most. From then on it is a request with an image: the
+  Images switch and the second box decide, **view image** shows the recording, and what
+  you approve is those bytes. A step records one page, a run 6, and only where the render
+  self-test passed; a request written in Pep mode, moved, copied, or changed other than by
+  a step has no recording and cannot be approved. The record has a `gif` line (the page,
+  frames, bytes, the start of the SHA-256, seconds) or a `gif-refused` line with the
+  reason. A courier whose code is older than this would send the words without the GIF, so
+  until you press **update code** (DEPLOY, Courier) PROMPIT writes no such request into
+  `outbox/` and approves none.
 - **An image waits for you, unless you tick the second box (v12.54).** Even where you
   switched approval off, a request with an image waits in OUTBOX. Its row says **with an
   image**; **view image** shows it; and **approve** shows the picture in the question
@@ -8485,6 +8509,53 @@ sees a picture.
     and Discord's walls slow that down; nothing here stops it.
   - Tested against a stand-in Discord on Linux, never against the real Discord or on
     Windows.
+
+**Sending a file or a page.** A request in `outbox/` may name one text file instead of an image
+or a video (`"file": "notes/plan.md"`): `.txt`, `.md`, `.csv`, `.json`, `.html` or `.htm`, plain
+UTF-8 with no NUL, 5 MB at most. Discord, Telegram and Email each have their own **Files** tick, in
+the connector's window under DEPLOY, off by default; a channel Prop is told how to send one only
+while it is on. Slack stays text only, and a note to you carries no file. PROMPIT reads the file
+through the reader, under the project's read rules, and freezes its exact bytes for the courier,
+which checks them again before sending (Discord as an attachment, Telegram as a document, email as
+an attachment to your own addresses only), at most 10 a day per connector. A file goes the way its
+reply goes: where replies go without your approval, so does the file; otherwise it waits in OUTBOX,
+whose row says **with a file** (or **with a page**) and whose APPROVE window shows the whole text. A
+file whose text holds an outside address always waits for you, and so does every page. Press **update code** under DEPLOY,
+Courier, once before ticking Files: an older courier does not know files, so PROMPIT refuses the
+tick and the approval until it is updated; and until then a request that names a file is not put into
+`outbox/` at all (a step's write, a move or copy, Pep, or a held reply at its task's end), since the
+older courier's own rule could send its words alone. A page (`.html`, `.htm`) never goes as written: it goes
+as a **locked page**, PROMPIT's own outer page with no script, holding the Prop's page in a frame
+that may run its own script, draw and take keys, and nothing more. A locked page cannot load another
+file or anything from the network, move the tab, open a window, show `alert`, `confirm` or
+`prompt`, keep saved data after it is closed, or lock the pointer. A page that loads a file from
+its own folder (a script, a style sheet or a picture beside it) is refused, because that file would
+not go with it: put it inside the page.
+
+**A page always waits for you.** Whatever your rule for replies, a request that names a page
+(`.html` or `.htm`) waits in OUTBOX until you approve it, is never held for a task's end, and the
+courier refuses to send one without your approval on its own as well. The lock's policy says
+`webrtc 'block'`, but Chrome and Edge do not honour that word, so in those browsers a script in a
+locked page can still open a peer-to-peer connection to a server and send whatever the page holds,
+once someone opens it. The APPROVE window for a page says so above its text.
+
+**Text files people send.** The same **Files** tick also lets text files in. A `.txt`, `.md`,
+`.csv` or `.json` file that comes with a message is kept beside it in the Prop's `inbox/<app>/`
+when it is real text (UTF-8, no NUL byte, not empty), 4 MB at most, 4 a message and 40 a day per
+connector, counted apart from pictures. It is taken only from people who may already instruct that
+Prop, exactly as a picture is: a Discord channel's **Who may write** (a Prop channel or a hall),
+Telegram's list, your own authenticated email. A support channel, an issue desk and Slack never
+take one. PROMPIT names the file itself (`<message id>-f1.csv`); the sender's name decides only
+which of the four it is. The Prop is told where each file is under the message's quote and reads
+it with the read verb; PROMPIT never quotes a file's words. A message that came with a file is not
+tried as a quick answer. Each file handed to a task leaves one `file-in` line in the audit, with its
+size and the start of its SHA-256. Anything else that comes with a message is named and dropped, as
+before, and so is a file that is too large, not text, or past the counts, with one line under the
+quote that says why. Email keeps a text file only when its character set is UTF-8 or US-ASCII, and
+an email larger than the courier reads is not read at all, so a file in one is smaller than 4 MB.
+On Discord the file comes from Discord's attachment address, so the first time Files is on the
+courier needs a restart. A file is untrusted input, like a picture or a message's words: text in it
+can try to instruct the model, and a file can hold far more text than a message.
 
 ## 9g. Sealed rules and the record a task leaves
 

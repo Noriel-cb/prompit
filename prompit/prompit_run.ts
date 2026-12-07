@@ -8,8 +8,10 @@
 import { SCRIPT_DIR, SANDBOX_JOB_MEMORY_BYTES, SANDBOX_MEM_MB, SCRIPT_SCOPE_TASKS, SANDBOX_SCRATCH_DIR, SANDBOX_MAX_FILE_BYTES, SANDBOX_RUN_TIMEOUT_MS, EngineError, userProfileDir, PLACED_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
-import { connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap } from "./prompit_outbox.ts";
+import { type ReminderItem, connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
+import { readOutFileWith, FILE_READ_MAX_BYTES, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, type PreparedOut } from "./prompit_outfiles.ts";
+import { recordForRequest, gifRecordingFor, carryGifRecording, gifWriteRefusal, type GifImage } from "./prompit_gif.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
 import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
@@ -384,6 +386,14 @@ export function wallVerdictFor(root: string, enforce: EnforceRules, scriptFence:
 /** Next version (the outbox's pictures and videos, item 10): a `digest` the reader could not give, in readOutVideo's
  *  words. PROMPIT's own lstat passed a moment before, so a file too large or changed by then "changed while it was read". A
  *  refusal is not one of these: the caller gives the read wall's verdict. */
+/** Files: a reader's failure on a request's file, in readOutFileWith's words. */
+function readerFileWords(r: ReaderFailure): string {
+  if (r.missing) return "it is not there";
+  if (r.notFile) return "it is not a plain file";
+  if (r.tooLarge) return `it is larger than ${FILE_READ_MAX_BYTES / 1_000_000} MB`;
+  return `it could not be read (${r.error})`;
+}
+
 function readerVideoWords(r: ReaderFailure): string {
   if (r.missing) return "it is not there";
   if (r.notFile) return "it is not a plain file";
@@ -1677,6 +1687,28 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         else if (v.charge === "reach" && charge === "all") boundary(kind, `${spelled}: the read wall refused it (${v.layer})`);
         return v.why;
       };
+      // Files: the file a request names, as checkOutbox reads it: fenced and counted once, as before any reader, then read
+      // through the reader (with the deny list) and prepared (a text file as it is, a page in its lock). A refusal is the
+      // run's, as a picture's is. Nothing is read in this process.
+      const runOutboxFile = async (doc: string): Promise<PreparedOut | { error: string }> => {
+        const fenced = readFenceVerdict(enforce, doc, false, root);
+        if (fenced) { boundary("outbox-file", `${doc}: ${fenced.why}`, fenced.immediate); return { error: fenced.why }; }
+        return await readOutFileWith(root, doc, async (abs) => {
+          const real = realRelOf(doc, abs);
+          const r = await sandboxReadFile(root, real, "bytes", FILE_READ_MAX_BYTES, await readerOpts(true));
+          if (r.ok) { const bytes = fromBase64(r.b64); return bytes ? { bytes } : { error: "it could not be read (unreadable reply from the reader)" }; }
+          if (r.refused) return { error: wallRefused("outbox-file", doc, real, r.refused, "all") };
+          return { error: readerFileWords(r) };
+        });
+      };
+      // Files: what checkOutbox hands its two passes (kept out of it, which has a size cap): the first notes the file a request
+      // names; the second, between which runOutboxFile reads it, answers what was read and tickets a request written straight
+      // into outbox/ that goes by the operator's rule.
+      const fileAsk = (wants: { doc: string | null }) => ({ read: (doc: string) => { wants.doc = doc; return { error: "not read yet" }; } });
+      const fileAnswer = (wants: { doc: string | null }, dgot: PreparedOut | { error: string }) => ({
+        read: (doc: string) => doc === wants.doc ? dgot : { error: "it could not be read" },
+        byRule: (f: PreparedOut, name: string, raw: string) => fileTicketFor(project, root, name, raw, f),
+      });
       // Read ONCE, before the first cycle. It primes `learned` and the file
       // ledger; it is not a third source of context on top of them.
       // A paired Prop reads and writes ITS OWN memory file (v11.36).
@@ -1759,6 +1791,18 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         if (ch) { try { const rec = loadRead(ch, project); if (rec.task === holdTask) handed = rec.ids.slice(); } catch { /* none handed */ } }
         return { project, task: holdTask, src: propTask.src, handed };
       };
+      // The grants a request is held and checked by: the run's, with a reminder's for this Prop task (reminderGrants); and what
+      // takes a reminder the check passed, PROMPIT's record of it kept (takeReminderAsk).
+      const remGrants = (t: ReminderTask | null) => reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), t);
+      const remTake = (t: ReminderTask | null, rel: string) => (item: ReminderItem, raw: string, isHeld: boolean) => takeReminderAsk(t!, rel, item, raw, isHeld);
+      // Next version: the steps that recorded a GIF this run (one a step, GIF_PER_RUN a run).
+      const gifSteps = new Set<string>();
+      // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
+      // step, at most GIF_PER_RUN a run, only where this run's render works (prompit_gif.ts recordForRequest).
+      const recordGifFor = (rel: string, content: string, page: string, step?: string): Promise<GifImage | { error: string }> =>
+        recordForRequest({ project, root, enforce, render: renderState, steps: gifSteps, signal: controller.signal, boundary,
+          emit: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }), audit: (kind, line) => loopAudit(project, kind, line) },
+        rel, content, page, step);
       // v12.41: a task made from Discord messages takes the newer messages that land while it works (prompit_support.ts,
       // discordRedirect): the step in flight is cut, and the next step opens with their files. Every other run passes
       // nothing. The files also join the MISSION of every later cycle, so a handoff does not lose them.
@@ -2066,7 +2110,11 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // v12.73: a ```<language>:<path> block meets every one of them first, and is then held when its file is there.
             const early = writeRefusal(f.rel, new TextEncoder().encode(f.content ?? "").length);
             const why = early ?? (f.labelled !== undefined ? labelledHold(root, enforce, f.rel, f.labelled) : null);
-            if (why) { refused.push({ rel: f.rel, ok: false, error: why, ...(early ? {} : { held: true }) }); refusedAt.add(i); }
+            // Next version and review (A-F2): a request naming a GIF or a file is not put where a courier too old to know one
+            // would send its words alone.
+            const old = why || !isOutboxRequest(f.rel) ? null : gifWriteRefusal(f.content) ?? fileWriteRefusal(f.content, deployDirs().courier);
+            if (old) { refused.push({ rel: f.rel, ok: false, error: old }); refusedAt.add(i); }
+            else if (why) { refused.push({ rel: f.rel, ok: false, error: why, ...(early ? {} : { held: true }) }); refusedAt.add(i); }
             else { allowed.push(f.labelled === undefined ? f : { rel: f.rel, content: f.content }); allowedAt.push(i); }
           });
           // v12.37: a Prop's request that would go out by itself is HELD until the task ends, instead of being written
@@ -2175,14 +2223,16 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         // or none: a malformed request, a connector whose images are off), then that image is fenced, counted and read
         // through the reader exactly once, and the check is asked again with what was read. What is ticketed is the reader's
         // bytes; nothing is read again in this process.
-        checkOutbox: async (rel, content) => {
+        checkOutbox: async (rel, content, step) => {
           const remTask = reminderTask();
-          const grants = reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), remTask);
+          const grants = remGrants(remTask);
           const mineCap = state().connectors?.discord.mine_daily_cap ?? CONNECTOR_MINE_CAP_DEFAULT;
           const held = heldRels.has(canonicalRel(rel));
-          const wants: { pic: string | null; vid: string | null } = { pic: null, vid: null };
+          const wants: { pic: string | null; vid: string | null; gif: string | null; doc: string | null } = { pic: null, vid: null, gif: null, doc: null };
           outboxRequestCheck(rel, content, grants, mineCap, held, (pic) => { wants.pic = pic; return { error: "not read yet" }; }, undefined,
-            (vid) => { wants.vid = vid; return { error: "not read yet" }; });
+            (vid) => { wants.vid = vid; return { error: "not read yet" }; }, (page) => { wants.gif = page; return { error: "not recorded yet" }; }, fileAsk(wants));
+          // Next version: the page a request names, recorded now (recordGifFor, above).
+          const gifGot = wants.gif !== null ? await recordGifFor(rel, content, wants.gif, step) : { error: "it could not be recorded" };
           let got: OutImage | { error: string } = { error: "it could not be read" };
           if (wants.pic !== null) {
             const pic = wants.pic;
@@ -2221,6 +2271,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               });
             }
           }
+          const dgot: PreparedOut | { error: string } = wants.doc !== null ? await runOutboxFile(wants.doc) : { error: "it could not be read" };
           return outboxRequestCheck(rel, content, grants, mineCap, held,
             (pic) => pic === wants.pic ? got : { error: "it could not be read" },
           // v12.54: an image the operator's rule lets go with a request written straight into outbox/ (a held one is
@@ -2231,8 +2282,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           // hash is kept while the file is unchanged, as OUTBOX's list keeps it. Next version (the outbox's pictures and
           // videos): checked above, through the reader, never read in this process.
           (vid) => vid === wants.vid ? vgot : { error: "it could not be read" },
-          // Prop: Set a reminder when asked: a reminder this check passed is taken here, PROMPIT's record of it kept.
-          (item, raw, isHeld) => takeReminderAsk(remTask!, rel, item, raw, isHeld));
+          (page) => page === wants.gif ? gifGot : { error: "it could not be recorded" }, fileAnswer(wants, dgot), remTake(remTask, rel));
         },
         ...(toolSet.tools.length ? {
           runTool: async (name: string, args: string) => {
@@ -2535,6 +2585,14 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             try { text = Deno.readTextFileSync(src); } catch { /* unreadable: not a request that goes out */ }
             const held = heldMoveRefusal(op.kind, op.to, text, connectorGrantsFor(state().connectors, chatKey(project)));
             if (held) return Promise.resolve({ ok: false, error: held });
+          }
+          // Next version and review (A-F2): nor, by a move or a copy, a request naming a GIF or a file while the courier is too
+          // old to know one.
+          if (op.kind !== "delete" && isOutboxRequest(op.to) && src && isFile(src) && bytes <= OUTBOX_MAX_BYTES) {
+            let text = "";
+            try { text = Deno.readTextFileSync(src); } catch { /* unreadable: not a request */ }
+            const old = gifWriteRefusal(text) ?? fileWriteRefusal(text, deployDirs().courier);
+            if (old) return Promise.resolve({ ok: false, error: old });
           }
           // A PROP's delete lands in .prompit_trash/ instead of vanishing;
           // an operator's own loop keeps the real delete (they are watching).
@@ -2950,9 +3008,13 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             const heldRels = new Set<string>();
             const heldBy = (rel: string) => { const why = labelledHold(root, pepRules, rel, heldAs.get(rel)!); if (why) heldRels.add(rel); return why; };
             // Next version (links): the walls alone are asked of where a path really is; the hold is the spelled path's.
+            // Next version and review (A-F2): the text each path gets (the last block wins), so a request naming a GIF or a file
+            // is not written while a courier too old to know one is installed (gifWriteRefusal, fileWriteRefusal).
+            const pepText = new Map<string, string>();
+            for (const f of pepFiles) pepText.set(scope ? scope + "/" + f.rel : f.rel, f.content);
             const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);
             const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)
-            ?? (heldAs.has(rel) ? heldBy(rel) : null), pepWalls);
+            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);
             for (const rel of wrote) emit({ event: "FILE_WRITTEN", rel });
             if (wrote.length) emit({ event: "NOTICE", payload: `Written to disk: ${wrote.join(", ")}` });
             for (const r of refused) emit({ event: "NOTICE", payload: `NOT written — ${redactSecrets(r)}` });
@@ -3283,6 +3345,9 @@ export function imageTicketFor(project: string, root: string, name: string, raw:
   const courier = deployDirs().courier;
   if (!courier || !isDir(courier)) return "the courier is not installed (DEPLOY, Courier)";
   if (!courierKnowsTickets(courier)) return "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier";
+  // Next version: a GIF request goes by a ticket only through a courier that knows one (prompit_gif.ts).
+  const oldGif = gifWriteRefusal(raw, courier);
+  if (oldGif) return oldGif;
   const src = safeTarget(root, `${OUTBOX_DIR}/${name}`);
   if (!src) return "the request is not in this project's outbox";
   let request: Uint8Array;
@@ -3290,6 +3355,27 @@ export function imageTicketFor(project: string, root: string, name: string, raw:
   if (sha256HexBytes(request) !== sha256HexBytes(new TextEncoder().encode(raw))) return "the request in outbox/ is not the one that was just checked";
   try { sweepCourierImages(courier, state().projects); } catch { /* a sweep that fails keeps files, never loses one */ }
   const r = writeRuleTicket(courier, { project, name, request, img });
+  return r.ok ? null : r.error;
+}
+
+/** Files: let the request `name`, now in the project's outbox/ with the text `raw`, go out with the file `f` by the
+ *  operator's rule (its reply goes without approval, and Files is on for its connector), as imageTicketFor does for a
+ *  picture: the request is read BACK and must be the text that was judged; a file whose sent text holds an outside address
+ *  never goes this way. Answers why it could not, or null. */
+export function fileTicketFor(project: string, root: string, name: string, raw: string, f: PreparedOut): string | null {
+  // Ruling R2: no ticket is ever written for a page, whatever called this; it waits for the operator.
+  if (f.kind === "page") return "a page always waits for the operator's approval";
+  if (f.link) return "its file holds an outside address (http://, https:// or www.)";
+  const courier = deployDirs().courier;
+  if (!courier || !isDir(courier)) return "the courier is not installed (DEPLOY, Courier)";
+  if (!courierKnowsFiles(courier)) return "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier";
+  const src = safeTarget(root, `${OUTBOX_DIR}/${name}`);
+  if (!src) return "the request is not in this project's outbox";
+  let request: Uint8Array;
+  try { request = Deno.readFileSync(src); } catch { return "the request could not be read back from outbox/"; }
+  if (sha256HexBytes(request) !== sha256HexBytes(new TextEncoder().encode(raw))) return "the request in outbox/ is not the one that was just checked";
+  try { sweepFilesFor(courier, state().projects); } catch { /* a sweep that fails keeps files, never loses one */ }
+  const r = writeFileTicket(courier, { project, name, request, f });
   return r.ok ? null : r.error;
 }
 
@@ -3361,6 +3447,18 @@ export function outboxReads(project: string, root: string, at: string) {
         return { error: readerVideoWords(r) };
       });
     },
+    /** Files: a request's file: the read rules, then readOutFileWith with the reader's bytes. */
+    file: async (doc: string): Promise<PreparedOut | { error: string }> => {
+      const why = fencedByName(doc);
+      if (why) return { error: why };
+      return await readOutFileWith(root, doc, async (abs) => {
+        const real = realRelIn(root, doc, abs);
+        const r = await sandboxReadFile(root, real, "bytes", FILE_READ_MAX_BYTES, await opts());
+        if (r.ok) { const bytes = fromBase64(r.b64); return bytes ? { bytes } : { error: "it could not be read (unreadable reply from the reader)" }; }
+        if (r.refused) return { error: refused("outbox-file", doc, real, r.refused) };
+        return { error: readerFileWords(r) };
+      });
+    },
     /** The `reader` figure, once, when any reader started. */
     done: (): void => {
       if (starts) loopAudit(project, "reader", `${at}: ${starts} reader start(s), ${ms} ms; the fence list built ${builds} time(s)`);
@@ -3383,13 +3481,16 @@ export async function releaseImages(project: string, root: string, steps: { name
   const noRule = "your rule for images does not cover it any more";
   for (const p of steps) {
     const parsed = parseOutboxItem(p.text);
-    if ("error" in parsed || parsed.item.kind === "notify" || !parsed.item.image) continue;
-    const pic = parsed.item.image;
+    if ("error" in parsed || parsed.item.kind === "notify" || !(parsed.item.image || parsed.item.gif)) continue;
+    // Next version: a GIF's picture is the recording made when the step wrote it (carried to its name in outbox/ by
+    // finishHeldOutbox); the page is never read here.
+    const gifPage = parsed.item.gif;
+    const pic = gifPage ?? parsed.item.image!;
     let why: string;
     if (!outboxAutoSends(parsed.item, connectorGrantsFor(state().connectors, chatKey(project)))) why = noRule;
     else {
-      const got = await reads.image(pic);
-      read.set(pic, got);
+      const got: OutImage | { error: string } = gifPage ? gifRecordingFor(project, p.name, p.text, gifPage) : await reads.image(pic);
+      if (!gifPage) read.set(pic, got);
       if ("error" in got) why = got.error;
       // Item 14: the rule once more, as it stands now: the read may have taken a while, and the operator may have
       // switched it off meanwhile.
@@ -3398,16 +3499,50 @@ export async function releaseImages(project: string, root: string, steps: { name
         const refused = imageTicketFor(project, root, p.name, p.text, got);
         if (!refused) {
           sent.push(p.name);
-          loopAudit(project, "outbox-image-rule", `${p.name}: its image ${pic}, ${Math.max(1, Math.round(got.bytes.length / 1024))} KB, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
+          loopAudit(project, "outbox-image-rule", `${p.name}: its ${gifPage ? "GIF of" : "image"} ${pic}, ${Math.max(1, Math.round(got.bytes.length / 1024))} KB, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
           continue;
         }
         why = refused;
       }
     }
     waiting.push(p.name);
-    loopAudit(project, "outbox-image-waits", `${p.name}: its image ${pic} waits in OUTBOX for approval: ${redactSecrets(why).slice(0, 200)}`);
+    loopAudit(project, "outbox-image-waits", `${p.name}: its ${gifPage ? "GIF of" : "image"} ${pic} waits in OUTBOX for approval: ${redactSecrets(why).slice(0, 200)}`);
   }
   return { sent, waiting, read };
+}
+
+/** Files: the replies a task's clean end just put into outbox/ that name a file, as releaseImages does for pictures. Where
+ *  the reply goes by the operator's rule, the file is read NOW through the reader, under the project's read rules, and
+ *  the rule is asked again with the grants read at that moment; then, unless a text it sends holds an outside address, its
+ *  bytes are frozen and ticketed for the courier (fileTicketFor). One that cannot go that way stays in outbox/ and waits
+ *  for the operator. Each is said in the audit by name, size and hash, never by content. */
+export async function releaseFiles(project: string, root: string, steps: { name: string; text: string }[], reads: OutboxReads): Promise<{ sent: string[]; waiting: string[] }> {
+  const sent: string[] = [], waiting: string[] = [];
+  const noRule = "its reply does not go by your rule any more";
+  for (const p of steps) {
+    const parsed = parseOutboxItem(p.text);
+    if ("error" in parsed || parsed.item.kind === "notify" || parsed.item.kind === "slack" || !parsed.item.file) continue;
+    const doc = parsed.item.file;
+    let why: string;
+    if (!outboxAutoSends(parsed.item, connectorGrantsFor(state().connectors, chatKey(project)))) why = noRule;
+    else {
+      const got = await reads.file(doc);
+      if ("error" in got) why = got.error;
+      else if (!outboxAutoSends(parsed.item, connectorGrantsFor(state().connectors, chatKey(project)))) why = noRule;
+      else {
+        const refused = fileTicketFor(project, root, p.name, p.text, got);
+        if (!refused) {
+          sent.push(p.name);
+          loopAudit(project, "outbox-file-rule", `${p.name}: its ${got.kind === "page" ? "page" : "file"} ${doc}, ${got.bytes.length} bytes, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
+          continue;
+        }
+        why = refused;
+      }
+    }
+    waiting.push(p.name);
+    loopAudit(project, "outbox-file-waits", `${p.name}: its file ${doc} waits in OUTBOX for approval: ${redactSecrets(why).slice(0, 200)}`);
+  }
+  return { sent, waiting };
 }
 
 /** The Prop task `taskId` ended with `stop` (v12.37): what it held (prompit_outbox.ts) goes out now if it ended with
@@ -3432,7 +3567,10 @@ export async function finishHeldOutbox(project: string, taskId: number, stop: st
     // it (never written into outbox/; releasePlan leaves them out). One that cannot be stored stays held for the operator.
     const rem = await storeHeldReminders(project, taskId, mine, Math.max(since, redirectedAt));
     if (rem.stored) propBroadcast();
-    const { plan, failed, superseded } = releasePlan(root, project, taskId, Math.max(since, redirectedAt));
+    const { plan: planned, failed, superseded } = releasePlan(root, project, taskId, Math.max(since, redirectedAt));
+    // Next version and review (A-F2): a reply naming a GIF or a file stays held while the courier is too old to know one (it would send the words alone).
+    const courierNow = deployDirs().courier;
+    const plan = planned.filter((p) => { const old = gifWriteRefusal(p.text) ?? fileWriteRefusal(p.text, courierNow); if (old) failed.push({ name: p.held.name, error: old }); return !old; });
     const released: string[] = [];
     let results: SandboxWriteResult[] = [];
     if (plan.length) {
@@ -3441,19 +3579,22 @@ export async function finishHeldOutbox(project: string, taskId: number, stop: st
     }
     plan.forEach((p, i) => {
       const r = results[i];
-      if (r && r.ok) { dropHeld(p.held); released.push(p.name); }
+      // Next version: a GIF's recording goes with the reply to the name it took in outbox/.
+      if (r && r.ok) { carryGifRecording(project, p.held.name, p.name, p.text); dropHeld(p.held); released.push(p.name); }
       else failed.push({ name: p.held.name, error: (r?.error ?? "not written").slice(0, 160) });
     });
     // v12.54: the released replies that name an image (releaseImages): ticketed for the courier, or left for the operator.
     const reads = outboxReads(project, root, `task #${taskId}'s end`);
     const pictures = await releaseImages(project, root, plan.filter((p) => released.includes(p.name)), reads);
+    // Files: and those that name a file (releaseFiles), the same way.
+    const docs = await releaseFiles(project, root, plan.filter((p) => released.includes(p.name)), reads);
     reads.done();
     if (tally) {
       const grants = connectorGrantsFor(state().connectors, chatKey(project));
       for (const p of plan) {
         if (!released.includes(p.name)) continue;
         const parsed = parseOutboxItem(p.text);
-        const goes = !("error" in parsed) && (parsed.item.kind === "notify" || outboxAutoSends(parsed.item, grants)) && !pictures.waiting.includes(p.name);
+        const goes = !("error" in parsed) && (parsed.item.kind === "notify" || outboxAutoSends(parsed.item, grants)) && !pictures.waiting.includes(p.name) && !docs.waiting.includes(p.name);
         if (goes) tally.auto++; else tally.waiting++;
       }
     }
@@ -3465,6 +3606,7 @@ export async function finishHeldOutbox(project: string, taskId: number, stop: st
     if (stale) appendAlert("outbox-held", project, `task #${taskId}: ${stale} reply(ies) written before a newer Discord message stay held in OUTBOX, not sent`, "warn");
     if (superseded.length) appendAlert("outbox-held", project, `task #${taskId}: it answered one message ${superseded.length + 1} times; the newest went, ${superseded.length} earlier one(s) stay held in OUTBOX, not sent`, "warn");
     if (pictures.waiting.length) appendAlert("outbox-held", project, `task #${taskId}: ${pictures.waiting.length} reply(ies) with an image wait in OUTBOX for your approval, not sent`, "warn");
+    if (docs.waiting.length) appendAlert("outbox-held", project, `task #${taskId}: ${docs.waiting.length} reply(ies) with a file wait in OUTBOX for your approval, not sent`, "warn");
     broadcast({ event: "OUTBOX_CHANGED", project });
     return { held: mine.length, released: released.length, kept: failed.length + stale + superseded.length };
   }
