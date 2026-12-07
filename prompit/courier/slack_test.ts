@@ -169,6 +169,44 @@ Deno.test("slack: an approved answer goes to the DM of the message it answers, e
   } finally { cleanup(); }
 });
 
+Deno.test("slack (Prop: Set a reminder when asked): a reminder goes from slack-out only, into the DM the courier keeps with the one person it is for while listed, escaped; by the rule only with approval off, no link, within the cap", async () => {
+  forgetSlackAuth();
+  const { dir, settings, outbox, cleanup } = setup();
+  try {
+    const f = fakeSlack({ D0ME: [], D0YOU: [] });
+    const first = await slackPass(dir, settings, TOKEN, undefined, NOW, f.call, allowed);
+    assertEquals(first.state.dms[YOU], "D0YOU", "VALIDITY: the courier keeps that person's DM");
+    const ap = dir + SLACK_OUT_DIR + "/approved/";
+    Deno.mkdirSync(ap, { recursive: true });
+    const rem = (o: Record<string, unknown> = {}) => JSON.stringify({ kind: "reminder", to: "slack", person: YOU, text: "Reminder: <!channel> pay rent", decided: "approve", decided_by: "operator", project: "proj", reminder: 1, ...o });
+    Deno.writeTextFileSync(ap + "rem-0a1b2c3d-1-100.json", rem());
+    Deno.writeTextFileSync(ap + "rem-0a1b2c3d-2-100.json", rem({ person: STRANGER }));
+    Deno.writeTextFileSync(ap + "rem-0a1b2c3d-3-100.json", rem({ decided_by: "rule" }));
+    Deno.writeTextFileSync(outbox + "/r.json", rem({ text: "FROM-OUTBOX" }));
+    // A DM the courier still keeps with someone taken off the list since: never used for a reminder.
+    const r = await slackPass(dir, { ...settings, auto_send: true }, TOKEN, { ...first.state, dms: { ...first.state.dms, [STRANGER]: "D0STRANGER" } }, NOW, f.call, allowed);
+    const posts = f.calls.filter((c) => c.method === "chat.postMessage").map((c) => c.args);
+    assertEquals(posts, [
+      { channel: "D0YOU", text: "Reminder: &lt;!channel&gt; pay rent", mrkdwn: "false", unfurl_links: "false", unfurl_media: "false" },
+      { channel: "D0YOU", text: "Reminder: &lt;!channel&gt; pay rent", mrkdwn: "false", unfurl_links: "false", unfurl_media: "false" },
+    ], "the operator's and the rule's, in that person's DM, escaped");
+    let failed: string[] = [];
+    try { failed = [...Deno.readDirSync(dir + SLACK_OUT_DIR + "/failed")].map((e) => e.name).sort(); } catch { /* none */ }
+    assertEquals(failed, ["rem-0a1b2c3d-2-100.json"], "someone not on the list");
+    assertEquals([r.state.auto >= 1, JSON.stringify(f.calls).includes("FROM-OUTBOX")], [true, false], "the rule's counted; nothing from a Prop's outbox");
+    for (const [why, o, s] of [
+      ["approval on", {}, { auto_send: false }],
+      ["a link", { text: "Reminder: https://x.example" }, { auto_send: true }],
+      ["the cap", {}, { auto_send: true, daily_cap: 0 }],
+    ] as [string, Record<string, unknown>, Partial<SlackSettings>][]) {
+      Deno.writeTextFileSync(ap + "rem-0a1b2c3d-9-100.json", rem({ decided_by: "rule", ...o }));
+      const fx = fakeSlack({ D0ME: [], D0YOU: [] });
+      await slackPass(dir, { ...settings, ...s }, TOKEN, r.state, NOW, fx.call, allowed);
+      assertEquals(fx.calls.filter((c) => c.method === "chat.postMessage").length, 0, why);
+    }
+  } finally { cleanup(); }
+});
+
 Deno.test("slack: under the operator's rule a Prop's own messages go by themselves within the daily cap, never with a link, a picture or a video, labelled by the courier", async () => {
   forgetSlackAuth();
   const { dir, outbox, cleanup } = setup();

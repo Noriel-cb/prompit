@@ -45,7 +45,16 @@ export interface TelegramItem { kind: "telegram"; text: string; reply_to?: strin
 /** A Slack message in the operator's DM with their app, as Telegram's: to the DM of the message it answers (`reply_to`), or
  *  to the first person on the list. Text only for now: the parse refuses an image or a video. */
 export interface SlackItem { kind: "slack"; text: string; reply_to?: string; image?: never; video?: never }
-export type OutboxItem = EmailItem | MessageItem | NotifyItem | TelegramItem | SlackItem;
+/** Prop: Set a reminder when asked. The Prop names the message it was asked in (`reply_to`), the words, and exactly one time:
+ *  minutes from now, a local date and time, or a local time every day. Who it goes to and where are never in it: PROMPIT takes
+ *  them from its own record of that message (prompit_reminders.ts). Never an image, a video or a file. */
+export interface ReminderItem { kind: "reminder"; reply_to: string; text: string; in_minutes?: number; at?: string; daily?: string; image?: never; video?: never }
+export type OutboxItem = EmailItem | MessageItem | NotifyItem | TelegramItem | SlackItem | ReminderItem;
+
+/** A reminder's `in_minutes`: a whole number from 1 to this (366 days). */
+export const REMINDER_MINUTES_MAX = 527_040;
+/** Why a reminder request is refused outside a Prop task that may set one: the words the model and OUTBOX read. */
+export const REMINDER_NOT_HERE = "a reminder is set only by a Prop task started by a Discord, Telegram, Slack or email message, while that Prop's Self-scheduling is on";
 
 /** v12.53: the longest text of a Telegram message that carries an image. Telegram allows a caption 1,024 characters, and
  *  the courier puts the Prop's address in front (courier/telegram.ts TELEGRAM_CAPTION_TEXT_MAX; pinned by a test). */
@@ -136,7 +145,8 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
     if (!/^\d{1,20}$/.test(reply_to)) return { error: "reply_to is not a Slack message ID (the number in its inbox/slack/ file name)" };
     return { item: { kind: "slack", text: t.text, reply_to } };
   }
-  if (o.kind !== "email") return { error: `kind must be "email", "message", "notify", "telegram" or "slack" (got ${JSON.stringify(o.kind)})` };
+  if (o.kind === "reminder") return parseReminder(o);
+  if (o.kind !== "email") return { error: `kind must be "email", "message", "notify", "telegram", "slack" or "reminder" (got ${JSON.stringify(o.kind)})` };
   const toRaw = Array.isArray(o.to) ? o.to : [o.to];
   const to = toRaw.map((t) => String(t ?? "").trim()).filter(Boolean);
   // v12.50: no `to` at all is the operator, under Email (judged by outboxGrantVerdict, sent by the courier's Email).
@@ -164,6 +174,45 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
   return { item };
 }
 
+/** A reminder request's shape (Prop: Set a reminder when asked): the message it was asked in, the words as a message's are
+ *  (outboxText), and exactly one time. Whether the time is in range is judged against the clock where the request is taken
+ *  (prompit_reminders.ts, reminderDueAt); here only its form. */
+function parseReminder(o: Record<string, unknown>): { item: ReminderItem } | { error: string } {
+  const given = (v: unknown) => v !== undefined && v !== null && v !== "";
+  if (given(o.image) || given(o.video) || given(o.file)) return { error: 'a reminder carries no image, video or file: leave "image", "video" and "file" out' };
+  const reply_to = typeof o.reply_to === "string" || typeof o.reply_to === "number" ? String(o.reply_to).trim() : "";
+  if (!/^(?:\d{1,20}|e\d{1,15})$/.test(reply_to)) return { error: "reply_to must be the message_id of the message that asked for the reminder" };
+  const t = outboxText(o.text);
+  if ("error" in t) return t;
+  const forms = ["in_minutes", "at", "daily"].filter((k) => given(o[k]));
+  if (forms.length !== 1) return { error: `a reminder names exactly one time: "in_minutes", "at" or "daily" (got ${forms.length ? forms.join(" and ") : "none"})` };
+  if (forms[0] === "in_minutes") {
+    const n = o.in_minutes;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > REMINDER_MINUTES_MAX) return { error: `in_minutes must be a whole number from 1 to ${REMINDER_MINUTES_MAX}` };
+    return { item: { kind: "reminder", reply_to, text: t.text, in_minutes: n } };
+  }
+  if (forms[0] === "at") {
+    const at = typeof o.at === "string" ? o.at.trim() : "";
+    if (!reminderDateOf(at)) return { error: 'at must be a real local date and time, written "YYYY-MM-DD HH:MM"' };
+    return { item: { kind: "reminder", reply_to, text: t.text, at } };
+  }
+  const daily = typeof o.daily === "string" ? /^([0-9]{1,2}):([0-9]{2})$/.exec(o.daily.trim()) : null;
+  if (!daily || Number(daily[1]) > 23 || Number(daily[2]) > 59) return { error: 'daily must be a local time, written "HH:MM" (00:00 to 23:59)' };
+  return { item: { kind: "reminder", reply_to, text: t.text, daily: daily[1].padStart(2, "0") + ":" + daily[2] } };
+}
+
+/** A reminder's "YYYY-MM-DD HH:MM" as the machine's local time, epoch ms, or null when it is not a real date and time
+ *  (2026-02-30, 25:00). PURE but for the machine's time zone. */
+export function reminderDateOf(at: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})$/.exec(at);
+  if (!m) return null;
+  const [y, mo, d, h, mi] = m.slice(1).map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null;
+  const t = new Date(y, mo - 1, d, h, mi, 0, 0);
+  if (t.getFullYear() !== y || t.getMonth() !== mo - 1 || t.getDate() !== d) return null;
+  return t.getTime();
+}
+
 /** What one project may use of the connectors (v12.6): Discord on or off, its
  *  destinations, and the names granted to this project. From the state, by
  *  the project's chatKey, through connectorGrantsFor, the one owner. */
@@ -184,6 +233,11 @@ export interface ConnectorGrants {
   /** v12.85: the connectors the operator switched videos on for. Absent = none: a request that names a video is refused.
    *  There is no `videos_auto`, on purpose: a video always waits for a person (outboxAutoSends). */
   videos?: { discord?: true; telegram?: true; email?: true };
+  /** Prop: Set a reminder when asked. Only in a Prop task's own run, from a task its source lets set one, with the Prop's
+   *  Self-scheduling on (prompit_reminders.ts, reminderGrants): whether the reply rule of the connector it was asked in lets
+   *  a reply go without approval now, and the check of who, where, how many and when. Absent everywhere else: a reminder
+   *  is then refused (REMINDER_NOT_HERE), and OUTBOX judges one by PROMPIT's own record of it. */
+  reminder?: { auto: (item: ReminderItem) => boolean; check: (item: ReminderItem) => string | null };
 }
 
 export function connectorGrantsFor(conn: ConnectorsState | null | undefined, projectKey: string | null): ConnectorGrants {
@@ -218,6 +272,7 @@ export function connectorGrantsFor(conn: ConnectorsState | null | undefined, pro
  *  (v12.6). Email is not a connector and is not judged here: the courier's
  *  own allowlist decides it, as before. */
 export function outboxGrantVerdict(item: OutboxItem, g: ConnectorGrants): string | null {
+  if (item.kind === "reminder") return g.reminder ? g.reminder.check(item) : REMINDER_NOT_HERE;
   // v12.85: the parse refuses both at once; an item made anywhere else is refused here all the same.
   if (item.kind !== "notify" && item.image && item.video) return "a request carries one image or one video, never both";
   // v12.50: an email in a thread of the operator's is the Email connector's, so it needs Email on for this project.
@@ -309,6 +364,8 @@ export function outboxAutoSends(item: OutboxItem, g: ConnectorGrants): boolean {
   // picture first. (goesOutByItself, isHoldable and the OUTBOX row all ask here; the courier refuses one on its own too.)
   // v12.54: unless they switched that on for this connector's images as well; then the text decides, as below.
   if (item.kind !== "notify" && item.image && !imageGoesByRule(item, g)) return false;
+  // A reminder is set without the operator under the rule a reply in its connector goes by, never with a link.
+  if (item.kind === "reminder") return !!g.reminder?.auto(item) && !NOTIFY_LINK_RE.test(item.text);
   // v12.50: a Telegram message goes by itself under the operator's rule for Telegram, never with a link.
   if (item.kind === "telegram") return !!g.telegram?.auto && !NOTIFY_LINK_RE.test(item.text);
   // A Slack message, likewise under the operator's rule for Slack.
@@ -335,6 +392,9 @@ export function outboxRequestCheck(
   // v12.85 (review): or as OUTBOX's list reads it (its size and hash, kept while the file is unchanged), so a run does not
   // read and hash the same video again on every write of a request.
   video?: (rel: string) => OutVideo | ListedVideo | { error: string },
+  // Prop: Set a reminder when asked: what takes a reminder this check passed (prompit_reminders.ts, takeReminderAsk): keeps
+  // PROMPIT's own record of it beside PROMPIT and answers the note, with its exact due time. Absent, none is taken.
+  reminder?: (item: ReminderItem, raw: string, held: boolean) => { note: string; audit: string },
 ): { note: string; audit: string } {
   const name = rel.split("/").pop() ?? rel;
   const parsed = parseOutboxItem(raw);
@@ -345,9 +405,13 @@ export function outboxRequestCheck(
   if (g.enabled && mine && g.allowed.includes(mine.name)) kinds.push('"notify" (text)');
   if (g.telegram) kinds.push(`"telegram" (text, reply_to${g.images?.telegram ? ", image" : ""}${g.videos?.telegram ? ", video" : ""})`);
   if (g.slack) kinds.push('"slack" (text, reply_to)');
+  if (g.reminder) kinds.push('"reminder" (reply_to, text, and one of in_minutes, at or daily)');
   if ("error" in parsed) return { note: `[OUTBOX ${rel} will NOT be sent: ${parsed.error}. A request here is one of: ${kinds.join("; ")}.]`, audit: `${name}: malformed: ${parsed.error}` };
   const why = outboxGrantVerdict(parsed.item, g);
-  if (why) return { note: `[OUTBOX ${rel} will NOT be sent: ${why}.]`, audit: `${name}: not granted: ${why}` };
+  if (why) return { note: `[OUTBOX ${rel} will NOT be ${parsed.item.kind === "reminder" ? "set" : "sent"}: ${why}.]`, audit: `${name}: not granted: ${why}` };
+  if (parsed.item.kind === "reminder") {
+    return reminder ? reminder(parsed.item, raw, held) : { note: `[OUTBOX ${rel} will NOT be set: ${REMINDER_NOT_HERE}.]`, audit: `${name}: not granted: ${REMINDER_NOT_HERE}` };
+  }
   const s = outboxSummary(parsed.item);
   // v12.37: a request that would go out by itself is HELD while a Prop task works and sent when the task ends
   // (holdOutboxRequest): said at the moment, because the model would otherwise look for the file and write it again.
@@ -467,6 +531,7 @@ export function outboxSummary(item: OutboxItem): string {
   if (item.kind === "message") return `Discord message to ${item.to} (${item.text.length} chars)${pic}`;
   if (item.kind === "telegram") return `Telegram message (${item.text.length} chars)${pic}`;
   if (item.kind === "slack") return `Slack message (${item.text.length} chars)`;
+  if (item.kind === "reminder") return `reminder (${item.text.length} chars)`;
   return `note to the operator (${item.text.length} chars)`;
 }
 
@@ -736,6 +801,7 @@ export function goesOutByItself(item: OutboxItem, g: ConnectorGrants): boolean {
   if (item.kind === "slack") return outboxAutoSends(item, g);
   // v12.50: an email, under the operator's rule for Email.
   if (item.kind === "email") return outboxAutoSends(item, g);
+  if (item.kind === "reminder") return outboxAutoSends(item, g);
   if (!g.enabled || NOTIFY_LINK_RE.test(item.text)) return false;
   if (item.kind === "message") return outboxAutoSends(item, g);
   const mine = g.destinations.find((d) => d.mine);
@@ -860,7 +926,13 @@ export function releasePlan(root: string, project: string, task: number, since =
   const busy = (n: string) => exists(joinPath(dir, n)) || taken.has(n.toLowerCase());
   const texts = new Map<HeldItem, string>();
   for (const h of mine) {
-    try { texts.set(h, Deno.readTextFileSync(h.abs)); } catch (e) { failed.push({ name: h.name, error: (e as Error).message }); }
+    let text: string;
+    try { text = Deno.readTextFileSync(h.abs); } catch (e) { failed.push({ name: h.name, error: (e as Error).message }); continue; }
+    // Prop: Set a reminder when asked: a held reminder is never written into outbox/. The task's clean end stores it
+    // (prompit_reminders.ts, storeHeldReminders, before this plan is made); one still here stays held for the operator.
+    const p = parseOutboxItem(text);
+    if ("item" in p && p.item.kind === "reminder") continue;
+    texts.set(h, text);
   }
   // v12.48: of several replies this task wrote to the SAME message (one destination, one reply_to), only the newest goes; the
   // rest stay held, for the operator to send or reject in OUTBOX like any unfinished reply. On 8 October 2026 a task wrote one

@@ -25,7 +25,7 @@
  * this lacks reactions:write: its messages and status lines still go, and the missing mark is reported (receipt_problem).
  */
 
-import { NOTIFY_LINK_RE, receiptPath, stampClaim, scrubAddresses, keepsDay, RETRY_AFTER_MAX_MS, DISCORD_CLAIM_STALE_MS, FORMAT_CHARS_RE, newEpoch,
+import { NOTIFY_LINK_RE, reminderPass, receiptPath, stampClaim, scrubAddresses, keepsDay, RETRY_AFTER_MAX_MS, DISCORD_CLAIM_STALE_MS, FORMAT_CHARS_RE, newEpoch,
   RECEIPT_RETRY_MS, rateLimitHolds, statusPass, type StatusBook } from "./discord.ts";
 import { namesImage, namesVideo } from "./images.ts";
 import { telegramText, withTokenPlaceholder } from "./telegram.ts";
@@ -612,6 +612,32 @@ export async function slackPass(
       if (unreadable.includes(m.project)) continue;
       if (!(await pass(m.outbox, "slack", `@${m.address}: `, m.outbox))) break;
     }
+  }
+  // Prop: Set a reminder when asked: the reminders PROMPIT filed in slack-out/ (discord.ts reminderPass), each in the app's DM with
+  // the one person it is for, the DM this courier keeps for them, only while they are on the list. One let go by the rule only
+  // while approval is off for Slack, never with a link, within the daily cap.
+  if (!st.retry_at) {
+    const rr = await reminderPass(dir + SLACK_OUT_DIR, now, async (x) => {
+      if (x.to !== "slack") return { ok: false, error: "not a reminder in Slack" };
+      if (!settings.allow_ids.includes(x.person)) return { ok: false, error: "the person is no longer on the list" };
+      const channel = Object.hasOwn(st.dms, x.person) ? st.dms[x.person] : "";
+      if (!channel) return { ok: false, error: "the app's DM with that person is not open" };
+      if (x.by === "rule") {
+        if (!settings.auto_send) return { ok: false, error: "approval is on for Slack now; a reminder set by the rule waits for it" };
+        if (NOTIFY_LINK_RE.test(x.text)) return { ok: false, error: "a reminder that goes without approval may not hold a link" };
+        if (st.auto >= settings.daily_cap) return { ok: false, error: `over the daily cap of ${settings.daily_cap} sends without approval` };
+      }
+      const a = await call("chat.postMessage", token, { channel, text: slackEscape(x.text.slice(0, SLACK_TEXT_MAX)), mrkdwn: "false", unfurl_links: "false", unfurl_media: "false" });
+      if (a.status === 429) return { ok: false, retryAfterMs: a.retryAfterMs ?? 5_000, error: "rate-limited by Slack" };
+      const ok = slackOk(a);
+      const ts = ok && typeof ok.ts === "string" && SLACK_TS_RE.test(ok.ts) ? ok.ts : "";
+      if (!ts) return { ok: false, error: slackCallProblem(a) };
+      st.sent++; if (x.by === "rule") st.auto++;
+      st.last_ok = now.toISOString();
+      return { ok: true, detail: `Slack message ${channel}:${ts}` };
+    });
+    if (rr.retryAfterMs !== undefined) st.retry_at = new Date(now.getTime() + rr.retryAfterMs).toISOString();
+    for (const f of rr.failed) { st.failed++; fail(f.why); messages.push({ title: "Slack reminder NOT sent", message: `${f.name}: ${f.why}`.slice(0, 200), priority: 5 }); }
   }
   // Show progress: the status lines (discord.ts, statusPass), each its own message in the DM of the message it answers, while
   // that person is still on the list. A line names only the courier's own number for that message; the DM and ts are this

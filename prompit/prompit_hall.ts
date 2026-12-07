@@ -739,7 +739,8 @@ export function hallReceipts(courierDir: string): number {
   for (const folder of ["sent", "failed"] as const) {
     const dir = joinPath(joinPath(courierDir, HALL_OUT), folder);
     let names: string[] = [];
-    try { names = [...Deno.readDirSync(dir)].filter((e) => e.isFile && /\.json$/.test(e.name)).map((e) => e.name); } catch { continue; }
+    // A reminder's receipt (rem-...) is the reminder's, read into its own Prop's audit (prompit_reminders.ts reminderReceipts).
+    try { names = [...Deno.readDirSync(dir)].filter((e) => e.isFile && /\.json$/.test(e.name) && !e.name.startsWith("rem-")).map((e) => e.name); } catch { continue; }
     for (const name of names) {
       let o: Record<string, unknown> = {};
       try { o = JSON.parse(Deno.readTextFileSync(joinPath(dir, name))); } catch { /* recorded as unreadable */ }

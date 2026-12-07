@@ -229,7 +229,9 @@ function paintPropCounts() {
   // "active" means, and counting it would say this Prop works on its own
   // when it no longer does.
   const scheds = (b && b.schedules) || [];
-  const live = scheds.filter((s) => s && s.on).length + (b && b.watch && b.watch.on ? 1 : 0);
+  // Prop: Set a reminder when asked: ON reminders count too.
+  const live = scheds.filter((s) => s && s.on).length + (b && b.watch && b.watch.on ? 1 : 0)
+    + ((b && b.reminders) || []).filter((r) => r && r.on).length;
   set("btl-n-active", live, false);
 }
 
@@ -975,6 +977,16 @@ function renderPropSettings() {
   $("butler-quick-note").textContent = b.quick
     ? "On: a Discord or Telegram message that needs no work is answered from one call with no tools, under your reply rule, and not held for a TASK_COMPLETE."
     : "Off: every message goes to the task.";
+  $("butler-selfsched").checked = !!b.selfsched;
+}
+
+/** SELF-SCHEDULING on or off (Prop: Set a reminder when asked), saved on change; the desk then shows what the server kept. */
+async function savePropSelfSched() {
+  const b = propCurrent();
+  if (!b) return;
+  await post("/api/butler/selfsched", { project: b.project, on: $("butler-selfsched").checked })
+    .catch(() => {});
+  await refreshProps();
 }
 
 /** QUICK ANSWERS on or off (v12.70), saved on change; the desk then shows what the server kept. */

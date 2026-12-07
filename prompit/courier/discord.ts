@@ -1659,6 +1659,117 @@ export function parseHallAnswer(o: Record<string, unknown>): { item: HallAnswer 
   return { item: { kind: "reply", to: p.item.to, reply_to: p.item.reply_to, text: p.item.text, decided_by: o.decided_by } };
 }
 
+/* ---- Prop: Set a reminder when asked ----------------------------------------------------------------------------------
+ *
+ * PROMPIT files a reminder that is due in the out folder its own answers use for that connector (hall-out/, telegram-out/,
+ * slack-out/, email-out/), under approved/, named rem-<prop>-<id>-<due>.json: the place it was asked in (`to`), the one
+ * person it is for (`person`), its words, and who let it go ("operator", approved in OUTBOX; or "rule", the connector's reply
+ * rule). This kind is taken only from those folders and only by that name: one in a Prop's outbox/ is never sent by any pass
+ * (each takes only its own kinds there). Each connector checks the person against its own copy of the list, as for a reply;
+ * one let go by the rule goes only while that rule is on, never with a link, and within its daily cap. */
+export const REMINDER_SEND_RE = /^rem-[0-9a-f]{8}-\d{1,9}-\d{1,15}\.json$/;
+/** The longest words a reminder send carries: PROMPIT's head, 1,900 of the Prop's, and the late mark. */
+export const REMINDER_SEND_MAX = 1_950;
+export interface ReminderSend { to: string; person: string; text: string; by: "operator" | "rule" }
+
+export function parseReminderSend(o: Record<string, unknown>): { item: ReminderSend } | { error: string } {
+  if (o.kind !== "reminder") return { error: "not a reminder" };
+  if (o.decided !== "approve" || (o.decided_by !== "operator" && o.decided_by !== "rule")) return { error: "not approved" };
+  const text = typeof o.text === "string" ? o.text.replace(/\r\n?/g, "\n").trim() : "";
+  if (!text) return { error: "text is empty" };
+  if (text.length > REMINDER_SEND_MAX) return { error: `text longer than ${REMINDER_SEND_MAX} characters` };
+  // deno-lint-ignore no-control-regex
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return { error: "text holds a control character" };
+  const to = typeof o.to === "string" ? o.to.trim() : "", person = typeof o.person === "string" ? o.person.trim() : "";
+  if (!to || to.length > 254 || !person || person.length > 254) return { error: "it names no place or no person" };
+  return { item: { to, person, text, by: o.decided_by } };
+}
+
+/** Send the reminders PROMPIT filed in `dir`/approved/ (one connector's out folder), oldest name first, each claimed, handed to
+ *  `send` (the connector's own checks and post), and filed with a receipt in sent/ or failed/. A rate limit puts it back and
+ *  ends the pass. A claim left by a pass that stopped between sending and filing is filed as failed, never sent again. */
+export async function reminderPass(
+  dir: string, now: Date,
+  send: (r: ReminderSend) => Promise<{ ok: true; detail: string } | { ok: false; retryAfterMs?: number; error: string }>,
+): Promise<{ sent: string[]; failed: { name: string; why: string }[]; retryAfterMs?: number }> {
+  const sent: string[] = [], failed: { name: string; why: string }[] = [];
+  const approved = `${dir}/approved`;
+  const file = (folder: "sent" | "failed", name: string, body: Record<string, unknown>) => {
+    Deno.mkdirSync(`${dir}/${folder}`, { recursive: true });
+    const target = receiptPath(`${dir}/${folder}`, name);
+    const tmp = `${target}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+    try { Deno.writeTextFileSync(tmp, JSON.stringify(body, null, 2) + "\n"); Deno.renameSync(tmp, target); }
+    catch (e) { try { Deno.removeSync(tmp); } catch { /* not made */ } throw e; }
+  };
+  let names: string[] = [];
+  try { names = [...Deno.readDirSync(approved)].filter((e) => e.isFile).map((e) => e.name).sort(); } catch { return { sent, failed }; }
+  for (const n of names) {
+    if (!n.endsWith(".json.sending") || !REMINDER_SEND_RE.test(n.slice(0, -".sending".length))) continue;
+    const src = `${approved}/${n}`;
+    let age = Infinity; try { const m = Deno.statSync(src).mtime; if (m) age = now.getTime() - m.getTime(); } catch { continue; }
+    if (age < DISCORD_CLAIM_STALE_MS) continue;
+    let base: Record<string, unknown> = {};
+    try { const o = JSON.parse(Deno.readTextFileSync(src)); if (o && typeof o === "object" && !Array.isArray(o)) base = o; } catch { /* kept empty */ }
+    try {
+      file("failed", n.slice(0, -".sending".length), { ...base, courier: { at: now.toISOString(), outcome: "interrupted", detail: "the courier stopped between sending and filing; whether it was sent is UNKNOWN" } });
+      Deno.removeSync(src);
+    } catch { /* still there next pass */ }
+  }
+  for (const name of names) {
+    if (!REMINDER_SEND_RE.test(name)) continue;
+    const src = `${approved}/${name}`, claimed = `${src}.sending`;
+    let o: Record<string, unknown>;
+    try { o = JSON.parse(Deno.readTextFileSync(src)); } catch { continue; }
+    if (!o || typeof o !== "object" || Array.isArray(o)) continue;
+    try { Deno.renameSync(src, claimed); } catch { continue; }
+    stampClaim(claimed, now);
+    const p = parseReminderSend(o);
+    let out: { ok: true; detail: string } | { ok: false; retryAfterMs?: number; error: string };
+    try { out = "error" in p ? { ok: false, error: p.error } : await send(p.item); }
+    catch (e) { out = { ok: false, error: scrubAddresses(e instanceof Error ? e.message : String(e)) }; }
+    if (!out.ok && out.retryAfterMs !== undefined) {
+      try { Deno.renameSync(claimed, src); } catch { /* filed as interrupted once stale */ }
+      return { sent, failed, retryAfterMs: out.retryAfterMs };
+    }
+    try {
+      file(out.ok ? "sent" : "failed", name, { ...o, courier: { at: now.toISOString(), outcome: out.ok ? "sent" : "failed", detail: out.ok ? out.detail : scrubAddresses(out.error) } });
+      Deno.removeSync(claimed);
+    } catch { failed.push({ name, why: out.ok ? "sent, but could not be filed; the claimed copy is still in approved/" : "could not file the receipt" }); continue; }
+    if (out.ok) sent.push(name); else failed.push({ name, why: scrubAddresses(out.error) });
+  }
+  return { sent, failed };
+}
+
+/** Discord's reminder sends (reminderPass): only to a bot channel read for a Prop (a Prop channel or a hall), only to a person
+ *  under its Who may write, pinging that one person and no one else (their mention in front, the only ID allowed to ping).
+ *  One let go by the rule only while that channel is the operator's own with approval off, never with a link, within the
+ *  daily cap for what goes without approval (counted here). */
+export async function deliverDiscordReminders(dir: string, conn: ConnectorsFile, token: string, dayIn: DiscordDay, now: Date, call: DiscordBotCall = discordBotCall): Promise<{ sent: string[]; failed: { name: string; why: string }[]; day: DiscordDay }> {
+  const day: DiscordDay = { ...dayIn };
+  if (!conn.discord.enabled || rateLimitHolds(day.retry_at, now)) return { sent: [], failed: [], day };
+  const r = await reminderPass(dir, now, async (x) => {
+    const row = conn.discord.destinations.find((d) => d.name === x.to);
+    const rd = row && row.kind === "bot" && row.channel ? row.read : undefined;
+    if (!rd || (rd.mode !== "butler" && rd.mode !== "hall")) return { ok: false, error: `"${x.to}" is not a channel the bot reads for a Prop` };
+    if (!DISCORD_SNOWFLAKE_RE.test(x.person) || !rd.allow_from.includes(x.person)) return { ok: false, error: "the person is not under that channel's Who may write" };
+    if (x.by === "rule") {
+      if (!(row!.mine && row!.auto_send === true)) return { ok: false, error: "approval is on for that channel now; a reminder set by the rule waits for it" };
+      if (NOTIFY_LINK_RE.test(x.text)) return { ok: false, error: "a reminder that goes without approval may not hold a link" };
+      if (day.auto >= conn.discord.mine_daily_cap) return { ok: false, error: `over the daily cap of ${conn.discord.mine_daily_cap} sends without approval` };
+    }
+    const ready = botReady(token);
+    if (ready) return { ok: false, error: ready };
+    const res = await botPost(call, token, row!.channel!, `<@${x.person}> ${x.text}`, undefined, x.person);
+    if (!res.ok) return res.retryAfterMs ? { ok: false, retryAfterMs: res.retryAfterMs, error: res.error } : { ok: false, error: res.error };
+    if (x.by === "rule") day.auto++;
+    day.sent++; day.last_ok = now.toISOString();
+    return { ok: true, detail: `Discord message ${res.id || "(no id)"}` };
+  });
+  if (r.retryAfterMs !== undefined) day.retry_at = new Date(now.getTime() + r.retryAfterMs).toISOString();
+  day.failed += r.failed.length;
+  return { sent: r.sent, failed: r.failed, day };
+}
+
 /** Deliver PROMPIT's answers to hall commands from the courier's hall-out/approved/ (v12.44): only to a bot channel read as
  *  a hall, only with the bot, as a reply to the command. One that goes without approval ("hall-auto") goes only while the
  *  operator's rule for that hall is on, within its daily cap (counted here), never with a link, and at most once per

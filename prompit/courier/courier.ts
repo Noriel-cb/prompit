@@ -49,7 +49,7 @@ import { emailPass, emailSettingsRead, emailPasswordFromText, withEmailPasswordP
 import { withSecret } from "./setup.ts";
 import { deliverDiscord, discordDelta, discordStatus, discordTestPass, freshDiscordDay, parseConnectorsFile, scrubAddresses, DISCORD_NAME_RE, DISCORD_TEST_FILE, type ConnectorsFile, type DiscordDay, type DiscordPost, type DiscordTest, discordPost,
   BOT_TOKEN_PLACEHOLDER, botTokenFrom, discordBotCall, deliverSupportReplies, freshReadState, readChannel, SUPPORT_IN_DIR, SUPPORT_OUT_DIR, type DiscordBotCall, type DiscordReadState, type DiscordUpload,
-  deliverHallAnswers, HALL_IN_DIR, HALL_OUT_DIR, deliverDiscordStatus, botReady, rateLimitHolds, type StatusBook,
+  deliverHallAnswers, deliverDiscordReminders, HALL_IN_DIR, HALL_OUT_DIR, deliverDiscordStatus, botReady, rateLimitHolds, type StatusBook,
   deliverIssueReceipts, ISSUES_IN_DIR, ISSUES_OUT_DIR } from "./discord.ts";
 
 export interface CourierConfig {
@@ -1136,6 +1136,13 @@ export async function discordPass(
       day = h.day;
       for (const f of h.failed) out.push({ title: "Discord: answer to a command NOT sent", message: `${f.name}: ${f.why.slice(0, 160)}`, priority: 5 });
       for (const x of h.stuck) out.push({ title: "Discord: answer to a command needs a look", message: `${x.name}: ${x.why.slice(0, 200)}`, priority: 6 });
+    }
+    // Prop: Set a reminder when asked: the reminders PROMPIT filed in this folder's hall-out/ (rem-*.json), to the channel each
+    // was asked in, pinging only its asker. PROMPIT records each in the Prop's audit log.
+    if (net && conn.discord.enabled && conn.discord.destinations.some((x) => x.read?.mode === "hall" || x.read?.mode === "butler")) {
+      const m = await deliverDiscordReminders(here + HALL_OUT_DIR, conn, token, day, now, botCall);
+      day = m.day;
+      for (const f of m.failed) out.push({ title: "Discord: reminder NOT sent", message: `${f.name}: ${f.why.slice(0, 160)}`, priority: 5 });
     }
     // An issue desk's receipts, from this folder's issues-out/. Sent ones are not paged (the desk shows them); a receipt's ID is
     // remembered against its ticket in the read state the read below starts from.
