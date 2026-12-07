@@ -2665,6 +2665,63 @@ when Pump and Prop may now make videos (`video-tool`), when the same video failu
 twice (`video-failed`), and if the text model did not come back after a video
 (`video-engine`).
 
+### Recording a page as a video or a picture (next version)
+
+A model can make a video or a picture without any video or image model: it writes a page in
+the project, and PROMPIT records it. Under **VDO** in the engine settings, tick **Pump and Prop
+may record pages**. It is off on every install, needs no video model, no GPU and no download,
+and works wherever the render works (a Chrome, Edge or Chromium is found). Each change is in
+the audit log (`video-settings`), and turning it on raises an alert (`record-tool`).
+
+**What the model writes.**
+
+````
+```record:clips/chart.webm 1280x720 8s
+page: charts/sales.html
+sound: clips/voice.wav
+```
+````
+
+A `.webm` path makes a video (VP9, with Opus sound when `sound:` names a `.wav`), a `.png`
+path one picture. Sizes: 1280x720 (the default), 640x360, 720x1280, 360x640. A video lasts 1
+to 20 seconds (5 when left out) at 24 frames a second, or 12 with `fps: 12`. `page:` is a
+`.html` page in the project, read under the project's read rules as the render reads one.
+`sound:` is a plain 16-bit `.wav` in the project (as `speech:` writes them), 32 MB at most,
+read under the same rules and cut where the video ends; the video has no other sound, and
+nothing the page plays is recorded. A picture shows the page at its 4th second, or at `at: 2s`
+(0 to 20). One recording a step; 4 videos and 12 pictures a run. A model that takes native
+tool calls gets the same as `record_page`. A model is told of it in the task's opening, only
+while it is offered.
+
+**How it is made.** PROMPIT loads the page once for each frame, behind the same walls as a
+render (no network, the project's read rules, the memory limit), at that frame's page time,
+with the fixed random sequence a GIF's frames have. A page that asks for a file the rules
+refuse records nothing. Then the same browser, with the render's flags but in real time, loads
+**PROMPIT's own encode page**, which encodes the frames and the sound with the browser's own
+encoders and hands the pieces back once; PROMPIT checks them, writes the WebM itself, and
+copies it into the project through the run's write rules and the sandboxed writer, as a made
+video is. The frames are kept beside PROMPIT (`.prompit_loop/<project>/rec/`) only while the
+recording runs. A frame larger than 4 MB fails the recording, with that reason. Recording
+takes about half a second to a second a frame on a 4-core machine with no GPU (a 20 second
+video at 24 frames a second is 480 frames: about 5 to 6 minutes); encoding takes seconds.
+
+**Move things by the clock.** Each frame is its own load at a page time, so a page that moves
+things by `performance.now()` or by timers records smoothly. Animation-frame loops fire only a
+few times per load, and CSS animations recorded unevenly on some systems (see the GIF of a
+page under 9f), so a page that counts frames instead of reading the clock hardly moves.
+
+**When it is not offered.** Once a PROMPIT start, on the first run with the tick on, PROMPIT
+asks the browser to encode two small frames of its own. If it cannot, no run is offered the
+verb, the reason is one line in the Shell pane and one audit line (`record-selftest`), and
+a record block is refused with the tick's name.
+
+**Sending one.** A recorded `.webm` is a video and a recorded `.png` a picture: a Prop sends
+them as any video or picture, under each connector's switches, and a video always waits for
+your approval in OUTBOX.
+
+The audit log records each recording (`record`: the page, the size, the length, the frames
+and rate, sound or silent, bytes, seconds) or why there is none (`record-refused`).
+
 ### Audio (speech to text)
 
 PROMPIT can turn speech into text with an **audio model**: **LFM3-Audio-2B** from Liquid AI

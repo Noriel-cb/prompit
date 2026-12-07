@@ -65897,6 +65897,8 @@ Deno.test({
 const SW_ROWS: [string, string][] = [
   ["eimg-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="eimg-on" checked onchange="imgToggleOn().catch(oops)"> Pump and Prop may make pictures</label>`],
   ["evdo-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="evdo-on" checked onchange="vdoToggleOn().catch(oops)"> Pump and Prop may make videos</label>`],
+  // Next version ("Pump: Record a page as a video"): opt in, so it starts unticked.
+  ["evdo-rec", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="evdo-rec" onchange="vdoToggleRecord().catch(oops)"> Pump and Prop may record pages</label>`],
   ["eaud-speak", `<label class="eimg-on" id="eaud-speak-l"><input type="checkbox" class="cw-switch" role="switch" id="eaud-speak" onchange="audSetupChanged().catch(oops)"> Read replies aloud</label>`],
   ["eaud-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="eaud-on" checked onchange="audToggleOn().catch(oops)"> Pump and Prop may transcribe</label>`],
   // AUD speech files: opt-out like transcribe, images and videos (checked by default once a speaking encoder is set up).
@@ -67330,7 +67332,7 @@ Deno.test("v12.85 page: VDO shows its family's rows, the family change clears th
     appendChild(o: Opt) { this.options.push(o); return o; }
   }
   const cls = () => { const s = new Set<string>(); return { has: (c: string) => s.has(c), toggle: (c: string, on: boolean) => { if (on) s.add(c); else s.delete(c); }, list: () => [...s].sort() }; };
-  const els: Record<string, Record<string, unknown> | Sel> = { "eng-video": { classList: cls() }, "evdo-note": { textContent: "", className: "" }, "evdo-sd": { textContent: "", title: "" }, "evdo-on": { checked: false } };
+  const els: Record<string, Record<string, unknown> | Sel> = { "eng-video": { classList: cls() }, "evdo-note": { textContent: "", className: "" }, "evdo-sd": { textContent: "", title: "" }, "evdo-on": { checked: false }, "evdo-rec": { checked: false } };
   // Re-aimed in v12.85: and CLIP VISION and START FRAME.
   for (const id of ["evdo-family", "evdo-gen", "evdo-high", "evdo-vae", "evdo-avae", "evdo-enc", "evdo-conn", "evdo-vision", "evdo-clip", "evdo-size", "evdo-fps"]) els[id] = new Sel();
   for (const id of ["evdo-gen", "evdo-high", "evdo-vae", "evdo-avae", "evdo-enc", "evdo-conn", "evdo-vision", "evdo-clip"]) els[id + "-size"] = { textContent: "" };
@@ -70563,6 +70565,793 @@ Deno.test({
     }
   },
 });
+
+/* ---- Next version ("Pump: Record a page as a video"): the record verb, the encode marker, the WebM writer ---- */
+import * as PV from "./prompit_pagevideo.ts";
+import * as WEBM from "./prompit_webm.ts";
+import * as PVPREV from "./prompit_preview.ts";
+import * as PVACT from "./prompit_actions.ts";
+import * as SBX1300 from "./prompit_sandbox.ts";
+
+/** A WebM read back by its elements, for the tests: the top elements, the Segment's children with their offsets from the
+ *  Segment's body, and every SimpleBlock's track, time and key flag. Throws on a size that runs past its parent. */
+function readWebm1300(b: Uint8Array) {
+  const vint = (at: number, keepMarker: boolean): { v: number; len: number } => {
+    const first = b[at];
+    let len = 1;
+    while (len <= 8 && !(first & (0x80 >> (len - 1)))) len++;
+    if (len > 8) throw new Error("a bad vint at " + at);
+    let v = keepMarker ? first : first & (0xff >> len);
+    for (let i = 1; i < len; i++) v = v * 256 + b[at + i];
+    return { v, len };
+  };
+  type El = { id: number; at: number; body: number; size: number };
+  const kids = (from: number, to: number): El[] => {
+    const out: El[] = [];
+    let at = from;
+    while (at < to) {
+      const id = vint(at, true), sz = vint(at + id.len, false);
+      const body = at + id.len + sz.len;
+      if (body + sz.v > to) throw new Error(`element ${id.v.toString(16)} at ${at} runs past its parent`);
+      out.push({ id: id.v, at, body, size: sz.v });
+      at = body + sz.v;
+    }
+    if (at !== to) throw new Error("children do not fill their parent");
+    return out;
+  };
+  const uint = (e: El) => { let v = 0; for (let i = 0; i < e.size; i++) v = v * 256 + b[e.body + i]; return v; };
+  const f64 = (e: El) => new DataView(b.buffer, b.byteOffset + e.body, 8).getFloat64(0);
+  const str = (e: El) => String.fromCharCode(...b.subarray(e.body, e.body + e.size));
+  const one = (list: El[], id: number) => { const f = list.filter((e) => e.id === id); if (f.length !== 1) throw new Error(`${f.length} of ${id.toString(16)}`); return f[0]; };
+  const top = kids(0, b.length);
+  const ebml = one(top, 0x1a45dfa3), seg = one(top, 0x18538067);
+  const segKids = kids(seg.body, seg.body + seg.size);
+  const pos = (e: El) => e.at - seg.body;
+  const info = kids(one(segKids, 0x1549a966).body, one(segKids, 0x1549a966).body + one(segKids, 0x1549a966).size);
+  const tracksEl = one(segKids, 0x1654ae6b);
+  const tracks = kids(tracksEl.body, tracksEl.body + tracksEl.size).map((t) => {
+    const k = kids(t.body, t.body + t.size);
+    const opt = (id: number) => k.find((e) => e.id === id);
+    const video = opt(0xe0), audio = opt(0xe1);
+    const vk = video ? kids(video.body, video.body + video.size) : [], ak = audio ? kids(audio.body, audio.body + audio.size) : [];
+    const priv = opt(0x63a2);
+    return {
+      number: uint(one(k, 0xd7)), type: uint(one(k, 0x83)), codec: str(one(k, 0x86)),
+      w: video ? uint(one(vk, 0xb0)) : 0, h: video ? uint(one(vk, 0xba)) : 0,
+      rate: audio ? f64(one(ak, 0xb5)) : 0, channels: audio ? uint(one(ak, 0x9f)) : 0,
+      priv: priv ? b.slice(priv.body, priv.body + priv.size) : null,
+    };
+  });
+  const seekEl = one(segKids, 0x114d9b74);
+  const seeks = kids(seekEl.body, seekEl.body + seekEl.size).map((s) => {
+    const k = kids(s.body, s.body + s.size);
+    const idEl = one(k, 0x53ab);
+    return { id: [...b.subarray(idEl.body, idEl.body + idEl.size)].reduce((a, x) => a * 256 + x, 0), pos: uint(one(k, 0x53ac)) };
+  });
+  const cuesEl = one(segKids, 0x1c53bb6b);
+  const cues = kids(cuesEl.body, cuesEl.body + cuesEl.size).map((c) => {
+    const k = kids(c.body, c.body + c.size);
+    const tp = one(k, 0xb7), tk = kids(tp.body, tp.body + tp.size);
+    return { ms: uint(one(k, 0xb3)), track: uint(one(tk, 0xf7)), pos: uint(one(tk, 0xf1)) };
+  });
+  const clusters = segKids.filter((e) => e.id === 0x1f43b675).map((c) => {
+    const k = kids(c.body, c.body + c.size);
+    const ms = uint(one(k, 0xe7));
+    const blocks = k.filter((e) => e.id === 0xa3).map((e) => {
+      const trk = b[e.body] & 0x7f, rel = new DataView(b.buffer, b.byteOffset + e.body + 1, 2).getInt16(0);
+      return { trk, ms: ms + rel, key: (b[e.body + 3] & 0x80) !== 0, size: e.size - 4 };
+    });
+    return { pos: pos(c), ms, blocks };
+  });
+  return {
+    ebml: kids(ebml.body, ebml.body + ebml.size).length, docType: str(one(kids(ebml.body, ebml.body + ebml.size), 0x4282)),
+    scale: uint(one(info, 0x2ad7b1)), duration: f64(one(info, 0x4489)), app: str(one(info, 0x4d80)), writer: str(one(info, 0x5741)),
+    tracks, seeks, cues, clusters, segKids: segKids.map((e) => ({ id: e.id, pos: pos(e) })), segEnd: seg.body + seg.size,
+  };
+}
+
+/** A fixed input for the writer: `n` video pieces at `fps`, a key frame each second, and (with `sound`) 20 ms Opus pieces
+ *  for as long. Every byte is a function of its place. */
+function webmInput1300(n: number, fps: number, sound: 0 | 1 | 2): WEBM.WebmInput {
+  const piece = (seed: number, len: number) => Uint8Array.from({ length: len }, (_, i) => (seed * 31 + i * 7) & 0xff);
+  const video = Array.from({ length: n }, (_, i) => ({ t: PV.frameVideoUs(i, fps), key: i % fps === 0, data: piece(i + 1, i % fps === 0 ? 300 : 40 + (i % 5)) }));
+  const ms = Math.round(n * 1000 / fps);
+  const pieces = Array.from({ length: Math.ceil(ms / 20) }, (_, i) => ({ t: i * 20_000, data: piece(1000 + i, 3 + (i % 4)) }));
+  return { w: 640, h: 360, fps, video, ...(sound ? { sound: { channels: sound, preSkip: 312, pieces } } : {}) };
+}
+
+Deno.test("record: the WebM writer turns fixed pieces into exactly the same bytes every time, every element in its place: header, info, tracks, a cue for every cluster, blocks in time order", async () => {
+  const input = webmInput1300(60, 24, 2);
+  const a = WEBM.writeWebm(input), b = WEBM.writeWebm(webmInput1300(60, 24, 2));
+  assertEquals(a, b, "the same input, the same bytes (no date, no random ID)");
+  const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new Uint8Array(a)))).map((x) => x.toString(16).padStart(2, "0")).join("");
+  assertEquals([a.length, sha], [WEBM_FIXED_1300.bytes, WEBM_FIXED_1300.sha256], "the exact bytes of the fixed input");
+  assert(IMGS1285.isWebm(a), "PROMPIT's own WebM rule says yes");
+  const r = readWebm1300(a);
+  assertEquals([r.docType, r.scale, r.app, r.writer, r.segEnd], ["webm", 1_000_000, "PROMPIT", "PROMPIT", a.length], "the header, the millisecond scale and the writer's name; the Segment ends the file");
+  assertEquals(Math.round(r.duration), 2500, "60 frames at 24 a second");
+  assertEquals(r.tracks.map((t) => [t.number, t.type, t.codec, t.w, t.h, t.rate, t.channels]), [[1, 1, "V_VP9", 640, 360, 0, 0], [2, 2, "A_OPUS", 0, 0, 48000, 2]]);
+  const head = r.tracks[1].priv!;
+  assertEquals([String.fromCharCode(...head.subarray(0, 8)), head.length, head[8], head[9], head[10] | (head[11] << 8), new DataView(head.buffer).getUint32(12, true)], ["OpusHead", 19, 1, 2, 312, 48000], "the OpusHead: version 1, 2 channels, pre-skip 312, 48 kHz");
+  // Every block, by track, at its piece's time, the video's key frames as the input said, in time order.
+  const blocks = r.clusters.flatMap((c) => c.blocks);
+  assertEquals(blocks.filter((x) => x.trk === 1).map((x) => [x.ms, x.key, x.size]), input.video.map((p) => [Math.round(p.t / 1000), p.key === true, p.data.length]));
+  assertEquals(blocks.filter((x) => x.trk === 2).map((x) => [x.ms, x.size]), input.sound!.pieces.map((p) => [p.t / 1000, p.data.length]));
+  for (let i = 1; i < blocks.length; i++) assert(blocks[i].ms >= blocks[i - 1].ms, "in time order at " + i);
+  // A cluster opens at each key frame; every cue names a cluster's own place and time, and the seek head the three others'.
+  assertEquals(r.clusters.map((c) => c.ms), [0, 1000, 2000]);
+  assertEquals(r.cues.map((c) => [c.ms, c.track, c.pos]), r.clusters.map((c) => [c.ms, 1, c.pos]), "each cue points at a cluster");
+  const at = (id: number) => r.segKids.find((e) => e.id === id)!.pos;
+  assertEquals(r.seeks.map((s) => [s.id, s.pos]), [[0x1549a966, at(0x1549a966)], [0x1654ae6b, at(0x1654ae6b)], [0x1c53bb6b, at(0x1c53bb6b)]]);
+  // Silent: no sound track and no sound block.
+  const silent = readWebm1300(WEBM.writeWebm(webmInput1300(30, 12, 0)));
+  assertEquals([silent.tracks.map((t) => t.codec), silent.clusters.flatMap((c) => c.blocks).filter((x) => x.trk === 2).length, Math.round(silent.duration)], [["V_VP9"], 0, 2500]);
+});
+
+/** The fixed input's file (webmInput1300(60, 24, 2)), pinned. */
+const WEBM_FIXED_1300 = { bytes: 5353, sha256: "62bbd7bc6a95b311b3765574f2d95ebee39b97be88dfb807b3f201706670f513" };
+
+Deno.test("record: the WebM writer refuses an input it cannot write, by name, and never writes a bad file", () => {
+  const ok = webmInput1300(30, 24, 1);
+  const bad = (o: Partial<WEBM.WebmInput>) => WEBM.webmInputRefusal({ ...ok, ...o } as WEBM.WebmInput);
+  assertEquals(WEBM.webmInputRefusal(ok), null);
+  assertEquals(bad({ video: [] }), "there are no video pieces");
+  assertEquals(bad({ video: [{ ...ok.video[0], key: false }, ...ok.video.slice(1)] }), "the first video piece is not a key frame");
+  assertEquals(bad({ video: [ok.video[0], ok.video[2], ok.video[1]] }), "video piece 3 is out of time order");
+  assertEquals(bad({ video: [ok.video[0], { t: ok.video[1].t, data: new Uint8Array(0) }] }), "video piece 2 is empty");
+  assertEquals(bad({ w: 15 }), "the size is not a video's");
+  assertEquals(bad({ fps: 0 }), "the frames a second are not a video's");
+  assertEquals(bad({ sound: { channels: 3 as 1, preSkip: 312, pieces: ok.sound!.pieces } }), "the sound has neither one channel nor two");
+  assertEquals(bad({ sound: { channels: 1, preSkip: 70000, pieces: ok.sound!.pieces } }), "the sound's pre-skip is not an Opus one");
+  assertEquals(bad({ sound: { channels: 1, preSkip: 312, pieces: [ok.sound!.pieces[1], ok.sound!.pieces[0]] } }), "sound piece 2 is out of time order");
+  let threw = "";
+  try { WEBM.writeWebm({ ...ok, video: [] }); } catch (e) { threw = (e as Error).message; }
+  assertEquals(threw, "there are no video pieces", "writeWebm throws rather than write it");
+  // A cluster never holds a block more than its 16 bits away, even with no key frame for longer.
+  const long = { w: 640, h: 360, fps: 1, video: Array.from({ length: 70 }, (_, i) => ({ t: i * 1_000_000, key: i === 0, data: new Uint8Array([i + 1]) })) };
+  const r = readWebm1300(WEBM.writeWebm(long));
+  assert(r.clusters.length === 3 && r.clusters.every((c) => c.blocks.every((x) => x.ms - c.ms <= WEBM.WEBM_CLUSTER_MAX_MS)), r.clusters.map((c) => c.ms).join(","));
+  assertEquals(r.cues.length, 1, "only a cluster that opens on a key frame is a seek point");
+});
+
+Deno.test("record: a record block is judged before anything is made: the path's kind, the size, the length, the page, the sound, fps and at, each at its edges and each refused by name", () => {
+  const ask = (o: Partial<PVACT.RecordRequest>): PVACT.RecordRequest => ({ rel: "clips/a.webm", size: null, seconds: null, page: "charts/a.html", sound: null, fps: null, at: null, ...o });
+  const j = (o: Partial<PVACT.RecordRequest>) => PV.judgeRecordAsk(ask(o));
+  const err = (o: Partial<PVACT.RecordRequest>) => { const r = j(o); return "error" in r ? r.error : "made"; };
+  assertEquals(j({}), { rel: "clips/a.webm", kind: "webm", w: 1280, h: 720, page: "charts/a.html", seconds: 5, fps: 24, frames: 120, sound: null, atMs: 0 }, "the defaults: 1280x720, 5 s, 24 a second");
+  assertEquals(err({ rel: "clips/a.mp4" }), "clips/a.mp4: a recording is written as .webm (a video) or .png (a picture)");
+  assertEquals(err({ rel: "clips/a.gif" }), "clips/a.gif: a recording is written as .webm (a video) or .png (a picture)");
+  for (const s of ["1280x720", "640x360", "720x1280", "360x640", "640×360", "640*360"]) assert(!("error" in j({ size: s })), s);
+  assertEquals(err({ size: "1920x1080" }), "1920x1080 is not a size a recording is made at: 1280x720, 640x360, 720x1280, 360x640");
+  assertEquals([j({ seconds: 1 }), j({ seconds: 20 }), j({ seconds: 2.5, fps: "12" })].map((r) => "error" in r ? r.error : [r.seconds, r.frames]), [[1, 24], [20, 480], [2.5, 30]], "1 and 20 s are the edges; frames = seconds x fps");
+  assertEquals([err({ seconds: 0.9 }), err({ seconds: 20.1 })], ["0.9 s is not a length a recording takes: 1 to 20 seconds", "20.1 s is not a length a recording takes: 1 to 20 seconds"]);
+  assertEquals([err({ fps: "30" }), err({ fps: "fast" })], ["fps: 30 is not a rate a recording takes: 12 or 24", "fps: fast is not a rate a recording takes: 12 or 24"]);
+  assertEquals([err({ page: null }), err({ page: "a.js" })], ["no page: line names the page to record", "page: a.js is not an .html page"]);
+  assertEquals(err({ sound: "a.mp3" }), "sound: a.mp3 is not a .wav");
+  assertEquals(err({ at: "2s" }), "at: is for a picture (.png); a video records from its start");
+  assertEquals(err({ stray: "make it blue" }), "\"make it blue\" is not a line a record block takes (page:, sound:, fps:, at:)");
+  // A picture: one frame, at the render's own page time unless at: says, 0 to 20 s; never a sound or a rate.
+  const pic = (o: Partial<PVACT.RecordRequest>) => PV.judgeRecordAsk(ask({ rel: "shots/a.png", ...o }));
+  assertEquals(pic({ seconds: 9 }), { rel: "shots/a.png", kind: "png", w: 1280, h: 720, page: "charts/a.html", seconds: 0, fps: 0, frames: 1, sound: null, atMs: 4000 }, "the length is not used for a picture");
+  assertEquals([pic({ at: "0" }), pic({ at: "2s" }), pic({ at: "2.5 seconds" }), pic({ at: "20" })].map((r) => "error" in r ? r.error : r.atMs), [1, 2000, 2500, 20000], "0 is the page's first millisecond");
+  assertEquals([pic({ at: "21s" }), pic({ at: "soon" })].map((r) => "error" in r ? r.error : "made"), ["at: 21s is not a page time from 0 to 20 seconds, such as at: 2s", "at: soon is not a page time from 0 to 20 seconds, such as at: 2s"]);
+  assertEquals([pic({ sound: "a.wav" }), pic({ fps: "12" })].map((r) => "error" in r ? r.error : "made"), ["sound: is for a video (.webm), not a picture", "fps: is for a video (.webm), not a picture"]);
+  // What one run records: 4 videos and 12 pictures.
+  assertEquals([PV.recordCountRefusal("webm", 3, 0), PV.recordCountRefusal("webm", 4, 0), PV.recordCountRefusal("png", 4, 11), PV.recordCountRefusal("png", 0, 12)],
+    [null, "this run already recorded 4 videos, the most one run records", null, "this run already recorded 12 pictures, the most one run records"]);
+  // A frame's page time is its number (from 1) x 1000 / fps, rounded to the millisecond; its video time counts from 0.
+  assertEquals([PV.framePageMs(1, 24), PV.framePageMs(24, 24), PV.framePageMs(480, 24), PV.framePageMs(1, 12)], [42, 1000, 20000, 83]);
+  assertEquals([PV.frameVideoUs(0, 24), PV.frameVideoUs(1, 24), PV.frameVideoUs(24, 24)], [0, 41667, 1000000]);
+});
+
+Deno.test("record: a ```record block is read in every mode with its size, length and lines; one with no path is reported; record_page becomes the very same block", () => {
+  const p = PVACT.parseActions("```record:clips/a chart.webm 1280x720 8s\npage: charts/sales.html\nsound: clips/voice.wav\nfps: 12\n```\n```record:shots/b.png [640x360]\npage: b.html\nat: 2s\n```\n```record:c.webm\npage: c.html\nmake it blue\npage: d.html\n```\n```record:\npage: x.html\n```");
+  assertEquals(p.records, [
+    { rel: "clips/a chart.webm", size: "1280x720", seconds: 8, page: "charts/sales.html", sound: "clips/voice.wav", fps: "12", at: null },
+    { rel: "shots/b.png", size: "640x360", seconds: null, page: "b.html", sound: null, fps: null, at: "2s" },
+    { rel: "c.webm", size: null, seconds: null, page: "c.html", sound: null, fps: null, at: null, stray: "make it blue" },
+  ]);
+  assertEquals(p.badRecords, ["record: (no path on the fence line)"]);
+  assertEquals(p.actionCount, 4);
+  assertEquals(PVACT.labelledFileInfo("record:clips/a.webm"), null, "record: is a verb, never a file label");
+  assert(PVACT.FENCE_VERB_WORDS.includes("record"));
+  assertEquals(PVACT.inventedVerbTags("<record_page clips/a.webm>"), ["<record_page clips/a.webm>"]);
+  const t = PVACT.toolCallToFence("record_page", JSON.stringify({ path: "clips/a.webm", page: "charts/sales.html", size: "1280x720", seconds: 8, sound: "clips/voice.wav", fps: 12 }));
+  assert("text" in t, JSON.stringify(t));
+  assertEquals(t.text, "```record:clips/a.webm 1280x720 8s\npage: charts/sales.html\nsound: clips/voice.wav\nfps: 12\n```");
+  assertEquals(PVACT.parseActions(t.text).records, [{ rel: "clips/a.webm", size: "1280x720", seconds: 8, page: "charts/sales.html", sound: "clips/voice.wav", fps: "12", at: null }], "the tool reaches nothing the fence does not");
+  const pic = PVACT.toolCallToFence("record_page", JSON.stringify({ path: "a.png", page: "a.html", at: "2s" }));
+  assertEquals(pic, { text: "```record:a.png\npage: a.html\nat: 2s\n```" });
+  assertEquals(PVACT.toolCallToFence("record_page", JSON.stringify({ path: "a.webm" })), { error: "record_page needs path and page" });
+  assertEquals(PVACT.toolCallToFence("record_page", JSON.stringify({ path: "a.webm", page: "a.html", sound: "a\n```" })), { error: "record_page: sound is one line, such as clips/voice.wav" });
+  assertEquals(PVACT.toolCallToFence("record_page", JSON.stringify({ path: "a.webm", page: "a.html", size: "big" })), { error: "record_page: size is width x height, such as 1280x720" });
+  // Offered only where the verb is: added to a sent tool list once, before task_complete; nothing otherwise.
+  const tools = PVACT.loopToolsFor(false);
+  PVACT.withRecordTool(tools, false);
+  assert(!tools.includes(PVACT.RECORD_TOOL), "not offered");
+  PVACT.withRecordTool(tools, true); PVACT.withRecordTool(tools, true);
+  const names = tools.map((x) => (x as { function: { name: string } }).function.name);
+  assertEquals([names.filter((n) => n === "record_page").length, names.indexOf("record_page") + 1], [1, names.indexOf("task_complete")]);
+  PVACT.withRecordTool(undefined, true);
+  assert(!PVACT.loopToolsFor(true, true, true, true, true).includes(PVACT.RECORD_TOOL), "never in the filtered list itself");
+});
+
+/** A result as the encode page posts it: "PRV1", the header's length, the header, then the pieces. */
+function encResult1300(head: unknown, parts: Uint8Array[] = []): Uint8Array {
+  const h = new TextEncoder().encode(JSON.stringify(head));
+  const out = new Uint8Array(8 + h.length + parts.reduce((n, p) => n + p.length, 0));
+  out.set([80, 82, 86, 49]);
+  new DataView(out.buffer).setUint32(4, h.length);
+  out.set(h, 8);
+  let at = 8 + h.length;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+}
+/** A good result for `n` frames at `fps`, with `sound` channels (0: silent). */
+function goodEnc1300(n: number, fps: number, sound: 0 | 1 | 2) {
+  const v = Array.from({ length: n }, (_, i) => [PV.frameVideoUs(i, fps), i % fps === 0 ? 1 : 0, 5 + (i % 3)]);
+  const a = sound ? Array.from({ length: Math.ceil(n * 50 / fps) }, (_, i) => [i * 20000, 3]) : [];
+  const parts = [...v.map((x, i) => new Uint8Array(x[2]).fill(i + 1)), ...a.map(() => new Uint8Array(3).fill(0xaa))];
+  return { head: { ok: true, v, a, ch: sound, pre: sound ? 312 : null }, parts };
+}
+
+Deno.test("record: an encode result is taken only when its pieces are the frames asked, at their times, opening on a key frame, none empty, the sound in order, and the bytes add up", () => {
+  const want = { frames: 24, fps: 24, sound: 1 as const };
+  const g = goodEnc1300(24, 24, 1);
+  const ok = PV.parseEncodeResult(encResult1300(g.head, g.parts), want);
+  assert(!("error" in ok), JSON.stringify(ok));
+  assertEquals([ok.video.length, ok.video[0].key, ok.video[1].t, ok.video[3].data, ok.sound?.channels, ok.sound?.preSkip, ok.sound?.pieces.length], [24, true, 41667, new Uint8Array(5).fill(4), 1, 312, 50]);
+  const e = (head: Record<string, unknown>, parts = g.parts, w: { frames: number; fps: number; sound: 0 | 1 | 2 } = want) => {
+    const r = PV.parseEncodeResult(encResult1300({ ...g.head, ...head }, parts), w);
+    return "error" in r ? r.error : "taken";
+  };
+  assertEquals(e({ v: g.head.v.slice(1) }), "the encode result holds 23 video pieces for 24 frames");
+  assertEquals(e({ v: g.head.v.map((x, i) => i === 5 ? [x[0] + 1, x[1], x[2]] : x) }), "the encode result gives video piece 6 the time 208334 µs, not its frame's 208333 µs");
+  assertEquals(e({ v: g.head.v.map((x, i) => i === 0 ? [x[0], 0, x[2]] : x) }), "the encode result does not open on a key frame");
+  assertEquals(e({ v: g.head.v.map((x, i) => i === 2 ? [x[0], x[1], 0] : x) }), "the encode result holds an empty video piece (3)");
+  assertEquals(e({ a: g.head.a.map((x, i) => i === 4 ? [60000, 3] : x) }), "the encode result holds sound piece 5 out of time order");
+  assertEquals(e({ a: g.head.a.map((x, i) => i === 1 ? [x[0], 0] : x) }), "the encode result holds an empty sound piece (2)");
+  assertEquals(e({}, [...g.parts, new Uint8Array(1)]), "the encode result holds more bytes than its pieces");
+  assertEquals(e({}, g.parts.slice(0, -1)), "the encode result is shorter than its pieces");
+  assertEquals(e({ ch: 2 }), "the encode result gives the sound 2 channel(s), not 1");
+  assertEquals(e({ pre: null }), "the encode result gives no Opus pre-skip");
+  assertEquals(e({ a: [] }, g.parts.slice(0, 24)), "the encode result holds no sound pieces");
+  assertEquals(e({}, g.parts, { ...want, sound: 0 }), "the encode result holds sound for a silent video");
+  assertEquals(e({ v: [[0, 1, "5"]] }, g.parts, { ...want, frames: 1 }), "the encode result lists video piece 1 in a form it does not take");
+  assertEquals(e({ ok: false, error: "VP9 is not\nsupported" }), "the browser's encoder said: VP9 is not supported");
+  const r = (b: Uint8Array) => { const x = PV.parseEncodeResult(b, want); return "error" in x ? x.error : "taken"; };
+  assertEquals(r(new TextEncoder().encode("hello world")), "the encode result is not one PROMPIT's encode page writes");
+  const big = encResult1300(g.head, g.parts); new DataView(big.buffer).setUint32(4, 0x7fffffff);
+  assertEquals(r(big), "the encode result has a header of the wrong length");
+  const notJson = encResult1300(g.head, g.parts); notJson[8] = 0x7b + 1;
+  assertEquals(r(notJson), "the encode result has a header that is not JSON");
+});
+
+Deno.test("record: the encode run's flags are the render's with exactly four gone (the page clock, its stop, the screenshot, the DOM dump) and nothing added", () => {
+  const base = { profile: "/p", shot: "/s.png", port: 8001, nonce: "a".repeat(32), url: "http://127.0.0.1:8001/x", w: 640, h: 360 };
+  for (const low of [false, true]) {
+    const render = PVPREV.renderArgs({ ...base, low });
+    const enc = PVPREV.renderArgs({ ...base, low, encode: true });
+    const gone = render.filter((a) => !enc.includes(a));
+    assertEquals(gone.map((a) => a.replace(/=.*$/, "")), ["--virtual-time-budget", "--timeout", "--screenshot", "--dump-dom"], "exactly these four gone");
+    assertEquals(enc.filter((a) => !render.includes(a)), [], "nothing added");
+    assertEquals(enc, render.filter((a) => !gone.includes(a)), "the rest in the render's own order");
+  }
+});
+
+/** An encode job for the listener tests, with what it was handed. */
+function encJob1300(dir: string, frames = 3, sound = true) {
+  const paths: string[] = [];
+  for (let i = 0; i < frames; i++) { const p = joinPath(dir, `f${i}.png`); Deno.writeFileSync(p, new Uint8Array([137, 80, 78, 71, i])); paths.push(p); }
+  const wav = joinPath(dir, "s.wav");
+  if (sound) Deno.writeFileSync(wav, new Uint8Array([82, 73, 70, 70]));
+  const got: { took: Uint8Array[]; failed: string[] } = { took: [], failed: [] };
+  const job: PVPREV.EncodeJob = { page: "<p>PROMPIT encode</p>", csp: PV.ENCODE_CSP, frames: paths, sound: sound ? wav : null, cap: 64, taken: false,
+    take: (b) => { got.took.push(b); }, fail: (w) => { got.failed.push(w); } };
+  return { job, got };
+}
+
+Deno.test("record: under a live encode marker the preview port serves PROMPIT's page, the frames by number and the sound, takes ONE result within its length and cap, and answers 404 to everything else", async () => {
+  await withProject1237(async ({ root, name }) => {
+    Deno.writeTextFileSync(joinPath(root, "index.html"), "<p>project page</p>");
+    const dir = Deno.makeTempDirSync({ prefix: "prompit_enc1300_" });
+    try {
+      const { job, got } = encJob1300(dir);
+      const nonce = PVPREV.encodeMarker(name, job);
+      const ua = PVPREV.RENDER_UA_PREFIX + nonce;
+      const req = (path: string, init: RequestInit = {}) => PVPREV.previewListener(name, 8001, new Request("http://127.0.0.1:8001" + path, { ...init, headers: { host: "127.0.0.1:8001", "user-agent": ua, ...(init.headers ?? {}) } }));
+      const page = await req("/_encode/page");
+      assertEquals([page.status, page.headers.get("content-type"), page.headers.get("content-security-policy"), page.headers.get("x-content-type-options"), await page.text()],
+        [200, "text/html; charset=utf-8", PV.ENCODE_CSP, "nosniff", "<p>PROMPIT encode</p>"], "PROMPIT's page, with its own policy");
+      const f1 = await req("/_encode/frame/1");
+      assertEquals([f1.status, f1.headers.get("content-type"), new Uint8Array(await f1.arrayBuffer())], [200, "image/png", new Uint8Array([137, 80, 78, 71, 1])], "frame 1 by its number");
+      const s = await req("/_encode/sound");
+      assertEquals([s.status, s.headers.get("content-type"), new Uint8Array(await s.arrayBuffer())], [200, "audio/wav", new Uint8Array([82, 73, 70, 70])]);
+      for (const p of ["/_encode/frame/3", "/_encode/frame/01", "/_encode/frame/-1", "/_encode/frame/../s.wav", "/_encode/frame/" + encodeURIComponent(joinPath(dir, "f0.png")), "/_encode/result", "/_encode/pages",
+        "/preview/" + encodeURIComponent(name) + "/index.html", "/_shelf/x.js", "/index.html", "/"]) {
+        const r = await req(p);
+        assertEquals([r.status, await r.text()], [404, JSON.stringify({ error: "not found" })], "404: " + p);
+      }
+      assertEquals((await req("/_encode/page", { method: "HEAD" })).status, 404, "GET only, and the one POST");
+      assertEquals((await req("/_encode/page", { method: "POST", body: "x" })).status, 404, "the page is not a result");
+      assertEquals((await req("/_encode/page", { headers: { host: "evil.example:8001" } })).status, 403, "the Host check stands");
+      assertEquals([got.took.length, got.failed.length], [0, 0], "VALIDITY: nothing taken yet");
+      const post = await req("/_encode/result", { method: "POST", body: new Uint8Array([1, 2, 3]), headers: { "content-length": "3" } });
+      assertEquals([post.status, got.took], [200, [new Uint8Array([1, 2, 3])]], "the result, taken");
+      const again = await req("/_encode/result", { method: "POST", body: new Uint8Array([4]), headers: { "content-length": "1" } });
+      assertEquals([again.status, got.took.length, got.failed.length], [404, 1, 0], "a second POST is 404 and taken by nobody");
+      PVPREV.dropEncodeMarker(nonce);
+      assertEquals((await req("/_encode/page")).status, 404, "a dead marker is a stale one");
+      // Its length is required; past the cap, or past what it said, the result fails the recording, once.
+      for (const [body, headers, status, words] of [
+        [new Uint8Array(65), { "content-length": "65" }, 413, "the result is 0.0 MB, over the 0.00006103515625 MB a recording's result may be"],
+      ] as const) {
+        const e = encJob1300(dir);
+        const n = PVPREV.encodeMarker(name, e.job);
+        const r = await PVPREV.previewListener(name, 8001, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body, headers: { host: "127.0.0.1:8001", "user-agent": PVPREV.RENDER_UA_PREFIX + n, ...headers } }));
+        assertEquals([r.status, e.got.took.length, e.got.failed], [status, 0, [words]]);
+        PVPREV.dropEncodeMarker(n);
+      }
+      // Review: a second result that comes while the first is still being read is 404; the first is the one taken.
+      const slow = encJob1300(dir);
+      let feed!: ReadableStreamDefaultController<Uint8Array>;
+      const firstPost = PVPREV.encodeAnswer(slow.job, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new ReadableStream<Uint8Array>({ start(c) { feed = c; c.enqueue(new Uint8Array([1, 2])); } }), headers: { "content-length": "4" } }));
+      const secondPost = await PVPREV.encodeAnswer(slow.job, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new Uint8Array([9, 9, 9, 9]), headers: { "content-length": "4" } }));
+      feed.enqueue(new Uint8Array([3, 4]));
+      feed.close();
+      assertEquals([secondPost.status, (await firstPost).status, slow.got.took, slow.got.failed], [404, 200, [new Uint8Array([1, 2, 3, 4])], []], "taken once");
+      const streamed = encJob1300(dir);
+      const n2 = PVPREV.encodeMarker(name, streamed.job);
+      const noLength = await PVPREV.encodeAnswer(streamed.job, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new ReadableStream({ start(c) { c.enqueue(new Uint8Array(3)); c.close(); } }) }));
+      assertEquals([noLength.status, streamed.got.failed], [411, ["the encode page sent its result with no length"]]);
+      PVPREV.dropEncodeMarker(n2);
+      const liar = encJob1300(dir);
+      const longer = await PVPREV.encodeAnswer(liar.job, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new ReadableStream({ start(c) { c.enqueue(new Uint8Array(10)); c.close(); } }), headers: { "content-length": "4" } }));
+      assertEquals([longer.status, liar.got.took.length, liar.got.failed], [413, 0, ["the result was longer than it said"]], "dropped the moment it passes its length");
+      const shorty = encJob1300(dir);
+      const shorter = await PVPREV.encodeAnswer(shorty.job, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new ReadableStream({ start(c) { c.enqueue(new Uint8Array(2)); c.close(); } }), headers: { "content-length": "4" } }));
+      assertEquals([shorter.status, shorty.got.failed], [400, ["the result was shorter than it said"]]);
+      // A silent recording has no sound to serve.
+      const silent = encJob1300(dir, 1, false);
+      assertEquals((await PVPREV.encodeAnswer(silent.job, new Request("http://127.0.0.1:8001/_encode/sound"))).status, 404);
+    } finally { try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ } }
+  });
+});
+
+Deno.test("record: every preview answer is as before while an encode marker is alive for another project, or stale; an encode marker reaches no project file through previewHandlerFor either", async () => {
+  await withProject1237(async ({ root, name }) => {
+    Deno.writeTextFileSync(joinPath(root, "index.html"), "<p>project page</p>");
+    Deno.writeTextFileSync(joinPath(root, ".env"), "SECRET=1");
+    const dir = Deno.makeTempDirSync({ prefix: "prompit_enc1300b_" });
+    try {
+      const plain = (path: string, ua: string | null, method = "GET") => new Request("http://127.0.0.1:8001" + path, { method, headers: { host: "127.0.0.1:8001", ...(ua ? { "user-agent": ua } : {}) }, ...(method === "POST" ? { body: "x" } : {}) });
+      const render = crypto.randomUUID();
+      renderNonces.set(render, { project: name, nonce: render, enforce: parseEnforce(""), refused: [], canary: [] });
+      const paths = ["/preview/" + encodeURIComponent(name) + "/index.html", "/preview/" + encodeURIComponent(name) + "/.env", "/_encode/page", "/_encode/frame/0", "/_encode/result", "/_shelf/none.js", "/x"];
+      const uas = [null, "Mozilla/5.0", PVPREV.RENDER_UA_PREFIX + render, PVPREV.RENDER_UA_PREFIX + crypto.randomUUID()];
+      const answer = async (r: Response | Promise<Response>) => { const x = await r; return [x.status, x.headers.get("content-type"), await x.text()]; };
+      const before: unknown[] = [];
+      for (const p of paths) for (const ua of uas) for (const m of ["GET", "POST"]) before.push(await answer(PVPREV.previewHandlerFor(name, 8001, plain(p, ua, m))));
+      // An encode marker of ANOTHER project, and one that went stale.
+      const other = encJob1300(dir);
+      const otherNonce = PVPREV.encodeMarker(name + "_other", other.job);
+      const stale = encJob1300(dir);
+      const staleNonce = PVPREV.encodeMarker(name, stale.job);
+      PVPREV.dropEncodeMarker(staleNonce);
+      const after: unknown[] = [];
+      for (const p of paths) for (const ua of uas) for (const m of ["GET", "POST"]) after.push(await answer(PVPREV.previewListener(name, 8001, plain(p, ua, m))));
+      assertEquals(after, before, "byte for byte, through the listener, with an encode marker alive elsewhere");
+      for (const n of [otherNonce, staleNonce]) for (const p of paths) {
+        const x = await PVPREV.previewListener(name, 8001, plain(p, PVPREV.RENDER_UA_PREFIX + n));
+        assertEquals(x.status, 404, "another project's or a stale encode marker: " + p);
+      }
+      assertEquals([other.got.took.length, other.got.failed.length, stale.got.took.length], [0, 0, 0], "and it hands nothing to either job");
+      // A live encode marker of this project asks previewHandlerFor directly: nothing, not even the page or the shelf.
+      const mine = encJob1300(dir);
+      const mineNonce = PVPREV.encodeMarker(name, mine.job);
+      for (const p of paths) assertEquals(PVPREV.previewHandlerFor(name, 8001, plain(p, PVPREV.RENDER_UA_PREFIX + mineNonce)).status, 404, p);
+      PVPREV.dropEncodeMarker(mineNonce);
+      PVPREV.dropEncodeMarker(otherNonce);
+      renderNonces.delete(render);
+      // The port's listener is previewListener, and only it reads an encode marker.
+      const src = Deno.readTextFileSync(new URL("./prompit_preview.ts", import.meta.url));
+      assert(src.includes("(req: Request) => previewListener(project, port, req),"), "the listener");
+      assertEquals(src.split("encodeAnswer(").length - 1, 2, "defined once, called once (by previewListener)");
+    } finally { try { Deno.removeSync(dir, { recursive: true }); } catch { /* gone */ } }
+  });
+});
+
+Deno.test("record: the encode run stops its browser at 120 s and at the run's stop, and takes no result after either: a late POST gets today's 405", async () => {
+  await withProject1237(async ({ name }) => {
+    if (!PVPREV.renderBrowserPath()) return;   // the run asks for a browser before anything else; the suite's machine has one
+    const job = { page: "<p>x</p>", csp: PV.ENCODE_CSP, frames: [], sound: null, cap: 64 };
+    let seen: { args: string[]; timeout: number; signal?: AbortSignal; opts?: { restricted?: boolean; exe?: string; processes?: number } } | null = null;
+    // The browser runs to PROMPIT's 120 s and is stopped: spawnScoped says timedOut.
+    const timed = await PVPREV.runEncodeBrowser(name, job, undefined, (args, _cwd, _in, timeout, signal, _cap, opts) => {
+      seen = { args, timeout, signal, opts };
+      return Promise.resolve({ code: -1, stdout: "", stderr: "", timedOut: true, flooded: false });
+    });
+    assertEquals(timed, { ok: false, error: "the encode run did not finish in 120 s" });
+    assertEquals(seen!.timeout, 120_000);
+    // Review: the render's scope for this new start of the browser: its job's process cap, and Chrome's own sandbox dropped
+    // only where the Low token is applied (renderPageAt's pairing).
+    assertEquals([seen!.opts?.exe, seen!.opts?.processes], [PVPREV.renderBrowserPath(), RENDER_JOB_PROCESSES], "the render's browser in the render's job");
+    assertEquals(seen!.args.includes("--no-sandbox"), seen!.opts?.restricted === true, "Chrome's own sandbox goes only in exchange for the Low token");
+    const nonce = /PROMPIT-render\/(\S+)/.exec(seen!.args.find((a) => a.startsWith("--user-agent=")) ?? "")?.[1] ?? "";
+    assert(nonce && seen!.args.some((a) => a.endsWith("/_encode/page")) && !seen!.args.some((a) => /^--(virtual-time-budget|timeout|screenshot|dump-dom)/.test(a)), seen!.args.join(" "));
+    const late = await PVPREV.previewListener(name, 8001, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new Uint8Array(3), headers: { host: "127.0.0.1:8001", "user-agent": PVPREV.RENDER_UA_PREFIX + nonce } }));
+    assertEquals(late.status, 405, "after the timeout the marker is dead: the port answers as today (a POST stays 405), and nothing is taken");
+    // The run's stop ends the browser at once (spawnScoped hears the signal) and the result is "stopped".
+    const stop = new AbortController();
+    let heard = false, lateNonce = "";
+    const stopped = await PVPREV.runEncodeBrowser(name, job, stop.signal, (args, _cwd, _in, _t, signal) => new Promise((res) => {
+      lateNonce = /PROMPIT-render\/(\S+)/.exec(args.find((a) => a.startsWith("--user-agent=")) ?? "")?.[1] ?? "";
+      signal!.addEventListener("abort", () => { heard = true; res({ code: -1, stdout: "", stderr: "", timedOut: false, flooded: false }); });
+      setTimeout(() => stop.abort(), 10);
+    }));
+    assertEquals([stopped, heard], [{ ok: false, error: "the run was stopped" }, true]);
+    const after = await PVPREV.previewListener(name, 8001, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new Uint8Array(3), headers: { host: "127.0.0.1:8001", "user-agent": PVPREV.RENDER_UA_PREFIX + lateNonce } }));
+    assertEquals(after.status, 405, "after the stop the marker is dead: the port answers as today (a POST stays 405)");
+    // A result that comes in stops the browser and is what the run gets.
+    const posted = await PVPREV.runEncodeBrowser(name, job, undefined, (args, _cwd, _in, _t, signal) => new Promise((res) => {
+      const n = /PROMPIT-render\/(\S+)/.exec(args.find((a) => a.startsWith("--user-agent=")) ?? "")?.[1] ?? "";
+      signal!.addEventListener("abort", () => res({ code: -1, stdout: "", stderr: "", timedOut: false, flooded: false }));
+      void PVPREV.previewListener(name, 8001, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new Uint8Array([7, 8]), headers: { host: "127.0.0.1:8001", "user-agent": PVPREV.RENDER_UA_PREFIX + n, "content-length": "2" } }));
+    }));
+    assertEquals(posted, { ok: true, bytes: new Uint8Array([7, 8]) });
+    // A browser that exits on its own before any result.
+    const died = await PVPREV.runEncodeBrowser(name, job, undefined, () => Promise.resolve({ code: 3, stdout: "", stderr: "", timedOut: false, flooded: false }));
+    assertEquals(died, { ok: false, error: "the browser exited 3 before it handed the result back" });
+  });
+});
+
+/** recordPage's stand-ins: a render that writes a PNG of its own (or fails as told), an encode run that answers as told,
+ *  and a place that copies into the project. Each says what it was asked. */
+function recordStubs1300(root: string, o: { failFrame?: number; noShot?: number; fence?: number; enc?: (cfg: string) => { ok: true; bytes: Uint8Array } | { ok: false; error: string }; stopAt?: AbortController; stopFrame?: number } = {}) {
+  const renders: { page: string; at: number; w: number; h: number }[] = [], encodes: { page: string; frames: number; sound: boolean }[] = [], placed: { rel: string; kind: string; cap: number }[] = [];
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
+  const render: typeof PVPREV.renderPageAt = (_p, _r, _e, page, _s, _b, opts = {}) => {
+    const f = opts.frame!;
+    renders.push({ page, at: f.at, w: f.w, h: f.h });
+    const n = renders.length;
+    if (o.stopAt && n === o.stopFrame) o.stopAt.abort();
+    if (n === o.fence) return Promise.resolve({ ok: true, refused: ["private/x.json"], canary: [], ms: 1 } as unknown as PVPREV.RenderResult);
+    if (n === o.failFrame) return Promise.resolve({ ok: false, error: "the render timed out after 20 s", ms: 1 } as unknown as PVPREV.RenderResult);
+    if (n !== o.noShot) Deno.writeFileSync(f.out, png);
+    return Promise.resolve({ ok: true, refused: [], canary: [], ms: 1, main: { pngNote: n === o.noShot ? "the screenshot was 5000 kB, above the 4 MB view cap, so it was not kept" : undefined } } as unknown as PVPREV.RenderResult);
+  };
+  const encode = (_p: string, job: { page: string; frames: readonly string[]; sound: string | null }) => {
+    encodes.push({ page: job.page, frames: job.frames.length, sound: job.sound !== null });
+    return Promise.resolve(o.enc ? o.enc(job.page) : (() => { const cfg = JSON.parse(/id="cfg">([^<]*)</.exec(job.page)![1]); const g = goodEnc1300(cfg.n, cfg.fps, cfg.ch); return { ok: true as const, bytes: encResult1300(g.head, g.parts) }; })());
+  };
+  const place: typeof SBX1300.sandboxPlaceMedia = (r, rel, src, cap, _s, kind = "webm") => {
+    placed.push({ rel, kind, cap });
+    const dst = joinPath(r, rel);
+    Deno.mkdirSync(dst.replace(/[\\/][^\\/]*$/, ""), { recursive: true });
+    Deno.copyFileSync(src, dst);
+    return Promise.resolve({ rel, ok: true, bytes: Deno.statSync(dst).size });
+  };
+  void root;
+  return { render, encode, place, renders, encodes, placed };
+}
+/** A plain speech file: `secs` seconds of 16-bit mono at 16 kHz. */
+function plainWav1300(secs: number, channels = 1): Uint8Array {
+  const data = 16000 * 2 * channels * secs, b = new Uint8Array(44 + data), dv = new DataView(b.buffer);
+  b.set([..."RIFF"].map((c) => c.charCodeAt(0)), 0); dv.setUint32(4, 36 + data, true); b.set([..."WAVEfmt "].map((c) => c.charCodeAt(0)), 8);
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, channels, true); dv.setUint32(24, 16000, true); dv.setUint32(28, 16000 * 2 * channels, true);
+  dv.setUint16(32, 2 * channels, true); dv.setUint16(34, 16, true); b.set([..."data"].map((c) => c.charCodeAt(0)), 36); dv.setUint32(40, data, true);
+  return b;
+}
+
+Deno.test("record: a video is its frames at their page times, PROMPIT's encode page, its own WebM and one place through the write refusals; the frames go when it ends", async () => {
+  await withProject1237(async ({ root, name }) => {
+    Deno.mkdirSync(joinPath(root, "clips"), { recursive: true });
+    Deno.writeFileSync(joinPath(root, "clips/voice.wav"), plainWav1300(1, 2));
+    const s = recordStubs1300(root);
+    const refused: [string, number][] = [];
+    const spec = PV.judgeRecordAsk({ rel: "out/chart.webm", size: "640x360", seconds: 1, page: "chart.html", sound: "clips/voice.wav", fps: "12", at: null });
+    assert(!("error" in spec), JSON.stringify(spec));
+    const said: string[] = [];
+    const r = await PV.recordPage(name, root, parseEnforce(""), spec, { refuse: (rel, b) => { refused.push([rel, b]); return null; }, readRefuse: () => null, say: (l) => said.push(l), render: s.render, encode: s.encode, place: s.place });
+    assert(r.ok, JSON.stringify(r));
+    assertEquals([r.kind, r.size, r.seconds, r.fps, r.frames, r.sound, r.page], ["webm", "640x360", 1, 12, 12, true, "chart.html"]);
+    assertEquals(s.renders.map((x) => x.at), [83, 167, 250, 333, 417, 500, 583, 667, 750, 833, 917, 1000], "frame n at n x 1000 / fps");
+    assert(s.renders.every((x) => x.page === "chart.html" && x.w === 640 && x.h === 360), "the asked window, the page");
+    assertEquals(s.encodes.map((e) => [e.frames, e.sound]), [[12, true]]);
+    assert(s.encodes[0].page.includes('"ch":2') && s.encodes[0].page.includes('"n":12') && s.encodes[0].page.includes('"fps":12'), "the page is told the frames, the rate and the sound's channels");
+    const file = Deno.readFileSync(joinPath(root, "out/chart.webm"));
+    assert(IMGS1285.isWebm(file) && readWebm1300(file).tracks.length === 2, "PROMPIT's own WebM, with sound");
+    assertEquals(s.placed, [{ rel: "out/chart.webm", kind: "webm", cap: 250_000_000 }]);
+    assertEquals(refused, [["out/chart.webm", 0], ["out/chart.webm", file.length]], "the write refusals asked first, and again with the size");
+    assertEquals([...Deno.readDirSync(PV.recordDirFor(name))].length, 0, "the frames' folder went");
+    assert(said[0] === "● recording chart.html as a video for out/chart.webm (12 frames, 640x360, 12 fps)", said[0]);
+    // A picture: one frame at its page time, no encode run, placed as a PNG.
+    const p = recordStubs1300(root);
+    const pic = PV.judgeRecordAsk({ rel: "out/a.png", size: "360x640", seconds: null, page: "chart.html", sound: null, fps: null, at: "2s" });
+    const rp = await PV.recordPage(name, root, parseEnforce(""), pic as PV.RecordSpec, { refuse: () => null, readRefuse: () => null, render: p.render, encode: p.encode, place: p.place });
+    assert(rp.ok, JSON.stringify(rp));
+    assertEquals([p.renders, p.encodes.length, p.placed], [[{ page: "chart.html", at: 2000, w: 360, h: 640 }], 0, [{ rel: "out/a.png", kind: "png", cap: 4 * 1024 * 1024 }]]);
+  });
+});
+
+Deno.test("record: what stops a recording, each with its reason: the write refusals, the sound's read rules and shape, a fenced page, a failed or missing frame, the stop, a failed encode, a broken result", async () => {
+  await withProject1237(async ({ root, name }) => {
+    Deno.mkdirSync(joinPath(root, "clips"), { recursive: true });
+    Deno.writeFileSync(joinPath(root, "clips/voice.wav"), plainWav1300(1));
+    Deno.writeFileSync(joinPath(root, "clips/odd.wav"), new Uint8Array([82, 73, 70, 70, 0, 0, 0, 0]));
+    Deno.writeTextFileSync(joinPath(root, ".env"), "SECRET=1");
+    const spec = (o: Partial<PVACT.RecordRequest> = {}) => PV.judgeRecordAsk({ rel: "out/c.webm", size: "640x360", seconds: 1, page: "c.html", sound: null, fps: "12", at: null, ...o }) as PV.RecordSpec;
+    const run = async (sp: PV.RecordSpec, o: Parameters<typeof recordStubs1300>[1] = {}, d: Partial<PV.RecordDeps> = {}) => {
+      const s = recordStubs1300(root, o);
+      const r = await PV.recordPage(name, root, parseEnforce(""), sp, { refuse: () => null, readRefuse: () => null, render: s.render, encode: s.encode, place: s.place, ...d });
+      return { r, s };
+    };
+    const why = (x: { r: PV.RecordResult }) => x.r.ok ? "recorded" : x.r.error;
+    const early = await run(spec(), {}, { refuse: (rel, b) => b === 0 ? `${rel}: deny-write: out/**` : null });
+    assertEquals([why(early), early.s.renders.length], ["out/c.webm: deny-write: out/**", 0], "refused before any frame");
+    const late = await run(spec(), {}, { refuse: (_rel, b) => b > 0 ? "over max-file-bytes: 10" : null });
+    assertEquals([why(late), late.s.placed.length], ["over max-file-bytes: 10", 0], "refused again with the size, before it is placed");
+    const fencedSound = await run(spec({ sound: "clips/voice.wav" }), {}, { readRefuse: (rel) => `${rel} is under deny-read: clips/**` });
+    assertEquals([why(fencedSound), fencedSound.s.renders.length], ["sound: clips/voice.wav is under deny-read: clips/**", 0]);
+    // A credential file is never opened, even when it is a plain WAV in the project; a link is not a file in the project.
+    Deno.writeFileSync(joinPath(root, ".env.wav"), plainWav1300(1));
+    const secret = await run(spec({ sound: ".env.wav" }));
+    assert(!secret.r.ok && secret.r.error.startsWith("sound: .env.wav holds credentials, so PROMPIT does not open it") && secret.s.renders.length === 0, why(secret));
+    let linked = false;
+    try { Deno.symlinkSync("voice.wav", joinPath(root, "clips/link.wav")); linked = true; } catch { /* Windows without the privilege (os error 1314) */ }
+    if (linked) {
+      const link = await run(spec({ sound: "clips/link.wav" }));
+      // safeTarget refuses any link on the way (the lstat check behind it is the same belt transcribe wears).
+      assertEquals([why(link), link.s.renders.length], ["sound: `clips/link.wav` resolves outside the project root, a symlink or junction on the way to it points elsewhere.", 0], "a link inside the project to a plain WAV in it is not read either");
+    }
+    assert((await run(spec({ rel: "out/ok.webm", sound: "clips/voice.wav" }))).r.ok, "VALIDITY: the same WAV by its own name is recorded");
+    const missing = await run(spec({ sound: "clips/none.wav" }));
+    assertEquals(why(missing), "sound: clips/none.wav is not a file in the project");
+    const odd = await run(spec({ sound: "clips/odd.wav" }));
+    assertEquals(why(odd), "sound: clips/odd.wav: it is not a plain speech file (16-bit WAV with nothing else in it): make it again with speech:");
+    // Review: a sound past its cap is refused by its size before a byte of it is read (a sparse file: no disk used).
+    Deno.writeFileSync(joinPath(root, "clips/big.wav"), new Uint8Array(0));
+    Deno.truncateSync(joinPath(root, "clips/big.wav"), PV.RECORD_SOUND_MAX_BYTES + 1);
+    assertEquals(why(await run(spec({ sound: "clips/big.wav" }))), "sound: clips/big.wav is 32.0 MB; 32 MB is the most a recording's sound may be");
+    // Review: a loop folder inside the project would put the frames there: refused before anything is rendered (as a GIF's is).
+    const inside = await PV.recordPage(name, loopDirFor(name), parseEnforce(""), spec(), { refuse: () => null, readRefuse: () => null, render: (() => { throw new Error("rendered"); }) as unknown as typeof PVPREV.renderPageAt });
+    assertEquals(why({ r: inside }), "PROMPIT's loop folder is inside the project, so a recording would be too");
+    const fenced = await run(spec(), { fence: 3 });
+    assertEquals([why(fenced), fenced.s.renders.length, fenced.s.encodes.length], ["the page asked for private/x.json, which the project's read rules refuse; nothing was recorded", 3, 0], "stops at that frame");
+    const failed = await run(spec(), { failFrame: 2 });
+    assertEquals(why(failed), "frame 2 of 12 (page time 167 ms): the render timed out after 20 s");
+    const noShot = await run(spec(), { noShot: 4 });
+    assertEquals(why(noShot), "frame 4 of 12 (page time 333 ms): the screenshot was 5000 kB, above the 4 MB view cap, so it was not kept");
+    const stop = new AbortController();
+    const stopped = await run(spec(), { stopAt: stop, stopFrame: 5 }, { signal: stop.signal });
+    assertEquals([why(stopped), stopped.s.renders.length, stopped.s.encodes.length], ["the run was stopped", 5, 0], "the stop ends it between frames");
+    const encFail = await run(spec(), { enc: () => ({ ok: false, error: "the encode run did not finish in 120 s" }) });
+    assertEquals(why(encFail), "the video could not be encoded: the encode run did not finish in 120 s");
+    const broken = await run(spec(), { enc: () => ({ ok: true, bytes: encResult1300({ ok: true, v: [[0, 1, 1]], a: [], ch: 0, pre: null }, [new Uint8Array(1)]) }) });
+    assertEquals([why(broken), broken.s.placed.length], ["the encode result holds 1 video pieces for 12 frames", 0]);
+    for (const x of [early, late, fencedSound, fenced, failed, noShot, stopped, encFail, broken]) assert(!x.r.ok && !Deno.statSync(root).isFile, "VALIDITY");
+    assertEquals([...Deno.readDirSync(PV.recordDirFor(name))].length, 0, "no frames left behind by any of them");
+    assert(!existsSync1300(joinPath(root, "out/c.webm")), "nothing was written");
+  });
+});
+function existsSync1300(p: string): boolean { try { Deno.statSync(p); return true; } catch { return false; } }
+
+Deno.test("record: a run's records are held to 4 videos and 12 pictures, an attempt counts, and a block that is judged bad shows the form and counts nothing", async () => {
+  const counts = { videos: 0, pictures: 0 };
+  const asked: string[] = [];
+  const c: PV.RecordRunContext = { project: "p", root: "/r", enforce: parseEnforce(""), counts, deps: { refuse: () => null, readRefuse: () => null },
+    record: (_p, _r, _e, spec) => { asked.push(spec.rel); return Promise.resolve({ ok: false, rel: spec.rel, error: "frame 1 failed" }); } };
+  const ask = (rel: string, o: Partial<PVACT.RecordRequest> = {}): PVACT.RecordRequest => ({ rel, size: null, seconds: null, page: "a.html", sound: null, fps: null, at: null, ...o });
+  assertEquals(await PV.recordForRun(c, ask("a.mp4")), { ok: false, rel: "a.mp4", error: "a.mp4: a recording is written as .webm (a video) or .png (a picture)", form: true });
+  for (let i = 0; i < 5; i++) await PV.recordForRun(c, ask(`v${i}.webm`));
+  for (let i = 0; i < 13; i++) await PV.recordForRun(c, ask(`p${i}.png`));
+  assertEquals([asked.filter((x) => x.endsWith(".webm")).length, asked.filter((x) => x.endsWith(".png")).length, counts], [4, 12, { videos: 4, pictures: 12 }], "failed attempts count");
+  assertEquals(await PV.recordForRun(c, ask("v9.webm")), { ok: false, rel: "v9.webm", error: "this run already recorded 4 videos, the most one run records" });
+});
+
+Deno.test("record: the loop records one page a step through recordPage, names it apart in the STATE line, and refuses by the tick's name where the run is not offered it", async () => {
+  const seen: string[] = [];
+  const asked: PVACT.RecordRequest[] = [];
+  const replies = [
+    "```record:clips/a.webm 640x360 2s\npage: a.html\nsound: v.wav\n```\n```record:shots/b.png\npage: b.html\n```\n```file:notes.md\nmade it\n```",
+    "```record:shots/c.png\npage: c.html\n```\n```record:\npage: x.html\n```",
+    "[TASK_COMPLETE]",
+  ];
+  const { deps, rec } = harness((n, msgs) => { seen.push(String(msgs[msgs.length - 1].content)); return replies[Math.min(n, replies.length - 1)]; }, {
+    maxItersPerCycle: 3,
+    recordPage: (ask) => {
+      asked.push(ask);
+      return Promise.resolve(ask.rel.endsWith(".webm")
+        ? { ok: true as const, rel: ask.rel, kind: "webm" as const, page: "a.html", size: "640x360", seconds: 2, fps: 24, frames: 48, atMs: 0, sound: true, bytes: 61865, ms: 31_000 }
+        : { ok: false as const, rel: ask.rel, error: "c.html: is not a file in the project", form: undefined });
+    },
+  });
+  await runLoopCore(deps);
+  assertEquals(asked.map((a) => a.rel), ["clips/a.webm", "shots/c.png"], "one a step, the first asked");
+  assertEquals(rec.writes, ["notes.md"]);
+  const step2 = seen[1] ?? "";
+  assert(step2.includes("wrote 1 file(s) (landed) · recorded 1 page(s) (landed: clips/a.webm)"), step2.slice(0, 400));
+  assert(step2.includes("[record: one per step; not recorded this step: shots/b.png.]") && step2.includes("[video recorded: clips/a.webm (640x360, 2 s, 24 frames a second, with sound, 60.4 kB, from a.html). It is a video: do not read it, view it or render it.]"), step2.slice(0, 1500));
+  const step3 = seen[2] ?? "";
+  assert(step3.includes("[record NOT made: shots/c.png: c.html: is not a file in the project]") && step3.includes(`[record REFUSED: record: (no path on the fence line). The form: ${PVACT.RECORD_FORM}.]`), step3.slice(0, 900));
+  assert(rec.audit.some((a) => a === "record: clips/a.webm: a.html, video, 640x360, 2 s, 48 frames at 24 fps, with sound, 61865 bytes, 31 s") && rec.audit.some((a) => a.startsWith("record-refused: shots/c.png")), rec.audit.join(" | "));
+  // Not offered: refused, naming the tick; nothing written.
+  const seen2: string[] = [];
+  const h2 = harness((n, msgs) => { seen2.push(String(msgs[msgs.length - 1].content)); return n === 0 ? "```record:clips/a.webm\npage: a.html\n```" : "[TASK_COMPLETE]"; }, { maxItersPerCycle: 2 });
+  await runLoopCore(h2.deps);
+  assert((seen2[1] ?? "").includes("[record REFUSED: PROMPIT records no pages in this run (\"Pump and Prop may record pages\" is unticked under VDO in the engine settings, or this machine's browser cannot render or encode).]"), (seen2[1] ?? "").slice(0, 600));
+  // A judged-bad block shows the form.
+  const seen3: string[] = [];
+  const h3 = harness((n, msgs) => { seen3.push(String(msgs[msgs.length - 1].content)); return n === 0 ? "```record:a.mp4\npage: a.html\n```" : "[TASK_COMPLETE]"; }, {
+    maxItersPerCycle: 2, recordPage: (ask) => Promise.resolve({ ok: false as const, rel: ask.rel, error: "a.mp4: a recording is written as .webm (a video) or .png (a picture)", form: true as const }),
+  });
+  await runLoopCore(h3.deps);
+  assert((seen3[1] ?? "").includes(`[record NOT made: a.mp4: a.mp4: a recording is written as .webm (a video) or .png (a picture). The form: ${PVACT.RECORD_FORM}]`), (seen3[1] ?? "").slice(0, 600));
+});
+
+Deno.test("record: the PAGE RECORDINGS note fits its room with every sentence on, sits right after VIDEOS and only where the verb is offered; the protocol prompt and the other notes never read the tick", () => {
+  assertEquals(PV.RECORD_NOTE_ROOM, 1000);
+  const all = PV.recordNote(true, true), none = PV.recordNote(false, false);
+  assert(all.length <= PV.RECORD_NOTE_ROOM, `${all.length} of ${PV.RECORD_NOTE_ROOM}`);
+  assert(none.includes("```record:clips/chart.webm 1280x720 8s") && none.includes("`page: charts/sales.html`") && none.includes("1280x720, 640x360, 720x1280, 360x640") && none.includes("1 to 20 seconds (default 5)") && none.includes("At most 4 videos and 12 pictures this run.") && none.includes("performance.now()"), none);
+  assert(!none.includes("video:") && !none.includes("image:"), "no word of the other verbs unless they are offered");
+  assert(PV.recordNote(true, false).endsWith("use video: for footage described in words.") && PV.recordNote(false, true).endsWith("use image: for a picture described in words."));
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  const head = "--- PAGE RECORDINGS (made by PROMPIT and written into the project through the same refusals as a write) ---";
+  assertEquals(run.split(head).length - 1, 1, "one place");
+  const vids = run.indexOf("...(videoNote ? [`--- VIDEOS (made by PROMPIT");
+  const mine = run.indexOf("...(recordOffered ? [`" + head);
+  assert(vids > 0 && mine > vids && !run.slice(run.indexOf("\n", vids) + 1, mine).includes("..."), "directly after the VIDEOS block");
+  assert(run.includes("recordNote(!!vidProfile, !!imgProfile)"), "the one sentence more where a video or image model is offered too");
+  // The protocol prompt and the IMAGES, VIDEOS, AUDIO and SPEECH notes are built from nothing the tick or the verb touches.
+  const proto = Deno.readTextFileSync(new URL("./prompit_protocol.ts", import.meta.url));
+  assert(!/record:|record_page|pages_record|PAGE RECORDINGS/.test(proto), "the protocol prompt knows nothing of it");
+  for (const [from, to] of [["const imageNote = imgProfile ? [", "].join(\"\\n\") : \"\";"], ["const videoNote = vidProfile ? [", "].join(\"\\n\") : \"\";"], ["const speechNote = speechSetup ? [", "].join(\"\\n\") : \"\";"]]) {
+    const i = run.indexOf(from), body = run.slice(i, run.indexOf(to, i));
+    assert(i > 0 && body.length > 100 && !/record|pages_record/i.test(body), from);
+  }
+  const audio = run.slice(run.indexOf("...(audioSetup ? [`--- AUDIO"), run.indexOf("// AUD: coherent with IMAGES and VIDEOS, only where models may make speech."));
+  assert(audio.length > 100 && !/record/i.test(audio), "AUDIO");
+  assertEquals(run.split("composeLoopProtocol(protoPieces)").length - 1, 1, "VALIDITY: the protocol is composed once");
+  assert(run.indexOf("composeLoopProtocol(protoPieces)") < run.indexOf("const recordTick = "), "and before the tick is even read");
+  assert(run.includes('const recordTick = mode === "loop" && state().pages_record === true;') && run.includes("const encoderState = recordTick && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;") && run.includes("const recordOffered = encoderState?.ok === true;"), "offered only with the tick, the render's self-test and the encoder's");
+  // Review: a recording goes through this run's own walls: its write refusals (asked before and with the size), the sound
+  // under its read fences, one count for the whole run, its stop and its boundary (SOURCE PIN, as the GIF's context is).
+  const recWire = run.slice(run.indexOf("        ...(recordOffered ? {\n          recordPage: async (ask: RecordRequest) => {"), run.indexOf("        // TRANSCRIPTS (AUD), only when AUD is set up and ticked"));
+  assert(recWire.length > 200 && recWire.length < 1200, "VALIDITY: the recordPage dep was found: " + recWire.length);
+  assert(run.includes("      const recordCounts = { videos: 0, pictures: 0 };") && recWire.includes("project, root, enforce, counts: recordCounts,") &&
+    recWire.includes("refuse: (rel, bytes) => writeRefusal(rel, bytes),") && recWire.includes('readRefuse: guards.pictureReadRefusal("record"),') &&
+    recWire.includes("signal: controller.signal, boundary,") && recWire.includes("if (!r.ok && r.boundary) boundary("), recWire);
+});
+
+Deno.test("record: the tick is opt in, kept only when ticked, audited each way, an alert when turned on; and the page draws it from the answer", async () => {
+  const was = state().pages_record;
+  try {
+    mutateState((s) => { delete s.pages_record; });
+    const status = async () => (await (await API1253.videoStatusEndpoint()).json()).record;
+    assertEquals(await status(), false, "off on every install");
+    const on = await API1253.videoSettingsEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ record: true }) }));
+    assertEquals([(await on.json()).record, state().pages_record], [true, true]);
+    const off = await API1253.videoSettingsEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ record: false }) }));
+    assertEquals([(await off.json()).record, "pages_record" in state()], [false, false], "unticked is not stored");
+  } finally { mutateState((s) => { if (was) s.pages_record = true; else delete s.pages_record; }); }
+  const api = Deno.readTextFileSync(new URL("./prompit_api.ts", import.meta.url));
+  assert(api.includes('if (setRecord) said.push(body.record === true ? "Pump and Prop may record pages (ticked)" : "Pump and Prop may not record pages (unticked)");') &&
+    api.includes('if (setRecord && body.record === true && !recordWas) appendAlert("record-tool", "_profiles", "Pump and Prop may now record pages as videos and pictures (engine settings, VDO)", "info");'), "audited each way; an alert when turned on");
+  const st = Deno.readTextFileSync(new URL("./prompit_state.ts", import.meta.url));
+  assert(st.includes("...(data.pages_record === true ? { pages_record: true } : {}),"), "a state read keeps it only when true");
+  const ui = pageSource();
+  assert(ui.includes('$("evdo-rec").checked = d.record === true;') && ui.includes('await vdoSave({ record: $("evdo-rec").checked }, "whether Pump and Prop may record pages");'), "drawn from the answer, saved as it changes");
+});
+
+Deno.test("record: the encoder's self-test is asked once a PROMPIT start per browser, passes only on a result that parses, and a probe the run's stop cut short is asked again", async () => {
+  PV.forgetEncoderSelfTests();
+  if (!PVPREV.renderBrowserPath()) return;
+  let runs = 0;
+  // A VP9 profile 0 key frame's first bytes: frame marker, sync code, then BT.709 (2) and the range bit.
+  const key = (range: 0 | 1, cs = 2) => new Uint8Array([0x82, 0x49, 0x83, 0x42, (cs << 5) | (range << 4)]);
+  const good = (first = key(0)) => { const g = goodEnc1300(2, 24, 1); g.parts[0] = first; return encResult1300(g.head, g.parts); };
+  const run = (bytes: Uint8Array | null) => (_p: string, job: { page: string }) => {
+    runs++;
+    assert(job.page.includes('"probe":true') && job.page.includes('"n":2') && job.page.includes('"ch":1'), "two frames of its own and a sound piece");
+    return Promise.resolve(bytes ? { ok: true as const, bytes } : { ok: false as const, error: "the browser exited 1 before it handed the result back" });
+  };
+  try {
+    assertEquals(await PV.encoderSelfTest("p", undefined, run(good())), { ok: true });
+    assertEquals(await PV.encoderSelfTest("p", undefined, run(null)), { ok: true }, "kept for the process");
+    assertEquals(runs, 1);
+    PV.forgetEncoderSelfTests();
+    assertEquals(await PV.encoderSelfTest("p", undefined, run(encResult1300({ ok: false, error: "no VP9" }))), { ok: false, error: "the browser's encoder said: no VP9" });
+    // Full-range VP9 is refused by hardware decoders (Local, Windows, NVIDIA through D3D11), so a browser that still makes it
+    // (or a first piece that is no key frame at all) is not offered.
+    for (const first of [key(1), key(0, 7), new Uint8Array(5).fill(1)]) {
+      PV.forgetEncoderSelfTests();
+      assertEquals(await PV.encoderSelfTest("p", undefined, run(good(first))), { ok: false, error: "the browser's encoder made full-range video, which hardware video decoders refuse" }, String(first));
+    }
+    assertEquals([PV.vp9FullRange(key(0)), PV.vp9FullRange(key(1)), PV.vp9FullRange(key(0, 7)), PV.vp9FullRange(new Uint8Array([0x86, 0x49, 0x83, 0x42, 0x40])), PV.vp9FullRange(new Uint8Array([0x82, 0x49, 0x83, 0x42])), PV.vp9FullRange(new Uint8Array([0x82, 0x49, 0x83, 0x43, 0x40]))],
+      [false, true, true, null, null, null], "limited, full, sRGB (always full), not a key frame, too short, a wrong sync code");
+    assertEquals(PV.encoderStartLine({ ok: false, error: "the browser's encoder said: no VP9" }), "● recording pages is off for this run: the browser's encoder did not answer (the browser's encoder said: no VP9)");
+    PV.forgetEncoderSelfTests();
+    const stop = new AbortController(); stop.abort();
+    await PV.encoderSelfTest("p", stop.signal, run(null));
+    await new Promise((r) => setTimeout(r, 0));
+    assertEquals(await PV.encoderSelfTest("p", undefined, run(good())), { ok: true }, "a stopped probe was not kept");
+  } finally { PV.forgetEncoderSelfTests(); }
+});
+
+Deno.test("record: the encode page is PROMPIT's fixed text: its one script by its hash, its settings numbers in a JSON block, no project path in it, and a stray '<' cannot close the block", async () => {
+  const page = PV.encodePage({ w: 1280, h: 720, fps: 24, n: 120, seconds: 5, ch: 2 });
+  const hash = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(PV.ENCODE_SCRIPT)))));
+  assertEquals(PV.ENCODE_CSP, `default-src 'none'; script-src 'sha256-${hash}'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
+  assertEquals(page.split("<script>").length - 1, 1, "one script");
+  assert(page.includes(`<script>${PV.ENCODE_SCRIPT}</script>`), "the script the hash is of");
+  const cfg = JSON.parse(/<script type="application\/json" id="cfg">([^<]*)<\/script>/.exec(page)![1]);
+  assertEquals(cfg, { w: 1280, h: 720, fps: 24, n: 120, seconds: 5, ch: 2, bitrate: PV.recordBitrate(1280, 720, 24), probe: false });
+  assert(!/fetch\("\/(preview|_shelf)/.test(PV.ENCODE_SCRIPT) && PV.ENCODE_SCRIPT.includes('fetch("/_encode/frame/"+i)') && PV.ENCODE_SCRIPT.includes('fetch("/_encode/sound")') && PV.ENCODE_SCRIPT.includes('fetch("/_encode/result",{method:"POST"'), "it asks for nothing but its own");
+  assert(PV.ENCODE_SCRIPT.includes('new VideoFrame(Y,{format:"I420",') && PV.ENCODE_SCRIPT.includes('colorSpace:{primaries:"bt709",transfer:"bt709",matrix:"bt709",fullRange:false}') && PV.ENCODE_SCRIPT.includes("var f=yuv(bm,i);") && !PV.ENCODE_SCRIPT.includes("new VideoFrame(bm"), "the encoder is handed limited-range BT.709 I420 frames, never the picture itself (full range, which hardware decoders refuse)");
+  assert(PV.ENCODE_SCRIPT.includes("keyFrame:i%C.fps===0") && PV.ENCODE_SCRIPT.includes('codec:"vp09.00.10.08"') && PV.ENCODE_SCRIPT.includes('codec:"opus",sampleRate:48000'), "VP9 with a key frame a second; Opus at 48 kHz");
+  // Numbers only ever: even a string forced in is escaped.
+  const forced = PV.encodePage({ w: "</script><script>alert(1)" as unknown as number, h: 1, fps: 1, n: 1, seconds: 1, ch: 0 });
+  assertEquals(forced.split("</script>").length - 1, 2, "the JSON block and the script close where they should");
+});
+
+Deno.test("record: the encode page turns each picture into BT.709 limited-range I420 itself: white, black, red, green, blue and grey read as their studio-range values, each chroma sample the mean of its four pixels", () => {
+  // The conversion is the hardware-decode fix (full range is refused by hardware VP9 decoders): run the page's own yuv() on a
+  // known picture, with a stand-in canvas and VideoFrame, and hold every number.
+  const src = /function yuv\(bm,i\)\{[\s\S]*?fullRange:false\}\}\);\}/.exec(PV.ENCODE_SCRIPT)?.[0];
+  assert(src, "VALIDITY: the page's conversion was found");
+  const w = 14, h = 2;
+  // Six 2x2 blocks of one colour, then one block of four colours (its chroma is their mean).
+  const cols = [[255, 255, 255], [0, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255], [128, 128, 128]];
+  const mixed = [[255, 0, 0], [255, 0, 0], [0, 255, 0], [0, 0, 255]];
+  const d = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) d.set([...(x < 12 ? cols[x >> 1] : mixed[(x - 12) + 2 * y]), 255], (y * w + x) * 4);
+  const made: { data: Uint8Array; init: Record<string, unknown> }[] = [];
+  class StandIn { constructor(data: Uint8Array, init: Record<string, unknown>) { made.push({ data: new Uint8Array(data), init }); } }
+  const drawn: unknown[] = [];
+  const canvas = { drawImage: (bm: unknown) => { drawn.push(bm); }, getImageData: () => ({ data: d }) };
+  const yuv = new Function("C", "G", "Y", "VideoFrame", src + "; return yuv;")({ w, h, fps: 24 }, canvas, new Uint8Array(w * h * 3 / 2), StandIn);
+  yuv("picture", 3);
+  assertEquals(drawn, ["picture"], "the picture is drawn, then read");
+  const f = made[0].data, u = w * h, v = u + u / 4;
+  assertEquals(f.length, u * 3 / 2);
+  assertEquals([...f.subarray(0, 12)].filter((_, i) => i % 2 === 0), [235, 16, 63, 173, 32, 126], "luma: 16 to 235, BT.709 weights");
+  assertEquals([...f.subarray(12, 14), ...f.subarray(w + 12, w + 14)], [63, 63, 173, 32], "the mixed block's own luma, pixel by pixel");
+  assertEquals([...f.subarray(u, v)], [128, 128, 102, 42, 240, 128, 122], "Cb: 16 to 240 around 128; the mixed block's is its mean");
+  assertEquals([...f.subarray(v)], [128, 128, 240, 26, 118, 128, 156], "Cr: 16 to 240 around 128; the mixed block's is its mean");
+  assertEquals(made[0].init, { format: "I420", codedWidth: w, codedHeight: h, timestamp: 125000, duration: 41667, colorSpace: { primaries: "bt709", transfer: "bt709", matrix: "bt709", fullRange: false } });
+});
+
+Deno.test({
+  name: "record, REAL (needs Chrome): a small page recorded end to end is a WebM of its frames that plays, with its sound",
+  ignore: !renderBrowserPath(),
+  fn: async () => {
+    PV.forgetEncoderSelfTests();
+    const root = freshRoot();
+    const name = "rec_real_" + Math.random().toString(36).slice(2, 8);
+    mutateState((m) => { m.projects[name] = root; });
+    try {
+      Deno.writeTextFileSync(root + "/bars.html", `<!doctype html><style>body{margin:0;background:#101820}</style><canvas id=c width=640 height=360></canvas>` +
+        `<script>var c=document.getElementById('c').getContext('2d');setInterval(function(){var t=performance.now()/1000;c.fillStyle='#101820';c.fillRect(0,0,640,360);for(var i=0;i<5;i++){var h=150*(0.5+0.5*Math.sin(t+i));c.fillStyle='hsl('+i*60+' 70% 55%)';c.fillRect(60+i*110,320-h,80,h)}},16)</script>`);
+      Deno.writeFileSync(root + "/voice.wav", plainWav1300(2));
+      const probe = await PV.encoderSelfTest(name);
+      assert(probe.ok, "the encoder answered: " + JSON.stringify(probe));
+      const spec = PV.judgeRecordAsk({ rel: "out/bars.webm", size: "640x360", seconds: 1, page: "bars.html", sound: "voice.wav", fps: "12", at: null }) as PV.RecordSpec;
+      const t0 = Date.now();
+      const r = await PV.recordPage(name, root, parseEnforce(""), spec, { refuse: () => null, readRefuse: () => null });
+      assert(r.ok, "recorded: " + JSON.stringify(r));
+      console.log(`record REAL: ${((Date.now() - t0) / 12 / 1000).toFixed(2)} s a frame on this machine, ${r.bytes} bytes`);
+      const file = Deno.readFileSync(root + "/out/bars.webm");
+      const w = readWebm1300(file);
+      assertEquals([w.tracks.map((t) => t.codec), w.clusters.flatMap((c) => c.blocks).filter((b) => b.trk === 1).length], [["V_VP9", "A_OPUS"], 12]);
+    } finally {
+      mutateState((m) => { delete m.projects[name]; });
+      try { Deno.removeSync(loopDirFor(name), { recursive: true }); } catch { /* none */ }
+      PV.forgetEncoderSelfTests();
+    }
+  },
+});
+
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
   assertEquals(SUP1285.GIF_HOWTO_ROOM, 220);
@@ -82642,6 +83431,7 @@ const SIX_VERB_BLOCKS: Record<string, string[]> = {
   file: ["```file:notes v2.md\nx\n```"], continue: ["```continue:notes v2.md\nrest\n```"], patch: ["```patch:my file.js:3-4\nx\n```"],
   image: ["```image:img/a cat.png 512x512\na cat\n```"], video: ["```video:v/a.webm 1280x720 5s\nend: a.png\na dog\n```"],
   speech: ["```speech:audio/intro.wav male en\nHello world.\n```"],
+  record: ["```record:clips/a chart.webm 1280x720 5s\npage: charts/a.html\nfps: 12\n```"],
   run: ["```run this\nnode t.js\n```", "```runner\nnode t.js\n```"], read: ["```read these\na.js\nb.js:1-20\n```", "```readme\na.md\n```"],
   outline: ["```outline please\nc.js\n```"], view: ["```view it\np.png\n```", "```viewer\np.png\n```"],
   tool: ["```tool call\nfmt\n--all\n```", "```toolbox\nfmt\n```"], list: ["```list all of it\nsrc\n```", "```listing\n```"],

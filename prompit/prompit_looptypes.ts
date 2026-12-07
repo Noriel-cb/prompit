@@ -9,7 +9,7 @@ import { djb2 } from "./prompit_core.ts";
 import { type ChatMsg, type ChatImage } from "./prompit_chats.ts";
 import { type Delta } from "./prompit_request.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
-import { type ActOutcome, type FileOpRequest } from "./prompit_actions.ts";
+import { type ActOutcome, type FileOpRequest, type RecordRequest } from "./prompit_actions.ts";
 import { type RenderResult } from "./prompit_preview.ts";
 import { type DoneOutcome } from "./prompit_rules.ts";
 
@@ -363,6 +363,10 @@ export interface LoopDeps {
   // v12.85: with its start and end frames (makeVideo judges them), and which it began from.
   makeVideo?: (ask: { rel: string; prompt: string; size: string | null; seconds: number | null; start?: string | null; end?: string | null }) => Promise<{ ok: boolean; rel: string; error?: string; bytes?: number; size?: string; seconds?: number; frames?: number; fps?: number; audio?: boolean; seed?: number; ms?: number; restart: string | null; asked?: string; askedSeconds?: number; framed?: "start" | "both"; record?: string }>;
   videosMax?: number;
+  /** Next version ("Pump: Record a page as a video"): record one page as a video or a picture (prompit_pagevideo.ts
+   *  recordForRun), only where the operator ticked "Pump and Prop may record pages" and both self-tests passed. Absent:
+   *  a record block is refused, naming the tick. */
+  recordPage?: (ask: RecordRequest) => Promise<{ ok: true; rel: string; kind: "webm" | "png"; page: string; size: string; seconds: number; fps: number; frames: number; atMs: number; sound: boolean; bytes: number; ms: number } | { ok: false; rel: string; error: string; boundary?: boolean; form?: true }>;
   /** `transcribe` (AUD): transcribe the one audio file a step's ```transcribe block names and write its transcript beside
    *  it, through the run's own read and write guards and the sandboxed worker (prompit_audio.ts, transcribeFile). Absent
    *  when AUD in the engine settings is not set up or its tick is off; the loop then refuses the block by name. */

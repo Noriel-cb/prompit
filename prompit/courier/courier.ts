@@ -364,6 +364,7 @@ const GUARD_WORDS: Record<string, string> = {
   "speak": "The model asked to read aloud a text file it is not allowed to read.",
   "image": "The model asked to make a picture from a file it is not allowed to read.",
   "video": "The model asked to make a video from a file it is not allowed to read.",
+  "record": "The model asked to record a page with a sound file it is not allowed to read.",
 };
 
 /** One entry per kind PROMPIT raises: the title, what it means, what to do,
@@ -530,6 +531,7 @@ const KIND_WORDS: Record<string, KindWords> = {
   "image-engine": { label: "chat engine not back after an image", title: "Chat engine not back", what: "PROMPIT stopped its chat engine to make room on the graphics card for an image, and the engine did not start again afterwards. Prop tasks that need it are refused until it runs.", todo: "Start the engine from the ENGINE panel, or open PROMPIT to see why it did not start." },
   // v12.85: the video model's tool, offered to Pump and Prop once VDO is set up and ticked; and its two warnings.
   "video-tool": { label: "video tool offered", title: "Pump and Prop may make videos", what: "The video model is set up under VDO in PROMPIT's engine settings, and \"Pump and Prop may make videos\" is ticked: a model in Pump or in a Prop task may now ask for a video, each written into its project through the same refusals as a file. Pep makes none, and no video is sent anywhere without your approval.", todo: "If that was not you, untick \"Pump and Prop may make videos\" under VDO in the engine settings." },
+  "record-tool": { label: "page recording offered", title: "Pump and Prop may record pages", what: "\"Pump and Prop may record pages\" is ticked under VDO in PROMPIT's engine settings: a model in Pump or in a Prop task may now record a page of its project as a video or a picture, each written into its project through the same refusals as a file. No video is sent anywhere without your approval.", todo: "If that was not you, untick \"Pump and Prop may record pages\" under VDO in the engine settings." },
   "video-failed": { label: "videos failing", title: "Videos keep failing", what: "The same video failed twice in one run or Prop task, so PROMPIT made no more videos in it instead of letting the model ask again and again.", todo: "Open PROMPIT: the run's record says why. When it ran out of memory, ask for a shorter or smaller video, or turn OFFLOAD and VAE TILING on under VDO in the engine settings." },
   "video-engine": { label: "chat engine not back after a video", title: "Chat engine not back", what: "PROMPIT stopped its chat engine to make room on the graphics card for a video, and the engine did not start again afterwards. Prop tasks that need it are refused until it runs.", todo: "Start the engine from the ENGINE panel, or open PROMPIT to see why it did not start." },
   // v12.75: Reset in a connector's window in DEPLOY.

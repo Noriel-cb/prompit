@@ -31,7 +31,7 @@ function nextLineFileAt(lines, i) {
    one word of two or more characters no verb starts with and nothing it names is shown, and the rest is plainly a
    path. The server writes it only
    as a new file; the card cannot know which, so it says so. A test runs both. */
-const LABEL_NOT_A_FILE_RE = new RegExp("^(" + ["file", "continue", "patch", "image", "video", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy",
+const LABEL_NOT_A_FILE_RE = new RegExp("^(" + ["file", "continue", "patch", "image", "video", "record", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy",
   "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning", "diff", "udiff", "output", "console", "terminal", "stdout", "stderr", "log",
   "shell-session", "sh-session"].join("|") + ")", "i");
 function labelledFileInfo(info) {
@@ -136,7 +136,7 @@ function scanFences(content, finished = false, stray = null) {
   // make_image or make_video call, were drawn as prose and a stray "shown, not run" while the server made them. Never
   // inside a file block: there the server's extractFileFences reads such a line as the file's closer with prose after
   // it (three backticks) or as body (four or more), and the rules below go on doing the same.
-  const verbInfo = (s) => /^(run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|meaning|check|sandbox|render|image:|video:|speech:)/.test(s);
+  const verbInfo = (s) => /^(run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|meaning|check|sandbox|render|image:|video:|record:|speech:)/.test(s);
   // A bare ``` at depth zero inside a three-backtick file block: the file's
   // closer, or the opener of an unlabelled inner block? The server's
   // bareFenceOpensInner answers by lookahead (next bare fence with no blank
@@ -1038,6 +1038,22 @@ function actionPhrase(info, body) {
     const meta = [size, secs].filter(Boolean);
     return meta.length ? { verb: "made the video", target: h, meta, media: true } : { verb: "made the video", target: h, media: true };
   }
+  // Next version ("Pump: Record a page as a video"): a page to record, its size and length read off the fence line as a
+  // video block's are; the page itself is a line in the body, which the card does not name.
+  if ((m = /^record:([^`\n]*)$/.exec(s))) {
+    let h = m[1].trim(), size = "", secs = "";
+    for (let i = 0; i < 2; i++) {
+      const sz = size ? null : sizeTail(h);
+      if (sz) { size = sz[2].replace(/\s+/g, ""); h = sz[1].trim(); continue; }
+      const sec = secs ? null : /^(.*\S)\s+[[(<]?(\d{1,3}(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)[\])>]?$/i.exec(h);
+      if (sec) { secs = String(Math.round(Number(sec[2]) * 10) / 10) + " s"; h = sec[1].trim(); continue; }
+      break;
+    }
+    if (!h) return { verb: "not run (the path goes on the fence line)", target: "" };
+    if (slip(h, false)) return notRun(h);
+    const meta = /\.png$/i.test(h) ? [size].filter(Boolean) : [size, secs].filter(Boolean);
+    return meta.length ? { verb: "recorded the page", target: h, meta, media: true } : { verb: "recorded the page", target: h, media: true };
+  }
   if ((m = /^speech:([^`\n]*)$/.exec(s))) {
     let h = m[1].trim(), voice = "", lang = "";
     for (let i = 0; i < 2; i++) {
@@ -1141,7 +1157,7 @@ function actionPhrase(info, body) {
 const LIVE_TOOL_VERBS = {
   write_file: "writing", patch_lines: "patching", patch_text: "patching", read_file: "reading", outline: "outlining",
   search: "searching for", list: "listing", sandbox: "running", skill: "loading the skill", move: "moving", copy: "copying",
-  delete: "deleting", view: "attaching", tool: "running the tool", make_image: "making the image", make_video: "making the video", make_speech: "making the speech",
+  delete: "deleting", view: "attaching", tool: "running the tool", make_image: "making the image", make_video: "making the video", make_speech: "making the speech", record_page: "recording",
   transcribe: "transcribing", speak: "speaking", meaning: "searching by meaning for", task_complete: "declaring the task complete",
 };
 function liveToolText(d) {
