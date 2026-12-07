@@ -36537,7 +36537,8 @@ Deno.test("support v12.47: the wall stands in every model's write path, as a bou
   // Re-aimed next version (links): the two walls are one closure (pepWalls), asked before the hold and passed again,
   // alone, for where a path really is.
   assert(src.includes("const scope = chatWriteScope(project, prompt);") &&
-    src.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null), pepWalls);"), "and Pep's write");
+    // Re-aimed (files out, review A-F2): and, after the hold, a request naming a file while the courier is too old to know one.
+    src.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "and Pep's write");
 });
 
 Deno.test("pep v12.69: support knowledge is walled from a Pep write too; allow-write opens it; an ordinary support/ stays a folder", () => {
@@ -54692,7 +54693,8 @@ Deno.test("run v12.73: labelledHold holds only a file that is there and may be r
   assert(run.includes("const heldBy = (rel: string) => { const why = labelledHold(root, pepRules, rel, heldAs.get(rel)!); if (why) heldRels.add(rel); return why; };") &&
     // Re-aimed next version (links): the two walls are one closure (pepWalls), the hold after it; the walls alone are
     // passed again for where a path really is.
-    run.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null), pepWalls);"), "Pep: the support wall, the issue desk's wall, then the hold (labelledHold, noting what it held)");
+    // Re-aimed (files out, review A-F2): and, after the hold, a request naming a file while the courier is too old to know one.
+    run.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "Pep: the support wall, the issue desk's wall, then the hold (labelledHold, noting what it held)");
   assert(run.includes("const pepFiles = [...plan.labelledFiles.map((l) => ({ rel: l.rel, content: l.content, label: l.label })), ...plan.files];") &&
     run.includes("writePepFiles(root, pepFiles, scope, pepRules,"), "Pep writes them, first, through its one writer");
   assert(run.includes("if (label !== null) heldAs.set(scope ? scope + \"/\" + rel : rel, label);"), "held by the path from the project root, as the wall is asked");
@@ -66826,6 +66828,198 @@ Deno.test("files (R2, page): the approve window for a page carries PROMPIT's fix
   assert(pg.includes(LINE + "\n\n<p>the Prop's page</p>"), "the line, right above the page's text: " + pg);
   const tx = await run({ sha256: "bb".repeat(32), name: "plan.md", kind: "text", bytes: 7, text: "# Plan" });
   assert(!tx.includes("Chrome and Edge") && tx.endsWith("This cannot be unsent.\n\n# Plan"), "no such line for a text file: " + tx);
+});
+
+/* ---- Review of Part A, round 2 (7 December 2026): each finding held by a test ---- */
+import { releaseFiles as releaseFiles7, type OutboxReads as OutboxReads7 } from "./prompit_run.ts";
+
+/** A courier whose code knows nothing of a file, as every courier before Part A: its images.ts lacks approvedFile. */
+function oldCourier7(dir: string): void {
+  Deno.writeTextFileSync(joinPath(dir, "images.ts"), "export function namesImage(o) { return false; }\n");
+}
+
+Deno.test("files (review A-F2): while the installed courier does not know a file, no request naming one is put into outbox/ by any door, nor ticketed; with today's courier, and for any other request, nothing changes", async () => {
+  const old = tmp1253("fileold"), now = tmp1253("filenow");
+  try {
+    oldCourier7(old);
+    Deno.writeTextFileSync(joinPath(now, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+    const fileReq = JSON.stringify({ kind: "telegram", text: "t", file: "notes/plan.md" }), plain = JSON.stringify({ kind: "telegram", text: "t" });
+    assertEquals([OF7.courierKnowsFiles(old), OF7.courierKnowsFiles(now)], [false, true]);
+    assertEquals(OF7.fileWriteRefusal(fileReq, old), OF7.FILE_OLD_COURIER, "an old courier: refused, and the operator is told what to press");
+    assertEquals([OF7.fileWriteRefusal(fileReq, now), OF7.fileWriteRefusal(plain, old), OF7.fileWriteRefusal("not json", old), OF7.fileWriteRefusal(fileReq, joinPath(old, "none")), OF7.fileWriteRefusal(fileReq, "")],
+      [null, null, null, null, null], "today's courier, another request, or no courier at all");
+    // As the courier reads a request, not as PROMPIT's parse does: an escaped key, a file PROMPIT refuses (a script, beside an
+    // image, on Slack or a note) and a byte-order mark all hand it a `file`, so an old courier would send each one's words alone.
+    for (const raw of ['{"kind":"telegram","text":"t","\\u0066ile":"a.md"}', JSON.stringify({ kind: "telegram", text: "t", file: "a.js" }),
+      JSON.stringify({ kind: "message", to: "me", text: "t", image: "a.png", file: "a.md" }), JSON.stringify({ kind: "slack", text: "t", file: "a.md" }),
+      JSON.stringify({ kind: "notify", text: "t", file: "a.md" }), "﻿" + fileReq]) {
+      assertEquals(OF7.fileWriteRefusal(raw, old), OF7.FILE_OLD_COURIER, raw);
+    }
+    for (const none of ["", null]) assertEquals(OF7.fileWriteRefusal(JSON.stringify({ kind: "telegram", text: "t", file: none }), old), null, "an empty file names none, for the courier too");
+    // The ticket asks it on its own (N3), and reads the request back (N4).
+    const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+    try {
+      await withProject1237(async ({ root, name }) => {
+        Deno.mkdirSync(joinPath(root, "outbox"), { recursive: true });
+        Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), fileReq);
+        const plan = OF7.prepareFile("notes/plan.md", te7.encode("# Plan\n")) as OF7.PreparedOut;
+        mutateState((m) => { m.deploy = { ...(m.deploy ?? {}), courier_dir: old }; });
+        assertEquals(fileTicketFor7(name, root, "a.json", fileReq, plan), "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier");
+        mutateState((m) => { m.deploy = { ...(m.deploy ?? {}), courier_dir: now }; });
+        assertEquals(fileTicketFor7(name, root, "a.json", fileReq.replace('"t"', '"edited"'), plan), "the request in outbox/ is not the one that was just checked");
+        assertEquals(fileTicketFor7(name, root, "a.json", fileReq, plan), null, "VALIDITY: the very request, with today's courier, is ticketed");
+        // The held release (the fourth door): with the old courier the reply stays held, and nothing is put into outbox/.
+        mutateState((m) => {
+          m.deploy = { ...(m.deploy ?? {}), courier_dir: old };
+          m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+            telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, auto_send: true } })!;
+        });
+        holdOutboxRequest(name, 8, "h.json", fileReq);
+        holdOutboxRequest(name, 8, "p.json", plain);
+        assertEquals(await finishHeldOutbox(name, 8, "done_unverified"), { held: 2, released: 1, kept: 1 }, "the plain reply goes; the one with a file stays held");
+        assertEquals([exists7(joinPath(root, "outbox/h.json")), exists7(joinPath(root, "outbox/p.json"))], [false, true]);
+      });
+    } finally { mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; }); }
+    // SOURCE PIN: the run's other three doors (a step's write, a move or copy, Pep) each ask it by their own line; they only
+    // run inside a model's run.
+    const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+    for (const door of ["const old = why || !isOutboxRequest(f.rel) ? null : fileWriteRefusal(f.content, deployDirs().courier);",
+      "const old = fileWriteRefusal(text, deployDirs().courier);\n            if (old) return Promise.resolve({ ok: false, error: old });",
+      "?? (isOutboxRequest(rel) ? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);",
+      "const old = fileWriteRefusal(p.text, courierNow); if (old) failed.push("]) {
+      assert(run.includes(door), "the run's door: " + door);
+    }
+  } finally { Deno.removeSync(old, { recursive: true }); Deno.removeSync(now, { recursive: true }); }
+});
+
+Deno.test("files (review D2, D3): saving Files on for Telegram and Email tells the courier, which reads it, and pages the operator once; off pages nobody", async () => {
+  const courierDir = tmp1253("fsavec"), rootA = tmp1253("fsaveA");
+  const tag = Math.random().toString(36).slice(2, 8), A = "zzfilesaveA_" + tag;
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  const F = courierFlavor();
+  const post = async (fn: (r: Request) => Promise<Response>, path: string, body: unknown) => { const r = await fn(new Request("http://x" + path, { method: "POST", body: JSON.stringify(body) })); return { status: r.status, body: await r.json() }; };
+  const tgBody = (files: boolean) => ({ telegram: { enabled: true, allow_ids: [ME1250], members: [{ project: A, address: "pip" }], project: A, daily_cap: 6, files } });
+  const emBody = (files: boolean) => ({ email: { enabled: true, address: BOT1250, mine: [OWNER1250], members: [{ project: A, address: "pip" }], project: A, daily_cap: 6, files } });
+  const pages = (label: string) => readAlerts(5000).filter((l) => l.kind === "files-on" && l.detail.includes("through " + label)).length;
+  const file = () => JSON.parse(Deno.readTextFileSync(courierDir + "/connectors.json"));
+  try {
+    Deno.writeTextFileSync(courierDir + "/courier.ts", "// stand-in");
+    Deno.writeTextFileSync(courierDir + "/images.ts", Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+    Deno.writeTextFileSync(courierDir + "/" + F.file, Deno.readTextFileSync(new URL("./courier/" + F.file, import.meta.url)));
+    mutateState((m) => { m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir }; m.projects[A] = rootA; m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {} })!; });
+    assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+    const tg0 = pages("Telegram"), em0 = pages("Email");
+    const t = await post(DEP1250.deployTelegramSaveEndpoint, "/api/deploy/telegram", tgBody(true));
+    assertEquals(t.status, 200, JSON.stringify(t.body));
+    assertEquals([state().connectors!.telegram!.files, file().telegram.files, cParseTg1253(file().telegram)!.files, pages("Telegram")], [true, true, true, tg0 + 1], "on: saved, the courier told and reading it, the operator paged");
+    await post(DEP1250.deployTelegramSaveEndpoint, "/api/deploy/telegram", tgBody(true));
+    assertEquals(pages("Telegram"), tg0 + 1, "saved again unchanged: said once");
+    assertEquals((await post(DEP1250.deployEmailSaveEndpoint, "/api/deploy/email", emBody(true))).status, 200);
+    assertEquals([state().connectors!.email!.files, file().email.files, cParseEm1253(file().email)!.files, pages("Email")], [true, true, true, em0 + 1]);
+    await post(DEP1250.deployTelegramSaveEndpoint, "/api/deploy/telegram", tgBody(false));
+    await post(DEP1250.deployEmailSaveEndpoint, "/api/deploy/email", emBody(false));
+    assertEquals(["files" in file().telegram, "files" in file().email, pages("Telegram"), pages("Email")], [false, false, tg0 + 1, em0 + 1], "off: the courier is no longer told, and nobody is paged");
+  } finally {
+    try { Deno.removeSync(loopDirFor(A), { recursive: true }); } catch { /* none */ }
+    mutateState((m) => {
+      delete m.projects[A];
+      if (before.deploy) m.deploy = before.deploy; else delete m.deploy;
+      if (before.connectors) m.connectors = before.connectors; else delete m.connectors;
+    });
+    for (const d of [rootA, courierDir]) Deno.removeSync(d, { recursive: true });
+  }
+});
+
+Deno.test("files (review F18): the sweep keeps an hour-old frozen file while an approved request still names it, and clears one nothing names", () => {
+  const courierDir = tmp1253("fsweepc"), outbox = tmp1253("fsweepo");
+  try {
+    const keep = OF7.prepareFile("a.md", te7.encode("# kept\n")) as OF7.PreparedOut, gone = OF7.prepareFile("b.md", te7.encode("# gone\n")) as OF7.PreparedOut;
+    for (const f of [keep, gone]) assert(OF7.freezeFile(courierDir, { bytes: f.bytes, sha256: f.sha256, ext: "md" }).ok);
+    Deno.mkdirSync(joinPath(outbox, "approved"), { recursive: true });
+    Deno.writeTextFileSync(joinPath(outbox, "approved/a.json"), JSON.stringify({ kind: "telegram", text: "t", file: "a.md", file_sha256: keep.sha256, file_ext: "md" }));
+    const later = Date.now() + IMGS1285.FROZEN_KEEP_MS + 60_000;
+    assertEquals(OF7.sweepCourierFiles(courierDir, [outbox], () => false, later), 1);
+    assertEquals([exists7(joinPath(courierDir, `outbox-files/${keep.sha256}.md`)), exists7(joinPath(courierDir, `outbox-files/${gone.sha256}.md`))], [true, false]);
+  } finally { for (const d of [courierDir, outbox]) Deno.removeSync(d, { recursive: true }); }
+});
+
+Deno.test("files (review O14, P1): OUTBOX's row says a reply with a file goes by itself only when its file holds no outside address and the courier holds PROMPIT's ticket for it", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_files7o_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      mutateState((m) => {
+        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+        m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+          telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, auto_send: true, files: true } })!;
+      });
+      for (const d of ["notes", "outbox"]) Deno.mkdirSync(joinPath(root, d), { recursive: true });
+      Deno.writeTextFileSync(joinPath(root, "notes/plan.md"), "# Plan\n");
+      Deno.writeTextFileSync(joinPath(root, "notes/links.md"), "see https://x.example\n");
+      const req = (n: string, file: string) => { const raw = JSON.stringify({ kind: "telegram", text: "t " + n, file }); Deno.writeTextFileSync(joinPath(root, "outbox/" + n), raw); return raw; };
+      const rawA = req("a.json", "notes/plan.md");
+      req("b.json", "notes/plan.md");
+      req("c.json", "notes/links.md");
+      const plan = OF7.prepareFile("notes/plan.md", te7.encode("# Plan\n")) as OF7.PreparedOut;
+      assertEquals(fileTicketFor7(name, root, "a.json", rawA, plan), null, "VALIDITY: a.json is ticketed");
+      // O14 on its own: the list as OUTBOX builds it, before any ticket is asked.
+      const raw = OB7.outboxList(root, OB7.connectorGrantsFor(state().connectors, chatKey(name)), undefined, undefined, (rel: string) => rel === "notes/links.md" ? OF7.prepareFile(rel, te7.encode("see https://x.example\n")) : plan).pending;
+      const byName = (rows: { name: string; auto?: boolean }[]) => Object.fromEntries(rows.map((r) => [r.name, !!r.auto]));
+      assertEquals(byName(raw), { "a.json": true, "b.json": true, "c.json": false }, "a file with an outside address waits, and its row says so");
+      // P1: the route takes `auto` away from a row whose request has no ticket.
+      const list = await (await listRoute7(new URL("http://127.0.0.1/api/outbox?project=" + encodeURIComponent(name)))).json();
+      assertEquals(byName(list.pending), { "a.json": true, "b.json": false, "c.json": false }, "only the ticketed one is said to go by itself");
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
+Deno.test("files (review N5, N7, N8): when a task ends, a held reply's file is read under the project's read rules, the rule is asked again after the read, and a reply whose file waits is counted as waiting", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_files7n_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      const conn = (auto: boolean) => sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+        telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, files: true, ...(auto ? { auto_send: true } : {}) } })!;
+      mutateState((m) => { m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir }; m.connectors = conn(true); });
+      for (const d of ["notes", "private"]) Deno.mkdirSync(joinPath(root, d), { recursive: true });
+      Deno.writeTextFileSync(joinPath(root, "notes/plan.md"), "# Plan\n");
+      Deno.writeTextFileSync(joinPath(root, "notes/links.md"), "see https://x.example\n");
+      Deno.writeTextFileSync(joinPath(root, "private/secret.md"), "# secret\n");
+      Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "## PROMPIT-ENFORCE\n- deny-read: private/**\n");
+      const req = (text: string, file: string) => JSON.stringify({ kind: "telegram", text, file });
+      holdOutboxRequest(name, 9, "a.json", req("the plan", "notes/plan.md"));
+      holdOutboxRequest(name, 9, "b.json", req("the links", "notes/links.md"));
+      holdOutboxRequest(name, 9, "s.json", req("the secret", "private/secret.md"));
+      const tally = { auto: 0, waiting: 0 };
+      assertEquals(await finishHeldOutbox(name, 9, "done_unverified", 0, 0, tally), { held: 3, released: 3, kept: 0 });
+      const ticket = (n: string) => OF7.hasFileTicket(courierDir, name, n, Deno.readFileSync(joinPath(root, "outbox/" + n)));
+      assertEquals([ticket("a.json"), ticket("b.json"), ticket("s.json")], [true, false, false], "a file the read rules fence is not read, frozen or ticketed");
+      const secret = OF7.prepareFile("private/secret.md", te7.encode("# secret\n")) as OF7.PreparedOut;
+      assert(!exists7(joinPath(courierDir, `outbox-files/${secret.sha256}.md`)), "its bytes are never kept for the courier");
+      // N8: the read rules are asked by name first, in this process, so no reader is started for it (the reader's own deny
+      // list, the second wall, would have refused it too, and said so in a read-wall line).
+      const audit = auditOf1253(name);
+      assert(/outbox-file-waits\ts\.json: its file private\/secret\.md waits in OUTBOX for approval: /.test(audit), audit.slice(-900));
+      assert(!/read-wall[^\n]*private\/secret\.md/.test(audit), "refused by the rules by name, before any reader: " + audit.slice(-900));
+      assertEquals(tally, { auto: 1, waiting: 2 }, "the task's tally counts the two whose files wait as waiting");
+      // N5: the operator switches the rule off while the file is being read: it waits, and no ticket is written.
+      Deno.mkdirSync(joinPath(root, "outbox"), { recursive: true });
+      const rawC = req("again", "notes/plan.md");
+      Deno.writeTextFileSync(joinPath(root, "outbox/c.json"), rawC);
+      const plan = OF7.prepareFile("notes/plan.md", te7.encode("# Plan\n")) as OF7.PreparedOut;
+      const reads = { file: (_doc: string) => { mutateState((m) => { m.connectors = conn(false); }); return Promise.resolve(plan); } } as unknown as OutboxReads7;
+      assertEquals(await releaseFiles7(name, root, [{ name: "c.json", text: rawC }], reads), { sent: [], waiting: ["c.json"] });
+      assertEquals(ticket("c.json"), false);
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
 });
 
 Deno.test("files: the file is read only through the reader and inside the project: a link, an empty file and one over the cap are refused before any read; the run fences and counts before the reader (SOURCE PIN)", async () => {

@@ -356,6 +356,25 @@ export function courierKnowsFiles(courierDir: string): boolean {
   } catch { return false; }
 }
 
+/** The words for a courier too old to know a request's file. */
+export const FILE_OLD_COURIER = "the courier's code is older than this PROMPIT's and would send this request's words without its file: the operator presses update code first (DEPLOY, Courier)";
+
+/** Review (A-F2): why the text of a request may not be put into outbox/ now, or null. It names a file, and the courier
+ *  installed in `courierDir` knows nothing of one, so its rule could send the words alone. With no courier installed nothing
+ *  is sent, and it may wait. "Names a file" is asked as the courier reads a request (a leading byte-order mark dropped,
+ *  then JSON.parse), whatever PROMPIT's own parse makes of the rest: an old courier sends the words of a request that parse
+ *  refuses all the same. As prompit_gif.ts gifWriteRefusal asks it for a GIF. */
+export function fileWriteRefusal(content: string | undefined, courierDir: string): string | null {
+  if (!content) return null;
+  let o: unknown;
+  try { o = JSON.parse(content.replace(/^\uFEFF/, "")); } catch { return null; }
+  if (!o || typeof o !== "object") return null;
+  const f = (o as Record<string, unknown>).file;
+  if (f === undefined || f === null || f === "") return null;
+  if (!courierDir || !isDir(courierDir) || courierKnowsFiles(courierDir)) return null;
+  return FILE_OLD_COURIER;
+}
+
 /** Everything an approval does to keep a file for the courier: the courier is there, its code knows a file, and the
  *  approved bytes are frozen. Why not, in words for the operator, otherwise; then nothing is approved. */
 export function keepFileForCourier(courierDir: string, f: { bytes: Uint8Array; sha256: string; ext: SentExt }, sweep?: () => void): { ok: true } | { ok: false; error: string } {

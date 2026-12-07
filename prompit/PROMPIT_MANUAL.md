@@ -8474,7 +8474,9 @@ reply goes: where replies go without your approval, so does the file; otherwise 
 whose row says **with a file** (or **with a page**) and whose APPROVE window shows the whole text. A
 file whose text holds an outside address always waits for you, and so does every page. Press **update code** under DEPLOY,
 Courier, once before ticking Files: an older courier does not know files, so PROMPIT refuses the
-tick and the approval until it is updated. A page (`.html`, `.htm`) never goes as written: it goes
+tick and the approval until it is updated; and until then a request that names a file is not put into
+`outbox/` at all (a step's write, a move or copy, Pep, or a held reply at its task's end), since the
+older courier's own rule could send its words alone. A page (`.html`, `.htm`) never goes as written: it goes
 as a **locked page**, PROMPIT's own outer page with no script, holding the Prop's page in a frame
 that may run its own script, draw and take keys, and nothing more. A locked page cannot load another
 file or anything from the network, move the tab, open a window, show `alert`, `confirm` or

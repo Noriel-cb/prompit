@@ -10,7 +10,7 @@ import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
 import { connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
-import { readOutFileWith, FILE_READ_MAX_BYTES, courierKnowsFiles, writeFileTicket, sweepFilesFor, type PreparedOut } from "./prompit_outfiles.ts";
+import { readOutFileWith, FILE_READ_MAX_BYTES, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, type PreparedOut } from "./prompit_outfiles.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
 import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
@@ -2078,7 +2078,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // v12.73: a ```<language>:<path> block meets every one of them first, and is then held when its file is there.
             const early = writeRefusal(f.rel, new TextEncoder().encode(f.content ?? "").length);
             const why = early ?? (f.labelled !== undefined ? labelledHold(root, enforce, f.rel, f.labelled) : null);
-            if (why) { refused.push({ rel: f.rel, ok: false, error: why, ...(early ? {} : { held: true }) }); refusedAt.add(i); }
+            // Review (A-F2): a request naming a file is not put where a courier too old to know one would send its words alone.
+            const old = why || !isOutboxRequest(f.rel) ? null : fileWriteRefusal(f.content, deployDirs().courier);
+            if (old) { refused.push({ rel: f.rel, ok: false, error: old }); refusedAt.add(i); }
+            else if (why) { refused.push({ rel: f.rel, ok: false, error: why, ...(early ? {} : { held: true }) }); refusedAt.add(i); }
             else { allowed.push(f.labelled === undefined ? f : { rel: f.rel, content: f.content }); allowedAt.push(i); }
           });
           // v12.37: a Prop's request that would go out by itself is HELD until the task ends, instead of being written
@@ -2549,6 +2552,13 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             const held = heldMoveRefusal(op.kind, op.to, text, connectorGrantsFor(state().connectors, chatKey(project)));
             if (held) return Promise.resolve({ ok: false, error: held });
           }
+          // Review (A-F2): nor, by a move or a copy, a request naming a file while the courier is too old to know one.
+          if (op.kind !== "delete" && isOutboxRequest(op.to) && src && isFile(src) && bytes <= OUTBOX_MAX_BYTES) {
+            let text = "";
+            try { text = Deno.readTextFileSync(src); } catch { /* unreadable: not a request */ }
+            const old = fileWriteRefusal(text, deployDirs().courier);
+            if (old) return Promise.resolve({ ok: false, error: old });
+          }
           // A PROP's delete lands in .prompit_trash/ instead of vanishing;
           // an operator's own loop keeps the real delete (they are watching).
           return sandboxFileOp(root, op.kind, op.from, op.to, controller.signal, !!op.replace, tabId === PROP_TAB)
@@ -2963,9 +2973,13 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             const heldRels = new Set<string>();
             const heldBy = (rel: string) => { const why = labelledHold(root, pepRules, rel, heldAs.get(rel)!); if (why) heldRels.add(rel); return why; };
             // Next version (links): the walls alone are asked of where a path really is; the hold is the spelled path's.
+            // Review (A-F2): the text each path gets (the last block wins), so a request naming a file is not written while a
+            // courier too old to know one is installed (fileWriteRefusal).
+            const pepText = new Map<string, string>();
+            for (const f of pepFiles) pepText.set(scope ? scope + "/" + f.rel : f.rel, f.content);
             const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);
             const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)
-            ?? (heldAs.has(rel) ? heldBy(rel) : null), pepWalls);
+            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);
             for (const rel of wrote) emit({ event: "FILE_WRITTEN", rel });
             if (wrote.length) emit({ event: "NOTICE", payload: `Written to disk: ${wrote.join(", ")}` });
             for (const r of refused) emit({ event: "NOTICE", payload: `NOT written — ${redactSecrets(r)}` });
@@ -3508,7 +3522,10 @@ export async function finishHeldOutbox(project: string, taskId: number, stop: st
   // a new file time, and goes out as usual.
   const stale = redirectedAt ? mine.filter((h) => h.at < redirectedAt).length : 0;
   if (root && (stop === "done_verified" || stop === "done_unverified")) {
-    const { plan, failed, superseded } = releasePlan(root, project, taskId, Math.max(since, redirectedAt));
+    const { plan: planned, failed, superseded } = releasePlan(root, project, taskId, Math.max(since, redirectedAt));
+    // Review (A-F2): a reply naming a file stays held while the courier is too old to know one (it would send the words alone).
+    const courierNow = deployDirs().courier;
+    const plan = planned.filter((p) => { const old = fileWriteRefusal(p.text, courierNow); if (old) failed.push({ name: p.held.name, error: old }); return !old; });
     const released: string[] = [];
     let results: SandboxWriteResult[] = [];
     if (plan.length) {
