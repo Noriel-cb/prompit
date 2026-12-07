@@ -68593,7 +68593,7 @@ Deno.test("files (office): PROMPIT's half and the courier's agree: the part list
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });
 
-Deno.test("files (office): the goal says how to send a Word or PowerPoint file right after the Files sentence, only while Files is on, within its own room; the protocol is byte for byte the one before", async () => {
+Deno.test("files (office): the goal says how to send a Word or PowerPoint file right after the Files sentence, only while Files is on, within its own room; the protocol is byte for byte the one before", () => {
   const s = SUP.officeHowTo();
   assert(s.length <= SUP.OFFICE_HOWTO_ROOM && s.includes('"as": "docx"') && s.includes('"as": "pptx"'), `${s.length} characters, room for ${SUP.OFFICE_HOWTO_ROOM}`);
   const src = Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url));
