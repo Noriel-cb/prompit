@@ -5436,3 +5436,17 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
     window, `verify()` hashes 8 files concurrently, and WebSocket clients more than 64 MiB behind are closed with
     code 4008.
   - **For the shell:** nothing to change.
+- **Next version: "Prop: Record a page as a GIF". No new route, port or network destination. Two new shipped files:
+  `prompit_gif.ts` (a server module, in `INTEGRITY_SERVER_MODULES`) and `prompit_gifwriter.ts` (a child, in
+  `INTEGRITY_REQUIRED` and the package list). The courier's code changes (`courier/images.ts`, `courier/outbox.ts`).**
+  - An outbox request may carry `"gif": "<page>.html"`. When a step writes it, PROMPIT records the page through the
+    existing headless render (`renderPageAt`, same flags and walls; 24 runs at a 480x360 window with the virtual-time
+    budget set to each frame's time and a seeded `Math.random`/`crypto.getRandomValues` shim in those runs only).
+  - The frames are turned into a GIF by a new child, started like the unpacking child:
+    `deno run --no-prompt --no-config --no-npm --no-remote --allow-import=127.0.0.1:1 --allow-read=<frames folder>
+    --allow-write=<the GIF file> prompit_gifwriter.ts`, stdin null, capped output, 2-minute timeout. It imports nothing.
+  - Recordings live in the loop store, `.prompit_loop/<project>/gif/`, never in a project; swept with their request and
+    after 7 days.
+  - **For the shell:** nothing to change, as long as the desktop build ships every file the package list names (the new
+    child included). On Windows the recording runs under the Low-integrity render; its time per frame there is still
+    to be measured.

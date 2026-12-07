@@ -320,8 +320,9 @@ export interface LoopDeps {
    *  judge it: its shape, and whether this project may send it. `note` is
    *  what the model is told now, `audit` the record's line. Nothing is sent
    *  or refused here; the file stays for the operator either way. Next version (the read wall, part 2, W1): or a promise,
-   *  which the loop awaits: the image a request names is read by the reader. */
-  checkOutbox?: (rel: string, content: string) => { note: string; audit: string } | Promise<{ note: string; audit: string }>;
+   *  which the loop awaits: the image a request names is read by the reader. Next version: `step` names the step that
+   *  wrote it (its cycle and step), so a GIF is recorded once a step at most. */
+  checkOutbox?: (rel: string, content: string, step?: string) => { note: string; audit: string } | Promise<{ note: string; audit: string }>;
   /** Operator-registered tools (v11.22): run one by name. Absent = the verb
    *  is unavailable (no tools registered). */
   runTool?: (name: string, args: string) => Promise<SandboxRunResult>;

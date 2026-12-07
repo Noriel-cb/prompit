@@ -4772,7 +4772,9 @@ async function loadOutbox(t) {
       // v12.50: an email with no `to` goes to the operator (Email).
       : [it.to.length ? it.to.join(", ") : "you", it.subject];
     // v12.53: a request that carries an image says so; the picture is one press away, and is shown again at the approval.
-    if (it && p.image) line.push("with an image (" + Math.max(1, Math.round(p.image.bytes / 1024)) + " KB)");
+    // Next version: one that carries a GIF of a page names the page (its picture is PROMPIT's recording of it).
+    if (it && p.image && it.gif) line.push("with a GIF of " + it.gif + " (" + Math.max(1, Math.round(p.image.bytes / 1024)) + " KB)");
+    else if (it && p.image) line.push("with an image (" + Math.max(1, Math.round(p.image.bytes / 1024)) + " KB)");
     // v12.85: one that carries a video says which file and how large, and that it waits for you (no player here).
     if (it && p.video) line.push("with the video " + p.video.rel + " (" + (p.video.bytes / 1048576).toFixed(1) + " MB), which always waits for your approval");
     // Files: one that carries a text file or a page says so; its whole text is in the approve window.
@@ -4811,7 +4813,9 @@ async function loadOutbox(t) {
       : [it.to.length ? it.to.join(", ") : "you", it.subject];
     line.push(h.state === "running" ? "held until the task ends" : "held: the task did not finish");
     // v12.54: a held request that carries an image says so, and the picture is one press away, as for a waiting one.
-    if (it && h.image) line.push("with an image (" + Math.max(1, Math.round(h.image.bytes / 1024)) + " KB)");
+    // Next version: one that carries a GIF of a page names the page (its picture is PROMPIT's recording of it).
+    if (it && h.image && it.gif) line.push("with a GIF of " + it.gif + " (" + Math.max(1, Math.round(h.image.bytes / 1024)) + " KB)");
+    else if (it && h.image) line.push("with an image (" + Math.max(1, Math.round(h.image.bytes / 1024)) + " KB)");
     // v12.85: and one that carries a video, as for a waiting one.
     if (it && h.video) line.push("with the video " + h.video.rel + " (" + (h.video.bytes / 1048576).toFixed(1) + " MB), which always waits for your approval");
     // Files: and one that carries a file, as for a waiting one.
@@ -4927,9 +4931,10 @@ async function decideOutbox(name, decision, item, sha, owner, video) {
       : "The courier posts it to that Discord channel, with mentions and link previews off.";
     // v12.53: with an image, the picture is IN this window, and the approval names the hash of the bytes shown here:
     // the server sends exactly those, or refuses (the file changed since).
-    if (item.image) {
+    // Next version: a GIF of a page is the reply's picture, shown here the same way (the recording PROMPIT made of it).
+    if (item.image || item.gif) {
       shown = await askWithPicture(t.name, name, "Send this, with this image?",
-        where + "\nImage: " + item.image + "\n\n" + body +
+        where + (item.gif ? "\nGIF of: " + item.gif : "\nImage: " + item.image) + "\n\n" + body +
         "\n\n" + after + " The picture above is what goes, byte for byte. This cannot be unsent.",
         "APPROVE");
       if (!shown) return;
