@@ -1295,7 +1295,7 @@ export function videosHowTo(request: string, capBytes: number): string {
  *  the quotes' share as the images' is (a test holds the words to it). */
 export const FILES_HOWTO_ROOM = 300;
 export function filesHowTo(request: string): string {
-  return `Files: to send ONE file back, add "file": "<path of a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most>" to the ${request} request instead of an image or a video. A page goes in a locked frame and must not load other files.`;
+  return `Files: to send ONE file back, add "file": "<path of a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most>" to the ${request} request instead of an image or a video. A page goes in a locked frame, must not load other files, and waits for approval.`;
 }
 
 /** The channel read in Prop mode into this project, while Discord is on, or null. v12.44: or the hall this project is a

@@ -66739,6 +66739,94 @@ Deno.test("files: a held reply with a file goes by the operator's rule when its 
   }
 });
 
+/* ---- Ruling R2 (VOLKS, 7 December 2026): a page always waits for the operator's approval ---- */
+import { fileTicketFor as fileTicketFor7 } from "./prompit_run.ts";
+
+Deno.test("files (R2): a page, .html or .htm, never goes by a rule whatever the switches say: it is never held, never ticketed, and the Prop and its goal are told it waits; a text file still goes", () => {
+  const auto = grants7(true, true);
+  const item = (o: Record<string, unknown>) => (OB7.parseOutboxItem(JSON.stringify(o)) as { item: OB7.OutboxItem }).item;
+  const raw = (o: Record<string, unknown>) => JSON.stringify(o);
+  const pages = [{ kind: "telegram", text: "the game", file: "game/index.html" }, { kind: "message", to: "me", text: "the game", file: "game/PLAY.HTM" },
+    { kind: "email", subject: "s", body: "the game", file: "a.htm" }];
+  for (const p of pages) {
+    const it = item(p);
+    assertEquals([OF7.isPageRel(p.file), OB7.fileGoesByRule(it, auto), OB7.outboxAutoSends(it, auto), OB7.goesOutByItself(it, auto), OB7.isHoldable(raw(p), auto)],
+      [true, false, false, false, false], p.file);
+  }
+  for (const p of [{ kind: "telegram", text: "the plan", file: "notes/plan.md" }, { kind: "message", to: "me", text: "the plan", file: "notes/plan.md" }]) {
+    const it = item(p);
+    assertEquals([OF7.isPageRel(p.file), OB7.fileGoesByRule(it, auto), OB7.outboxAutoSends(it, auto), OB7.isHoldable(raw(p), auto)], [false, true, true, true], "VALIDITY: a text file still goes by the rule: " + p.file);
+  }
+  // The note as the Prop writes it: a page waits, whether written now or held; the ticket is never asked for.
+  const page = OF7.prepareFile("game/index.html", te7.encode("<!doctype html><p>hi</p>")) as OF7.PreparedOut;
+  const plan = OF7.prepareFile("notes/plan.md", te7.encode("# Plan\n")) as OF7.PreparedOut;
+  assertEquals([page.kind, plan.kind], ["page", "text"], "VALIDITY: the reads");
+  let asked = 0;
+  for (const held of [false, true]) {
+    const r = OB7.outboxRequestCheck("outbox/a.json", raw(pages[0]), auto, 5, held, undefined, undefined, undefined, { read: () => page, byRule: () => { asked++; return null; } });
+    assert(r.note.includes("A page always waits for the operator's approval, whatever the rule for its text.") && !/held until|sends it shortly/.test(r.note), r.note);
+    assert(/: a page: waits for approval$/.test(r.audit), r.audit);
+  }
+  assertEquals(asked, 0, "no ticket is asked for a page");
+  const t = OB7.outboxRequestCheck("outbox/b.json", raw({ kind: "telegram", text: "the plan", file: "notes/plan.md" }), auto, 5, false, undefined, undefined, undefined, { read: () => plan, byRule: () => { asked++; return null; } });
+  assert(asked === 1 && /the courier sends it shortly with its file/.test(t.note), "VALIDITY: a text file is ticketed: " + t.note);
+  // Whatever called it, no ticket is written for a page; this answers before the courier's folder is looked at.
+  assertEquals(fileTicketFor7("K7", "/nowhere", "a.json", raw(pages[0]), page), "a page always waits for the operator's approval");
+  // The channel's goal says it.
+  for (const kind of ['"message"', '"telegram"', '"email"']) assert(SUP1285.filesHowTo(kind).includes("A page goes in a locked frame, must not load other files, and waits for approval."), kind);
+});
+
+Deno.test("files (R2): a page held by hand (an older PROMPIT's hold) is released when its task ends but gets no ticket and waits; a text file held beside it goes", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_files7p_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      mutateState((m) => {
+        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+        m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+          telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, auto_send: true, files: true } })!;
+      });
+      assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+      Deno.mkdirSync(joinPath(root, "notes"), { recursive: true });
+      Deno.writeTextFileSync(joinPath(root, "notes/plan.md"), "# Plan\n");
+      Deno.writeTextFileSync(joinPath(root, "notes/game.html"), "<!doctype html><p>play</p>");
+      Deno.writeTextFileSync(joinPath(root, "notes/old.htm"), "<!doctype html><p>old</p>");
+      const req = (text: string, file: string) => JSON.stringify({ kind: "telegram", text, file });
+      holdOutboxRequest(name, 6, "a.json", req("the plan", "notes/plan.md"));
+      holdOutboxRequest(name, 6, "p.json", req("the game", "notes/game.html"));
+      holdOutboxRequest(name, 6, "q.json", req("the old game", "notes/old.htm"));
+      assertEquals(await finishHeldOutbox(name, 6, "done_unverified"), { held: 3, released: 3, kept: 0 });
+      const ticket = (n: string) => OF7.hasFileTicket(courierDir, name, n, Deno.readFileSync(joinPath(root, "outbox/" + n)));
+      assertEquals([ticket("a.json"), ticket("p.json"), ticket("q.json")], [true, false, false], "the text file is ticketed; no page is");
+      const frozen = [...Deno.readDirSync(joinPath(courierDir, "outbox-files"))].map((e) => e.name).filter((n) => n.endsWith(".html"));
+      assertEquals(frozen, [], "no page's bytes are frozen for the courier by the rule");
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
+Deno.test("files (R2, page): the approve window for a page carries PROMPIT's fixed line above the page's text; a text file's window does not", async () => {
+  const LINE = "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.";
+  const tab = { name: "p" };
+  const run = async (f: Record<string, unknown>) => {
+    const asked: string[] = [], posts: { path: string; body: Record<string, unknown> }[] = [];
+    const g = new Function("prompitConfirm", "prompitAlert", "post", "AT", "loadOutbox", "askWithPicture", "askWithVideo", "async " + v1192Grab(pageSource(), "decideOutbox") + "\nreturn { decideOutbox };")(
+      (_t: string, body: string) => { asked.push(body); return Promise.resolve(true); }, (m: string) => { throw new Error("alert: " + m); },
+      (path: string, body: Record<string, unknown>) => { posts.push({ path, body }); return Promise.resolve(path === "/api/outbox/file" ? { ok: true, data: f } : { ok: true, data: {} }); },
+      () => tab, () => Promise.resolve(), () => { throw new Error("no picture"); }, () => { throw new Error("no video"); }) as { decideOutbox: (...a: unknown[]) => Promise<void> };
+    await g.decideOutbox("a.json", "approve", { kind: "telegram", text: "the game", file: String(f.name) }, "11".repeat(32), tab);
+    assertEquals(posts.map((p) => p.path), ["/api/outbox/file", "/api/outbox/decide"], "VALIDITY: read, then approved");
+    return asked[0];
+  };
+  const pg = await run({ sha256: "aa".repeat(32), name: "game.html", kind: "page", bytes: 30, text: "<p>the Prop's page</p>" });
+  assert(pg.includes(LINE + "\n\n<p>the Prop's page</p>"), "the line, right above the page's text: " + pg);
+  const tx = await run({ sha256: "bb".repeat(32), name: "plan.md", kind: "text", bytes: 7, text: "# Plan" });
+  assert(!tx.includes("Chrome and Edge") && tx.endsWith("This cannot be unsent.\n\n# Plan"), "no such line for a text file: " + tx);
+});
+
 Deno.test("files: the file is read only through the reader and inside the project: a link, an empty file and one over the cap are refused before any read; the run fences and counts before the reader (SOURCE PIN)", async () => {
   const root = Deno.makeTempDirSync({ prefix: "prompit_files7r_" }).replaceAll("\\", "/");
   try {
