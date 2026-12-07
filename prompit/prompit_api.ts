@@ -1073,6 +1073,8 @@ export function videoStatusEndpoint(): Response {
     sd, sd_note: sd ? null : sdSearchNote(),
     setup: videoDraft(),
     on: state().videos_off !== true,
+    // Next version: "Pump and Prop may record pages", opt in; it needs no video model.
+    record: state().pages_record === true,
     problem: videoSetupProblem(),
     // The video fix map (F13): a Q4_K text encoder, said under VDO; never a reason to make no videos.
     encoder_warning: videoEncoderWarning(),
@@ -1092,7 +1094,7 @@ export function videoStatusEndpoint(): Response {
  *  every change is audited, and the moment Pump and Prop may make videos is an alert, as for pictures. */
 export async function videoSettingsEndpoint(req: Request): Promise<Response> {
   const body = await req.json().catch(() => ({} as Record<string, unknown>));
-  const setSetup = "setup" in body, setOn = "on" in body;
+  const setSetup = "setup" in body, setOn = "on" in body, setRecord = "record" in body;
   const was = videoDraft();
   const next = setSetup ? sanitizeVideoDraft(body.setup) : was;
   if (setSetup) {
@@ -1109,9 +1111,11 @@ export async function videoSettingsEndpoint(req: Request): Promise<Response> {
     }
   }
   const before = !!videoProfileForModels();
+  const recordWas = state().pages_record === true;
   mutateState((s) => {
     if (setSetup) s.video_setup = next;
     if (setOn) { if (body.on === false) s.videos_off = true; else delete s.videos_off; }
+    if (setRecord) { if (body.record === true) s.pages_record = true; else delete s.pages_record; }
   });
   const after = !!videoProfileForModels();
   const said: string[] = [];
@@ -1120,9 +1124,12 @@ export async function videoSettingsEndpoint(req: Request): Promise<Response> {
     if (changed.length) said.push(`VDO setup: ${changed.join(", ")}`);
   }
   if (setOn) said.push(body.on === false ? "Pump and Prop may not make videos (unticked)" : "Pump and Prop may make videos once the video model is set up (ticked)");
+  if (setRecord) said.push(body.record === true ? "Pump and Prop may record pages (ticked)" : "Pump and Prop may not record pages (unticked)");
   if (said.length) loopAudit("_profiles", "video-settings", said.join("; "));
   if (!before && after) appendAlert("video-tool", "_profiles", `Pump and Prop may now make videos with ${next.gen} (${VIDEO_FAMILIES[next.family].label}; engine settings, VDO)`, "info");
   else if (before && !after) loopAudit("_profiles", "video-settings", `Pump and Prop make no videos now: ${videoSetupProblem() ?? "unticked"}`);
+  // Next version: turning "Pump and Prop may record pages" on is an alert, as the videos tick is.
+  if (setRecord && body.record === true && !recordWas) appendAlert("record-tool", "_profiles", "Pump and Prop may now record pages as videos and pictures (engine settings, VDO)", "info");
   return videoStatusEndpoint();
 }
 

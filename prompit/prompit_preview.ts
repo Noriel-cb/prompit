@@ -152,7 +152,13 @@ export function renderBrowserPath(): string | null {
  *  from the probes, the marker, the viewport, the outputs. Never
  *  --single-process. Chrome's own sandbox is switched off ONLY under the Low
  *  token, where it cannot start and the OS wall stands in. */
-export function renderArgs(o: { profile: string; shot: string; port: number; nonce: string; url: string; w: number; h: number; low: boolean; budget?: number }): string[] {
+export function renderArgs(o: { profile: string; shot: string; port: number; nonce: string; url: string; w: number; h: number; low: boolean; budget?: number; encode?: boolean }): string[] {
+  // Next version ("Pump: Record a page as a video"): an ENCODE run (`encode`) loads only PROMPIT's encode page and runs in
+  // real time: no --virtual-time-budget (the browser's encoder never answers under the page clock, measured by Planning),
+  // no --screenshot and no --dump-dom, and no --timeout (measured, Chrome 158 headless: with it the encode page's script
+  // never posts, without it the same page posts in under a second); PROMPIT stops the browser itself once the result is
+  // in, or at ENCODE_TIMEOUT_MS. Every other flag is the render's.
+  const encode = o.encode === true;
   return [
     "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
     "--disable-sync", "--disable-background-networking", "--disable-component-update", "--disable-remote-fonts",
@@ -173,9 +179,9 @@ export function renderArgs(o: { profile: string; shot: string; port: number; non
     "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
     "--proxy-server=http://127.0.0.1:1",
     `--proxy-bypass-list=<-loopback>;127.0.0.1:${o.port}`,
-    `--window-size=${o.w},${o.h}`, `--virtual-time-budget=${o.budget ?? RENDER_VIRTUAL_TIME_MS}`, `--timeout=${RENDER_TIMEOUT_MS - 4_000}`,
+    `--window-size=${o.w},${o.h}`, ...(encode ? [] : [`--virtual-time-budget=${o.budget ?? RENDER_VIRTUAL_TIME_MS}`, `--timeout=${RENDER_TIMEOUT_MS - 4_000}`]),
     ...(o.low ? ["--no-sandbox", "--disable-crash-reporter", "--disable-breakpad"] : []),
-    `--screenshot=${o.shot}`, "--dump-dom",
+    ...(encode ? [] : [`--screenshot=${o.shot}`, "--dump-dom"]),
     o.url,
   ];
 }
@@ -197,6 +203,30 @@ export interface RenderLive {
   /** A frame of a GIF recording (next version): its pages get renderSeedShim before the measuring shim, so each fresh load
    *  draws the same "random" picture. Absent for every other render. */
   seeded?: true;
+  /** An ENCODE marker (next version, "Pump: Record a page as a video"): this marker loads PROMPIT's encode page, that
+   *  recording's frames and sound, and hands back one result (previewListener). It reaches no project file. */
+  encode?: EncodeJob;
+}
+
+/** One encode run (next version, "Pump: Record a page as a video"), as prompit_pagevideo.ts hands it to the preview
+ *  listener under its marker. Everything it serves is PROMPIT's: `page` is fixed text from PROMPIT's code and `csp` its
+ *  policy; `frames` are the PNGs PROMPIT recorded (beside PROMPIT, never in the project), by number; `sound` the .wav
+ *  PROMPIT copied for it. `take` gets the result's bytes, `fail` why there is none; one of them is called once. */
+export interface EncodeJob {
+  page: string; csp: string; frames: readonly string[]; sound: string | null; cap: number;
+  taken: boolean;
+  take: (bytes: Uint8Array) => void;
+  fail: (why: string) => void;
+}
+
+/** Put a live ENCODE marker for `project` in renderNonces; its nonce. Gone with dropEncodeMarker. */
+export function encodeMarker(project: string, job: EncodeJob): string {
+  const nonce = crypto.randomUUID();
+  renderNonces.set(nonce, { project, nonce, enforce: parseEnforce(""), refused: [], canary: [], encode: job });
+  return nonce;
+}
+export function dropEncodeMarker(nonce: string): void {
+  if (renderNonces.get(nonce)?.encode) renderNonces.delete(nonce);
 }
 
 /** The words diskRefusal gives a library-shelf path (v12.47: isShelfRefusal reads them). */
@@ -508,6 +538,14 @@ export function renderObservation(rel: string, r: RenderResult): string {
   return redactSecrets(out.join("\n"));
 }
 
+/** Whether the Low token will be applied to a render's browser (renderPageAt says why this, and not the labelled folder
+ *  alone, decides it); an encode run (runEncodeBrowser) asks the same. */
+async function renderLowOk(low: string | null): Promise<boolean> {
+  if (!low) return false;
+  const mod = await loadPty();
+  return !!mod && !mod.restrictedUnavailable(systemRoot());
+}
+
 /** Render one page of the project. Every wall is applied here or by the
  *  fenced preview handler; the loop core only asks and reports. */
 export async function renderPageAt(
@@ -538,11 +576,7 @@ export async function renderPageAt(
   // Chrome at Medium integrity with its OWN sandbox switched off, while the start line and
   // the audit both claimed LOW. Chrome's sandbox is only ever dropped in exchange for the
   // kernel's, and this is the one value that knows whether the exchange happened.
-  const lowOk = await (async () => {
-    if (!low) return false;
-    const mod = await loadPty();
-    return !!mod && !mod.restrictedUnavailable(systemRoot());
-  })();
+  const lowOk = await renderLowOk(low);
   // A temp dir this render created itself, to be removed with the render. The Low scratch is
   // shared and process-lived, so it is never ours to delete.
   let ownedBase: string | null = null;
@@ -912,7 +946,7 @@ export function ensurePreviewServer(project: string): number | null {
       // Bound to this project by closure — the handler serves nothing else.
       const server = Deno.serve(
         { hostname: HOST, port, onListen: () => {} },
-        (req: Request) => previewHandlerFor(project, port, req),
+        (req: Request) => previewListener(project, port, req),
       );
       previewServers.set(project, { port, server });
       nextPreviewPort = port + 1;
@@ -1045,6 +1079,8 @@ export function previewHandlerFor(project: string, port: number, req: Request): 
   const nonce = renderMarkerNonce(req.headers.get("user-agent"));
   const live = nonce !== null ? renderNonces.get(nonce) : undefined;
   if (nonce !== null && (!live || live.project !== project)) return json({ error: "not found" }, 404);
+  // Next version: an encode marker reads no project file and no shelf: what it may load is previewListener's alone.
+  if (live?.encode) return json({ error: "not found" }, 404);
   if (live?.disk) {
     const blocked = diskRefusal(url.pathname, req.headers.get("sec-fetch-dest"), req.headers.get("sec-fetch-mode"));
     if (blocked) { if ((live.diskBlocked ??= []).length < 20) live.diskBlocked.push(blocked); return json({ error: "not found" }, 404); }
@@ -1062,6 +1098,138 @@ export function previewHandlerFor(project: string, port: number, req: Request): 
   if (!url.pathname.startsWith("/preview/")) return json({ error: "not found" }, 404);
   if (live) return serveProjectPreview(project, url.pathname, req.method === "HEAD", live, req.headers.get("range"));
   return clearPreviewStorageOnce(port, serveProjectPreview(project, url.pathname, req.method === "HEAD", null, req.headers.get("range")));
+}
+
+/** The preview port's listener (next version, "Pump: Record a page as a video"). A request whose marker is a live ENCODE
+ *  marker of this project is answered by encodeAnswer; every other request is previewHandlerFor's, exactly as before. */
+export function previewListener(project: string, port: number, req: Request): Response | Promise<Response> {
+  const nonce = renderMarkerNonce(req.headers.get("user-agent"));
+  const live = nonce !== null ? renderNonces.get(nonce) : undefined;
+  if (!live?.encode || live.project !== project) return previewHandlerFor(project, port, req);
+  if (!hostAllowed(req, new Set([`127.0.0.1:${port}`, `localhost:${port}`]))) return json({ error: "bad host" }, 403);
+  return encodeAnswer(live.encode, req);
+}
+
+/** The headers of everything an encode marker is served: the job's own policy, and nothing kept or guessed. */
+function encodeHeaders(job: EncodeJob, type: string): Record<string, string> {
+  return {
+    "content-type": type, "content-security-policy": job.csp, "x-content-type-options": "nosniff", "cache-control": "no-store",
+    "referrer-policy": "no-referrer", "cross-origin-resource-policy": "same-origin", "permissions-policy": PREVIEW_PERMISSIONS,
+  };
+}
+
+/** What an ENCODE marker may ask (next version): its page, its frames by number, its sound, and one result. Anything
+ *  else is 404, a project file and the shelf included. The result's body is read in pieces and dropped the moment it
+ *  passes its Content-Length or the job's cap; a second result is 404. */
+export async function encodeAnswer(job: EncodeJob, req: Request): Promise<Response> {
+  const miss = () => json({ error: "not found" }, 404);
+  const path = new URL(req.url).pathname;
+  if (req.method === "GET") {
+    if (path === "/_encode/page") return new Response(job.page, { headers: encodeHeaders(job, "text/html; charset=utf-8") });
+    const fm = /^\/_encode\/frame\/(0|[1-9][0-9]{0,5})$/.exec(path);
+    const file = fm ? (Number(fm[1]) < job.frames.length ? job.frames[Number(fm[1])] : null) : path === "/_encode/sound" ? job.sound : null;
+    if (!file) return miss();
+    let f: Deno.FsFile;
+    try {
+      const st = Deno.lstatSync(file);
+      if (!st.isFile || st.isSymlink) return miss();
+      f = Deno.openSync(file, { read: true });
+    } catch { return miss(); }
+    return new Response(f.readable, { headers: encodeHeaders(job, fm ? "image/png" : "audio/wav") });
+  }
+  if (req.method !== "POST" || path !== "/_encode/result" || job.taken) return miss();
+  job.taken = true;
+  const cl = req.headers.get("content-length") ?? "";
+  const declared = /^[0-9]{1,12}$/.test(cl) ? Number(cl) : -1;
+  if (declared < 0) { await req.body?.cancel().catch(() => {}); job.fail("the encode page sent its result with no length"); return json({ error: "length required" }, 411); }
+  if (declared > job.cap) {
+    await req.body?.cancel().catch(() => {});
+    job.fail(`the result is ${(declared / 1048576).toFixed(1)} MB, over the ${job.cap / 1048576} MB a recording's result may be`);
+    return json({ error: "too large" }, 413);
+  }
+  const body = new Uint8Array(declared);
+  let got = 0;
+  try {
+    const reader = req.body?.getReader();
+    if (reader) {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (got + value.length > declared) {
+          await reader.cancel().catch(() => {});
+          job.fail("the result was longer than it said");
+          return json({ error: "too large" }, 413);
+        }
+        body.set(value, got);
+        got += value.length;
+      }
+    }
+  } catch (e) { job.fail(`the result could not be read (${(e as Error).name})`); return json({ error: "bad body" }, 400); }
+  if (got !== declared) { job.fail("the result was shorter than it said"); return json({ error: "bad body" }, 400); }
+  job.take(body);
+  return json({ ok: true });
+}
+
+/** How long one encode run may take before PROMPIT stops its browser (next version). */
+export const ENCODE_TIMEOUT_MS = 120_000;
+/** The encode run's window: the encoder works on the frames' own size, whatever the window is. */
+const ENCODE_WINDOW = { w: 640, h: 360 } as const;
+
+/** One ENCODE run (next version, "Pump: Record a page as a video"): the render's browser, its flags but the page clock,
+ *  the screenshot and the DOM dump (renderArgs `encode`), under a live encode marker of `project` (encodeMarker), loading
+ *  only `/_encode/page`. The browser is stopped the moment the result is in (or refused), at ENCODE_TIMEOUT_MS, or at the
+ *  run's stop. The result's bytes, or why there are none. `spawn` is spawnScoped but for the suite. */
+export async function runEncodeBrowser(
+  project: string, job: Pick<EncodeJob, "page" | "csp" | "frames" | "sound" | "cap">, signal?: AbortSignal, spawn: typeof spawnScoped = spawnScoped,
+): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }> {
+  if (signal?.aborted) return { ok: false, error: "the run was stopped" };
+  const browser = renderBrowserPath();
+  if (!browser) return { ok: false, error: "no Chrome on this machine" };
+  const port = ensurePreviewServer(project);
+  if (port === null) return { ok: false, error: "no preview port is free for the encode run" };
+  const stop = new AbortController();
+  let settle!: (r: { ok: true; bytes: Uint8Array } | { ok: false; error: string }) => void;
+  const result = new Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }>((r) => { settle = r; });
+  const live: EncodeJob = {
+    ...job, taken: false,
+    take: (bytes) => { settle({ ok: true, bytes }); stop.abort(); },
+    fail: (why) => { settle({ ok: false, error: why }); stop.abort(); },
+  };
+  const nonce = encodeMarker(project, live);
+  const low = lowTmpDir();
+  const lowOk = await renderLowOk(low);
+  let ownedBase: string | null = null;
+  let base = low;
+  let scratch: string | null = null;
+  try {
+    if (!base) {
+      try { base = ownedBase = Deno.makeTempDirSync({ prefix: "prompit_render_" }); }
+      catch (e) { return { ok: false, error: `no scratch for the encode run: ${(e as Error).message}` }; }
+    }
+    scratch = joinPath(base, `encode-${nonce}`);
+    try { Deno.mkdirSync(scratch, { recursive: true }); } catch (e) { return { ok: false, error: `no scratch for the encode run: ${(e as Error).message}` }; }
+    const args = renderArgs({ profile: joinPath(scratch, "profile"), shot: joinPath(scratch, "shot.png"), port, nonce, url: `http://127.0.0.1:${port}/_encode/page`, ...ENCODE_WINDOW, low: lowOk, encode: true });
+    const ran = spawn(args, scratch, null, ENCODE_TIMEOUT_MS, AbortSignal.any([stop.signal, ...(signal ? [signal] : [])]), RENDER_DOM_CAP,
+      { restricted: lowOk, scratch: lowOk ? (low ?? undefined) : undefined, exe: browser, processes: RENDER_JOB_PROCESSES });
+    const first = await Promise.race([result, ran.then((r) => ({ exited: r }))]);
+    const res = await ran;
+    if (!("exited" in first)) return first;
+    // The browser ended first. A result that came in the same moment still counts.
+    if (live.taken) return await result;
+    if (signal?.aborted) return { ok: false, error: "the run was stopped" };
+    return {
+      ok: false,
+      error: res.spawnError ? `could not start the browser: ${res.spawnError}`
+        : res.timedOut ? `the encode run did not finish in ${ENCODE_TIMEOUT_MS / 1000} s`
+        : res.memoryCapped ? `the encode run used more than the render's ${Math.round(SANDBOX_JOB_MEMORY_BYTES / 1048576)} MB of memory, and the browser was stopped`
+        : `the browser exited ${res.code} before it handed the result back`,
+    };
+  } finally {
+    dropEncodeMarker(nonce);
+    stop.abort();
+    if (scratch) { try { Deno.removeSync(scratch, { recursive: true }); } catch { /* best effort */ } }
+    if (ownedBase) { try { Deno.removeSync(ownedBase, { recursive: true }); } catch { /* best effort */ } }
+  }
 }
 
 /** `view` (v11.19): the largest image the loop will hand the engine. Bytes

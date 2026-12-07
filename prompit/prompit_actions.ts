@@ -90,6 +90,18 @@ export function withRenderTool(tools: unknown[] | undefined, render: boolean): v
   if (at < 0) tools.push(RENDER_TOOL); else tools.splice(at, 0, RENDER_TOOL);
 }
 
+/** Next version ("Pump: Record a page as a video"): `record_page` as a native call, offered only where the record verb is
+ *  (withRecordTool, once the run knows the tick is on and both self-tests passed). It maps to the very fence a model types
+ *  (toolCallToFence), so it reaches nothing that fence does not. */
+export const RECORD_TOOL: unknown = { type: "function", function: { name: "record_page", description: "Record one .html page of the project as a video (.webm) or a picture (.png) and write it at path. Size, length and the optional lines from the PAGE RECORDINGS note in the opening. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, page: { type: "string" }, size: { type: "string" }, seconds: { type: "number" }, sound: { type: "string" }, fps: { type: "number" }, at: { type: "string" } }, required: ["path", "page"] } } };
+
+/** The run's tool list with `record_page` added, when `on` and the list is sent at all; in place, as withRenderTool. */
+export function withRecordTool(tools: unknown[] | undefined, on: boolean): void {
+  if (!tools || !on || tools.includes(RECORD_TOOL)) return;
+  const at = tools.findIndex((t) => (t as { function?: { name?: string } }).function?.name === "task_complete");
+  if (at < 0) tools.push(RECORD_TOOL); else tools.splice(at, 0, RECORD_TOOL);
+}
+
 /** v12.72: the tools a run is offered. make_image only where the operator lets models make images (v12.73: IMAGE in the engine settings), so
  *  a run without it is offered exactly the tools v12.71 offered. AUD: transcribe likewise, only where models may transcribe.
  *  EMB: and meaning, only where models may search by meaning. v12.85: and make_video, only where models may make videos.
@@ -226,6 +238,23 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
       if (en && typeof en === "object") return en;
       const f = fenceFor(pr);
       return { text: `${f}video:${p}${sz && sz.trim() ? " " + sz.trim().replace(/\s+/g, "") : ""}${secs !== null ? ` ${Math.round(secs * 10) / 10}s` : ""}\n${st ? `start: ${st}\n` : ""}${en ? `end: ${en}\n` : ""}${pr}\n${f}` };
+    }
+    case "record_page": {
+      // Next version: the size and the length on the fence line, as a record block's; the rest are its lines.
+      const p = path("path"), pg = str("page");
+      if (!p || !pg || !pg.trim()) return { error: "record_page needs path and page" };
+      const raw = str("size"), sz = raw === null ? null : raw.trim().replace(/^[[(<]\s*|\s*[\])>]$/g, "");
+      if (sz !== null && sz.trim() && !/^\d{3,4}\s*[x×*]\s*\d{3,4}$/i.test(sz.trim())) return { error: "record_page: size is width x height, such as 1280x720" };
+      const secs = typeof a.seconds === "number" && Number.isFinite(a.seconds) ? a.seconds : null;
+      if (secs !== null && (secs <= 0 || secs > 600)) return { error: "record_page: seconds is the length, such as 5" };
+      const line = (k: string, v: unknown): string | { error: string } => {
+        if (v === undefined || v === null || v === "") return "";
+        const t = typeof v === "number" && Number.isFinite(v) ? String(v) : typeof v === "string" ? v.trim() : null;
+        return t && !/[`\r\n]/.test(t) ? `${k}: ${t}\n` : { error: `record_page: ${k} is one line, such as ${k === "page" ? "charts/sales.html" : k === "sound" ? "clips/voice.wav" : k === "fps" ? "24" : "2s"}` };
+      };
+      const lines = [line("page", pg), line("sound", a.sound), line("fps", a.fps), line("at", a.at)];
+      for (const l of lines) if (typeof l === "object") return l;
+      return { text: `\`\`\`record:${p}${sz && sz.trim() ? " " + sz.trim().replace(/\s+/g, "") : ""}${secs !== null ? ` ${Math.round(secs * 10) / 10}s` : ""}\n${lines.join("")}\`\`\`` };
     }
     case "task_complete": return { text: "[TASK_COMPLETE]" };
     default: return { error: `${name}: not a PROMPIT tool` };
@@ -877,6 +906,12 @@ export interface ActionPlan {
   videos: { rel: string; size: string | null; seconds: number | null; prompt: string; start?: string | null; end?: string | null }[];
   /** Video blocks with no path on the fence line, kept so the model can be told. */
   badVideos: string[];
+  /** `record:<path.webm|path.png> [WxH] [Ns]` (next version, "Pump: Record a page as a video"): pages for PROMPIT to
+   *  record, with `page:`, `sound:`, `fps:` and `at:` lines in the body. Parsed in every mode so the count is honest;
+   *  recorded only where the operator lets models record pages. Every part is as written, judged by judgeRecordAsk. */
+  records: RecordRequest[];
+  /** Record blocks with no path on the fence line, kept so the model can be told. */
+  badRecords: string[];
   /** `transcribe` (AUD): audio files to transcribe, one path per line, as `view` takes them. Parsed in every mode so the
    *  count is honest; transcribed only where the operator lets models transcribe, one per step. */
   transcribes: string[];
@@ -936,9 +971,20 @@ export interface ActionPlan {
   truncatedAt: number | null;
 }
 
+/** A ```record: block as written (next version): its path, size and length from the fence line, its `page:`, `sound:`,
+ *  `fps:` and `at:` lines (null when absent), and the first line of its body that is none of those (`stray`). */
+export interface RecordRequest {
+  rel: string; size: string | null; seconds: number | null;
+  page: string | null; sound: string | null; fps: string | null; at: string | null;
+  stray?: string;
+}
+
+/** The form a refused record block is shown (next version). */
+export const RECORD_FORM = "```record:clips/chart.webm 1280x720 8s, a line page: charts/sales.html below it, then close the fence";
+
 /** Next version: the lists of an ActionPlan that hold items, each with its block lines (ActionPlan.at). */
 export type PlanAtKind = "files" | "continues" | "labelledFiles" | "patches" | "badPatches" | "searches" | "meanings" | "runs" |
-  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
+  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "records" | "badRecords" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
   "skills" | "lists" | "fileOps" | "badFileOps" | "sandboxes" | "rejectedRuns";
 export type PlanAt = Record<PlanAtKind, number[]>;
 
@@ -1100,7 +1146,7 @@ export function nextLineFileAt(lines: string[], i: number): string | null {
 /** The words PROMPIT's verbs are read by (v12.73). Each verb's regex matches its word as the START of a fence's label
  *  (```runner is read as run), so none of them is ever a language label. A test reads the verb regexes in this file and
  *  fails on a word missing here. */
-export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
+export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
 /** v12.74: tags that OPEN a line outside every fence and are named after a PROMPIT verb (`<render index.html>`,
  *  `<read a.js>`): an action in a form PROMPIT does not read, so nothing ran from it. Gemma 4 26B wrote `<render
  *  index.html>` after each page of a Pump run on the Windows VM (27 October 2026) and a made-up result under it, as if
@@ -1108,7 +1154,7 @@ export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", 
  *  reply, and nothing else matched (scratchpad v1274/scan-tags-1274.ts). The native tool-call tags are
  *  FOREIGN_TOOL_RE's, with their own note. Fenced bodies are left out as usedForeignToolSyntax leaves them: a file may
  *  hold anything. PURE: each tag as written (80 characters at most), at most three. */
-const VERB_TAG_RE = new RegExp("^\\s*<(" + [...FENCE_VERB_WORDS, "write", "read_file", "write_file", "make_image", "make_video", "make_speech"].join("|") + ")(?=[\\s:/>])[^>\\n]{0,200}>", "i");
+const VERB_TAG_RE = new RegExp("^\\s*<(" + [...FENCE_VERB_WORDS, "write", "read_file", "write_file", "make_image", "make_video", "make_speech", "record_page"].join("|") + ")(?=[\\s:/>])[^>\\n]{0,200}>", "i");
 export function inventedVerbTags(text: string): string[] {
   const out: string[] = [];
   for (const line of String(text ?? "").replace(/```[\s\S]*?(?:```|$)/g, "").split("\n")) {
@@ -1407,7 +1453,7 @@ export function parseActions(rawText: string): ActionPlan {
   const at: PlanAt = {
     files: [...longs.fileAt], continues: [...longs.continueAt], labelledFiles: [...longs.labelledAt], patches: [], badPatches: [],
     searches: [], meanings: [], runs: [], reads: [], checks: [], outlines: [], views: [], renders: [], images: [], badImages: [],
-    videos: [], badVideos: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
+    videos: [], badVideos: [], records: [], badRecords: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
   };
   const lineStarts: number[] = [0];
   for (let k = 0; k < text.length; k++) if (text.charCodeAt(k) === 10) lineStarts.push(k + 1);
@@ -1673,6 +1719,32 @@ export function parseActions(rawText: string): ActionPlan {
     if (head) { videos.push({ rel: head, size, seconds, prompt: d.rest.trim(), ...(start ? { start } : {}), ...(end ? { end } : {}) }); at.videos.push(lineOf(m.index)); }
     else { badVideos.push("video: (no path on the fence line)"); at.badVideos.push(lineOf(m.index)); }
   }
+  // `record:<path> [WxH] [Ns]` (next version, "Pump: Record a page as a video"): read as a video block's fence line (the
+  // size and the length each only a LAST token in its own shape), and `key: value` lines in the body. A body line that is
+  // none of them, or a key given twice, is kept as `stray` and refused by name.
+  const records: ActionPlan["records"] = [];
+  const badRecords: string[] = [];
+  const recordRe = /^[ \t]*`{3,}record:([^`\n]*)\n([\s\S]*?)```/gm;
+  while ((m = recordRe.exec(text)) !== null) {
+    let head = m[1].trim(), size: string | null = null, seconds: number | null = null;
+    for (let i = 0; i < 2; i++) {
+      const sz: RegExpExecArray | null = size === null ? /^(.*\S)\s+[[(<]?(\d{3,4}\s*[x×*]\s*\d{3,4})[\])>]?$/i.exec(head) : null;
+      if (sz) { size = sz[2].replace(/\s+/g, ""); head = sz[1].trim(); continue; }
+      const sec: RegExpExecArray | null = seconds === null ? /^(.*\S)\s+[[(<]?(\d{1,3}(?:\.\d+)?)\s*(?:s|sec|secs|seconds?)[\])>]?$/i.exec(head) : null;
+      if (sec) { seconds = Number(sec[2]); head = sec[1].trim(); continue; }
+      break;
+    }
+    const got: RecordRequest = { rel: head, size, seconds, page: null, sound: null, fps: null, at: null };
+    for (const line of m[2].split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const kv = /^[ \t]*(page|sound|fps|at)[ \t]*:[ \t]*(\S.*?)[ \t]*$/i.exec(line);
+      const key = kv ? kv[1].toLowerCase() as "page" | "sound" | "fps" | "at" : null;
+      if (!kv || !key || got[key] !== null) { if (got.stray === undefined) got.stray = line.trim().slice(0, 120); continue; }
+      got[key] = kv[2];
+    }
+    if (head) { records.push(got); at.records.push(lineOf(m.index)); }
+    else { badRecords.push("record: (no path on the fence line)"); at.badRecords.push(lineOf(m.index)); }
+  }
   // `speech:<path.wav> [female|male] [lang]` (AUD): coherent with `image:` and `video:`. Optional voice and language
   // trailing tokens in either order, optional `from: <script.txt|md>` directive at top of body, else inline words.
   const speech: ActionPlan["speech"] = [];
@@ -1810,6 +1882,7 @@ export function parseActions(rawText: string): ActionPlan {
   sift(views, at.views, (x) => slip("view", x, false));
   sift(renders, at.renders, (x) => slip("render", x, false));
   sift(images, at.images, (x) => slip("image", x.rel, false));
+  sift(records, at.records, (x) => slip("record", x.rel, false));
   sift(transcribes, at.transcribes, (x) => slip("transcribe", x, false));
   sift(speaks, at.speaks, (x) => slip("speak", x, false));
   sift(speech, at.speech, (x) => slip("speech", x.rel, false));
@@ -1819,10 +1892,10 @@ export function parseActions(rawText: string): ActionPlan {
   const actionCount = files.length + continues.length + patches.length + badPatches.length + searches.length +
     runs.length + reads.length + outlines.length + skillReqs.length + checks.length + sandboxes.length +
     rejectedRuns.length + lists.length + fileOps.length + badFileOps.length + renders.length + images.length + badImages.length +
-    videos.length + badVideos.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
+    videos.length + badVideos.length + records.length + badRecords.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
   return {
     files, patches, badPatches, badPatchKinds, looseActions, malformed, searches, meanings, runs, reads, outlines, views, tools: toolReqs, skills: skillReqs, checks, sandboxes,
-    renders, images, badImages, videos, badVideos, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
+    renders, images, badImages, videos, badVideos, records, badRecords, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
     truncatedFile, truncatedBody, continues, taskComplete, actionCount, rejectedRuns, mappedRuns,
     nextLinePaths: longs.nextLine, labelledFiles, at, truncatedAt: longs.truncatedAt,
   };
