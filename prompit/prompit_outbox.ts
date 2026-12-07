@@ -11,6 +11,7 @@ import { CONNECTOR_NAME_RE, DISCORD_ID_RE, loopDirFor, CONNECTOR_IMAGE_MAX_BYTES
 import { requestImagePath, requestVideoPath, requestGifPath, VIDEO_CAP_BYTES, type OutImage, type OutVideo } from "./prompit_images.ts";
 import { requestFilePath, requestFolderPath, isPageRel, officeRef, officeOf, OFFICE_SOURCE_RE, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
 import { isOfficeKind, PPTX_MAX_SLIDES, type OfficeKind } from "./prompit_office.ts";
+import { PROP_GOAL_MAX } from "./prompit_propstate.ts";
 
 export const OUTBOX_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,118}\.json$/;
 
@@ -60,7 +61,14 @@ export interface SlackItem { kind: "slack"; text: string; reply_to?: string; ima
  *  minutes from now, a local date and time, or a local time every day. Who it goes to and where are never in it: PROMPIT takes
  *  them from its own record of that message (prompit_reminders.ts). Never an image, a video, a GIF or a file. */
 export interface ReminderItem { kind: "reminder"; reply_to: string; text: string; in_minutes?: number; at?: string; daily?: string; image?: never; video?: never; gif?: never; file?: never; folder?: never; as?: never }
-export type OutboxItem = EmailItem | MessageItem | NotifyItem | TelegramItem | SlackItem | ReminderItem;
+/** Prop: Ask for a scheduled task. The goal a task it fires is given, and exactly one time: a local time every day, every N
+ *  hours, a local date and time once, or minutes from now once. From a channel task, the message it was asked in. Never a
+ *  profile. Never sent and never in outbox/: kept beside PROMPIT until its task ends cleanly, then stored off until the
+ *  operator approves it (prompit_reminders.ts). */
+export interface ScheduleItem { kind: "schedule"; goal: string; reply_to?: string; daily?: string; every_hours?: number; at?: string; in_minutes?: number; image?: never; video?: never; gif?: never; file?: never; folder?: never; as?: never }
+export type OutboxItem = EmailItem | MessageItem | NotifyItem | TelegramItem | SlackItem | ReminderItem | ScheduleItem;
+/** Why a schedule request is refused where no Prop task may ask for one: the words the model and OUTBOX read. */
+export const SCHEDULE_NOT_HERE = "a scheduled task is asked for only by a Prop task you typed, or started by a message from someone on that connector's May command list, while that Prop's Self-scheduling is on";
 
 /** A reminder's `in_minutes`: a whole number from 1 to this (366 days). */
 export const REMINDER_MINUTES_MAX = 527_040;
@@ -228,7 +236,8 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
     return { item: { kind: "slack", text: t.text, reply_to } };
   }
   if (o.kind === "reminder") return parseReminder(o);
-  if (o.kind !== "email") return { error: `kind must be "email", "message", "notify", "telegram", "slack" or "reminder" (got ${JSON.stringify(o.kind)})` };
+  if (o.kind === "schedule") return parseScheduleAsk(o);
+  if (o.kind !== "email") return { error: `kind must be "email", "message", "notify", "telegram", "slack", "reminder" or "schedule" (got ${JSON.stringify(o.kind)})` };
   const toRaw = Array.isArray(o.to) ? o.to : [o.to];
   const to = toRaw.map((t) => String(t ?? "").trim()).filter(Boolean);
   // v12.50: no `to` at all is the operator, under Email (judged by outboxGrantVerdict, sent by the courier's Email).
@@ -295,6 +304,48 @@ function parseReminder(o: Record<string, unknown>): { item: ReminderItem } | { e
   return { item: { kind: "reminder", reply_to, text: t.text, daily: daily[1].padStart(2, "0") + ":" + daily[2] } };
 }
 
+/** A schedule request's shape (Prop: Ask for a scheduled task): the goal whole (never cut: over PROP_GOAL_MAX it is refused),
+ *  exactly one time, and from a channel task the message it was asked in. A profile is refused, never kept. When its time
+ *  falls is worked out at the step (prompit_reminders.ts); here only its form. */
+function parseScheduleAsk(o: Record<string, unknown>): { item: ScheduleItem } | { error: string } {
+  const given = (v: unknown) => v !== undefined && v !== null && v !== "";
+  if (given(o.image) || given(o.video) || given(o.gif) || given(o.file)) return { error: 'a schedule carries no image, GIF, video or file: leave "image", "gif", "video" and "file" out' };
+  if (given(o.folder)) return { error: 'a schedule carries no folder: leave "folder" out' };
+  if (given(o.as)) return { error: 'a schedule carries no Word or PowerPoint file: leave "as" out' };
+  if (given(o.profile)) return { error: 'a schedule a Prop asks for names no engine profile: leave "profile" out (the operator picks one)' };
+  const goal = typeof o.goal === "string" ? o.goal.replace(/\r\n?/g, "\n").trim() : "";
+  if (!goal) return { error: "goal is empty: write what the task it fires should do" };
+  if (goal.length > PROP_GOAL_MAX) return { error: `goal is longer than ${PROP_GOAL_MAX} characters (${goal.length}); it is never cut, so write it shorter` };
+  // deno-lint-ignore no-control-regex
+  if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(goal)) return { error: "goal holds a control character" };
+  let reply_to: string | undefined;
+  if (given(o.reply_to)) {
+    reply_to = typeof o.reply_to === "string" || typeof o.reply_to === "number" ? String(o.reply_to).trim() : "";
+    if (!/^(?:\d{1,20}|e\d{1,15})$/.test(reply_to)) return { error: "reply_to must be the message_id of the message that asked for it" };
+  }
+  const base = { kind: "schedule" as const, goal, ...(reply_to ? { reply_to } : {}) };
+  const forms = ["daily", "every_hours", "at", "in_minutes"].filter((k) => given(o[k]));
+  if (forms.length !== 1) return { error: `a schedule names exactly one time: "daily", "every_hours", "at" or "in_minutes" (got ${forms.length ? forms.join(" and ") : "none"})` };
+  if (forms[0] === "every_hours") {
+    const n = o.every_hours;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > 168) return { error: "every_hours must be a whole number from 1 to 168" };
+    return { item: { ...base, every_hours: n } };
+  }
+  if (forms[0] === "in_minutes") {
+    const n = o.in_minutes;
+    if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > REMINDER_MINUTES_MAX) return { error: `in_minutes must be a whole number from 1 to ${REMINDER_MINUTES_MAX}` };
+    return { item: { ...base, in_minutes: n } };
+  }
+  if (forms[0] === "at") {
+    const at = typeof o.at === "string" ? o.at.trim() : "";
+    if (!reminderDateOf(at)) return { error: 'at must be a real local date and time, written "YYYY-MM-DD HH:MM"' };
+    return { item: { ...base, at } };
+  }
+  const daily = typeof o.daily === "string" ? /^([0-9]{1,2}):([0-9]{2})$/.exec(o.daily.trim()) : null;
+  if (!daily || Number(daily[1]) > 23 || Number(daily[2]) > 59) return { error: 'daily must be a local time, written "HH:MM" (00:00 to 23:59)' };
+  return { item: { ...base, daily: daily[1].padStart(2, "0") + ":" + daily[2] } };
+}
+
 /** A reminder's "YYYY-MM-DD HH:MM" as the machine's local time, epoch ms, or null when it is not a real date and time
  *  (2026-02-30, 25:00). PURE but for the machine's time zone. */
 export function reminderDateOf(at: string): number | null {
@@ -335,6 +386,10 @@ export interface ConnectorGrants {
    *  a reply go without approval now, and the check of who, where, how many and when. Absent everywhere else: a reminder
    *  is then refused (REMINDER_NOT_HERE), and OUTBOX judges one by PROMPIT's own record of it. */
   reminder?: { auto: (item: ReminderItem) => boolean; check: (item: ReminderItem) => string | null };
+  /** Prop: Ask for a scheduled task. Likewise only in a Prop task's own run that may ask (prompit_reminders.ts, reminderGrants):
+   *  the check of who, how many and when. Absent everywhere else: a schedule request is refused. Where present, a valid one is
+   *  always held (never written into outbox/) and kept only when the task ends cleanly. */
+  schedule?: { check: (item: ScheduleItem) => string | null };
 }
 
 export function connectorGrantsFor(conn: ConnectorsState | null | undefined, projectKey: string | null): ConnectorGrants {
@@ -376,6 +431,7 @@ export function connectorGrantsFor(conn: ConnectorsState | null | undefined, pro
  *  own allowlist decides it, as before. */
 export function outboxGrantVerdict(item: OutboxItem, g: ConnectorGrants): string | null {
   if (item.kind === "reminder") return g.reminder ? g.reminder.check(item) : REMINDER_NOT_HERE;
+  if (item.kind === "schedule") return g.schedule ? g.schedule.check(item) : SCHEDULE_NOT_HERE;
   // v12.85: the parse refuses both at once; an item made anywhere else is refused here all the same.
   if (item.kind !== "notify" && item.image && item.video) return "a request carries one image or one video, never both";
   // Next version: nor a GIF beside either. A GIF is a picture from here on: the image's switch and words judge it.
@@ -495,6 +551,8 @@ export function outboxAutoSends(item: OutboxItem, g: ConnectorGrants): boolean {
   if (docOf(item) && !fileGoesByRule(item, g)) return false;
   // A reminder is set without the operator under the rule a reply in its connector goes by, never with a link.
   if (item.kind === "reminder") return !!g.reminder?.auto(item) && !NOTIFY_LINK_RE.test(item.text);
+  // A schedule request is never sent by anyone, with or without approval.
+  if (item.kind === "schedule") return false;
   // v12.50: a Telegram message goes by itself under the operator's rule for Telegram, never with a link.
   if (item.kind === "telegram") return !!g.telegram?.auto && !NOTIFY_LINK_RE.test(item.text);
   // A Slack message, likewise under the operator's rule for Slack.
@@ -531,6 +589,9 @@ export function outboxRequestCheck(
   // Prop: Set a reminder when asked: what takes a reminder this check passed (prompit_reminders.ts, takeReminderAsk): keeps
   // PROMPIT's own record of it beside PROMPIT and answers the note, with its exact due time. Absent, none is taken.
   reminder?: (item: ReminderItem, raw: string, held: boolean) => { note: string; audit: string },
+  // Prop: Ask for a scheduled task: what takes a schedule request this check passed (prompit_reminders.ts, takeScheduleAsk),
+  // as `reminder` takes a reminder. Absent, none is taken.
+  schedule?: (item: ScheduleItem, raw: string, held: boolean) => { note: string; audit: string },
 ): { note: string; audit: string } {
   const name = rel.split("/").pop() ?? rel;
   const parsed = parseOutboxItem(raw);
@@ -543,11 +604,15 @@ export function outboxRequestCheck(
   if (g.telegram) kinds.push(`"telegram" (text, reply_to${g.images?.telegram ? ", image" : ""}${g.videos?.telegram ? ", video" : ""}${g.files?.telegram ? ", file, folder" : ""})`);
   if (g.slack) kinds.push('"slack" (text, reply_to)');
   if (g.reminder) kinds.push('"reminder" (reply_to, text, and one of in_minutes, at or daily)');
+  if (g.schedule) kinds.push('"schedule" (goal, and one of daily, every_hours, at or in_minutes; reply_to from a chat)');
   if ("error" in parsed) return { note: `[OUTBOX ${rel} will NOT be sent: ${parsed.error}. A request here is one of: ${kinds.join("; ")}.]`, audit: `${name}: malformed: ${parsed.error}` };
   const why = outboxGrantVerdict(parsed.item, g);
-  if (why) return { note: `[OUTBOX ${rel} will NOT be ${parsed.item.kind === "reminder" ? "set" : "sent"}: ${why}.]`, audit: `${name}: not granted: ${why}` };
+  if (why) return { note: `[OUTBOX ${rel} will NOT be ${parsed.item.kind === "reminder" || parsed.item.kind === "schedule" ? "set" : "sent"}: ${why}.]`, audit: `${name}: not granted: ${why}` };
   if (parsed.item.kind === "reminder") {
     return reminder ? reminder(parsed.item, raw, held) : { note: `[OUTBOX ${rel} will NOT be set: ${REMINDER_NOT_HERE}.]`, audit: `${name}: not granted: ${REMINDER_NOT_HERE}` };
+  }
+  if (parsed.item.kind === "schedule") {
+    return schedule ? schedule(parsed.item, raw, held) : { note: `[OUTBOX ${rel} will NOT be set: ${SCHEDULE_NOT_HERE}.]`, audit: `${name}: not granted: ${SCHEDULE_NOT_HERE}` };
   }
   const s = outboxSummary(parsed.item);
   // v12.37: a request that would go out by itself is HELD while a Prop task works and sent when the task ends
@@ -742,6 +807,7 @@ export function outboxSummary(item: OutboxItem): string {
   if (item.kind === "telegram") return `Telegram message (${item.text.length} chars)${pic}`;
   if (item.kind === "slack") return `Slack message (${item.text.length} chars)`;
   if (item.kind === "reminder") return `reminder (${item.text.length} chars)`;
+  if (item.kind === "schedule") return `scheduled task (${item.goal.length} chars)`;
   return `note to the operator (${item.text.length} chars)`;
 }
 
@@ -1107,6 +1173,8 @@ export function goesOutByItself(item: OutboxItem, g: ConnectorGrants): boolean {
   // v12.50: an email, under the operator's rule for Email.
   if (item.kind === "email") return outboxAutoSends(item, g);
   if (item.kind === "reminder") return outboxAutoSends(item, g);
+  // Prop: Ask for a scheduled task: held whenever the task may ask (the hold keeps it out of outbox/ until the task's end).
+  if (item.kind === "schedule") return !!g.schedule;
   if (!g.enabled || NOTIFY_LINK_RE.test(item.text)) return false;
   if (item.kind === "message") return outboxAutoSends(item, g);
   const mine = g.destinations.find((d) => d.mine);
@@ -1236,7 +1304,7 @@ export function releasePlan(root: string, project: string, task: number, since =
     // Prop: Set a reminder when asked: a held reminder is never written into outbox/. The task's clean end stores it
     // (prompit_reminders.ts, storeHeldReminders, before this plan is made); one still here stays held for the operator.
     const p = parseOutboxItem(text);
-    if ("item" in p && p.item.kind === "reminder") continue;
+    if ("item" in p && (p.item.kind === "reminder" || p.item.kind === "schedule")) continue;
     texts.set(h, text);
   }
   // v12.48: of several replies this task wrote to the SAME message (one destination, one reply_to), only the newest goes; the

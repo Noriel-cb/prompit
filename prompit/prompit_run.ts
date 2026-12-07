@@ -8,7 +8,7 @@
 import { SCRIPT_DIR, SANDBOX_JOB_MEMORY_BYTES, SANDBOX_MEM_MB, SCRIPT_SCOPE_TASKS, SANDBOX_SCRATCH_DIR, SANDBOX_MAX_FILE_BYTES, SANDBOX_RUN_TIMEOUT_MS, EngineError, userProfileDir, PLACED_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
-import { type ConnectorGrants, type ReminderItem, connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords } from "./prompit_outbox.ts";
+import { type ConnectorGrants, type ReminderItem, type ScheduleItem, connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, listOutMediaWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
 import { readOutFileWith, readPlainWith, docSource, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, isSoundRel, WAV_MEDIA, preparedSound, assemblePieces, outSize, outWhole, capped, type PreparedOut } from "./prompit_outfiles.ts";
 import { recordForRequest, gifRecordingFor, carryGifRecording, gifWriteRefusal, type GifImage } from "./prompit_gif.ts";
@@ -44,13 +44,13 @@ import { THINK_BUF_FLUSH_BYTES, appendThinking, THINK_LOG_FILE } from "./prompit
 import { writePepFiles, pepTranscript, pepTurnFigures, type PepVerdict } from "./prompit_pep.ts";
 import { redactSecrets, secretHoldBack } from "./prompit_secrets.ts";
 import { engineMatches, ProfileRefused, taskNeedsSwitch, pickWithProfiles, engineProfiles, effectiveProfileName, profileByName, profileRunFields, imageProfileForModels, videoProfileForModels } from "./prompit_profiles.ts";
-import { loadProp, type PropState, type PropTask, type TaskReply, avatarById, sanitizeInk, ceilingWords } from "./prompit_propstate.ts";
+import { loadProp, schedInFlight, type PropState, type PropTask, type TaskReply, avatarById, sanitizeInk, ceilingWords } from "./prompit_propstate.ts";
 import { propWatchers, propNoteSelfWrite, propLastRunEnd } from "./prompit_watchmatch.ts";
 import { partnerExchangeOver, partnerInboxText, PARTNER_TURN_CYCLES_DEFAULT, writePartnerHandover } from "./prompit_partner.ts";
 import { captureSnapshot } from "./prompit_snapshots.ts";
 import { progressBusyFrom, writeProgress, minutesSince } from "./prompit_progress.ts";
 import { runSupportTurn, supportEnqueue, supportTurnDone, supportTurnFailed, SUPPORT_SYSTEM, channelTaskEnded, channelEnqueue, channelLine, failStreak, setRedirectSink, redirectTaken, takeDiscordRedirectedAt, channelOf, quotesOf, type SupportModel, type SupportTurnResult, supportWallRefusal, quickEligible, quickInput, parseQuickReply, quickRequest, QUICK_SYSTEM, connectorMessageIds, loadRead } from "./prompit_support.ts";
-import { reminderGrants, takeReminderAsk, storeHeldReminders, courierKnowsReminders, dueWords, type ReminderTask } from "./prompit_reminders.ts";
+import { reminderGrants, takeReminderAsk, storeHeldReminders, courierKnowsReminders, dueWords, takeScheduleAsk, settleScheduleAsks, typedTaskPrompt, type ReminderTask } from "./prompit_reminders.ts";
 import { deployDirs } from "./prompit_deploy.ts";
 import { imageStatus, imageBusy, setImageIdleHook, makeImage, imageFailureGate, type ImageAsk, IMAGE_SIZES, IMAGE_REFS_MAX, IMAGE_PLACES_MAX, PLACE_ANCHORS, imageTakesRefs } from "./prompit_imagegen.ts";
 import { makeVideo, videoFailureGate, videoHasAudio, videoMaxSeconds, VIDEO_FAMILIES, type VideoAsk } from "./prompit_videogen.ts";
@@ -1827,6 +1827,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // takes a reminder the check passed, PROMPIT's record of it kept (takeReminderAsk).
       const remGrants = (t: ReminderTask | null) => reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), t);
       const remTake = (t: ReminderTask | null, rel: string) => (item: ReminderItem, raw: string, isHeld: boolean) => takeReminderAsk(t!, rel, item, raw, isHeld);
+      // Prop: Ask for a scheduled task: likewise a schedule request (held, kept only at the task's clean end).
+      const schTake = (t: ReminderTask | null, rel: string) => (item: ScheduleItem, raw: string, isHeld: boolean) => takeScheduleAsk(t!, rel, item, raw, isHeld);
       // Next version: the steps that recorded a GIF this run (one a step, GIF_PER_RUN a run).
       const gifSteps = new Set<string>();
       // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
@@ -2314,7 +2316,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           // hash is kept while the file is unchanged, as OUTBOX's list keeps it. Next version (the outbox's pictures and
           // videos): checked above, through the reader, never read in this process.
           (vid) => vid === wants.vid ? vgot : { error: "it could not be read" },
-          (page) => page === wants.gif ? gifGot : { error: "it could not be recorded" }, fileAnswer(wants, dgot), remTake(remTask, rel));
+          (page) => page === wants.gif ? gifGot : { error: "it could not be recorded" }, fileAnswer(wants, dgot), remTake(remTask, rel), schTake(remTask, rel));
         },
         ...(toolSet.tools.length ? {
           runTool: async (name: string, args: string) => {
@@ -3615,7 +3617,12 @@ export async function releaseFiles(project: string, root: string, steps: { name:
 /** v12.70: `tally`, when given, counts the released replies that go out by themselves and those that wait for a person,
  *  for the task's status line (prompit_progress.ts). */
 export async function finishHeldOutbox(project: string, taskId: number, stop: string, since = 0, redirectedAt = 0, tally?: { auto: number; waiting: number }): Promise<{ held: number; released: number; kept: number } | null> {
+  // Prop: Ask for a scheduled task: the schedule requests this task held are settled first, whatever the ending: kept (off,
+  // for the operator's APPROVE) on a clean end, dropped on any other. Never released into outbox/, never left for OUTBOX.
+  const asks = await settleScheduleAsks(project, taskId, heldItems(project).filter((h) => h.task === taskId), stop === "done_verified" || stop === "done_unverified", stop, Math.max(since, redirectedAt));
+  if (asks.size) propBroadcast();
   const mine = heldItems(project).filter((h) => h.task === taskId && h.at >= since);
+  // Schedule asks are not replies: a task that held nothing else says nothing of held replies.
   if (!mine.length) return null;
   const root = projectRoot(project);
   // v12.41: held before the task was last given a newer Discord message, so it answers what that message replaced. It is
@@ -4027,7 +4034,8 @@ export function propStatus(): Record<string, unknown> {
       ink: sanitizeInk(r.st.ink, avatarById(r.st.avatar)),
       queued: r.st.queue.length,
       queue: r.st.queue,
-      schedules: r.st.schedules,
+      // Prop: Ask for a scheduled task: one the Prop asked for carries its goal's hash, which APPROVE hands back.
+      schedules: r.st.schedules.map((x) => x.asked ? { ...x, goal_sha256: sha256HexSync(x.goal), next_words: dueWords(x.next) } : x),
       watch: r.st.watch ?? { on: false, globs: "", goal: "" },
       watching: propWatchers.has(r.project),
       // Held by the kill-switch file. Reported so the UI can say WHY nothing
@@ -4400,6 +4408,8 @@ async function propTurn(pick: { project: string; st: PropState; task: PropTask }
     if (propNoteWait(project, why)) { propRelease(project); propBroadcast(); propWake(); return; }
   }
   st.queue = st.queue.filter((t) => t.id !== task.id);
+  // Prop: Ask for a scheduled task (R3): out of the queue, its schedule's ID is still carried until the run is over.
+  if (typeof task.sched === "number") schedInFlight.set(project, task.sched); else schedInFlight.delete(project);
   // A paired Prop's turn (v11.39): a turn queued for a message that has
   // since become DONE runs nothing, and what this turn is about to read is
   // stamped so a second write of the same message cannot queue it again.
@@ -4407,14 +4417,14 @@ async function propTurn(pick: { project: string; st: PropState; task: PropTask }
   // says (the first run of this refused an operator's own follow-up).
   if (st.partner && task.src === "watch") {
     await saveProp(project, st);
-    if (partnerExchangeOver(project, st)) { propRelease(project); propBroadcast(); propWake(); return; }
+    if (partnerExchangeOver(project, st)) { schedInFlight.delete(project); propRelease(project); propBroadcast(); propWake(); return; }
     const text = partnerInboxText(project, st);
     if (text !== null) st.inboxSeen = sha256HexSync(text);
   }
   // v12.75 (review g3 R2): the queue without this task must be on disk before the task runs. When it could not be saved
   // (saveProp has said so in the audit and as an alert) the task is not started: it is still queued on disk, and the next pass
   // tries again. Started anyway, the queue read back when it ended still held the task, and it ran a second time.
-  if (await saveProp(project, st) !== null) { propRelease(project); propBroadcast(); return; }
+  if (await saveProp(project, st) !== null) { schedInFlight.delete(project); propRelease(project); propBroadcast(); return; }
 
   const steps: string[] = [];
   // v12.75 (review g3 R13): the paths the task touched, once each (`touchedSeen` is the once), up to PROP_TOUCHED_KEEP_MAX. It
@@ -4716,7 +4726,9 @@ async function propTurn(pick: { project: string; st: PropState; task: PropTask }
       else await runGeneration(session, {
         project,
         mode: "loop",
-        prompt: task.goal,
+        // Prop: Ask for a scheduled task: a task the operator typed is told how to ask for one, under the operator's words, while
+        // Self-scheduling is on (typedTaskPrompt). The stored goal, QUEUED TASKS and the butler-task line keep the operator's.
+        prompt: task.src === "typed" ? typedTaskPrompt(project, task.goal) : task.goal,
         // Next version (review): the profile's engine, which the switch above put on; else the folder's.
         provider: propTaskProvider(project, profile),
         loop_tokens: left,
@@ -4885,6 +4897,7 @@ async function propTurn(pick: { project: string; st: PropState; task: PropTask }
       } catch { /* the lock below is what matters */ }
     } finally {
     propRuns.delete(project);
+    schedInFlight.delete(project);
     propRelease(project);
     // Guard 2: the cooldown runs from HERE. The filesystem is still delivering
     // events for writes this run made, and they must not become a new task.

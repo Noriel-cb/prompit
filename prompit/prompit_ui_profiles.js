@@ -1664,10 +1664,15 @@ function renderActiveTasks() {
   const rows = [];
   for (const sc of (b.schedules || [])) {
     // Parts (sepText): the profile's name is the operator's, so only PROMPIT's separator before it is green.
-    const parts = [sc.kind === "daily" ? "daily " + sc.at : "every " + sc.hours + "h", ...(sc.profile ? ["⚙ " + sc.profile] : [])];
+    // Prop: Ask for a scheduled task: a one-time one says when, and one the Prop asked for says so and who asked (a chat's
+    // name: text only).
+    const when = sc.kind === "daily" ? "daily " + sc.at : sc.kind === "once" ? "once at " + (sc.next_words || "") : "every " + sc.hours + "h";
+    const parts = [...(sc.asked ? ["asked by the Prop", "by " + sc.asked.by] : []), when, ...(sc.profile ? ["⚙ " + sc.profile] : [])];
     rows.push({
-      badge: parts.join(" · "), parts,
+      key: "sch" + sc.id, badge: parts.join(" · "), parts,
       goal: sc.goal, on: !!sc.on, fails: sc.fails || 0,
+      // One that waits for APPROVE shows its whole goal, and APPROVE in place of ON/OFF; it names the goal it showed.
+      approve: sc.unapproved ? () => post("/api/butler/schedule/approve", { project: b.project, id: sc.id, goal_sha256: sc.goal_sha256 }) : null,
       toggle: () => post("/api/butler/schedule/toggle", { project: b.project, id: sc.id }),
       drop: () => post("/api/butler/schedule/drop", { project: b.project, id: sc.id }),
       dropTitle: "Delete this schedule",
@@ -1715,7 +1720,7 @@ function renderActiveTasks() {
     const goal = document.createElement("div");
     goal.className = "btl-rulegoal";
     goal.textContent = r.goal;                     // textContent: it came off disk
-    foldGoal(goal, "act:" + b.project + "#" + (r.key || r.badge));
+    if (!r.approve) foldGoal(goal, "act:" + b.project + "#" + (r.key || r.badge));
     card.appendChild(goal);
 
     const acts = document.createElement("div");
@@ -1743,8 +1748,11 @@ function renderActiveTasks() {
     acts.appendChild(spacer);
     const toggle = document.createElement("button");
     toggle.className = "btn sm" + (r.on ? " on" : "");
-    toggle.textContent = r.on ? "ON" : "OFF";
-    toggle.onclick = () => { r.toggle().then(refreshProps).catch(oops); };
+    toggle.textContent = r.approve ? "APPROVE" : r.on ? "ON" : "OFF";
+    // APPROVE's refusal (another goal than the one shown, say) is said, never swallowed.
+    toggle.onclick = r.approve
+      ? () => { r.approve().then((res) => { if (res && !res.ok) prompitAlert((res.data && res.data.error) || "not approved"); return refreshProps(); }).catch(oops); }
+      : () => { r.toggle().then(refreshProps).catch(oops); };
     const x = document.createElement("button");
     x.className = "btl-x"; x.textContent = "×"; x.title = r.dropTitle;
     x.onclick = () => { r.drop().then(refreshProps).catch(oops); };

@@ -39,7 +39,7 @@ import { readPrompit, parseEnforce, denyReadRefusal, canaryRefusal, rulesTextFor
 import { CHARS_PER_TOKEN } from "./prompit_chats.ts";
 import { json } from "./prompit_wire.ts";
 import { PROP_QUEUE_MAX, PROP_GOAL_MAX, discordReaderOf, type PropState, type PropTask } from "./prompit_propstate.ts";
-import { reminderGoalLine, REMINDER_GOAL_ROOM } from "./prompit_reminders.ts";
+import { reminderGoalLine, REMINDER_GOAL_ROOM, scheduleAskLine, chatMayAsk, SCHEDULE_ASK_ROOM } from "./prompit_reminders.ts";
 import { renderBrowserPath } from "./prompit_preview.ts";
 import { progressOn, progressTarget, progressBusy, newestId, writeProgress, minutesSince, type ProgressLine, type ProgressTarget } from "./prompit_progress.ts";
 
@@ -1872,9 +1872,12 @@ export function channelEnqueue(ch: ReadChannel, project: string, st: PropState, 
   const pics = ch.images(), vids = ch.videos(), gifs = pics && renderBrowserPath() !== null, docs = ch.files();
   // Prop: Set a reminder when asked: with the Prop's Self-scheduling on, one sentence says how, and the local time now, with room
   // of its own taken from the quotes'. Off, the goal says nothing of it.
-  const rem = st.selfsched ? reminderGoalLine(now) : "";
+  // Prop: Ask for a scheduled task: and, when a message in the batch is from someone on that connector's May command list, how
+  // to ask for a scheduled task, with room of its own from the quotes' too (the step's check still decides each request).
+  const asks = !!st.selfsched && chatMayAsk({ project, task: id, src: ch.source, handed: ids });
+  const rem = st.selfsched ? reminderGoalLine(now) + (asks ? "\n" + scheduleAskLine(true) : "") : "";
   // Files in: with Files on, the sentence on files that come in too, with room of its own.
-  const task: PropTask = { id, goal: ch.goal(br.dest, ids, auto, quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM + OFFICE_HOWTO_ROOM : 0) - (rem ? REMINDER_GOAL_ROOM : 0)), pics, vids, gifs, docs, rem), src: ch.source, at: now, ...(profile ? { profile } : {}) };
+  const task: PropTask = { id, goal: ch.goal(br.dest, ids, auto, quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM + FILES_IN_HOWTO_ROOM + OFFICE_HOWTO_ROOM : 0) - (rem ? REMINDER_GOAL_ROOM : 0) - (asks ? SCHEDULE_ASK_ROOM : 0)), pics, vids, gifs, docs, rem), src: ch.source, at: now, ...(profile ? { profile } : {}) };
   st.queue.push(task);
   // v12.53: each image that comes with the batch, once (a later try of the same batch does not say it again).
   if (rec.fails === 0) auditImagesIn(ch, project, id, ids);
