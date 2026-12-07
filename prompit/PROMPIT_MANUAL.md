@@ -7571,8 +7571,10 @@ before: a picture sent to a Prop is named and dropped, and a Prop cannot send on
   480 by 360 window, with nothing clicked or typed. Each of those loads gets one fixed
   sequence for `Math.random` and `crypto.getRandomValues`, so a page drawn at random draws
   the same picture in every frame (ordinary renders never get it). Page time is the
-  browser's own: timers, CSS animations and motion worked out from the time move as they
-  would; a loop that moves a fixed step per animation frame barely moves. The frames become
+  browser's own, and how evenly a page moves in it differs by browser build and system:
+  in tests timers moved evenly everywhere, while CSS animations and animation-frame loops
+  recorded smoothly on one system and in uneven steps, or hardly at all, on another. A
+  page whose motion runs on timers records most evenly. The frames become
   one looping GIF of at most 256 colours; over 4 MB every second frame is dropped, and if
   it is still over, the request is refused and the Prop is told why. The GIF is kept beside
   PROMPIT (`.prompit_loop/<project>/gif/`), never in the project, until the request is

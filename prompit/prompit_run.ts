@@ -10,7 +10,7 @@ import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
 import { connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
-import { recordPageGif, keepGifRecording, gifRecordingFor, carryGifRecording, gifWriteRefusal, courierKnowsGifs, gifRefusal, GIF_FRAMES, GIF_OLD_COURIER, type GifImage } from "./prompit_gif.ts";
+import { recordForRequest, gifRecordingFor, carryGifRecording, gifWriteRefusal, type GifImage } from "./prompit_gif.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
 import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
@@ -1752,26 +1752,11 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // Next version: the steps that recorded a GIF this run (one a step, GIF_PER_RUN a run).
       const gifSteps = new Set<string>();
       // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
-      // step, at most GIF_PER_RUN a run, only where this run's render works; each write of the request by a step records it
-      // again. The recording is kept beside PROMPIT for exactly this request (its name and text), never in the project.
-      const recordGifFor = async (rel: string, content: string, page: string, step?: string): Promise<GifImage | { error: string }> => {
-        const refusal = gifRefusal(renderState, gifSteps, step);
-        let got: GifImage | { error: string };
-        if (refusal) got = { error: refusal };
-        else {
-          gifSteps.add(step ?? `#${gifSteps.size}`);
-          emit({ event: "SHELL_OUTPUT", payload: `● recording ${page} as a GIF for ${rel} (${GIF_FRAMES} frames)`, is_error: false });
-          const r = await recordPageGif(project, root, enforce, page, controller.signal, boundary);
-          if (r.ok) {
-            const kept = keepGifRecording(project, rel.split("/").pop() ?? rel, content, r.img);
-            got = kept.ok ? r.img : { error: kept.error };
-            const sha16 = r.img.sha256.slice(0, 16);
-            if (kept.ok) loopAudit(project, "gif", `${rel}: ${page}, ${r.img.frames} frame(s)${r.img.moved ? "" : " (nothing moved in 6 seconds)"}, ${r.img.bytes.length} bytes, sha256 ${sha16}, ${(r.ms / 1000).toFixed(1)} s`);
-          } else got = { error: r.error };
-        }
-        if ("error" in got) loopAudit(project, "gif-refused", `${rel}: ${page}: ${redactSecrets(got.error).slice(0, 300)}`);
-        return got;
-      };
+      // step, at most GIF_PER_RUN a run, only where this run's render works (prompit_gif.ts recordForRequest).
+      const recordGifFor = (rel: string, content: string, page: string, step?: string): Promise<GifImage | { error: string }> =>
+        recordForRequest({ project, root, enforce, render: renderState, steps: gifSteps, signal: controller.signal, boundary,
+          emit: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }), audit: (kind, line) => loopAudit(project, kind, line) },
+        rel, content, page, step);
       // v12.41: a task made from Discord messages takes the newer messages that land while it works (prompit_support.ts,
       // discordRedirect): the step in flight is cut, and the next step opens with their files. Every other run passes
       // nothing. The files also join the MISSION of every later cycle, so a handoff does not lose them.
@@ -3311,7 +3296,8 @@ export function imageTicketFor(project: string, root: string, name: string, raw:
   if (!courier || !isDir(courier)) return "the courier is not installed (DEPLOY, Courier)";
   if (!courierKnowsTickets(courier)) return "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier";
   // Next version: a GIF request goes by a ticket only through a courier that knows one (prompit_gif.ts).
-  if (/"gif"/.test(raw) && !courierKnowsGifs(courier)) { const p = parseOutboxItem(raw); if ("item" in p && p.item.kind !== "notify" && p.item.gif) return GIF_OLD_COURIER; }
+  const oldGif = gifWriteRefusal(raw, courier);
+  if (oldGif) return oldGif;
   const src = safeTarget(root, `${OUTBOX_DIR}/${name}`);
   if (!src) return "the request is not in this project's outbox";
   let request: Uint8Array;

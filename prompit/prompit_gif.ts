@@ -24,7 +24,7 @@ import { joinPath, sha256HexBytes, lstatSafe, isDir, statSafe } from "./prompit_
 import { loopDirFor, CONNECTOR_IMAGE_MAX_BYTES } from "./prompit_state.ts";
 import { safeTarget, isInsideRoot, OUTBOX_DIR } from "./prompit_paths.ts";
 import { SCRIPT_DIR } from "./prompit_config.ts";
-import { windowsProgram } from "./prompit_secrets.ts";
+import { windowsProgram, redactSecrets } from "./prompit_secrets.ts";
 import { sandboxEnv } from "./prompit_sandbox.ts";
 import { imageKind, type OutImage } from "./prompit_images.ts";
 import { parseOutboxItem, heldItems } from "./prompit_outbox.ts";
@@ -88,11 +88,17 @@ export function courierKnowsGifs(courierDir: string): boolean {
 export const GIF_OLD_COURIER = "the courier's code is older than this PROMPIT's and would send this request's words without its GIF: the operator presses update code first (DEPLOY, Courier)";
 
 /** Why the text of a request may not be put into outbox/ now, or null: it names a GIF, and the courier installed knows
- *  nothing of one, so it could send the words alone. With no courier installed nothing is sent, and it may wait. */
+ *  nothing of one, so it could send the words alone. With no courier installed nothing is sent, and it may wait. "Names a
+ *  GIF" is asked as the courier reads a request (its file decoded, a leading byte-order mark dropped, then JSON.parse) and
+ *  as namesGif asks it, whatever PROMPIT's own parse makes of the rest: an old courier sends the words of a request that
+ *  parse refuses all the same. */
 export function gifWriteRefusal(content: string | undefined, courierDir: string = deployDirs().courier): string | null {
-  if (!content || !/"gif"/.test(content)) return null;
-  const parsed = parseOutboxItem(content);
-  if ("error" in parsed || parsed.item.kind === "notify" || parsed.item.kind === "slack" || !parsed.item.gif) return null;
+  if (!content) return null;
+  let o: unknown;
+  try { o = JSON.parse(content.replace(/^\uFEFF/, "")); } catch { return null; }
+  if (!o || typeof o !== "object") return null;
+  const gif = (o as Record<string, unknown>).gif;
+  if (gif === undefined || gif === null || gif === "") return null;
   if (!courierDir || !isDir(courierDir) || courierKnowsGifs(courierDir)) return null;
   return GIF_OLD_COURIER;
 }
@@ -167,6 +173,41 @@ export async function recordPageGif(
   } finally {
     try { Deno.removeSync(frames, { recursive: true }); } catch { /* swept later */ }
   }
+}
+
+/** What a run hands recordForRequest: its project, its render's self-test, the steps that recorded this run, its stop, and
+ *  where the line the operator sees and the record's lines go. `record` is recordPageGif but for the suite. */
+export interface GifRunContext {
+  project: string; root: string; enforce: EnforceRules;
+  render: { ok: boolean; brief?: string; error?: string };
+  steps: Set<string>;
+  signal?: AbortSignal;
+  boundary?: (kind: string, what: string, immediate?: boolean) => void;
+  emit: (line: string) => void;
+  audit: (kind: string, line: string) => void;
+  record?: typeof recordPageGif;
+}
+
+/** Record the page `page` that the request `rel` (its text `content`), written by the step `step`, names: refused by
+ *  gifRefusal, or recorded and kept for exactly that request. The record gets a `gif` line (the page, frames, bytes, the
+ *  start of the SHA-256, seconds) or a `gif-refused` line with the reason. Returns the recording, or why there is none. */
+export async function recordForRequest(c: GifRunContext, rel: string, content: string, page: string, step?: string): Promise<GifImage | { error: string }> {
+  const refusal = gifRefusal(c.render, c.steps, step);
+  let got: GifImage | { error: string };
+  if (refusal) got = { error: refusal };
+  else {
+    c.steps.add(step ?? `#${c.steps.size}`);
+    c.emit(`● recording ${page} as a GIF for ${rel} (${GIF_FRAMES} frames)`);
+    const r = await (c.record ?? recordPageGif)(c.project, c.root, c.enforce, page, c.signal, c.boundary);
+    if (r.ok) {
+      const kept = keepGifRecording(c.project, rel.split("/").pop() ?? rel, content, r.img);
+      got = kept.ok ? r.img : { error: kept.error };
+      const sha16 = r.img.sha256.slice(0, 16);
+      if (kept.ok) c.audit("gif", `${rel}: ${page}, ${r.img.frames} frame(s)${r.img.moved ? "" : " (nothing moved in 6 seconds)"}, ${r.img.bytes.length} bytes, sha256 ${sha16}, ${(r.ms / 1000).toFixed(1)} s`);
+    } else got = { error: r.error };
+  }
+  if ("error" in got) c.audit("gif-refused", `${rel}: ${page}: ${redactSecrets(got.error).slice(0, 300)}`);
+  return got;
 }
 
 /** Keep a recording for the request `name` whose text is `raw`: the GIF first (named by its hash), then its record, so a
