@@ -53375,6 +53375,37 @@ Deno.test("schedule ask: who: a typed task, or a person on the connector's May c
   }, { off: true });
 });
 
+Deno.test("schedule ask: a chat ask's person is judged for reach before the May command list; a task with no schedule grant is refused at the step; switched off while the task works, the ask is dropped at its end", async () => {
+  for (const [why, change, words] of [
+    ["the connector", () => mutateState((m) => { m.connectors!.telegram!.enabled = false; }), "Telegram is switched off"],
+    ["the Prop's place", () => mutateState((m) => { m.connectors!.telegram!.members = []; }), "no longer one of Telegram's Props"],
+    ["the person", () => mutateState((m) => { m.connectors!.telegram!.allow_ids = []; }), "no longer on Telegram's list"],
+  ] as [string, () => void, string][]) {
+    await withRem(({ P }) => {
+      schMay([TUSER_REM]);
+      const ask = () => REM.takeScheduleAsk(remTask(P, "telegram", ["41"]), "outbox/s.json", JSON.parse(schReq({ daily: "08:00", reply_to: "41" })), schReq({ daily: "08:00", reply_to: "41" }), true).note;
+      assert(ask().includes("asked by Tom in Telegram"), `${why}: VALIDITY: ${ask()}`);
+      change();
+      assert(ask().includes("will NOT be set") && ask().includes(words), `${why}: ${ask()}`);
+    });
+  }
+  await withRem(async ({ P }) => {
+    schMay([TUSER_REM]);
+    const it = parseOutboxItem(schReq({ daily: "08:00" }));
+    assert("item" in it, "VALIDITY");
+    // The grants of any run that may not ask (no schedule grant): refused by the grant verdict itself.
+    assertEquals(outboxGrantVerdict(it.item, connectorGrantsFor(state().connectors, chatKey(P))), SCHEDULE_NOT_HERE);
+    assertEquals(outboxGrantVerdict(it.item, REM.reminderGrants(connectorGrantsFor(state().connectors, chatKey(P)), remTask(P, "sched", []))), SCHEDULE_NOT_HERE);
+    // Switched off while the task works: the ask passed its step, and is dropped at the end, said.
+    const raw = schReq({ daily: "09:00", goal: "switched off since" });
+    assert(/kept when this task ends cleanly/.test(schHold(remTask(P, "typed", [], 31), raw)));
+    const st = loadProp(P)!; delete st.selfsched; await saveProp(P, st);
+    await finishHeldRem(P, 31, "done_verified");
+    assertEquals([loadProp(P)!.schedules.length, heldItemsRem(P).length], [0, 0]);
+    assert(remAudit(P).some((l) => l.includes("task #31's ask") && l.includes("Self-scheduling is off")), remAudit(P).slice(-2).join("\n"));
+  });
+});
+
 Deno.test("schedule ask: held, never in outbox/; kept OFF and unapproved, with an alert, only when its task ends cleanly; a failed or stopped task stores nothing", async () => {
   await withRem(async ({ P, root }) => {
     schMay([TUSER_REM]);
