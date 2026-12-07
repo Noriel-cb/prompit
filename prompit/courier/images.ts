@@ -356,11 +356,20 @@ export async function frozenImage(dir: string, sha: unknown, ext: unknown): Prom
   return { bytes, ext: ext as ImageExt, name: `image.${ext}` };
 }
 
+/** Next version ("Prop: Record a page as a GIF"): whether a request names a page for PROMPIT to record as a GIF (`gif`).
+ *  Its picture is the GIF PROMPIT recorded and froze, never the page: the courier sends it exactly as an image (the frozen
+ *  file an approval or a ticket names). A courier that did not know this field sent such a request's words alone by the
+ *  operator's rule; PROMPIT asks for this function by name before it lets one into outbox/ (prompit_gif.ts). */
+export function namesGif(o: Record<string, unknown>): boolean {
+  return o.gif !== undefined && o.gif !== null && o.gif !== "";
+}
+
 /** Whether a request, pending or approved, names an image: the path a model wrote (`image`), or what PROMPIT put beside
  *  it at the approval (`image_sha256`, `image_ext`). A request that names one goes out without the operator only by
- *  their own rule and with PROMPIT's ticket (ruledImage, v12.54); otherwise never. */
+ *  their own rule and with PROMPIT's ticket (ruledImage, v12.54); otherwise never. Next version: a GIF of a page is a
+ *  picture too (namesGif). */
 export function namesImage(o: Record<string, unknown>): boolean {
-  return (o.image !== undefined && o.image !== null && o.image !== "") || "image_sha256" in o || "image_ext" in o;
+  return (o.image !== undefined && o.image !== null && o.image !== "") || "image_sha256" in o || "image_ext" in o || namesGif(o);
 }
 
 export type FrozenImage = { bytes: Uint8Array; ext: ImageExt; name: string };
@@ -456,7 +465,10 @@ export async function ruleImage(dir: string, project: string, name: string, requ
  *  leave it in the outbox for a person. */
 export async function ruledImage(dir: string, on: boolean, byRule: boolean, project: string, name: string, request: Uint8Array, o: Record<string, unknown>): Promise<{ img: FrozenImage; sha256: string } | null> {
   if (!on || !byRule) return null;
-  if (typeof o.image !== "string" || !o.image || "image_sha256" in o || "image_ext" in o || "image_bytes" in o) return null;
+  // Its image by a path, or (next version) the page of its GIF; one of the two, never both.
+  const byPath = typeof o.image === "string" && !!o.image, byPage = typeof o.gif === "string" && !!o.gif;
+  if (byPath === byPage) return null;
+  if ("image_sha256" in o || "image_ext" in o || "image_bytes" in o) return null;
   const got = await ruleImage(dir, project, name, request);
   return got && !("error" in got) ? got : null;
 }
