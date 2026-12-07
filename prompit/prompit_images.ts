@@ -503,8 +503,9 @@ export function readOutVideo(root: string, rel: string, fenced: (rel: string) =>
 }
 
 /** What one kind of large file sent from a request is (a video; a speech file, prompit_outfiles.ts WAV_MEDIA): its name,
- *  its first bytes, its cap, and the words for each. readOutVideo, listOutVideo and listOutVideoWith are these, for WebM. */
-export interface OutMedia { nameRe: RegExp; nameWords: string; headOk: (b: Uint8Array) => boolean; headWords: string; max: number; capWords: string }
+ *  its first bytes, its cap, and the words for each. readOutVideo, listOutVideo and listOutVideoWith are these, for WebM.
+ *  `headOk` is given the first bytes (at least the reader digest's 64, or the whole file) and the file's whole size. */
+export interface OutMedia { nameRe: RegExp; nameWords: string; headOk: (b: Uint8Array, size: number) => boolean; headWords: string; max: number; capWords: string }
 export const WEBM_MEDIA: OutMedia = {
   nameRe: /\.webm$/i, nameWords: "its name does not end in .webm", headOk: (b) => isWebm(b),
   headWords: "it is not a WebM video (by its content, whatever its name)", max: VIDEO_OUT_MAX_BYTES, capWords: "a video",
@@ -541,7 +542,7 @@ export function readOutMedia(root: string, rel: string, fenced: (rel: string) =>
     if (at !== bytes.length || f.readSync(new Uint8Array(1)) !== null) return { error: "it changed while it was read" };
   } catch (e) { return { error: `it could not be read (${(e as Error).name})` }; }
   finally { try { f?.close(); } catch { /* closed already */ } }
-  if (!m.headOk(bytes)) return { error: m.headWords };
+  if (!m.headOk(bytes, bytes.length)) return { error: m.headWords };
   const sha256 = sha256HexBytes(bytes);
   rememberListedVideo(abs, st, sha256);
   return { rel, bytes, sha256 };
@@ -626,7 +627,7 @@ export async function listOutMediaWith(
   const got = await digest(abs);
   if ("error" in got) return got;
   if (got.size !== st.size) return { error: "it changed while it was read" };
-  if (!m.headOk(got.head)) return { error: m.headWords };
+  if (!m.headOk(got.head, got.size)) return { error: m.headWords };
   let after: Deno.FileInfo;
   try { after = Deno.lstatSync(abs); } catch { return { error: "it changed while it was read" }; }
   if (after.isSymlink || !after.isFile || videoIdentity(abs, after) !== videoIdentity(abs, st)) return { error: "it changed while it was read" };

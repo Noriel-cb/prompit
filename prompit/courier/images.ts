@@ -515,16 +515,32 @@ export function sentName(rel: unknown, ext: DocExt): string {
   return name && (own === ext || (ext === "html" && own === "htm")) ? name.replace(/\.htm$/i, ".html") : `file.${ext}`;
 }
 
-/** Whether the bytes begin as a WAV file does: "RIFF", four bytes of length, then "WAVE" (PROMPIT's audioHeadKind). */
+/** Speech-wav-strict (7 December 2026): whether the WHOLE file is the plain WAV PROMPIT's own speech files are, as
+ *  PROMPIT's plainWav decides it (a test runs one table of cases through both): RIFF (size N - 8), WAVE, a 16-byte PCM
+ *  fmt block (1 or 2 channels, 8,000 to 48,000 Hz, 16 bits, its byte rate and block align as they must be), then ONE
+ *  data block of N - 44 bytes (more than 0, whole frames) to the end, and nothing else. PROMPIT asks for this function by
+ *  name before it lets a request with a file into outbox/ (courierKnowsFiles). */
+export function plainWavOk(bytes: Uint8Array): boolean {
+  const size = bytes.length;
+  if (size < 46) return false;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, 44);
+  const is = (at: number, s: string) => s.split("").every((c, i) => bytes[at + i] === c.charCodeAt(0));
+  const channels = dv.getUint16(22, true), rate = dv.getUint32(24, true), align = channels * 2, data = size - 44;
+  return is(0, "RIFF") && dv.getUint32(4, true) === size - 8 && is(8, "WAVE") && is(12, "fmt ") && dv.getUint32(16, true) === 16
+    && dv.getUint16(20, true) === 1 && (channels === 1 || channels === 2) && rate >= 8_000 && rate <= 48_000
+    && dv.getUint32(28, true) === rate * align && dv.getUint16(32, true) === align && dv.getUint16(34, true) === 16
+    && is(36, "data") && dv.getUint32(40, true) === data && data > 0 && data % align === 0;
+}
+
+/** A speech file's check, by its Part D name: now the whole-file rule (plainWavOk). */
 export function wavHeadOk(bytes: Uint8Array): boolean {
-  return bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
-    && bytes[8] === 0x57 && bytes[9] === 0x41 && bytes[10] === 0x56 && bytes[11] === 0x45;
+  return plainWavOk(bytes);
 }
 
 /** Whether the bytes are what a frozen file of this kind must be: valid UTF-8 with no NUL byte; a zip begins with a zip's
- *  first entry and ends with its end record (PROMPIT's zips carry no comment); a speech file begins as a WAV does. */
+ *  first entry and ends with its end record (PROMPIT's zips carry no comment); a speech file is a plain WAV (plainWavOk). */
 function docBytesOk(bytes: Uint8Array, ext: DocExt): boolean {
-  if (ext === "wav") return wavHeadOk(bytes);
+  if (ext === "wav") return plainWavOk(bytes);
   if (ext === "zip") {
     const n = bytes.length;
     return n >= 22 + 30 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04

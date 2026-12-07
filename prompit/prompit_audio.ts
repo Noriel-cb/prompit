@@ -1120,6 +1120,11 @@ export function float32ToPcm16(data: Uint8Array): Uint8Array<ArrayBuffer> {
 export function normalizeWavParts(b: Uint8Array): ReturnType<typeof wavParts> {
   const p = wavParts(b);
   if (!p) return null;
+  // Speech-wav-strict (7 December 2026): 16-bit PCM in a longer fmt block (18 bytes, or WAVE_FORMAT_EXTENSIBLE with PCM
+  // inside) is the same sound, so its header is written as the plain 16-byte one: every speech file PROMPIT makes from
+  // 16-bit PCM is then the plain layout a speech file must have to be sent (prompit_outfiles.ts plainWav).
+  const pcmInside = p.tag === 1 || (p.tag === 0xfffe && p.fmt.length >= 26 && p.fmt[24] === 1 && p.fmt[25] === 0);
+  if (pcmInside && p.bits === 16 && (p.tag !== 1 || p.fmt.length !== 16)) return { ...p, fmt: pcm16Fmt(p.channels, p.rate), tag: 1, frame: p.channels * 2 };
   if (p.tag === 3 && p.bits === 32) {
     return {
       fmt: pcm16Fmt(p.channels, p.rate),

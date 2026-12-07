@@ -2050,10 +2050,20 @@ Deno.test("files (folder): a request's folder goes as <its name>.zip, a zip by i
 
 /* ---- Files, Part D: one speech file ---- */
 import { wavHeadOk } from "./images.ts";
+/** A plain speech file: RIFF, WAVE, a 16-byte PCM fmt block (16-bit), one data block of `data` bytes to the end. */
+function plainWav9(channels: number, rate: number, data: number): Uint8Array {
+  const b = new Uint8Array(44 + data), dv = new DataView(b.buffer);
+  b.set(te.encode("RIFF"), 0); dv.setUint32(4, 36 + data, true); b.set(te.encode("WAVEfmt "), 8); dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); dv.setUint16(22, channels, true); dv.setUint32(24, rate, true); dv.setUint32(28, rate * channels * 2, true);
+  dv.setUint16(32, channels * 2, true); dv.setUint16(34, 16, true); b.set(te.encode("data"), 36); dv.setUint32(40, data, true);
+  for (let i = 44; i < b.length; i++) b[i] = i % 251;
+  return b;
+}
 
 Deno.test("files (speech): a .wav goes only as PROMPIT froze it, checked again by its WAV header and hash, as audio/wav under its own name by Telegram's sendDocument and Email's attachment; by rule only with a ticket; one count with the other files", async () => {
   assertEquals(DOC_MIME.wav, "audio/wav");
-  const WAV = te.encode("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00 the rest of a speech file");
+  // Re-aimed (speech-wav-strict): a plain speech file, as PROMPIT writes one (1 channel, 16 kHz, 16-bit, 4 samples).
+  const WAV = plainWav9(1, 16_000, 8);
   assert(wavHeadOk(WAV) && !wavHeadOk(te.encode("RIFX\x24\x00\x00\x00WAVE")) && !wavHeadOk(te.encode("RIFF\x24\x00\x00\x00AVI LIST")) && !wavHeadOk(WAV.subarray(0, 11)));
   const dir = tmp();
   try {
@@ -2064,6 +2074,10 @@ Deno.test("files (speech): a .wav goes only as PROMPIT froze it, checked again b
     const refused = async (over: Record<string, unknown>, today = 0) => { const r = await approvedFile(dir, { ...o, ...over }, true, "Telegram", FILE_CAP_BYTES.telegram, today); return r && "error" in r ? r.error : JSON.stringify(r); };
     const fake = await frozenDoc(dir, te.encode("MZ not a sound at all"), "wav");
     assertEquals(await refused({ file_sha256: fake }), "the file is not the kind its name says", "the header, checked again");
+    // Speech-wav-strict: a file that begins as a WAV does but is not a plain one (here a LIST block after the header) is
+    // refused the same way.
+    const loose = WAV.slice(); loose.set(te.encode("LIST"), 36);
+    assertEquals(await refused({ file_sha256: await frozenDoc(dir, loose, "wav") }), "the file is not the kind its name says", "the whole file, checked again");
     await frozenDoc(dir, te.encode("RIFF\x24\x00\x00\x00WAVEother"), "wav", "4".repeat(64));
     assertEquals(await refused({ file_sha256: "4".repeat(64) }), "the file is not the one that was approved", "the hash, checked again");
     assertEquals(await refused({}, FILES_PER_DAY), "today's limit of 10 files through Telegram is reached, so it was not sent", "one count with the other files");

@@ -315,9 +315,28 @@ export interface PreparedOut {
  * A `file` that ends in .wav is a speech file, read the way a video is (prompit_images.ts OutMedia): the list and the
  * run's check digest it through the reader; the approval reads it in full as a video's is; by the operator's rule, its
  * bytes come through the reader in pieces (Planning's ruling R1, assemblePieces). Never read as text, never locked. */
+/** Speech-wav-strict brief (7 December 2026): a crafted voice message could run code in the Telegram apps, and a run's
+ *  script can write any bytes into a .wav. So a speech file goes only when the WHOLE file is the plain layout PROMPIT's
+ *  own wavHeader(pcm16Fmt(...)) writes, decided from its first 44 bytes and its size: RIFF (size N - 8), WAVE, a 16-byte
+ *  fmt block (PCM, 1 or 2 channels, 8,000 to 48,000 Hz, 16 bits, its byte rate and block align as they must be), then
+ *  ONE data block (N - 44 bytes, more than 0, whole frames) to the end, and nothing else. Then the only bytes a model
+ *  controls are samples. The courier holds the same rule (courier/images.ts plainWavOk; a test runs one table of cases
+ *  through both). */
+export const PLAIN_WAV_RATE_MIN = 8_000, PLAIN_WAV_RATE_MAX = 48_000;
+export const PLAIN_WAV_WORDS = "it is not a plain speech file (16-bit WAV with nothing else in it): make it again with speech:";
+export function plainWav(head: Uint8Array, size: number): boolean {
+  if (!Number.isSafeInteger(size) || size < 46 || head.length < 44 || head.length > size) return false;
+  const dv = new DataView(head.buffer, head.byteOffset, 44);
+  const is = (at: number, s: string) => s.split("").every((c, i) => head[at + i] === c.charCodeAt(0));
+  const channels = dv.getUint16(22, true), rate = dv.getUint32(24, true), align = channels * 2, data = size - 44;
+  return is(0, "RIFF") && dv.getUint32(4, true) === size - 8 && is(8, "WAVE") && is(12, "fmt ") && dv.getUint32(16, true) === 16
+    && dv.getUint16(20, true) === 1 && (channels === 1 || channels === 2) && rate >= PLAIN_WAV_RATE_MIN && rate <= PLAIN_WAV_RATE_MAX
+    && dv.getUint32(28, true) === rate * align && dv.getUint16(32, true) === align && dv.getUint16(34, true) === 16
+    && is(36, "data") && dv.getUint32(40, true) === data && data > 0 && data % align === 0;
+}
 export const WAV_MEDIA: OutMedia = {
-  nameRe: /\.wav$/i, nameWords: "its name does not end in .wav", headOk: (b) => audioHeadKind(b) === "wav",
-  headWords: "it is not a WAV sound file (by its content, whatever its name)", max: VIDEO_OUT_MAX_BYTES, capWords: "a sound file",
+  nameRe: /\.wav$/i, nameWords: "its name does not end in .wav", headOk: (b, size) => plainWav(b, size),
+  headWords: PLAIN_WAV_WORDS, max: VIDEO_OUT_MAX_BYTES, capWords: "a sound file",
 };
 /** Whether a request's `file` is a speech file. */
 export const isSoundRel = (rel: string): boolean => /\.wav$/i.test(rel);
@@ -796,6 +815,8 @@ export async function zipFiles(top: string, files: { path: string; bytes: Uint8A
 /** Freeze what goes: <courier>/outbox-files/<sha256>.<ext>, written once (the name IS the content). */
 export function freezeFile(courierDir: string, f: { bytes: Uint8Array; sha256: string; ext: SentExt }): { ok: true } | { ok: false; error: string } {
   if (!IMAGE_SHA_RE.test(f.sha256) || sha256HexBytes(f.bytes) !== f.sha256) return { ok: false, error: "the file has no hash to be kept under" };
+  // Speech-wav-strict: the very bytes kept for the courier are held to the plain layout again, whichever door read them.
+  if (f.ext === "wav" && !plainWav(f.bytes, f.bytes.length)) return { ok: false, error: PLAIN_WAV_WORDS };
   const dir = joinPath(courierDir, OUTBOX_FILES_DIR);
   const dst = joinPath(dir, `${f.sha256}.${f.ext}`);
   try {
@@ -813,15 +834,15 @@ export function freezeFile(courierDir: string, f: { bytes: Uint8Array; sha256: s
 }
 
 /** Whether the courier installed in `courierDir` knows a file, a folder and a speech file: its images.ts has the check
- *  (Part D: wavHeadOk; a courier from before it refuses a .wav at the send, and one from before folders would send a
- *  folder's words without its zip). One installed
+ *  (Part D, speech-wav-strict: plainWavOk, the whole-file rule; a courier from before it would send a .wav on its first
+ *  12 bytes, and one from before folders would send a folder's words without its zip). One installed
  *  before reads an approved request, knows nothing of its file, and would send the WORDS without it; so PROMPIT asks
  *  first. The file is the courier's CODE, never its settings or its secrets. */
 export function courierKnowsFiles(courierDir: string): boolean {
   try {
     const p = joinPath(courierDir, "images.ts");
     const st = Deno.statSync(p);
-    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export function wavHeadOk(");
+    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export function plainWavOk(");
   } catch { return false; }
 }
 
