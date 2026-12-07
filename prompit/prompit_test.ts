@@ -67171,6 +67171,9 @@ Deno.test("files (pack): end to end through the reader: the approve window's rea
       assertEquals(urls, ["", "data:image/png;base64," + btoa(String.fromCharCode(...PNG8))]);
       const c = await look("c.json");
       assert(c.status === 400 && /games\/private\/s\.png/.test(c.body.error), JSON.stringify(c.body));
+      // Review B-3 (W2): OUTBOX asks the read rules by name for each packed file, before any reader (whose own deny list,
+      // the second wall, would refuse it too, and say so in a read-wall line).
+      assert(!/read-wall[^\n]*games\/private\/s\.png/.test(auditOf1253(name)), "refused by the rules by name, before any reader: " + auditOf1253(name).slice(-900));
       const list = await (await listRoute7(new URL("http://127.0.0.1/api/outbox?project=" + encodeURIComponent(name)))).json();
       const row = (list.pending as { name: string; file?: { packed?: number; sha256: string } }[]).find((p) => p.name === "a.json")!;
       assertEquals([row.file?.packed, row.file?.sha256], [2, a.body.sha256]);
@@ -67249,6 +67252,74 @@ Deno.test("files (pack, page, review B-2): the approve window shows each packed 
   const at = decide.indexOf("askPictures(f.packed);");
   assert(at > 0 && decide.indexOf('yes = await prompitConfirm("Send this, with this file?",') > at && decide.includes("} finally { askPictures([]); }\n      if (!yes) return;"), "shown while the window asks, cleared however it closes");
   assert(Deno.readTextFileSync(new URL("./index.html", import.meta.url)).includes('<div id="ask-pics" class="hidden"></div>'), "the window has the place for them");
+});
+
+Deno.test("files (pack, review B-3): an .ogg is judged by its bytes; a style attribute written with & is refused; a comment holding > is skipped as a comment; at most 20 left-out names, then a count; the page as sent is held to 18 MB", async () => {
+  const no = async (page: string, files: Record<string, Uint8Array | string> = {}) => { const r = await OF7.packPage("g/p.html", page, packIO8(files).io); return "error" in r ? r.error : "PACKED"; };
+  // P8: any bytes named .ogg are not a sound.
+  assertEquals(await no('<audio src="a.ogg"></audio>', { "g/a.ogg": WAV8 }), "g/a.ogg is not the sound its name says");
+  assertEquals(await no('<audio src="a.ogg"></audio>', { "g/a.ogg": OGG8 }), "PACKED", "VALIDITY: a real OGG packs");
+  // P18: an entity in a style attribute could hide a url(), so one written with & is refused, not packed.
+  assertEquals(await no('<div style="background:url(a.png);content:&quot;x&quot;"></div>', { "g/a.png": PNG8 }),
+    "this page's <div> loads a.png, which cannot be packed from a style attribute written with character references: write the address plainly");
+  assertEquals(await no('<div style="background:url(a.png)"></div>', { "g/a.png": PNG8 }), "PACKED", "VALIDITY: written plainly, it packs");
+  // P20: a comment ends at -->, not at its first >: the tag inside it is never read or rewritten.
+  const cmt = '<!-- a > b <img src="gone.png"> --><img src="a.png">';
+  const { io, read } = packIO8({ "g/a.png": PNG8 });
+  const c = await OF7.packPage("g/p.html", cmt, io);
+  assert(!("error" in c) && c.html.startsWith('<!-- a > b <img src="gone.png"> --><img src="data:image/png;base64,'), JSON.stringify(c).slice(0, 300));
+  assertEquals(read, ["g/a.png"], "gone.png, inside the comment, is never asked for");
+  // P25: the first 20 names, then how many more.
+  const names = Array.from({ length: 23 }, (_, i) => `f${i}.png`);
+  assertEquals(OF7.leftOutWords(names), ` Not in the packed page: ${names.slice(0, 20).join(", ")} and 3 more. A sent page reaches only what its tags name.`);
+  assertEquals(OF7.leftOutWords(names.slice(0, 20)), ` Not in the packed page: ${names.slice(0, 20).join(", ")}. A sent page reaches only what its tags name.`, "20 names: no count");
+  // P17: the files packed come to less than 18 MB, but the page's own text, as the lock escapes it, takes the page as sent
+  // over: refused.
+  const root = Deno.makeTempDirSync({ prefix: "prompit_files8s_" }).replaceAll("\\", "/");
+  try {
+    const big = new Uint8Array(14_000_000); big.set(PNG8);
+    const quotes = (n: number) => '<img src="a.png"><p title="' + '"'.repeat(n) + '"></p>';
+    const sent = async (n: number) => {
+      Deno.writeTextFileSync(joinPath(root, "p.html"), quotes(n));
+      const r = await OF7.readOutFileWith(root, "p.html", (abs) => Promise.resolve({ bytes: Deno.readFileSync(abs) }), packIO8({ "a.png": big }).io);
+      return "error" in r ? r.error : `PACKED ${r.bytes.length}`;
+    };
+    assert(Math.ceil(big.length / 3) * 4 < OF7.PAGE_SENT_MAX_BYTES, "VALIDITY: the packed files alone are within 18 MB");
+    assert(/^PACKED \d+$/.test(await sent(10)), "VALIDITY: with a short page it goes");
+    assert(/^the page as sent is 18\.\d MB; a page may be 18\.0 MB at most$/.test(await sent(200_000)), "the page as sent, over 18 MB: refused");
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test({
+  name: "files (pack, review B-3): in a task's step, a page that loads files beside it is packed through the reader, and the Prop is told what the page leaves out",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withSnapProject(async (project, root) => {
+      const courierDir = Deno.makeTempDirSync({ prefix: "prompit_files8w_" }).replaceAll("\\", "/");
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+      try {
+        mutateState((m) => {
+          m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+          m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+            telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(project), address: "pip" }], project: chatKey(project), daily_cap: 7, files: true } })!;
+        });
+        Deno.mkdirSync(joinPath(root, "games/img"), { recursive: true });
+        Deno.writeTextFileSync(joinPath(root, "games/run.html"), '<!doctype html><script defer src="game.js"></script><img src="img/a.png">');
+        Deno.writeTextFileSync(joinPath(root, "games/game.js"), "document.title='ran'");
+        Deno.writeFileSync(joinPath(root, "games/img/a.png"), PNG8);
+        Deno.writeTextFileSync(joinPath(root, "games/level.json"), "{}");
+        const req = JSON.stringify({ kind: "telegram", text: "play", file: "games/run.html" });
+        const r = await rw2Pump(project, (n) => n === 0 ? "```file:outbox/a.json\n" + req + "\n```" : null);
+        const obs = r.lastUser(1);
+        assert(obs.includes("[OUTBOX outbox/a.json") && !obs.includes("which would not go with it"), "the step packs the page (W4): " + obs.slice(0, 1500));
+        assert(obs.includes(" Not in the packed page: level.json. A sent page reaches only what its tags name."), "the step names what it leaves out (W3): " + obs.slice(0, 1500));
+      } finally {
+        mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+        Deno.removeSync(courierDir, { recursive: true });
+      }
+    });
+  },
 });
 
 Deno.test("files (page): each connector's window has a Files switch titled Files with no sentence under it, right after Videos; it opens on what is saved, counts as a change, and Save sends it; OUTBOX says with a file or with a page and the approval names the hash it showed", () => {
