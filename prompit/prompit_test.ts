@@ -87564,6 +87564,158 @@ Deno.test({
   },
 });
 
+/** The cards of a Pep reply as [o, r], for the gaps below. */
+const peOR = (r: Awaited<ReturnType<typeof pep4Run>>) => peCards(r).map((c) => [c[1], c[2]]);
+const peMove = (kind: string, from: string, to: string) => `${PE_F}${kind}\n${from}\n${to}\n${PE_F}\n`;
+const peDel = (rel: string) => `${PE_F}delete\n${rel}\n${PE_F}\n`;
+
+Deno.test({
+  name: "Pep edits (the review hub's gaps, sizes): a move or copy whose source is over max-file-bytes, a patch that grows a file over it, and (with no rule) a patch or a whole file over the writer's 2 MB, are refused and change nothing",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      peRules(root, "max-file-bytes: 100");
+      Deno.writeTextFileSync(joinPath(root, "big.txt"), "b".repeat(200) + "\n");
+      Deno.writeTextFileSync(joinPath(root, "small.txt"), "s".repeat(60) + "\n");
+      // P3, P4: the size is the source's.
+      const r = await peRun(project, "sizes", "Here.\n" + peMove("move", "big.txt", "b2.txt") + peMove("copy", "big.txt", "b3.txt"));
+      assertEquals(peOR(r), [["refused", "rules"], ["refused", "rules"]], JSON.stringify(r.outcomes));
+      assert(isFile(joinPath(root, "big.txt")) && peGone(joinPath(root, "b2.txt")) && peGone(joinPath(root, "b3.txt")), "both files as they were");
+      // P30: the size the patch would make.
+      const r2 = await peRun(project, "grow", "Here.\n" + pePatch("small.txt", "s".repeat(60), "s".repeat(120)));
+      assertEquals(peOR(r2), [["refused", "rules"]], JSON.stringify(r2.outcomes));
+      assertEquals(Deno.readTextFileSync(joinPath(root, "small.txt")), "s".repeat(60) + "\n", "untouched");
+    });
+    await withPep4Project(async (project, root) => {
+      // P33, P36: no rule, so the writer's own cap (SANDBOX_MAX_FILE_BYTES, 2,000,000) is what stops them.
+      Deno.writeTextFileSync(joinPath(root, "grow.txt"), "head\n" + "g".repeat(1_000) + "\n");
+      const huge = "h".repeat(2_000_010);
+      const r = await peRun(project, "huge", "Here.\n" + pePatch("grow.txt", "head", huge) + `${PE_F}file:whole.txt\n${huge}\n${PE_F}\n`);
+      const cards = peCards(r);
+      assertEquals(cards.find((c) => c[0] === "```patch:grow.txt")?.[1], "refused", JSON.stringify(r.outcomes).slice(0, 400));
+      assertEquals(cards.find((c) => c[0] === "```file:whole.txt")?.[1], "refused", JSON.stringify(r.outcomes).slice(0, 400));
+      assertEquals(Deno.readTextFileSync(joinPath(root, "grow.txt")), "head\n" + "g".repeat(1_000) + "\n", "the patched file untouched");
+      assert(peGone(joinPath(root, "whole.txt")), "the whole file not written");
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (the review hub's gaps, fences): a credential file is not deleted, replaced or patched; a replace onto a deny-read file is refused; a move out from behind the support wall is refused while a copy out is a read; the rules file is not copied; nothing outside the chat's folder is a destination",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      for (const k of [".env", "a.txt", "b.txt"]) Deno.writeTextFileSync(joinPath(root, k), k + "\n");
+      // P5: delete, move replace and copy replace onto a credential file.
+      const r = await peRun(project, "creds", "Here.\n" + peDel(".env") + peMove("move replace", "a.txt", ".env") + peMove("copy replace", "b.txt", ".env"));
+      assertEquals(peOR(r), [["refused", "fenced"], ["refused", "fenced"], ["refused", "fenced"]], JSON.stringify(r.outcomes));
+      assertEquals([Deno.readTextFileSync(joinPath(root, ".env")), Deno.readTextFileSync(joinPath(root, "a.txt"))], [".env\n", "a.txt\n"], "untouched");
+      // P23: a patch on it.
+      const r2 = await peRun(project, "patch creds", "Here.\n" + pePatch(".env", ".env", "TOKEN=x"));
+      assertEquals(peOR(r2), [["refused", "fenced"]], JSON.stringify(r2.outcomes));
+      assertEquals(Deno.readTextFileSync(joinPath(root, ".env")), ".env\n");
+    });
+    await withPep4Project(async (project, root) => {
+      for (const k of ["a.txt", "b.txt", "g.txt"]) Deno.writeTextFileSync(joinPath(root, k), k + "\n");
+      peRules(root, "deny-read: g.txt");
+      // P7: a replace onto a deny-read file.
+      const r = await peRun(project, "onto", "Here.\n" + peMove("move replace", "a.txt", "g.txt") + peMove("copy replace", "b.txt", "g.txt"));
+      assertEquals(peOR(r), [["refused", "fenced"], ["refused", "fenced"]], JSON.stringify(r.outcomes));
+      assertEquals([Deno.readTextFileSync(joinPath(root, "g.txt")), Deno.readTextFileSync(joinPath(root, "a.txt"))], ["g.txt\n", "a.txt\n"]);
+    });
+    await withPep4Project(async (project, root) => {
+      Deno.mkdirSync(joinPath(root, "support"));
+      Deno.writeTextFileSync(joinPath(root, "support/faq.md"), "# faq\n");
+      Deno.writeTextFileSync(joinPath(root, "support/notes.md"), "notes\n");
+      // P9: a move out from behind the wall changes it; a copy out only reads it.
+      const r = await peRun(project, "out", "Here.\n" + peMove("move", "support/notes.md", "out.md") + peMove("copy", "support/notes.md", "out2.md"));
+      assertEquals(peOR(r).map((c) => c[0]), ["refused", "done"], JSON.stringify(r.outcomes));
+      assert(isFile(joinPath(root, "support/notes.md")) && peGone(joinPath(root, "out.md")), "the move changed nothing");
+      // P11: the rules file is not copied (a canary rule is set, as rulesCopyRefusal asks).
+      peRules(root, "canary: bait/**");
+      const r2 = await peRun(project, "rules", "Here.\n" + peMove("copy", "PROMPIT.md", "rules-copy.md"));
+      assertEquals(peOR(r2).map((c) => c[0]), ["refused"], JSON.stringify(r2.outcomes));
+      assert(peGone(joinPath(root, "rules-copy.md")));
+      // P18: a destination outside the folder.
+      Deno.writeTextFileSync(joinPath(root, "x.txt"), "x\n");
+      const away = joinPath(joinPath(root, ".."), "pe-away-" + crypto.randomUUID() + ".txt");
+      const r3 = await peRun(project, "outside", "Here.\n" + peMove("move", "x.txt", "../x.txt") + peMove("copy", "x.txt", away));
+      assertEquals(peOR(r3).map((c) => c[0]), ["refused", "refused"], JSON.stringify(r3.outcomes));
+      assert(isFile(joinPath(root, "x.txt")) && peGone(joinPath(joinPath(root, ".."), "x.txt")) && peGone(away), "the source untouched, nothing outside");
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (the review hub's gaps, links): through a folder link inside the project, a move, copy or delete whose real place is a canary, a delete of a real deny-read file, a move of a file really behind a wall and a copy from a real deny-read file are refused",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.mkdirSync(joinPath(root, "sub"));
+      for (const k of ["x.txt", "y.txt", "z.txt", "r.txt"]) Deno.writeTextFileSync(joinPath(root, "sub/" + k), k + "\n");
+      Deno.mkdirSync(joinPath(root, "support"));
+      Deno.writeTextFileSync(joinPath(root, "support/faq.md"), "# faq\n");
+      Deno.writeTextFileSync(joinPath(root, "support/notes.md"), "notes\n");
+      let linked = false;
+      try { Deno.symlinkSync("sub", joinPath(root, "lnk")); Deno.symlinkSync("support", joinPath(root, "sup")); linked = true; } catch { /* no symlinks here (Windows without the privilege) */ }
+      if (!linked) return;
+      // P12: the real place is a canary.
+      peRules(root, "canary: sub/x.txt, sub/y.txt, sub/z.txt");
+      const r = await peRun(project, "canary", "Here.\n" + peMove("move", "lnk/x.txt", "m.txt") + peMove("copy", "lnk/y.txt", "c.txt") + peDel("lnk/z.txt"));
+      assertEquals(peOR(r), [["refused", "rules"], ["refused", "rules"], ["refused", "rules"]], JSON.stringify(r.outcomes));
+      assert(peGone(joinPath(root, "m.txt")) && peGone(joinPath(root, "c.txt")) && isFile(joinPath(root, "sub/z.txt")));
+      // P14, P16: the real place is deny-read.
+      peRules(root, "deny-read: sub/r.txt, sub/y.txt");
+      const r2 = await peRun(project, "deny-read", "Here.\n" + peMove("copy", "lnk/y.txt", "c2.txt") + peDel("lnk/r.txt"));
+      assertEquals(peOR(r2), [["refused", "fenced"], ["refused", "fenced"]], JSON.stringify(r2.outcomes));
+      assert(peGone(joinPath(root, "c2.txt")) && isFile(joinPath(root, "sub/r.txt")));
+      // P15: the real place is behind the support wall.
+      peRules(root, "");
+      const r3 = await peRun(project, "wall", "Here.\n" + peMove("move", "sup/notes.md", "n.md"));
+      assertEquals(peOR(r3).map((c) => c[0]), ["refused"], JSON.stringify(r3.outcomes));
+      assert(isFile(joinPath(root, "support/notes.md")) && peGone(joinPath(root, "n.md")));
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (the review hub's gaps, reading and the point): a patch on a binary file by name or on one that is not UTF-8 is refused (notext), its bytes untouched; a reply with only a move, or only a patch, takes the rollback point before it; a note after the last reply does not lose the next turn's line",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    // P20, P32: applyPepEdits asks for the point before each change, so a move-only or patch-only reply has one.
+    const root = await Deno.makeTempDir({ prefix: "prompit_pe_gap_" });
+    try {
+      Deno.writeTextFileSync(joinPath(root, "a.txt"), "a\n");
+      for (const [label, text] of [["a move alone", `${PE_F}move\na.txt\nb.txt\n${PE_F}\n`], ["a patch alone", pePatch("b.txt", "a", "c")]] as const) {
+        const seen: string[] = [];
+        const out = await PE_RUN.applyPepEdits({ root, scope: "", enforce: RULES_PC.parseEnforce(""), signal: new AbortController().signal, walls: () => null, chatsHome: false,
+          beforeChange: () => { seen.push(isFile(joinPath(root, "b.txt")) ? Deno.readTextFileSync(joinPath(root, "b.txt")) : "none"); return Promise.resolve(); } }, PE_ACT.parseActions(text));
+        assertEquals(out.sets.map((x) => x.o), ["done"], label + ": " + JSON.stringify(out.sets));
+        assertEquals(seen, [label === "a move alone" ? "none" : "a\n"], label + ": the point was asked for, before the change");
+      }
+    } finally { await Deno.remove(root, { recursive: true }); }
+    await withPep4Project(async (project, root) => {
+      // P27: binary by name. P29: not UTF-8.
+      Deno.writeTextFileSync(joinPath(root, "pic.png"), "a\n");
+      const bad = new Uint8Array([0x61, 0x0a, 0xff, 0xfe, 0x0a]);
+      Deno.writeFileSync(joinPath(root, "raw.txt"), bad);
+      const r = await peRun(project, "bytes", "Here.\n" + pePatch("pic.png", "a", "b") + pePatch("raw.txt", "a", "b"));
+      assertEquals(peOR(r), [["refused", "notext"], ["refused", "notext"]], JSON.stringify(r.outcomes));
+      assertEquals([Deno.readTextFileSync(joinPath(root, "pic.png")), [...Deno.readFileSync(joinPath(root, "raw.txt"))]], ["a\n", [...bad]], "bytes untouched");
+    });
+    await withPep4Project(async (project, root) => {
+      // P41: a note between the reply and the new message.
+      Deno.writeTextFileSync(joinPath(root, "a.js"), "a\n");
+      await peRun(project, "first", "Here.\n" + pePatch("a.js", "nope", "b"));
+      const chat = loadChat(project);
+      assert(await saveChat(project, [...chat, { role: "note", content: "A NOTE: after the reply", ts: Date.now() }]), "VALIDITY: saved");
+      const r2 = await peRun(project, "second", "Fine.");
+      const sent = r2.sent(0).filter((m) => m.role === "user");
+      assert(sent[sent.length - 1].content.startsWith("[PROMPIT: from your last reply, NOT applied: patch a.js (quoted lines not found exactly once).]\n\nsecond"), sent[sent.length - 1].content);
+    });
+  },
+});
+
 Deno.test("Pep edits (Pump and Props unchanged): the loop never sets a reason code, so its saved outcomes are as before; the protocol and the loop's writers do not change", () => {
   const loop = Deno.readTextFileSync(new URL("./prompit_loop.ts", import.meta.url));
   assert(!loop.includes("ACT_REASONS") && !loop.includes("ActReason"), "the loop names no code");
