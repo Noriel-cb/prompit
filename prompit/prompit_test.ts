@@ -68586,6 +68586,7 @@ Deno.test("files (office): PROMPIT's half and the courier's agree: the part list
     assertEquals(await refused({ as: 7 }), notNamed, "\"as\" that is not a kind never sends the Markdown");
     assertEquals(await refused({ file: "n/r.docx", as: undefined }), notNamed, "a file that is itself a Word file");
     assertEquals(await refused({ file_sha256: keep(te7.encode("# A"), "md"), file_ext: "md" }), notNamed, "the Markdown itself never goes for it");
+    assertEquals(await refused({ as: 7, file_sha256: keep(te7.encode("# A"), "md"), file_ext: "md" }), notNamed, "nor with an \"as\" that is not a kind");
     assertEquals(await refused({ file_sha256: keep(await zipOf([...docParts, { path: "word/vbaProject.bin", bytes: one }]), "docx") }), "the file is not the kind its name says", "a macro part");
     assertEquals(await refused({ file_sha256: "c".repeat(64) }), "the file PROMPIT kept for this request is not there (approve it again)");
     assertEquals(await refused({}, CIMG7.FILES_PER_DAY), `today's limit of ${CIMG7.FILES_PER_DAY} files through Telegram is reached, so it was not sent`);
