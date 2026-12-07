@@ -5,7 +5,7 @@
 // from prompit_server.ts: the layering only points DOWN, so module init can
 // never meet a binding in its temporal dead zone.
 
-import { HOST, DEFAULT_LOCAL_REPLY_TOKENS, PORT, AUDIO_PORT, AUDIO_FALLBACK_PORT, DECISION_PORT, EMBED_PORT, PREVIEW_PORT_BASE, PREVIEW_PORT_COUNT, SCRIPT_DIR, HIGH_THINK_SHARE, HIGH_THINK_TOKENS } from "./prompit_config.ts";
+import { HOST, DEFAULT_LOCAL_REPLY_TOKENS, PORT, AUDIO_PORT, AUDIO_FALLBACK_PORT, DECISION_PORT, EMBED_PORT, PREVIEW_PORT_BASE, PREVIEW_PORT_COUNT, SCRIPT_DIR, HIGH_THINK_SHARE, HIGH_THINK_TOKENS, CRITICAL_PASSES_DEFAULT } from "./prompit_config.ts";
 import { loadPty, systemRoot, unixWallDetect } from "./prompit_sandbox.ts";
 import { statSafe, sha256HexBytes, IS_WIN, joinPath, isFile, isDir, programName } from "./prompit_core.ts";
 import { isInsideRoot } from "./prompit_paths.ts";
@@ -325,8 +325,8 @@ export const SAMPLING_DEFAULTS: Readonly<SamplingPrefs> = Object.freeze({
   presence_penalty: 0, dry_multiplier: 0,
   // Step 5: ON, the operator's choice (1 November 2026): a model whose file recommends its sampling gets it.
   sampling_auto: true,
-  // Next version: CRITICAL PASSES, 2, which is what every run was allowed before the setting existed.
-  critical_passes: 2,
+  // CRITICAL PASSES: 0, opt-in (the operator, 8 December 2026; CRITICAL_PASSES_DEFAULT). It was 2 before.
+  critical_passes: CRITICAL_PASSES_DEFAULT,
   // Next version: PEP COMPACT AT, Auto.
   pep_compact_at: 0,
   max_tokens: DEFAULT_LOCAL_REPLY_TOKENS,

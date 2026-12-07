@@ -6,7 +6,7 @@
 // never meet a binding in its temporal dead zone.
 
 import { type ChatMsg, CHARS_PER_TOKEN, keptFigures } from "./prompit_chats.ts";
-import { MAX_TOKENS, EngineError, MAX_LOCAL_REPLY_TOKENS, HIGH_THINK_SHARE, HIGH_THINK_TOKENS, LOOP_MAX_REVIEW_ROUNDS } from "./prompit_config.ts";
+import { MAX_TOKENS, EngineError, MAX_LOCAL_REPLY_TOKENS, HIGH_THINK_SHARE, HIGH_THINK_TOKENS, LOOP_MAX_REVIEW_ROUNDS, CRITICAL_PASSES_DEFAULT } from "./prompit_config.ts";
 import { type SamplingPrefs, type ReasoningEffort, isReasoningEffort, roundTo1024, state, isEngineProvider, VLLM_PROVIDER, chatKey } from "./prompit_state.ts";
 import { rememberSecret, redactSecrets } from "./prompit_secrets.ts";
 import { SAMPLING, llama, type EffortTop, llamaBase, llamaManaged, LLAMA_KEY, slots2Active, MIN_REPLY_TOKENS, modelContextTokens, CTX_SAFETY_TOKENS, loadedModelSampling, engineKindOf, vllmBudgetSent, VLLM_BUDGET_REFUSED, type TextEngineKind, type EngineEffortLevel, effortForLevels } from "./prompit_engine.ts";
@@ -934,8 +934,8 @@ export function sanitizeSampling(raw: unknown, base: SamplingPrefs): SamplingPre
     })(),
     // Next version, CRITICAL PASSES: like auto_view_render and plan_think_cap, never put in a request body. Only a whole 0 to
     // LOOP_MAX_REVIEW_ROUNDS is taken; anything else (absent, out of range, a fraction, a string, null, a boolean) reads
-    // as the base's value, and the cap when the base has none, so no value can raise the loop's own cap.
-    critical_passes: wholePasses(r.critical_passes) ?? wholePasses(base.critical_passes) ?? LOOP_MAX_REVIEW_ROUNDS,
+    // as the base's value, and CRITICAL_PASSES_DEFAULT (0) when the base has none, so no value can raise the count.
+    critical_passes: wholePasses(r.critical_passes) ?? wholePasses(base.critical_passes) ?? CRITICAL_PASSES_DEFAULT,
     // Next version, PEP COMPACT AT: never put in a request body either; Pep reads it (prompit_run.ts). Only 0, 50, 60, 70, 80
     // and 90 are taken; anything else reads as 0, Auto.
     pep_compact_at: compactShare(r.pep_compact_at),

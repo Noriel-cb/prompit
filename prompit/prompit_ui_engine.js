@@ -308,8 +308,9 @@ function samplingMoved(a, b) { return Object.keys(a).filter((k) => a[k] !== b[k]
    default, so a changed value is never hidden without a word. */
 let engineHowOpen = false;
 /** The group's five, with the label its header names and each one's default, the server's too: "0" for the first three
- *  (Auto, Full, Off), "2" for CRITICAL PASSES (next version), "0" (Auto) for PEP COMPACT AT (next version). */
-const ENGINE_HOW = [["reserve", "WRITE RESERVE", "0"], ["plancap", "PLAN STEP THINKING", "0"], ["renderview", "SHOW RENDERS", "0"], ["critpass", "CRITICAL PASSES", "2"], ["pepcompact", "PEP COMPACT AT", "0"]];
+ *  (Auto, Full, Off), "0" for CRITICAL PASSES too (opt-in since 8 December 2026; it was "2"), and "0" (Auto) for PEP
+ *  COMPACT AT (next version). */
+const ENGINE_HOW = [["reserve", "WRITE RESERVE", "0"], ["plancap", "PLAN STEP THINKING", "0"], ["renderview", "SHOW RENDERS", "0"], ["critpass", "CRITICAL PASSES", "0"], ["pepcompact", "PEP COMPACT AT", "0"]];
 /** Fold or unfold the group: no argument is the operator's press (saved), a boolean is the saved choice put back. */
 function foldEngineHow(open) {
   const byOperator = typeof open !== "boolean";
