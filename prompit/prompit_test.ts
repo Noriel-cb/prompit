@@ -85952,7 +85952,7 @@ import * as RUN4 from "./prompit_run.ts";
 import { type ActOutcome as ActOutcome4, extractFileFences as extractFileFences4 } from "./prompit_actions.ts";
 import { CHAT_MAX_MESSAGES as CHAT_MAX_MESSAGES_4, CHAT_MAX_CHARS as CHAT_MAX_CHARS_4 } from "./prompit_chats.ts";
 
-type Pep4Reply = { text: string; cut?: boolean } | "halt" | "error";
+type Pep4Reply = { text: string; cut?: boolean; think?: string } | "halt" | "error";
 /** One Pep message on `project` through the real runGeneration, against a stand-in engine on 18111 that answers its n-th
  *  request with `script(n, body)`: the reply's text, cut (finish "length") or whole, or "halt" to press STOP as it
  *  arrives. Returns the events in order (a `__request` marker where each request reached the engine) and the bodies. */
@@ -85970,7 +85970,9 @@ async function pep4Run(project: string, prompt: string, script: (n: number, body
     if (r === "halt") { ctl.abort(); return new Response("", { status: 503 }); }
     // PEP COMPACT AT (next version): an engine that answers with an error.
     if (r === "error") return new Response('{"error":{"message":"stand-in failure"}}', { status: 500, headers: { "content-type": "application/json" } });
-    const sse = `data: ${JSON.stringify({ choices: [{ delta: { content: r.text } }] })}\n\n` +
+    // PEP COMPACT AT (next version, the review hub's C19): the model's reasoning first, as llama.cpp streams it, when given.
+    const sse = (r.think ? `data: ${JSON.stringify({ choices: [{ delta: { reasoning_content: r.think } }] })}\n\n` : "") +
+      `data: ${JSON.stringify({ choices: [{ delta: { content: r.text } }] })}\n\n` +
       `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: r.cut ? "length" : "stop" }] })}\n\n` + "data: [DONE]\n\n";
     return new Response(sse, { headers: { "content-type": "text/event-stream" } });
   });
@@ -86671,6 +86673,10 @@ Deno.test("Pep compacts (point): Auto, an unknown context and a share not on the
   assertEquals(PEP4.pepCompactPoint(50_000, 55, 32_768, 3_000), 50_000, "not a share the menu offers");
   for (const s of [50, 60, 70, 80, 90]) assertEquals(PEP4.pepCompactPoint(1_000_000, s, 32_768, 3_000), Math.floor(s / 100 * 32_768 * 3) - 3_000, `${s}%`);
   assertEquals(PEP4.pepCompactPoint(20_000, 90, 32_768, 3_000), 20_000, "never over the room");
+  // The review hub's C16: a cloud provider is always Auto. Its context is unknown here, so pepCompactPoint already answers
+  // today's room for any share (above); the run passes it neither the share nor a context, and this pins that it does not.
+  const runSrc = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(runSrc.includes("pepCompactPoint(budget, isLocal ? samp.pep_compact_at ?? 0 : 0, isLocal ? modelContextTokens() : 0, systemContent.length)"), "a cloud provider passes 0 for both");
   assertEquals(PEP4.pepCompactPoint(50_000, 50, 4_096, 9_000), CHATS_PC.MIN_HISTORY_CHARS, "a system prompt larger than the share: the floor");
   // The summary's cap: the smaller of 1,024 tokens and an eighth of the context, never under 256.
   assertEquals([0, 1_024, 2_048, 4_096, 8_192, 32_768].map(PEP4.pepSummaryCap), [1_024, 256, 256, 512, 1_024, 1_024]);
@@ -86819,6 +86825,66 @@ Deno.test("Pep compacts (summary): each rule alone: empty, cut with too little l
   } finally { SECRETS_PC.runtimeSecrets.delete("PCSECRET-5151"); }
 });
 
+Deno.test("Pep compacts (summary cap, the review hub's C5 and C21): a summary over CHAT_COMPACT_MAX_CHARS is cut at its last whole line within the cap; the summary's cap is never put on a reply with no room", () => {
+  const none = RULES_PC.parseEnforce("");
+  const line = "Decided: " + "y".repeat(90) + ".";
+  const text = Array.from({ length: 200 }, (_, k) => k + " " + line).join("\n");
+  assert(text.length > CHATS_PC.CHAT_COMPACT_MAX_CHARS + 1_000, "VALIDITY: over the cap");
+  const v = PEP4.pepAcceptSummary(text, false, none);
+  assert(v.ok, JSON.stringify(v).slice(0, 200));
+  const want = text.slice(0, text.lastIndexOf("\n", CHATS_PC.CHAT_COMPACT_MAX_CHARS)).trimEnd();
+  assertEquals(v.summary, want, "cut at the last whole line within the cap");
+  assert(v.summary.length <= CHATS_PC.CHAT_COMPACT_MAX_CHARS && v.summary.endsWith(line), "within the cap, never mid-line");
+  // C21: a reply already at the floor (no room) keeps the floor's cap: the summary's lower cap is not set on it.
+  const before = { caps: { ...llama.caps } };
+  try {
+    llama.caps = { ...llama.caps, nCtx: 4_096 };
+    const huge: ChatMsg[] = [{ role: "user", content: "h".repeat(40_000) }];
+    const floor = STREAM_PC.requestBudget("SYS", huge, true, false, SAMPLING, "reduced");
+    assertEquals(floor.budget.limitedBy, "floor", "VALIDITY: no room");
+    assert(floor.budget.cap > 16, "VALIDITY: the floor's cap is over the cap asked below: " + floor.budget.cap);
+    const capped = STREAM_PC.requestBudget("SYS", huge, true, false, SAMPLING, "reduced", 16);
+    assertEquals([capped.budget.cap, capped.budget.limitedBy], [floor.budget.cap, "floor"], "the floor's cap, as without one");
+  } finally { llama.caps = before.caps; }
+});
+
+Deno.test({
+  name: "Pep compacts (saved record, the review hub's C11-C15): a chat read back through loadChat keeps a note's record only when sound: a summary over the cap, a count under 1 or not whole, a file list too long or with a bad name, or a record on a turn that is not a note, loads with none",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project((project) => {
+      const rec = (o: Record<string, unknown>) => ({ summary: "fine", turns: 2, files: ["a.md"], ...o });
+      const note = (k: number, o: Record<string, unknown> = {}) => ({ role: "note", content: `Compacted: ${k}`, ts: k, compact: rec(o) });
+      const cases: [string, Record<string, unknown>, boolean][] = [
+        ["sound", note(1), true],
+        ["summary at the cap", note(2, { summary: "s".repeat(CHATS_PC.CHAT_COMPACT_MAX_CHARS) }), true],
+        ["summary over the cap", note(3, { summary: "s".repeat(CHATS_PC.CHAT_COMPACT_MAX_CHARS + 1) }), false],
+        ["turns 0", note(4, { turns: 0 }), false],
+        ["turns negative", note(5, { turns: -3 }), false],
+        ["turns not whole", note(6, { turns: 1.5 }), false],
+        ["files at the cap", note(7, { files: Array.from({ length: CHATS_PC.CHAT_COMPACT_MAX_FILES }, (_, i) => `f${i}.md`) }), true],
+        ["files over the cap", note(8, { files: Array.from({ length: CHATS_PC.CHAT_COMPACT_MAX_FILES + 1 }, (_, i) => `f${i}.md`) }), false],
+        ["an empty name", note(9, { files: ["a.md", ""] }), false],
+        ["a name not text", note(10, { files: ["a.md", 7] }), false],
+        ["a name over 4096", note(11, { files: ["n".repeat(4_097)] }), false],
+        ["a name at 4096", note(12, { files: ["n".repeat(4_096)] }), true],
+      ];
+      // Written as a transcript on disk is, so only the load path judges it (saveChat cleans its own copy).
+      const messages: Record<string, unknown>[] = [];
+      cases.forEach(([, m], i) => { messages.push({ role: "user", content: "q" + i, ts: 100 + 2 * i, ...(i === 0 ? { compact: rec({}) } : {}) }); messages.push({ role: "assistant", content: "a" + i, ts: 101 + 2 * i, ...(i === 0 ? { compact: rec({}) } : {}) }); messages.push(m); });
+      Deno.mkdirSync(CHATS_PC.chatFile(project).replace(/[\\/][^\\/]+$/, ""), { recursive: true });
+      Deno.writeTextFileSync(CHATS_PC.chatFile(project), JSON.stringify({ messages }));
+      const back = CHATS_PC.loadChat(project);
+      const notes = back.filter((m) => m.role === "note");
+      assertEquals(notes.length, cases.length, "VALIDITY: every note read back");
+      cases.forEach(([label, , kept], i) => assertEquals(!!notes[i].compact, kept, label));
+      assert(back.filter((m) => m.role !== "note").every((m) => !("compact" in m)), "a record on an operator turn or a reply is dropped");
+      assertEquals(notes[0].compact, rec({}), "a sound record exactly as it was");
+      return Promise.resolve();
+    });
+  },
+});
+
 /** Twenty long pairs saved on `project`: about 57,000 characters, which a 32,768-token context holds whole. */
 async function pcSeed(project: string): Promise<ChatMsg[]> {
   const chat = pep4Long(20, 1_400).map((m, i) => ({ ...m, ts: i + 1 }));
@@ -86929,6 +86995,26 @@ Deno.test({
 });
 
 Deno.test({
+  name: "Pep compacts (run, the review hub's C19): the summary request's reasoning is never in the summary kept, and it is counted with the message's thinking",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project) => {
+      await pcSeed(project);
+      const thought = "PC-THOUGHT: first I weigh which turns matter most. ".repeat(20);
+      const r = await pcRun(project, 50, "ask", (n) => n === 0 ? { text: PC_SUMMARY, think: thought } : { text: "fine" });
+      assertEquals(r.bodies.length, 2, "VALIDITY: the compaction, then the answer: " + r.notices.join(" | "));
+      const note = loadChat(project).find((m) => m.role === "note" && m.compact);
+      assert(note, "VALIDITY: kept: " + r.notices.join(" | "));
+      assertEquals(note!.compact!.summary, PC_SUMMARY.trim(), "the reply's text alone");
+      assert(!JSON.stringify(loadChat(project)).includes("PC-THOUGHT"), "the reasoning is saved nowhere in the chat");
+      assert(!r.events.some((e) => e.event === "TOKEN" && String(e.payload).includes("PC-THOUGHT")), "and never shown as a reply");
+      const usage = r.events.filter((e) => e.event === "USAGE").map((e) => (e.payload as { think: number }).think);
+      assert(usage.length >= 1 && usage[0] > 0, "counted: the compaction's USAGE carries its thinking: " + JSON.stringify(usage));
+    });
+  },
+});
+
+Deno.test({
   name: "Pep compacts (run): at Auto, when the request would not fit the context, it falls back to today's drop and says how many turns were not sent",
   sanitizeResources: false, sanitizeOps: false,
   fn: async () => {
@@ -86979,10 +87065,21 @@ Deno.test({
       ask("six");
       ev("PEP_COMPACTED", { back: 9, note: note });
       OUT.missing = AT().messages.length;
+      // The review hub's C29: a live note whose record is not sound, or with no words, draws nothing.
+      setup({ alpha: [u("one", 1), a("two", 2)], keep: 50 });
+      ask("seven");
+      var n0 = AT().messages.length;
+      ev("PEP_COMPACTED", { back: 1, note: { role: "note", content: "Compacted: 0 earlier turn(s)", ts: 9, compact: { summary: "x", turns: 0, files: [] } } });
+      ev("PEP_COMPACTED", { back: 1, note: { role: "note", content: "Compacted: 2 earlier turn(s)", ts: 9, compact: { summary: "", turns: 2, files: [] } } });
+      ev("PEP_COMPACTED", { back: 1, note: { role: "note", content: "", ts: 9, compact: { summary: "x", turns: 2, files: [] } } });
+      OUT.unsound = [n0, AT().messages.length, document.querySelectorAll("#stream .think.handoff").length];
       // The page's own loaders (Local's check, 8 December 2026): a folder opened afresh (loadChat) and a chat reopened from
       // HISTORY (openChat) keep a sound record, so the card is drawn; a record that is not sound is a plain note.
       var bad = { role: "note", content: "Compacted: 0 earlier turn(s)", ts: 7, compact: { summary: "x", turns: 0, files: [] } };
-      var saved = [u("one", 1), a("two", 2), note, u("three", 3), a("four", 4), bad];
+      // The review hub's E6 and E7: a record on an operator turn or a reply, and a note whose summary is empty, are not kept.
+      var onTurn = function (m) { m.compact = { summary: "on a turn", turns: 2, files: [] }; return m; };
+      var empty = { role: "note", content: "Compacted: 2 earlier turn(s)", ts: 8, compact: { summary: "", turns: 2, files: [] } };
+      var saved = [u("one", 1), a("two", 2), note, onTurn(u("three", 3)), onTurn(a("four", 4)), bad, empty];
       var t = setup({ alpha: [], keep: 50 });
       t.messages = [];
       ANSWERS["/api/chat?project=alpha"] = { ok: true, data: { messages: saved, usage: { in: 0, out: 0, think: 0 } } };
@@ -87008,10 +87105,12 @@ Deno.test({
       assertEquals(c.grouped, false, "its own card, not one of PROMPIT's notes");
     }
     assertEquals(r.missing, 4, "not found on screen: nothing is put in");
+    const un = r.unsound as number[];
+    assertEquals([un[1], un[2]], [un[0], 0], "a record that is not sound, or a note with no words: nothing put in, nothing drawn");
     for (const k of ["loaded", "opened"]) {
       const c = r[k] as Record<string, unknown>;
       assertEquals([c.at, c.tag, c.body, c.folded], [2, "▾Compacted: 2 earlier turn(s)", "Line one <b>not bold</b>\nLine two", true], k + ": the card, from the saved note");
-      assertEquals(r[k + "Kept"], [false, false, true, false, false, false], k + ": only the sound record is kept");
+      assertEquals(r[k + "Kept"], [false, false, true, false, false, false, false], k + ": only the sound record is kept, on a note");
     }
   },
 });
