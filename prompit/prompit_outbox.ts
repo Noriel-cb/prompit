@@ -9,7 +9,7 @@ import { safeTarget, OUTBOX_DIR, OUTBOX_DECIDED } from "./prompit_paths.ts";
 import { isDir, joinPath, statSafe, isFile, exists, sha256HexSync, writeFileAtomic, parentDir } from "./prompit_core.ts";
 import { CONNECTOR_NAME_RE, DISCORD_ID_RE, loopDirFor, CONNECTOR_IMAGE_MAX_BYTES, type ConnectorsState } from "./prompit_state.ts";
 import { requestImagePath, requestVideoPath, requestGifPath, VIDEO_CAP_BYTES, type OutImage, type OutVideo } from "./prompit_images.ts";
-import { requestFilePath, isPageRel, FILE_READ_MAX_BYTES, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
+import { requestFilePath, isPageRel, FILE_READ_MAX_BYTES, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
 
 export const OUTBOX_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,118}\.json$/;
 
@@ -595,10 +595,12 @@ export function outboxRequestCheck(
     const what = got.kind === "page" ? "page" : "file";
     const size = fileSizeWords(got.bytes.length);
     const sha = `sha256 ${got.sha256.slice(0, 16)}`;
+    // Part B: the files a packed page leaves out, named to the Prop (a script that loads them by name finds nothing).
+    const tail = leftOutWords(got.leftOut);
     // Ruling R2: a page always waits (fileGoesByRule), and the Prop is told so as it writes the request.
     if (got.kind === "page") {
       return {
-        note: `[OUTBOX ${rel}: ${s}, ${size}. A page always waits for the operator's approval, whatever the rule for its text. Nothing more to do for it.]`,
+        note: `[OUTBOX ${rel}: ${s}, ${size}. A page always waits for the operator's approval, whatever the rule for its text. Nothing more to do for it.${tail}]`,
         audit: `${name}: ${s}, ${size}, ${sha}: a page: waits for approval`,
       };
     }
@@ -606,17 +608,17 @@ export function outboxRequestCheck(
       const cap = parsed.item.kind === "telegram" ? g.telegram?.cap ?? mineDailyCap : parsed.item.kind === "email" ? g.email?.cap ?? mineDailyCap : mineDailyCap;
       if (got.link) {
         return {
-          note: `[OUTBOX ${rel}: ${s}, ${size}. Its ${what} holds an outside address (http://, https:// or www.), so it waits for the operator's approval. Nothing more to do for it.]`,
+          note: `[OUTBOX ${rel}: ${s}, ${size}. Its ${what} holds an outside address (http://, https:// or www.), so it waits for the operator's approval. Nothing more to do for it.${tail}]`,
           audit: `${name}: ${s}, ${size}, ${sha}: its ${what} holds an outside address: waits for approval`,
         };
       }
-      if (held) return { note: `[OUTBOX ${rel}: ${s}, ${size}; held until this task ends, then the courier sends it with its ${what} without waiting for the operator's approval (up to ${cap} a day).${heldTail}]`, audit: `${name}: ${s}, ${size}, ${sha}: held until the task ends, then sent without approval` };
+      if (held) return { note: `[OUTBOX ${rel}: ${s}, ${size}; held until this task ends, then the courier sends it with its ${what} without waiting for the operator's approval (up to ${cap} a day).${heldTail}${tail}]`, audit: `${name}: ${s}, ${size}, ${sha}: held until the task ends, then sent without approval` };
       const why = files?.byRule ? files.byRule(got, name, raw) : `its ${what} could not be handed to the courier here`;
-      if (!why) return { note: `[OUTBOX ${rel}: ${s}, ${size}; the courier sends it shortly with its ${what} without waiting for the operator's approval (up to ${cap} a day). Nothing more to do for it.]`, audit: `${name}: ${s}, ${size}, ${sha}: sends without approval` };
-      return { note: `[OUTBOX ${rel}: ${s}, ${size}. It waits for the operator's approval (${why}). Nothing more to do for it.]`, audit: `${name}: ${s}, ${size}, ${sha}: waits for approval: ${why}` };
+      if (!why) return { note: `[OUTBOX ${rel}: ${s}, ${size}; the courier sends it shortly with its ${what} without waiting for the operator's approval (up to ${cap} a day). Nothing more to do for it.${tail}]`, audit: `${name}: ${s}, ${size}, ${sha}: sends without approval` };
+      return { note: `[OUTBOX ${rel}: ${s}, ${size}. It waits for the operator's approval (${why}). Nothing more to do for it.${tail}]`, audit: `${name}: ${s}, ${size}, ${sha}: waits for approval: ${why}` };
     }
     return {
-      note: `[OUTBOX ${rel}: ${s}, ${size}, waiting for the operator's approval. Nothing more to do for it.]`,
+      note: `[OUTBOX ${rel}: ${s}, ${size}, waiting for the operator's approval. Nothing more to do for it.${tail}]`,
       audit: `${name}: ${s}, ${size}, ${sha}: waits for approval`,
     };
   }
@@ -700,7 +702,7 @@ export interface OutboxVideoRow { rel: string; bytes: number; sha256: string }
 /** Files: what OUTBOX shows of the file a pending request names: where it is, whether it goes as a text file or as a locked
  *  page, the name and size it goes under, and the hash of those bytes as they were read just now. The approval names the
  *  hash its own window showed (the file endpoint), which is the same read again. */
-export interface OutboxFileRow { rel: string; kind: "text" | "page"; name: string; bytes: number; sha256: string; link?: true }
+export interface OutboxFileRow { rel: string; kind: "text" | "page"; name: string; bytes: number; sha256: string; link?: true; packed?: number }
 
 /** Pending requests (top-level outbox/*.json) with their parse verdicts, and
  *  counts of the decided folders. A well-formed request this project may not
@@ -787,7 +789,7 @@ export interface PendingRow { name: string; bytes: number; at: number; item?: Ou
 function fileOfRow(rel: string, file?: (rel: string) => PreparedOut | { error: string }): { blocked: string } | { file: OutboxFileRow } {
   const got = file ? file(rel) : { error: "files cannot be checked here" };
   if ("error" in got) return { blocked: `its file ${rel}: ${got.error}` };
-  return { file: { rel: got.rel, kind: got.kind, name: got.name, bytes: got.bytes.length, sha256: got.sha256, ...(got.link ? { link: true as const } : {}) } };
+  return { file: { rel: got.rel, kind: got.kind, name: got.name, bytes: got.bytes.length, sha256: got.sha256, ...(got.link ? { link: true as const } : {}), ...(got.packed?.length ? { packed: got.packed.length } : {}) } };
 }
 
 /** The decision: move the request into approved/ (re-serialised to exactly

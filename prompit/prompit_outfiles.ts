@@ -17,7 +17,8 @@
 
 import { joinPath, sha256HexBytes, isDir } from "./prompit_core.ts";
 import { safeTarget } from "./prompit_paths.ts";
-import { requestImagePath, IMAGE_SHA_RE, RULE_PROJECT_MAX, FROZEN_KEEP_MS } from "./prompit_images.ts";
+import { requestImagePath, IMAGE_SHA_RE, RULE_PROJECT_MAX, FROZEN_KEEP_MS, imageKind, isWebm } from "./prompit_images.ts";
+import { audioHeadKind } from "./prompit_audio.ts";
 
 /** The names a `file` may have: a text document, or a page. */
 export const FILE_EXTS = ["txt", "md", "csv", "json", "html", "htm"] as const;
@@ -214,9 +215,10 @@ export function isRelativeLoad(raw: string): boolean {
 /** The url(...) and @import "..." addresses in a stylesheet's text, each with where its address is. */
 export function cssLoads(css: string): { url: string; start: number; end: number; importing: boolean }[] {
   const out: { url: string; start: number; end: number; importing: boolean }[] = [];
-  const re = /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]*))\s*\)|@import\s+(?:"([^"]*)"|'([^']*)')/gi;
+  // An @import first, in either of its forms (a string, or url(...)), so its address is never taken for a plain url().
+  const re = /@import\s+(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]*))\s*\)|"([^"]*)"|'([^']*)')|url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"'\s]*))\s*\)/gi;
   for (let m = re.exec(css); m; m = re.exec(css)) {
-    const v = m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? "";
+    const v = m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? m[6] ?? m[7] ?? m[8] ?? "";
     const at = m.index + m[0].indexOf(v, m[0].startsWith("@") ? 7 : 4);
     out.push({ url: v, start: at, end: at + v.length, importing: m[0].startsWith("@") });
   }
@@ -280,8 +282,12 @@ export interface PreparedOut {
   sha256: string;
   /** The text as read (for a page, the Prop's page): what the approve window shows. */
   text: string;
-  /** Whether any text that is sent holds an outside address (NOTIFY_LINK_RE): then it never goes by a rule. */
+  /** Whether any text that is sent holds an outside address (NOTIFY_LINK_RE): then it never goes by a rule. For a packed
+   *  page, its scripts' and style sheets' text is read too. */
   link: boolean;
+  /** Part B: the files packed into a page (absent when none), and the files in its folder its tags do not name. */
+  packed?: PackedFile[];
+  leftOut?: string[];
 }
 
 /** The test for an outside address in a text that is sent: prompit_outbox.ts NOTIFY_LINK_RE (a test holds the two equal;
@@ -310,8 +316,22 @@ export function prepareFile(rel: string, bytes: Uint8Array): PreparedOut | { err
 /** The file a request names, read with `read` (the reader) and never in this process: inside the project (safeTarget), a
  *  plain file and no link, not empty and within the cap (asked of the file, then of the bytes that came back), then
  *  prepareFile. The caller has judged the project's read rules, and `read` answers in these words when it cannot. */
-export async function readOutFileWith(root: string, rel: string, read: (abs: string) => Promise<{ bytes: Uint8Array } | { error: string }>): Promise<PreparedOut | { error: string }> {
+export async function readOutFileWith(root: string, rel: string, read: (abs: string) => Promise<{ bytes: Uint8Array } | { error: string }>, pack?: PackIO): Promise<PreparedOut | { error: string }> {
   if (!fileExtOf(rel)) return { error: "its name does not end in .txt, .md, .csv, .json, .html or .htm" };
+  const got = await readPlainWith(root, rel, read);
+  if ("error" in got) return got;
+  const ext = fileExtOf(rel);
+  // Part B: a page whose tags load files beside it is packed into one page (when the caller can read them), then locked.
+  if (pack && (ext === "html" || ext === "htm")) {
+    const t = textOf(got.bytes);
+    if (!("error" in t) && relativeLoads(t.text).length) return await preparePacked(rel, t.text, pack);
+  }
+  return prepareFile(rel, got.bytes);
+}
+
+/** One file of the project for `read` (the reader): inside the project (safeTarget), a plain file and no link, not empty
+ *  and within the reader's cap, asked of the file before the bytes are read and of the bytes that came back. */
+export async function readPlainWith(root: string, rel: string, read: (abs: string) => Promise<{ bytes: Uint8Array } | { error: string }>): Promise<{ bytes: Uint8Array } | { error: string }> {
   const abs = safeTarget(root, rel);
   if (!abs) return { error: "it is not a file inside this project" };
   let st: Deno.FileInfo;
@@ -321,7 +341,245 @@ export async function readOutFileWith(root: string, rel: string, read: (abs: str
   if (st.size > FILE_READ_MAX_BYTES) return { error: `it is ${mbOf(st.size)}; a file may be ${mbOf(FILE_READ_MAX_BYTES)} at most` };
   const got = await read(abs);
   if ("error" in got) return got;
-  return prepareFile(rel, got.bytes);
+  if (got.bytes.length === 0) return { error: "it is empty" };
+  if (got.bytes.length > FILE_READ_MAX_BYTES) return { error: `it is ${mbOf(got.bytes.length)}; a file may be ${mbOf(FILE_READ_MAX_BYTES)} at most` };
+  return got;
+}
+
+/* ---- Part B: a page packed into one page -----------------------------------------------------------------------------
+ *
+ * A page whose tags load files beside it goes as ONE page: each such file becomes a data: address in the tag that named
+ * it, the tag and its other attributes left as they are, and the whole is then locked as any page is. The packer is not
+ * the boundary (the lock is): it rewrites only real tags' attributes and style text, never a script's body, a comment or
+ * text, and a load it does not see simply fails inside the locked page. Every file it packs is read through the caller's
+ * reader under the project's read rules; one refusal refuses the whole request. */
+
+/** The most files one page packs, and the folders a packed file may never come from (nor any segment starting with "."). */
+export const PACK_MAX_FILES = 200;
+export const PACK_NEVER_DIRS = ["outbox", "inbox", "support", "issues"];
+/** The most entries one folder listing hands the packer (for the left-out names only). */
+export const PACK_LIST_MAX = 500;
+/** How many left-out names the Prop is told, then a count. */
+export const PACK_LEFT_OUT_NAMES = 20;
+
+/** What a caller hands the packer: a read of one project file (relative path) under the read rules, through the reader;
+ *  and a listing of one project folder, for the files the page leaves out (absent: none are named). */
+export interface PackIO {
+  read: (rel: string) => Promise<{ bytes: Uint8Array } | { error: string }>;
+  list?: (rel: string) => Promise<{ n: string; d: boolean }[] | { error: string }>;
+}
+
+/** One file packed into a page: where it was, what it is, its size, and (a script or a style sheet) its text. */
+/** `url` (review B-2): a picture's own data: URL, as packed into the page, for the approve window to show it. */
+export interface PackedFile { rel: string; kind: "script" | "style" | "picture" | "sound" | "video"; bytes: number; text?: string; url?: string }
+
+const PACK_MIME: Record<string, string> = {
+  js: "text/javascript", css: "text/css", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp",
+  mp3: "audio/mpeg", ogg: "audio/ogg", wav: "audio/wav", webm: "video/webm",
+};
+const PICTURE_EXTS = ["png", "jpg", "jpeg", "gif", "webp"];
+
+/** The project path an address in the page (or in a style sheet in `base`) names, or why it cannot be packed. */
+export function packPath(base: string, raw: string): { rel: string } | { error: string } {
+  let v = raw.trim().replace(/[?#].*$/s, "");
+  try { v = decodeURIComponent(v); } catch { return { error: `${raw.trim()} is not an address a file can have` }; }
+  // deno-lint-ignore no-control-regex
+  if (!v || v.startsWith("/") || v.includes("\\") || /[\x00-\x1f]/.test(v)) return { error: `${raw.trim()} leaves the project` };
+  const segs = base ? base.split("/") : [];
+  for (const s of v.split("/")) {
+    if (s === "" || s === ".") continue;
+    if (s === "..") { if (!segs.length) return { error: `${raw.trim()} leaves the project` }; segs.pop(); continue; }
+    segs.push(s);
+  }
+  if (!segs.length) return { error: `${raw.trim()} names no file` };
+  if (segs.some((s) => s.startsWith("."))) return { error: `${raw.trim()} is in a folder or file whose name starts with "."` };
+  if (PACK_NEVER_DIRS.includes(segs[0].toLowerCase())) return { error: `${raw.trim()} is in ${segs[0]}/, which a page never takes a file from` };
+  return { rel: segs.join("/") };
+}
+
+const dirOf = (rel: string) => rel.includes("/") ? rel.slice(0, rel.lastIndexOf("/")) : "";
+const extOfName = (rel: string) => /\.([A-Za-z0-9]{1,5})$/.exec(rel)?.[1].toLowerCase() ?? "";
+const b64 = (bytes: Uint8Array): string => {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+
+/** Whether `bytes` are what a file named with `ext` must be, by its first bytes (never its name). */
+function mediaFault(rel: string, ext: string, bytes: Uint8Array, want: "picture" | "sound-or-video"): string | null {
+  if (PICTURE_EXTS.includes(ext)) {
+    const k = imageKind(bytes);
+    return k && (k === ext || (k === "jpg" && ext === "jpeg")) ? null : `${rel} is not the picture its name says`;
+  }
+  if (want === "picture") return `${rel} is a .${ext || "?"} file, which this tag cannot hold packed (a picture: .png, .jpg, .jpeg, .gif or .webp)`;
+  if (ext === "wav") return audioHeadKind(bytes) === "wav" ? null : `${rel} is not the sound its name says`;
+  if (ext === "mp3") return audioHeadKind(bytes) === "mp3" ? null : `${rel} is not the sound its name says`;
+  if (ext === "ogg") return bytes.length >= 4 && bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53 ? null : `${rel} is not the sound its name says`;
+  if (ext === "webm") return isWebm(bytes) ? null : `${rel} is not the video its name says`;
+  return `${rel} is a .${ext || "?"} file, which a packed page cannot hold`;
+}
+
+/** Pack `html`, the page at `pageRel`: every file its tags load from the project becomes a data: address. The packed page,
+ *  what was packed, the files in its folder it leaves out, and the text the outside-address rule reads; or why not. */
+export async function packPage(pageRel: string, html: string, io: PackIO): Promise<{ html: string; packed: PackedFile[]; leftOut: string[]; linkText: string } | { error: string }> {
+  const base = dirOf(pageRel);
+  const urls = new Map<string, string>();
+  const packed: PackedFile[] = [];
+  let total = 0;
+  const texts: string[] = [];
+  // Reads one file once, judges it, and answers its data: address.
+  const take = async (rel: string, kind: "script" | "style-text" | "picture" | "media"): Promise<{ url: string; text?: string } | { error: string }> => {
+    const ext = extOfName(rel);
+    if (kind === "script" && ext !== "js") return { error: `${rel} is named as a script but is not a .js file` };
+    if (kind === "style-text" && ext !== "css") return { error: `${rel} is named as a style sheet but is not a .css file` };
+    const seen = urls.get(rel);
+    if (seen) return { url: seen };
+    if (packed.length >= PACK_MAX_FILES) return { error: `it would pack more than ${PACK_MAX_FILES} files` };
+    const got = await io.read(rel);
+    if ("error" in got) return { error: `${rel}: ${got.error}` };
+    total += Math.ceil(got.bytes.length / 3) * 4;
+    if (total > PAGE_SENT_MAX_BYTES) return { error: `the files it packs come to more than ${mbOf(PAGE_SENT_MAX_BYTES)}, the most a page may be` };
+    if (kind === "script" || kind === "style-text") {
+      const t = textOf(got.bytes);
+      if ("error" in t) return { error: `${rel}: ${t.error}` };
+      return { url: "", text: t.text };
+    }
+    const fault = mediaFault(rel, ext, got.bytes, kind === "picture" ? "picture" : "sound-or-video");
+    if (fault) return { error: fault };
+    const url = `data:${PACK_MIME[ext]};base64,${b64(got.bytes)}`;
+    urls.set(rel, url);
+    const k = PICTURE_EXTS.includes(ext) ? "picture" : ext === "webm" ? "video" : "sound";
+    packed.push({ rel, kind: k, bytes: got.bytes.length, ...(k === "picture" ? { url } : {}) });
+    return { url };
+  };
+  const finishText = (rel: string, kind: "script" | "style", text: string): string => {
+    const bytes = new TextEncoder().encode(text);
+    const url = `data:${PACK_MIME[kind === "script" ? "js" : "css"]};base64,${b64(bytes)}`;
+    urls.set(rel, url);
+    packed.push({ rel, kind, bytes: bytes.length, text });
+    texts.push(text);
+    return url;
+  };
+  // A style text's url(...) addresses packed (relative to `cssBase`), its @import refused; the text rewritten, or why not.
+  const packCss = async (css: string, cssBase: string, where: string): Promise<{ css: string } | { error: string }> => {
+    const edits: { start: number; end: number; text: string }[] = [];
+    for (const c of cssLoads(css)) {
+      if (!isRelativeLoad(c.url)) continue;
+      if (c.importing) return { error: `${where} imports ${c.url.trim()} (@import), which cannot be packed: put its rules in the page or in one style sheet` };
+      const at = packPath(cssBase, c.url);
+      if ("error" in at) return at;
+      const got = await take(at.rel, "media");
+      if ("error" in got) return got;
+      edits.push({ start: c.start, end: c.end, text: got.url });
+    }
+    let out = css;
+    for (const e of edits.sort((a, b) => b.start - a.start)) out = out.slice(0, e.start) + e.text + out.slice(e.end);
+    return { css: out };
+  };
+  const edits: { start: number; end: number; text: string }[] = [];
+  const refuse = (tag: string, what: string, why: string) => ({ error: `this page's <${tag}> loads ${what.trim()}, which ${why}` });
+  for (const t of pageTags(html)) {
+    for (const a of t.attrs) {
+      const v = attrText(a.value);
+      const rels = a.name === "srcset" ? srcsetUrls(v).filter(isRelativeLoad) : a.name === "style" ? [] : isRelativeLoad(v) ? [v] : [];
+      if (a.name === "style") {
+        const loads = cssLoads(v).filter((c) => isRelativeLoad(c.url));
+        if (!loads.length) continue;
+        if (a.value.includes("&")) return refuse(t.name, loads[0].url, "cannot be packed from a style attribute written with character references: write the address plainly");
+        const got = await packCss(a.value, base, `the style of <${t.name}>`);
+        if ("error" in got) return got;
+        edits.push({ start: a.start, end: a.end, text: got.css });
+        continue;
+      }
+      if (!rels.length) continue;
+      const name = a.name;
+      const loadsHere = name === "src" || name === "srcset" || name === "poster" || (name === "data" && t.name === "object") || (name === "href" && t.name === "link");
+      if (!loadsHere) continue;
+      if (name === "srcset") return refuse(t.name, rels[0], "is named in a srcset, which cannot be packed: name one picture with src");
+      if (["iframe", "frame", "object", "embed"].includes(t.name)) return refuse(t.name, rels[0], "cannot be packed: a page goes out as one page");
+      if (name === "poster") return refuse(t.name, rels[0], "is a poster, which cannot be packed: draw it on the page instead");
+      const at = packPath(base, rels[0]);
+      if ("error" in at) return { error: `this page's <${t.name}>: ${at.error}` };
+      let url: string;
+      if (t.name === "script") {
+        const type = attrText(t.attrs.find((x) => x.name === "type")?.value ?? "").trim().toLowerCase();
+        if (type === "module") return refuse("script", rels[0], "is a module script, which cannot be packed: make it a classic script");
+        const got = await take(at.rel, "script");
+        if ("error" in got) return got;
+        url = got.url || finishText(at.rel, "script", got.text ?? "");
+      } else if (t.name === "link") {
+        const relTokens = attrText(t.attrs.find((x) => x.name === "rel")?.value ?? "").toLowerCase().split(/\s+/);
+        if (relTokens.includes("stylesheet")) {
+          let got = await take(at.rel, "style-text");
+          if ("error" in got) return got;
+          if (!got.url) {
+            const css = await packCss(got.text ?? "", dirOf(at.rel), at.rel);
+            if ("error" in css) return css;
+            got = { url: finishText(at.rel, "style", css.css) };
+          }
+          url = got.url;
+        } else if (relTokens.includes("icon")) {
+          const got = await take(at.rel, "picture");
+          if ("error" in got) return got;
+          url = got.url;
+        } else return refuse("link", rels[0], "cannot be packed (only a style sheet or an icon is)");
+      } else if (t.name === "img" || t.name === "input") {
+        const got = await take(at.rel, "picture");
+        if ("error" in got) return got;
+        url = got.url;
+      } else if (t.name === "audio" || t.name === "video" || t.name === "source") {
+        const got = await take(at.rel, "media");
+        if ("error" in got) return got;
+        url = got.url;
+      } else return refuse(t.name, rels[0], "cannot be packed");
+      edits.push({ start: a.start, end: a.end, text: url });
+    }
+    if (t.name === "style" && t.body) {
+      const got = await packCss(html.slice(t.body.start, t.body.end), base, "a <style> block");
+      if ("error" in got) return got;
+      if (got.css !== html.slice(t.body.start, t.body.end)) edits.push({ start: t.body.start, end: t.body.end, text: got.css });
+    }
+  }
+  let out = html;
+  for (const e of edits.sort((a, b) => b.start - a.start)) out = out.slice(0, e.start) + e.text + out.slice(e.end);
+  // What the page's folder holds that its tags do not name: what a script would load by name at run time.
+  const leftOut: string[] = [];
+  if (io.list) {
+    const inPack = new Set(packed.map((f) => f.rel));
+    const walk = async (dir: string, depth: number): Promise<void> => {
+      if (depth > 8 || leftOut.length > 2000) return;
+      const rows = await io.list!(dir);
+      if ("error" in rows) return;
+      for (const r of rows) {
+        if (r.n.startsWith(".")) continue;
+        const rel = dir ? `${dir}/${r.n}` : r.n;
+        if (!dir && PACK_NEVER_DIRS.includes(r.n.toLowerCase())) continue;
+        if (r.d) { await walk(rel, depth + 1); continue; }
+        if (rel !== pageRel && !inPack.has(rel)) leftOut.push(base ? rel.slice(base.length + 1) : rel);
+      }
+    };
+    await walk(base, 0);
+  }
+  return { html: out, packed, leftOut, linkText: [html, ...texts].join("\n") };
+}
+
+/** A page whose tags load files beside it, packed (packPage), then locked as any page is. */
+async function preparePacked(rel: string, text: string, io: PackIO): Promise<PreparedOut | { error: string }> {
+  const ext = fileExtOf(rel);
+  const p = await packPage(rel, text, io);
+  if ("error" in p) return p;
+  const name = sentName(rel, ext === "htm" ? "page.html" : "file.html").replace(/\.htm$/i, ".html");
+  const out = new TextEncoder().encode(lockPage(name, p.html));
+  if (out.length > PAGE_SENT_MAX_BYTES) return { error: `the page as sent is ${mbOf(out.length)}; a page may be ${mbOf(PAGE_SENT_MAX_BYTES)} at most` };
+  return { kind: "page", rel, name, ext: "html", bytes: out, sha256: sha256HexBytes(out), text, link: LINK_RE.test(p.linkText), packed: p.packed, leftOut: p.leftOut };
+}
+
+/** What the Prop is told of the files its packed page leaves out (at most PACK_LEFT_OUT_NAMES, then a count), or "". */
+export function leftOutWords(leftOut: string[] | undefined): string {
+  if (!leftOut?.length) return "";
+  const shown = leftOut.slice(0, PACK_LEFT_OUT_NAMES).join(", ");
+  const more = leftOut.length > PACK_LEFT_OUT_NAMES ? ` and ${leftOut.length - PACK_LEFT_OUT_NAMES} more` : "";
+  return ` Not in the packed page: ${shown}${more}. A sent page reaches only what its tags name.`;
 }
 
 /* ---- frozen for the courier ----------------------------------------------------------------------------------------- */

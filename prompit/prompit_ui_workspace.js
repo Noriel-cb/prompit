@@ -4778,7 +4778,8 @@ async function loadOutbox(t) {
     // v12.85: one that carries a video says which file and how large, and that it waits for you (no player here).
     if (it && p.video) line.push("with the video " + p.video.rel + " (" + (p.video.bytes / 1048576).toFixed(1) + " MB), which always waits for your approval");
     // Files: one that carries a text file or a page says so; its whole text is in the approve window.
-    if (it && p.file) line.push(p.file.kind === "page" ? "with a page" : "with a file");
+    // Part B: a packed page says how many files it holds and how large it goes.
+    if (it && p.file) line.push(p.file.kind === "page" ? (p.file.packed ? "with a page (" + p.file.packed + " files packed, " + (p.file.bytes / 1048576).toFixed(1) + " MB)" : "with a page") : "with a file");
     if (it && p.blocked) line.push("cannot be approved: " + p.blocked);
     sepText(head, line);
     head.title = p.name + " · " + p.bytes + " bytes";
@@ -4819,7 +4820,8 @@ async function loadOutbox(t) {
     // v12.85: and one that carries a video, as for a waiting one.
     if (it && h.video) line.push("with the video " + h.video.rel + " (" + (h.video.bytes / 1048576).toFixed(1) + " MB), which always waits for your approval");
     // Files: and one that carries a file, as for a waiting one.
-    if (it && h.file) line.push(h.file.kind === "page" ? "with a page" : "with a file");
+    // Part B: a packed page says how many files it holds and how large it goes.
+    if (it && h.file) line.push(h.file.kind === "page" ? (h.file.packed ? "with a page (" + h.file.packed + " files packed, " + (h.file.bytes / 1048576).toFixed(1) + " MB)" : "with a page") : "with a file");
     if (it && h.blocked) line.push("cannot be approved: " + h.blocked);
     sepText(head, line);
     head.title = "task #" + h.task + " · " + h.bytes + " bytes";
@@ -4864,6 +4866,34 @@ function reminderLine(row, extra) {
 // still gets the one on screen.
 // v12.85: `video` is what the row listed of the video its request names (path, size, hash). An approval names that hash,
 // and the server approves only those bytes; with none listed there is no approval.
+/** Part B: what the approve window says of the files packed into a page: each with its size, and a script's or a style
+ *  sheet's whole text to read. Pictures, sounds and videos are listed by name and size. Text only, never markup. */
+/** Review B-2: show these pictures in the approve window, above its text, each from its own data: URL (the bytes read for
+ *  this approval); none clears them. A src that is not a picture's data: URL is never set. */
+function askPictures(pics) {
+  const box = $("ask-pics");
+  if (!box) return;
+  box.textContent = "";
+  for (const p of Array.isArray(pics) ? pics : []) {
+    const url = String(p && p.url || "");
+    if (!/^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(url)) continue;
+    const img = document.createElement("img");
+    img.className = "ask-pic";
+    img.alt = String(p.rel);
+    img.title = String(p.rel);
+    img.src = url;
+    box.appendChild(img);
+  }
+  box.classList.toggle("hidden", !box.childNodes.length);
+}
+
+function packedWords(packed) {
+  if (!Array.isArray(packed) || !packed.length) return "";
+  const size = (n) => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+  return "\n\nPacked into the page (" + packed.length + "):\n" + packed.map((p) => "  " + String(p.rel) + " (" + String(p.kind) + ", " + size(Number(p.bytes) || 0) + ")").join("\n") +
+    packed.filter((p) => typeof p.text === "string").map((p) => "\n\n--- " + String(p.rel) + " ---\n" + p.text).join("");
+}
+
 // Prop: Set a reminder when asked: `rem` is a REMINDER row's record (who, where, when), named in the approval.
 async function decideOutbox(name, decision, item, sha, owner, video, rem) {
   const t = owner || AT(); if (!t) return;
@@ -4925,13 +4955,18 @@ async function decideOutbox(name, decision, item, sha, owner, video, rem) {
       const r = await post("/api/outbox/file", { project: t.name, name }).catch(() => null);
       const f = r && r.ok && r.data && typeof r.data.sha256 === "string" ? r.data : null;
       if (!f) { prompitAlert((r && r.data && r.data.error) || "This request's file could not be read, so it cannot be approved. Look at OUTBOX again."); return; }
-      if (!await prompitConfirm("Send this, with this file?",
-        where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : "text") + ", " + f.bytes + " bytes)\n\n" + body +
-        "\n\n" + after + " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n" +
-        // Ruling R2 (VOLKS, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
-        (f.kind === "page" ? "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.\n\n" : "") +
-        String(f.text),
-        "APPROVE")) return;
+      askPictures(f.packed);
+      let yes = false;
+      try {
+        yes = await prompitConfirm("Send this, with this file?",
+          where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : "text") + ", " + f.bytes + " bytes)\n\n" + body +
+          "\n\n" + after + " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n" +
+          // Ruling R2 (VOLKS, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
+          (f.kind === "page" ? "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.\n\n" : "") +
+          String(f.text) + packedWords(f.packed),
+          "APPROVE");
+      } finally { askPictures([]); }
+      if (!yes) return;
       doc = f.sha256;
     } else if (!await prompitConfirm(
       "Send this?",
