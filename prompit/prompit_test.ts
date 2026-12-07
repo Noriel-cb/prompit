@@ -74354,6 +74354,13 @@ Deno.test("v12.96: the library catalog is sound: 19 libraries, one host, shelf-l
   assert(/registry's own address/.test(said) && /not a name the shelf takes/.test(said) && /named twice/.test(said), said);
 });
 
+Deno.test("LIBRARY security pin: DOMPurify is 3.5.0 or newer, the first with the fixes for CVE-2026-144292 and CVE-2026-140391", async () => {
+  const c = await import("./prompit_libcatalog.ts");
+  const e = c.LIBRARY_CATALOG.find((x) => x.id === "dompurify")!;
+  const [major, minor] = e.version.split(".").map(Number);
+  assert(major > 3 || (major === 3 && minor >= 5), `DOMPurify ${e.version} predates 3.5.0`);
+});
+
 Deno.test("v12.96: the download child's permission line reaches one host and writes only the named .part files", async () => {
   const c = await import("./prompit_libcatalog.ts");
   const e = c.LIBRARY_CATALOG.find((x) => x.id === "three")!;

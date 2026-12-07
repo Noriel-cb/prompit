@@ -2710,12 +2710,17 @@ Your text model stays loaded. These use it:
   may be **12,000 characters** at most (split a longer one into parts), and the speech **20
   minutes** and **200 MB** at most. Only the text goes to the local audio model on this
   machine; the audit log records the file, its length and size, never the words.
-- **Pump and Prop's speak tool**, only once you tick **Pump and Prop may make speech** (below):
-  a run may ask for one speech file a step with a ```` ```speak ```` block naming a `.txt` or
-  `.md` in the project (engines with native tool calls are offered a `speak` tool). The model
-  writes its script to a file first, then asks for it to be spoken. The same limits apply, and
-  a `.wav` already there is never written over for a model: it is refused. Pep makes none; a
-  Pep reply that asks gets a notice. Joining the speech into a video is not done.
+- **Pump and Prop's speech tool**, while the encoder can speak and **Pump and Prop may make
+  speech** stays ticked (below): a run may ask for one speech file a step with a
+  ```` ```speech:audio/narration.wav ```` block, the words to speak below the fence line. A
+  voice (`female` or `male`) and a language (`auto` or a code such as `en`) may follow the
+  path. A `from: scripts/narration.md` line in the block speaks a `.txt` or `.md` in the
+  project instead, and the older ```` ```speak ```` block naming a `.txt` or `.md` still
+  writes the speech beside it. Engines with native tool calls are offered a `make_speech`
+  tool. A `from:` file passes the run's read fences, the `.wav` passes the same refusals as
+  a written file, the same limits apply, and a `.wav` already there is never written over
+  for a model: it is refused. Pep makes none; a Pep reply that asks gets a notice. Joining
+  the speech into a video is not done.
 - **Pump and Prop's transcribe tool**: a run may ask for one transcript a step with a
   ```` ```transcribe ```` block naming the audio file (engines with native tool calls are
   offered a `transcribe` tool). The transcript is written beside the file and shown to the
@@ -2784,13 +2789,16 @@ Your text model stays loaded. These use it:
 - **Pump and Prop may transcribe**: setting the audio model up is the yes, as for pictures;
   untick this to keep runs from transcribing. Ticking it again asks first. TRANSCRIBE and the
   microphone work either way.
-- **Pump and Prop may make speech**: **off until you tick it**, unlike the other switches.
-  Ticked (it asks first), runs are offered the speak tool while the encoder can speak; greyed,
-  with the reason in its hover, while it cannot. SPEAK on a text file works either way.
+- **Pump and Prop may make speech**: an encoder that can speak is the yes, as for
+  transcribing; untick this to keep runs from making speech files. Ticking it again asks
+  first. It is greyed, with the reason in its hover, while the encoder cannot speak. SPEAK on
+  a text file works either way. It used to be off until ticked: an install updated from then
+  offers the tool once its encoder can speak, whatever the switch showed before.
 
 Each change is saved at once and written in the audit log (`audio-settings`). The line at the
 foot says **Ready**, or what is missing. An alert is raised when Pump and Prop may now
-transcribe (`audio-tool`).
+transcribe (`audio-tool`), and when a change here lets them make speech (`speech-tool`); the
+update that turned speech on by default raised none.
 
 **Limits.** A file may be 100 MB at most, and no longer than MINUTES by its own header; a
 recording from the microphone no longer than 5 minutes. PROMPIT reads the length from the
@@ -3903,7 +3911,7 @@ then waiting for a seal. A library leaves RECOMMENDED once all its files are in 
 
 | Library | Version | Licence | Saved as |
 |---|---|---|---|
-| DOMPurify | 3.4.17 | MPL-2.0 or Apache-2.0 | `purify.min.js` |
+| DOMPurify | 3.5.0 | MPL-2.0 or Apache-2.0 | `purify.min.js` |
 | marked | 18.1.1 | MIT | `marked.umd.js` |
 | Papa Parse | 5.7.0 | MIT | `papaparse.min.js` |
 | Chart.js | 4.5.1 | MIT | `chart.umd.min.js` |
@@ -3949,6 +3957,11 @@ then waiting for a seal. A library leaves RECOMMENDED once all its files are in 
   waiting.
 - **Versions are fixed.** Each was the project's newest stable release at least 14 days
   old when this list was made. A newer version arrives only with a newer PROMPIT.
+- **DOMPurify moved from 3.4.17 to 3.5.0** for two security fixes (CVE-2026-144292 and
+  CVE-2026-140391, both bypasses of its `SAFE_FOR_TEMPLATES` option). A 3.4.17 copy already
+  on the shelf is kept as it is, and DOMPurify shows under RECOMMENDED again with a line
+  saying so: to take 3.5.0, remove `purify.min.js` from the shelf folder, press its arrow
+  again, then press SEAL.
 - Each download is in the install's audit log (`library-download`, or
   `library-download-failed` with the reason; a fingerprint that does not match is named
   `FINGERPRINT MISMATCH`, and raises a `library-mismatch` alert as well).
@@ -5629,7 +5642,9 @@ with its size and a **preview** button. Any other binary file (a NUL byte in its
 **edit** or **SAVE**; PROMPIT also refuses to write text over a binary file, whatever asks.
 Before, a large picture was drawn in REVIEW as text, which could hang the page. A picture
 the Preview would refuse (a `canary:` or `deny-read:` path in `PROMPIT.md`) is not opened
-there, and REVIEW says why. A text file with an unusual name (`.gltf`, say) is still text.
+there, and REVIEW says why. A sound file (WAV, FLAC or MP3, told by its own first bytes) is
+named with its size and a **play** button that plays it in **PREVIEW**, under the same fences.
+A text file with an unusual name (`.gltf`, say) is still text.
 
 **Deleting by hand (v12.53).** Point at a file or a folder in the tree and a small **×**
 appears at the end of its row (the keyboard reaches it too). Press it and PROMPIT asks
@@ -7187,9 +7202,12 @@ PROMPIT starts (text, AUD, DCN and EMB) now:
 **Engine versions with the fixes PROMPIT needs.** Use llama.cpp **b12611 or newer**
 (b12556 is the first build with the fix for CVE-2026-133710, a heap overflow a
 crafted `hrm_text` model file can reach, and b12611 adds more checks there;
-b11972 was the first with the fixes for CVE-2026-126974 and CVE-2026-126975), vLLM **0.33.0 or
-newer** (older copies have published flaws, CVE-2026-130684 among them, that a
-crafted model folder can reach), and sd-cli **master-764 or newer**
+b11972 was the first with the fixes for CVE-2026-126974 and CVE-2026-126975), vLLM **0.34.0 or
+newer** (0.34.0 is the first with the fix for CVE-2026-145037, a chat template a caller could
+pass to `/v1/systemone`; older copies have other published flaws, CVE-2026-130684 among them,
+that a crafted model folder can reach. 0.34.0 renamed the `musespark1x` tool and reasoning
+parser to `musespark`, which PROMPIT does not offer yet: leave those two at none there), and
+sd-cli **master-764 or newer**
 (CVE-2026-70660). PROMPIT does not check which version you installed.
 
 On Windows, PROMPIT starts the system programs it uses (`cmd`, `explorer`,
