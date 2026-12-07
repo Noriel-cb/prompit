@@ -66705,6 +66705,68 @@ Deno.test("files: switching Files on is refused while the installed courier is o
   }
 });
 
+Deno.test("files: a held reply with a file goes by the operator's rule when its task ends, with PROMPIT's ticket for the request as released; with the rule gone, or a link in the file, it waits", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_files7h_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      const conn = (files: boolean) => sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+        telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, auto_send: true, ...(files ? { files: true } : {}) } })!;
+      mutateState((m) => { m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir }; m.connectors = conn(true); });
+      assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+      Deno.mkdirSync(joinPath(root, "notes"), { recursive: true });
+      Deno.writeTextFileSync(joinPath(root, "notes/plan.md"), "# Plan\n");
+      Deno.writeTextFileSync(joinPath(root, "notes/links.md"), "see https://x.example\n");
+      const req = (text: string, file: string) => JSON.stringify({ kind: "telegram", text, file });
+      holdOutboxRequest(name, 4, "a.json", req("the plan", "notes/plan.md"));
+      holdOutboxRequest(name, 4, "b.json", req("the links", "notes/links.md"));
+      assertEquals(await finishHeldOutbox(name, 4, "done_unverified"), { held: 2, released: 2, kept: 0 });
+      const ticket = (n: string) => OF7.hasFileTicket(courierDir, name, n, Deno.readFileSync(joinPath(root, "outbox/" + n)));
+      assertEquals([ticket("a.json"), ticket("b.json")], [true, false], "the plain one is ticketed; the one whose file holds an outside address waits");
+      const want = OF7.prepareFile("notes/plan.md", te7.encode("# Plan\n")) as OF7.PreparedOut;
+      assert(exists7(joinPath(courierDir, `outbox-files/${want.sha256}.md`)), "its bytes are frozen for the courier");
+      // The rule gone by the time the task ends: it waits, and no ticket is written.
+      mutateState((m) => { m.connectors = conn(false); });
+      holdOutboxRequest(name, 5, "c.json", req("again", "notes/plan.md"));
+      assertEquals(await finishHeldOutbox(name, 5, "done_unverified"), { held: 1, released: 1, kept: 0 });
+      assertEquals(ticket("c.json"), false);
+      assertEquals(Deno.readTextFileSync(joinPath(root, "notes/plan.md")), "# Plan\n", "the project's file is never changed");
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
+Deno.test("files: the file is read only through the reader and inside the project: a link, an empty file and one over the cap are refused before any read; the run fences and counts before the reader (SOURCE PIN)", async () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_files7r_" }).replaceAll("\\", "/");
+  try {
+    Deno.mkdirSync(joinPath(root, "notes"));
+    Deno.writeTextFileSync(joinPath(root, "notes/plan.md"), "# Plan\n");
+    Deno.writeTextFileSync(joinPath(root, "notes/empty.md"), "");
+    Deno.writeFileSync(joinPath(root, "notes/big.md"), new Uint8Array(OF7.FILE_READ_MAX_BYTES + 1).fill(0x61));
+    let linked = false;
+    try { Deno.symlinkSync(joinPath(root, "notes/plan.md"), joinPath(root, "notes/link.md")); linked = true; } catch { /* Windows without the privilege */ }
+    let reads = 0;
+    const read = (abs: string) => { reads++; return Promise.resolve({ bytes: Deno.readFileSync(abs) }); };
+    const got = await OF7.readOutFileWith(root, "notes/plan.md", read);
+    assert(!("error" in got) && got.text === "# Plan\n" && reads === 1, "VALIDITY: a plain file is read once, by the reader handed in");
+    for (const [rel, why] of [["notes/empty.md", "it is empty"], ["notes/big.md", "it is 4.8 MB; a file may be 4.8 MB at most"], ["notes/none.md", "it is not there"], ["notes", "its name does not end in .txt, .md, .csv, .json, .html or .htm"], ["../x.md", "it is not a file inside this project"],
+      ...(linked ? [["notes/link.md", "it is not a file inside this project"]] : [])]) {
+      assertEquals(await OF7.readOutFileWith(root, rel, read), { error: why }, rel);
+    }
+    assertEquals(reads, 1, "nothing refused was read");
+    assertEquals(await OF7.readOutFileWith(root, "notes/plan.md", () => Promise.resolve({ error: "refused by the reader" })), { error: "refused by the reader" }, "the reader's refusal is the answer");
+  } finally { Deno.removeSync(root, { recursive: true }); }
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  const fn = run.slice(run.indexOf("const runOutboxFile = async (doc: string)"), run.indexOf("// Read ONCE, before the first cycle."));
+  const iF = fn.indexOf("const fenced = readFenceVerdict(enforce, doc, false, root);"), iB = fn.indexOf('if (fenced) { boundary("outbox-file", `${doc}: ${fenced.why}`, fenced.immediate); return { error: fenced.why }; }');
+  const iR = fn.indexOf('sandboxReadFile(root, real, "bytes", FILE_READ_MAX_BYTES, await readerOpts(true))'), iW = fn.indexOf('wallRefused("outbox-file", doc, real, r.refused, "all")');
+  assert(fn.length > 100 && iF > 0 && iB > iF && iR > iB && iW > iR, "the fence, then the reach (bait stops the run), then the reader with the deny list, its refusal charged: " + [iF, iB, iR, iW].join(","));
+  assert(run.includes("const dgot: PreparedOut | { error: string } = wants.doc !== null ? await runOutboxFile(wants.doc) : "), "checkOutbox reads the file between its two passes");
+});
+
 Deno.test("files (page): each connector's window has a Files switch titled Files with no sentence under it, right after Videos; it opens on what is saved, counts as a change, and Save sends it; OUTBOX says with a file or with a page and the approval names the hash it showed", () => {
   const ui = pageSource();
   const fn = v1192Grab(ui, "depFilesField");
