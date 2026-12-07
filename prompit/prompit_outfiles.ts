@@ -19,11 +19,13 @@ import { joinPath, sha256HexBytes, isDir } from "./prompit_core.ts";
 import { safeTarget, WIN_RESERVED_RE } from "./prompit_paths.ts";
 import { requestImagePath, IMAGE_SHA_RE, RULE_PROJECT_MAX, FROZEN_KEEP_MS, imageKind, isWebm, VIDEO_OUT_MAX_BYTES, type OutMedia } from "./prompit_images.ts";
 import { audioHeadKind } from "./prompit_audio.ts";
+import { docxParts, pptxParts, isOfficeKind, type OfficeKind } from "./prompit_office.ts";
 
 /** The names a `file` may have: a text document, a page, or (Part D) a speech file. */
 export const FILE_EXTS = ["txt", "md", "csv", "json", "html", "htm", "wav"] as const;
-/** What a frozen file is kept and sent as (a `.htm` page goes as `.html`, the locked page PROMPIT wrote). */
-export const SENT_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav"] as const;
+/** What a frozen file is kept and sent as (a `.htm` page goes as `.html`, the locked page PROMPIT wrote; a Word or a
+ *  PowerPoint file is the one PROMPIT wrote from a Markdown file, prompit_office.ts). */
+export const SENT_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx"] as const;
 export type SentExt = typeof SENT_EXTS[number];
 /** The largest file read for a request: the reader's own text cap (prompit_core.ts MAX_TEXT_READ_BYTES; pinned by a test). */
 export const FILE_READ_MAX_BYTES = 5_000_000;
@@ -281,8 +283,9 @@ export function relativeLoads(html: string): string[] {
 
 /** What goes, prepared: the bytes the courier sends, their hash, and what the operator is shown. */
 export interface PreparedOut {
-  /** A text file as it is, a page in the locked frame, (Part C) a folder as a zip, or (Part D) a speech file. */
-  kind: "text" | "page" | "folder" | "sound";
+  /** A text file as it is, a page in the locked frame, (Part C) a folder as a zip, (Part D) a speech file, or a Word or a
+   *  PowerPoint file PROMPIT wrote from a Markdown file (`ext` says which). */
+  kind: "text" | "page" | "folder" | "sound" | "office";
   /** The path the request names. */
   rel: string;
   /** The name it is sent under. */
@@ -292,7 +295,8 @@ export interface PreparedOut {
   bytes: Uint8Array;
   /** The SHA-256 of `bytes`: the hash an approval names. */
   sha256: string;
-  /** The text as read (for a page, the Prop's page): what the approve window shows. */
+  /** The text as read (for a page, the Prop's page; for a Word or a PowerPoint file, its Markdown): what the approve
+   *  window shows. */
   text: string;
   /** Whether any text that is sent holds an outside address (NOTIFY_LINK_RE): then it never goes by a rule. For a packed
    *  page, its scripts' and style sheets' text is read too. */
@@ -392,6 +396,46 @@ export function prepareFile(rel: string, bytes: Uint8Array): PreparedOut | { err
   return { kind: "page", rel, name: ext === "htm" ? name.replace(/\.htm$/i, ".html") : name, ext: "html", bytes: out, sha256: sha256HexBytes(out), text: t.text, link: LINK_RE.test(t.text) };
 }
 
+/* ---- a Word or a PowerPoint file, written from Markdown ------------------------------------------------------------
+ *
+ * A request's `"file": "<a .md or .txt>", "as": "docx"` (or "pptx") names the Markdown file, read through the reader with the
+ * text checks and the cap a text file has; what goes is the file prompit_office.ts writes from it, zipped by the folder
+ * build's zip writer. It goes as a text file goes (by the reply's rule, a link in the source makes it wait); it is not a
+ * page. One reference names both (prompit_outbox.ts docOf): the Markdown file's path, ">", the kind. */
+
+/** The names a Markdown file sent as a Word or a PowerPoint file may have. */
+export const OFFICE_SOURCE_RE = /\.(md|txt)$/i;
+/** The one reference a request's Markdown file and its kind make (no path ends in ">docx" or ">pptx": a `file` ends in one
+ *  of FILE_EXTS). */
+export const officeRef = (rel: string, as: OfficeKind): string => `${rel}>${as}`;
+/** The Markdown file and the kind a reference names, or null when it names none. */
+export function officeOf(ref: string): { rel: string; as: OfficeKind } | null {
+  const m = /^(.+)>(docx|pptx)$/.exec(ref);
+  return m && OFFICE_SOURCE_RE.test(m[1]) && isOfficeKind(m[2]) ? { rel: m[1], as: m[2] } : null;
+}
+/** The path of the project's own file or folder a reference names: a folder's without its "/", a Markdown file's without
+ *  its kind. What the read rules are asked of. */
+export const docSource = (ref: string): string => officeOf(ref)?.rel ?? ref.replace(/\/$/, "");
+/** The most a written Word or PowerPoint file may be: a page's cap, the smallest connector's. */
+export const OFFICE_SENT_MAX_BYTES = PAGE_SENT_MAX_BYTES;
+
+/** Write the Word or PowerPoint file `as` from a Markdown file's bytes (read through the reader): real text, then the
+ *  parts, zipped. Sent under the Markdown file's name with the new ending. */
+export async function prepareOffice(rel: string, as: OfficeKind, bytes: Uint8Array): Promise<PreparedOut | { error: string }> {
+  if (!OFFICE_SOURCE_RE.test(rel)) return { error: `only a .md or a .txt file is sent as a ${as === "docx" ? "Word" : "PowerPoint"} file` };
+  if (bytes.length === 0) return { error: "it is empty" };
+  if (bytes.length > FILE_READ_MAX_BYTES) return { error: `it is ${mbOf(bytes.length)}; a file may be ${mbOf(FILE_READ_MAX_BYTES)} at most` };
+  const t = textOf(bytes);
+  if ("error" in t) return t;
+  const named = rel.replace(OFFICE_SOURCE_RE, `.${as}`);
+  const title = (rel.split("/").pop() ?? "").replace(OFFICE_SOURCE_RE, "");
+  const parts = as === "docx" ? docxParts(t.text) : pptxParts(t.text, title);
+  if ("error" in parts) return parts;
+  const out = await zipFiles("", parts);
+  if (out.length > OFFICE_SENT_MAX_BYTES) return { error: `the ${as === "docx" ? "Word" : "PowerPoint"} file is ${mbOf(out.length)}; it may be ${mbOf(OFFICE_SENT_MAX_BYTES)} at most` };
+  return { kind: "office", rel, name: sentName(named, `file.${as}`), ext: as, bytes: out, sha256: sha256HexBytes(out), text: t.text, link: LINK_RE.test(t.text) };
+}
+
 /** The file a request names, read with `read` (the reader) and never in this process: inside the project (safeTarget), a
  *  plain file and no link, not empty and within the cap (asked of the file, then of the bytes that came back), then
  *  prepareFile. The caller has judged the project's read rules, and `read` answers in these words when it cannot. */
@@ -400,6 +444,12 @@ export async function readOutFileWith(root: string, rel: string, read: (abs: str
   if (rel.endsWith("/")) return pack ? await readOutFolderWith(rel.slice(0, -1), pack) : { error: "folders cannot be read here" };
   // Part D: a speech file is digested, never read as text (its own path, WAV_MEDIA).
   if (isSoundRel(rel)) return { error: "a sound file cannot be read here" };
+  // A Markdown file sent as a Word or a PowerPoint file: read as a text file is, then written.
+  const office = officeOf(rel);
+  if (office) {
+    const src = await readPlainWith(root, office.rel, read);
+    return "error" in src ? src : await prepareOffice(office.rel, office.as, src.bytes);
+  }
   if (!fileExtOf(rel)) return { error: "its name does not end in .txt, .md, .csv, .json, .html or .htm" };
   const got = await readPlainWith(root, rel, read);
   if ("error" in got) return got;
@@ -773,7 +823,7 @@ async function deflateRaw(b: Uint8Array): Promise<Uint8Array> {
   const out = await new Response(new Blob([b as BlobPart]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer();
   return new Uint8Array(out);
 }
-/** A zip of `files` under one top folder `top`: sorted, UTF-8 names (flag bit 11), deflate unless it is not smaller, a
+/** A zip of `files` under one top folder `top` (none when it is ""): sorted, UTF-8 names (flag bit 11), deflate unless it is not smaller, a
  *  fixed date (1 January 1980), no extra fields, no zip64. */
 export async function zipFiles(top: string, files: { path: string; bytes: Uint8Array }[]): Promise<Uint8Array> {
   const enc = new TextEncoder();
@@ -781,7 +831,7 @@ export async function zipFiles(top: string, files: { path: string; bytes: Uint8A
   let at = 0;
   const DATE = 0x0021, TIME = 0;
   for (const f of [...files].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) {
-    const name = enc.encode(`${top}/${f.path}`);
+    const name = enc.encode(top ? `${top}/${f.path}` : f.path);
     const crc = crc32(f.bytes);
     const packed = await deflateRaw(f.bytes);
     const stored = packed.length >= f.bytes.length;
@@ -833,16 +883,17 @@ export function freezeFile(courierDir: string, f: { bytes: Uint8Array; sha256: s
   } catch (e) { return { ok: false, error: `the file could not be kept for the courier (${(e as Error).name})` }; }
 }
 
-/** Whether the courier installed in `courierDir` knows a file, a folder and a speech file: its images.ts has the check
- *  (Part D, speech-wav-strict: plainWavOk, the whole-file rule; a courier from before it would send a .wav on its first
- *  12 bytes, and one from before folders would send a folder's words without its zip). One installed
+/** Whether the courier installed in `courierDir` knows a file, a folder, a speech file and a Word or PowerPoint file: its
+ *  images.ts has the check (officePartsOk, the fixed part list; a courier from before it knows no "as" and would refuse
+ *  the file, or with speech-wav-strict's plainWavOk missing too, send a .wav on its first 12 bytes; one from before
+ *  folders would send a folder's words without its zip). One installed
  *  before reads an approved request, knows nothing of its file, and would send the WORDS without it; so PROMPIT asks
  *  first. The file is the courier's CODE, never its settings or its secrets. */
 export function courierKnowsFiles(courierDir: string): boolean {
   try {
     const p = joinPath(courierDir, "images.ts");
     const st = Deno.statSync(p);
-    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export function plainWavOk(");
+    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export function officePartsOk(");
   } catch { return false; }
 }
 
