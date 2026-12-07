@@ -24714,6 +24714,8 @@ function connFromPage1228(dom: ReturnType<typeof fakeDom1228>, env: ConnEnv1229 
     "depImagesField",
     // v12.85: the Videos switch, likewise.
     "depVideosField",
+    // Files out: the Files switch, likewise.
+    "depFilesField",
     // v12.70: Show progress, the same helper in the Discord and Telegram windows.
     "depProgressField",
     // v12.75: Reset in the footer, the same helper in all three connector windows (its own tests press it).
@@ -24959,8 +24961,8 @@ Deno.test("page v12.29: Save & apply saves in the window, which stays open and s
   // Saved: the window is still open, shows what is saved, and says it landed. No dialog.
   assert(!dom.byId["conn-modal"].hidden && f.state().depConnOpen, "saving never closes the window");
   // Re-aimed in v12.53: the form has the Images switch, off until ticked. v12.70: and Show progress, off until ticked.
-  // v12.85: and Videos, off until ticked.
-  assertEquals(sent[1], { discord: { enabled: true, destinations: [{ name: "primo", mine: true }], mine_daily_cap: 5, images: false, images_auto: false, progress: false, videos: false }, grants: { p: ["primo"] } }, "one save sends the whole form");
+  // v12.85: and Videos, off until ticked. Re-aimed (files out): and Files, off until ticked.
+  assertEquals(sent[1], { discord: { enabled: true, destinations: [{ name: "primo", mine: true }], mine_daily_cap: 5, images: false, images_auto: false, progress: false, videos: false, files: false }, grants: { p: ["primo"] } }, "one save sends the whole form");
   assert(w.save().textContent === "✓ Saved" && w.save().disabled && w.discard().disabled, "✓ Saved: " + w.save().textContent);
   assert(w.foot().some((e) => /^Saved at /.test(e.text)), "the footer says when it saved");
   // Re-aimed in v12.34: nothing is asked of the operator any more; the window says how PROMPIT's own restart went.
@@ -31296,7 +31298,8 @@ Deno.test("run v12.37 (source pins): a butler task's writes are held before anyt
   // Re-aimed in v12.54: both calls also hand in how a held request's image is read (the list) and checked (the decision).
   // Re-aimed in v12.69 (S3): and the decision the hash of the text the page showed.
   // Re-aimed in v12.85: and how a held request's video is read (the list) and checked (the decision).
-  assert(proj.includes("held: heldRows(project, grants, running, outboxImageReader(root), videos)") && proj.includes('name.startsWith("held/")') && proj.includes("? heldDecide(root, project, name, decision, String(body.note ?? \"\"), grants, running, picture, shownRequest, clip)"), "OUTBOX lists them and decides them");
+  // Re-aimed (files out): and how a held request's file is read (the list) and checked and kept (the decision).
+  assert(proj.includes("held: heldRows(project, grants, running, outboxImageReader(root), videos, file)") && proj.includes('name.startsWith("held/")') && proj.includes("? heldDecide(root, project, name, decision, String(body.note ?? \"\"), grants, running, picture, shownRequest, clip, doc)"), "OUTBOX lists them and decides them");
   assertEquals(proj.split("const running = propRunOf(project)?.taskId ?? null;").length - 1, 2, "both endpoints know the task in flight, so a running task's request cannot be decided");
 });
 
@@ -38516,8 +38519,8 @@ Deno.test("page v12.50: Telegram's row and window: steps from what is saved and 
   assert(!/password/i.test(block.replace(/works like a password/g, "")), "no password box anywhere in it");
   assert(block.includes('depSecret("telegram_bot_token")') && !/telegram_bot_token"\s*:\s*[^"]*\+/.test(block), "the token goes only through the courier's window");
   // Re-aimed in v12.53: and the Images switch. v12.54: and its second switch, never on without the first.
-  // Re-aimed in v12.85: and the Videos switch.
-  assert(block.includes('post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos } })'), "Save sends names, IDs, who may command, the rule, its cap, the Images switch, (v12.70) Show progress and (v12.85) Videos");
+  // Re-aimed in v12.85: and the Videos switch. Re-aimed (files out): and the Files switch.
+  assert(block.includes('post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } })'), "Save sends names, IDs, who may command, the rule, its cap, the Images switch, (v12.70) Show progress, (v12.85) Videos and Files");
   // Re-aimed in v12.61: the row is handed to CONNECTORS' button (tctx's row is `tile`).
   assert(ui.includes("if (cr && cr.ok) depTelegramRow(cr.data, tctx);"), "the row is drawn in CONNECTORS");
   const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
@@ -41635,7 +41638,8 @@ Deno.test("support v12.53: the sentence a goal gains about images fits the room 
   const batch = Number(/export const DISCORD_TASK_BATCH = (\d+)/.exec(src)?.[1] ?? 0);
   assert(batch >= 5, "VALIDITY: the batch size was found: " + batch);
   // Re-aimed in v12.85: and the videos' room beside it (its own test below).
-  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0)), pics, vids)"), "the queue takes the room from the quotes (SOURCE PIN)");
+  // Re-aimed (files out): and the files' room beside them (its own test).
+  assert(src.includes("quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM : 0)), pics, vids, docs)"), "the queue takes the room from the quotes (SOURCE PIN)");
   const ids = (len: number) => Array.from({ length: batch }, (_, i) => String(10 ** (len - 1) + i));
   for (const [name, goal, idLen] of [["discord", SUP.discordGoal, 20], ["telegram", SUP.telegramGoal, 20], ["email", SUP.emailGoal, 15]] as const) {
     const withPics = "Q".repeat(2_400 - SUP.IMAGES_HOWTO_ROOM), without = "Q".repeat(2_400);
@@ -53085,8 +53089,9 @@ Deno.test("v12.70: SETUP has the QUICK ANSWERS switch, painted from the server a
   assert(ui.includes('right.appendChild(depProgressField(field, mk, draft, "Discord", "progress", refresh,'), "Discord's window");
   assert(ui.includes('right.appendChild(depProgressField(field, mk, draft, "Telegram", "tg-progress", refresh,'), "Telegram's window");
   // Re-aimed in v12.85: each save carries Videos after it.
-  assert(ui.includes("images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos },"), "Discord's save carries it");
-  assert(ui.includes("images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos } });"), "Telegram's save carries it");
+  // Re-aimed (files out): and Files after Videos.
+  assert(ui.includes("images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files },"), "Discord's save carries it");
+  assert(ui.includes("images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } });"), "Telegram's save carries it");
   assert(ui.includes("    pr: !!x.progress,"), "a change to it is a change to save");
 });
 
@@ -66435,6 +66440,287 @@ Deno.test("support v12.85: a channel's goal says how to send a video back only w
     assert(!goal("d", ids, true, "", true, false).includes('"video"'), name + ": nothing about videos while they are off");
   }
   for (const ch of [SUP1285.DISCORD_CH, SUP1285.TELEGRAM_CH, SUP1285.EMAIL_CH]) assertEquals(typeof ch.videos, "function", "each channel says whether its videos are on");
+});
+
+/* ---- Files: one text file or one locked page out with a reply (7 December 2026), each held by a test ---- */
+import * as OF7 from "./prompit_outfiles.ts";
+import * as OB7 from "./prompit_outbox.ts";
+import * as CIMG7 from "./courier/images.ts";
+import { MAX_TEXT_READ_BYTES as MAX_TEXT7 } from "./prompit_core.ts";
+import { outboxFileEndpoint as fileEndpoint7, outboxDecideEndpoint as decideEndpoint7, outboxListRoute as listRoute7 } from "./prompit_projects.ts";
+import { filesOnRefusal as filesOnRefusal7 } from "./prompit_deploy.ts";
+
+const te7 = new TextEncoder();
+const exists7 = (p: string) => { try { Deno.lstatSync(p); return true; } catch { return false; } };
+/** Grants with Files (and nothing else new) on for Discord, Telegram and Email, approval on everywhere unless `auto`. */
+function grants7(files: boolean, auto = false) {
+  return OB7.connectorGrantsFor(sanitizeConnectors({
+    discord: { enabled: true, destinations: [{ name: "team" }, { name: "me", mine: true, ...(auto ? { auto_send: true } : {}) }], mine_daily_cap: 5, ...(files ? { files: true } : {}) },
+    grants: { K7: ["team", "me"] },
+    telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: "K7", address: "pip" }], project: "K7", daily_cap: 7, ...(auto ? { auto_send: true } : {}), ...(files ? { files: true } : {}) },
+    email: { enabled: true, address: "prompit.bot@gmail.com", mine: ["owner@gmail.com"], members: [{ project: "K7", address: "pip" }], project: "K7", daily_cap: 4, ...(auto ? { auto_send: true } : {}), ...(files ? { files: true } : {}) },
+  })!, "K7");
+}
+
+Deno.test("files: a request names ONE of image, video or file; a file is a .txt, .md, .csv, .json, .html or .htm path in the project; never on a note or on Slack; it goes the way its reply goes, under each connector's own Files switch", () => {
+  const parse = (o: Record<string, unknown>) => OB7.parseOutboxItem(JSON.stringify(o));
+  const ok = parse({ kind: "telegram", text: "the plan", file: "notes/plan.md" });
+  assert("item" in ok && ok.item.kind === "telegram" && ok.item.file === "notes/plan.md", JSON.stringify(ok));
+  for (const ext of ["txt", "md", "csv", "json", "html", "htm", "MD"]) assert("item" in parse({ kind: "message", to: "team", text: "x", file: "a/b." + ext }), ext);
+  for (const bad of ["a/b.js", "a/b.exe", "a/b", "../b.md", "a/../../b.md", "a/b\u0000.md", "x".repeat(300) + ".md", 7]) {
+    const r = parse({ kind: "telegram", text: "x", file: bad });
+    assert("error" in r && r.error.startsWith("file must be the path of one .txt"), String(bad) + ": " + JSON.stringify(r));
+  }
+  const two = "a request carries one of image, video or file, never two: send the other in a request of its own";
+  assertEquals((parse({ kind: "telegram", text: "x", file: "a.md", image: "a.png" }) as { error: string }).error, two);
+  assertEquals((parse({ kind: "email", subject: "s", body: "b", file: "a.md", video: "v.webm" }) as { error: string }).error, two);
+  assertEquals((parse({ kind: "notify", text: "x", file: "a.md" }) as { error: string }).error, 'a note carries no file: send it as a "message" or a "telegram" request');
+  assertEquals((parse({ kind: "slack", text: "x", file: "a.md" }) as { error: string }).error, 'Slack takes text only for now: leave "file" out');
+  assert("error" in parse({ kind: "telegram", text: "x".repeat(951), file: "a.md" }), "Telegram's caption limit holds with a file");
+  // The switch, per connector; email only to the operator's own addresses.
+  const on = grants7(true), off = grants7(false);
+  const item = (o: Record<string, unknown>) => (parse(o) as { item: OB7.OutboxItem }).item;
+  const tgF = item({ kind: "telegram", text: "x", file: "a.md" }), dcF = item({ kind: "message", to: "team", text: "x", file: "a.md" });
+  const emF = item({ kind: "email", subject: "s", body: "b", file: "a.md" }), emElse = item({ kind: "email", to: ["x@example.org"], subject: "s", body: "b", file: "a.md" });
+  assertEquals([OB7.outboxGrantVerdict(tgF, on), OB7.outboxGrantVerdict(dcF, on), OB7.outboxGrantVerdict(emF, on)], [null, null, null]);
+  assertEquals([OB7.outboxGrantVerdict(tgF, off), OB7.outboxGrantVerdict(dcF, off), OB7.outboxGrantVerdict(emF, off)],
+    ["files are switched off for Telegram (DEPLOY, Telegram)", "files are switched off for Discord (DEPLOY, Discord)", "files are switched off for Email (DEPLOY, Email)"]);
+  assertEquals(OB7.outboxGrantVerdict(emElse, on), "an email with a file goes only to the operator's own addresses");
+  // It goes the way its reply goes: by itself only where the reply would, and only with Files on.
+  const auto = grants7(true, true), autoOff = grants7(false, true);
+  const mine = item({ kind: "message", to: "me", text: "x", file: "a.md" });
+  assertEquals([OB7.outboxAutoSends(tgF, auto), OB7.outboxAutoSends(mine, auto), OB7.outboxAutoSends(emF, auto)], [true, true, true]);
+  assertEquals([OB7.outboxAutoSends(tgF, on), OB7.outboxAutoSends(dcF, auto), OB7.outboxAutoSends(tgF, autoOff)], [false, false, false], "approval on, a destination without the rule, Files off");
+  assert(OB7.outboxAutoSends(item({ kind: "telegram", text: "x" }), auto), "VALIDITY: the rule sends a plain reply");
+  assert(!OB7.outboxAutoSends(item({ kind: "telegram", text: "see https://x.example", file: "a.md" }), auto), "a link in its words waits, as always");
+});
+
+Deno.test("files: what goes is real UTF-8 text within 5 MB; a page goes only inside the locked frame (no script outside it, a policy without 'self', sandbox allow-scripts and nothing else, srcdoc escaped & then \"), and a page that loads a file from its folder is refused", () => {
+  assertEquals([OF7.FILE_READ_MAX_BYTES, MAX_TEXT7], [5_000_000, 5_000_000], "the reader's own text cap");
+  assertEquals(OF7.PAGE_POLICY, "default-src 'unsafe-inline' 'unsafe-eval' data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'; webrtc 'block'");
+  assert(!OF7.PAGE_POLICY.includes("'self'") && !/\bfile:|\bhttps?:|\*/.test(OF7.PAGE_POLICY), "no 'self', no scheme of the disk or the web, no wildcard");
+  const prep = (rel: string, s: string | Uint8Array) => OF7.prepareFile(rel, typeof s === "string" ? te7.encode(s) : s);
+  const t = prep("notes/plan.md", "# Plan\n");
+  assert(!("error" in t) && t.kind === "text" && t.name === "plan.md" && t.ext === "md" && t.text === "# Plan\n" && !t.link && t.sha256 === sha256HexBytes(t.bytes), JSON.stringify(t));
+  assertEquals((prep("a.txt", new Uint8Array([0x61, 0x00])) as { error: string }).error, "it holds a NUL byte, so it is not a text file");
+  assertEquals((prep("a.txt", new Uint8Array([0xc3, 0x28])) as { error: string }).error, "it is not valid UTF-8 text");
+  assertEquals((prep("a.txt", "") as { error: string }).error, "it is empty");
+  assertEquals((prep("a.js", "x") as { error: string }).error, "its name does not end in .txt, .md, .csv, .json, .html or .htm");
+  assert(/^it is 4\.8 MB; a file may be 4\.8 MB at most$/.test((prep("a.txt", new Uint8Array(5_000_001).fill(0x61)) as { error: string }).error));
+  assert((prep("a.md", "see https://example.com") as { link: boolean }).link && (prep("a.md", "www.example.com") as { link: boolean }).link, "an outside address is marked");
+  // A page: locked, never itself; the project's text is what the operator is shown.
+  const evil = '<!DOCTYPE html><p title="a&quot;b">x</p>"></iframe><script>top.location="https://x.example"</script><script>document.body.textContent=1&&2</script>';
+  const p = prep("games/run.htm", evil);
+  assert(!("error" in p) && p.kind === "page" && p.ext === "html" && p.name === "run.html" && p.text === evil && p.link, JSON.stringify(p));
+  const outer = new TextDecoder().decode(p.bytes);
+  const tags = OF7.pageTags(outer);
+  assertEquals(tags.map((x) => x.name), ["meta", "meta", "meta", "title", "style", "iframe"], "the outer page: no script, one frame");
+  const frame = tags.at(-1)!;
+  assertEquals(frame.attrs.map((a) => [a.name, a.name === "srcdoc" ? "" : a.value]), [["sandbox", "allow-scripts"], ["srcdoc", ""]], "sandbox allow-scripts and nothing else");
+  assertEquals(OF7.attrText(frame.attrs[1].value), OF7.framedText(evil), "the page, whole, inside the frame: a quote in it never ends the attribute");
+  assert(outer.includes(`<meta http-equiv="Content-Security-Policy" content="${OF7.PAGE_POLICY}">`) && outer.endsWith("</iframe>\n"));
+  assertEquals(OF7.srcdocEscape('&quot;"&'), "&amp;quot;&quot;&amp;", "& first, then \"");
+  assert(OF7.framedText(evil).startsWith("<!DOCTYPE html>" + OF7.STORAGE_STAND_IN) && OF7.framedText("<p>x").startsWith(OF7.STORAGE_STAND_IN), "the stand-in after a doctype, else first");
+  assertEquals(OF7.lockPage('a"<b>.html', "x").split("\n")[4], "<title>a__b_.html</title>", "the title is held to [A-Za-z0-9._-]");
+  // What a page may not load from its folder; what it may name.
+  const refused = (html: string) => { const r = prep("g/i.html", html); return "error" in r ? r.error : ""; };
+  for (const [html, what] of [['<script src="game.js"></script>', "game.js"], ["<img src=./a.png>", "./a.png"], ['<link rel="stylesheet" href="s.css">', "s.css"],
+    ['<img srcset="data:image/png;base64,AA 1x, b.png 2x">', "b.png"], ["<style>body{background:url('bg.png')}</style>", "bg.png"], ['<div style="background:url(&quot;c.png&quot;)">', "c.png"],
+    ['<style>@import "more.css";</style>', "more.css"], ['<video poster="p.jpg">', "p.jpg"], ["<IMG SRC='/etc/x.png'>", "/etc/x.png"], ['<img src="file:../x.png">', ""]] as [string, string][]) {
+    if (what) assertEquals(refused(html), `this page loads ${what} from its folder, which would not go with it: put it inside the page`, html);
+  }
+  assertEquals(OF7.srcsetUrls("data:image/png;base64,AA 1x, b.png 2x,c.png,, d.png (w) 3x"), ["data:image/png;base64,AA", "b.png", "c.png", "d.png"]);
+  for (const html of ['<script src="data:text/javascript,1"></script>', '<img srcset="data:image/png;base64,AA,BB 1x, https://x.example/b.png 2x">', '<a href="b.html">b</a>', '<img src="https://x.example/a.png">', '<img src="//x.example/a.png">',
+    "<script>var s='<img src=\"a.png\">'</script>", '<!-- <img src="a.png"> -->', "<textarea><img src=a.png></textarea>", "<p>src=a.png</p>"]) assertEquals(refused(html), "", html);
+  assert(/^the page as sent is/.test((() => { const r = prep("big.html", "&".repeat(4_700_000)); return "error" in r ? r.error : ""; })()), "a page whose lock grows past the cap is refused");
+});
+
+Deno.test("files: the model is told what happens to its request with a file (refused while it can fix it, waits, goes by rule, waits for a link), and the request is never sent as its words alone", () => {
+  const raw = (o: Record<string, unknown>) => JSON.stringify(o);
+  const tg = raw({ kind: "telegram", text: "the plan", file: "notes/plan.md" });
+  const good = OF7.prepareFile("notes/plan.md", te7.encode("# Plan\n")) as OF7.PreparedOut;
+  const linked = OF7.prepareFile("notes/plan.md", te7.encode("see https://x.example")) as OF7.PreparedOut;
+  const check = (g: ReturnType<typeof grants7>, read: OF7.PreparedOut | { error: string }, byRule?: () => string | null, held = false) =>
+    OB7.outboxRequestCheck("outbox/a.json", tg, g, 5, held, undefined, undefined, undefined, { read: () => read, ...(byRule ? { byRule } : {}) });
+  const r1 = check(grants7(true), { error: "it is not there" });
+  assert(r1.note.startsWith("[OUTBOX outbox/a.json will NOT be sent: its file notes/plan.md: it is not there.") && r1.note.includes('leave "file" out'), r1.note);
+  const r2 = check(grants7(true), good);
+  assert(/waiting for the operator's approval/.test(r2.note) && /sha256 [0-9a-f]{16}: waits for approval$/.test(r2.audit), r2.note + " | " + r2.audit);
+  let asked = 0;
+  const r3 = check(grants7(true, true), good, () => { asked++; return null; });
+  assert(asked === 1 && /the courier sends it shortly with its file without waiting/.test(r3.note), r3.note);
+  const r4 = check(grants7(true, true), linked, () => { asked++; return null; });
+  assert(asked === 1 && /holds an outside address .* so it waits for the operator's approval/.test(r4.note), "a link in the file: no ticket, it waits: " + r4.note);
+  const r5 = check(grants7(true, true), good, () => "the courier is not installed (DEPLOY, Courier)");
+  assert(/It waits for the operator's approval \(the courier is not installed/.test(r5.note), r5.note);
+  const r6 = check(grants7(true, true), good, () => { asked++; return null; }, true);
+  assert(asked === 1 && /held until this task ends/.test(r6.note), "a held one is ticketed when its task ends, not now: " + r6.note);
+  const r7 = check(grants7(false), good);
+  assert(/will NOT be sent/.test(r7.note) && r7.note.includes("files are switched off for Telegram"), r7.note);
+  assert(!r7.note.includes(", file)"), "the shapes named in a refusal leave the file out while it is off: " + r7.note);
+  const r8 = OB7.outboxRequestCheck("outbox/a.json", raw({ kind: "nope", text: "x" }), grants7(true), 5);
+  assert(r8.note.includes('"telegram" (text, reply_to, file)'), "and name it while it is on: " + r8.note);
+});
+
+Deno.test("files: an approval goes through only for the very bytes its window showed, keeps them in the courier's folder after checking the courier knows a file, and records what was kept", () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_files7_" }).replaceAll("\\", "/");
+  const courier = Deno.makeTempDirSync({ prefix: "prompit_files7c_" }).replaceAll("\\", "/");
+  try {
+    Deno.mkdirSync(joinPath(root, "outbox"));
+    const g = grants7(true);
+    const page = OF7.prepareFile("games/run.html", te7.encode("<canvas></canvas><script>1</script>")) as OF7.PreparedOut;
+    const req = (n: string) => { Deno.writeTextFileSync(joinPath(root, "outbox/" + n), JSON.stringify({ kind: "telegram", text: "play it", file: "games/run.html" })); return OB7.outboxList(root, g, undefined, undefined, () => page).pending.find((p) => p.name === n)!; };
+    const row = req("a.json");
+    assertEquals(row.file, { rel: "games/run.html", kind: "page", name: "run.html", bytes: page.bytes.length, sha256: page.sha256 }, "the row: what goes and its hash");
+    assertEquals(OB7.outboxList(root, g).pending[0].blocked, "its file games/run.html: files cannot be checked here", "no reader handed in: blocked, never waved through");
+    const decide = (shown: string, freeze: (f: OF7.PreparedOut) => { ok: true } | { ok: false; error: string }, read: () => OF7.PreparedOut | { error: string } = () => page) =>
+      OB7.outboxDecide(root, "a.json", "approve", "", g, undefined, row.sha256, undefined, { read, freeze, shown });
+    let froze = 0;
+    const count = (f: OF7.PreparedOut) => { froze++; return OF7.keepFileForCourier(courier, f); };
+    assertEquals(OB7.outboxDecide(root, "a.json", "approve", "", g, undefined, row.sha256).error, "cannot approve: this request names a file, and no file check was handed in");
+    assert(/not the one shown here/.test(decide("0".repeat(64), count).error ?? "") && froze === 0, "another hash: refused, nothing kept");
+    assert(/cannot approve: its file games\/run\.html: it is not there/.test(decide(page.sha256, count, () => ({ error: "it is not there" })).error ?? ""));
+    // The courier installed is older than this PROMPIT: refused, nothing kept.
+    Deno.writeTextFileSync(joinPath(courier, "images.ts"), "// an older courier\nexport async function approvedVideo() {}\n");
+    assert(/older than this PROMPIT's and would send this without its file/.test(decide(page.sha256, count).error ?? "") && !exists7(joinPath(courier, "outbox-files")), "an old courier: refused, nothing kept");
+    // Today's courier: kept under its own hash, and the record names it.
+    Deno.writeTextFileSync(joinPath(courier, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+    const ok = decide(page.sha256, count);
+    assert(ok.ok && ok.summary === `Telegram message (7 chars) with the file games/run.html (sha256 ${page.sha256.slice(0, 16)}, ${page.bytes.length} bytes)`, JSON.stringify(ok));
+    assertEquals(Deno.readFileSync(joinPath(courier, `outbox-files/${page.sha256}.html`)), page.bytes, "exactly the locked page");
+    const rec = JSON.parse(Deno.readTextFileSync(joinPath(root, "outbox/approved/a.json")));
+    assertEquals([rec.file, rec.file_sha256, rec.file_ext, rec.file_bytes, rec.file_name], ["games/run.html", page.sha256, "html", page.bytes.length, "run.html"]);
+    // The courier's own check accepts what PROMPIT kept, under the same name.
+    assert(OF7.courierKnowsFiles(courier) && !OF7.courierKnowsFiles(root), "the marker is in today's courier, and a folder without one is not a courier that knows files");
+  } finally { Deno.removeSync(root, { recursive: true }); Deno.removeSync(courier, { recursive: true }); }
+});
+
+Deno.test("files: PROMPIT's half and the courier's agree: the limits, the folders, the kinds, the name a file goes under, the ticket's name; the link test is NOTIFY_LINK_RE", async () => {
+  assertEquals([OF7.FILES_PER_DAY, OF7.OUTBOX_FILES_DIR, OF7.FILE_TICKETS_DIR, [...OF7.SENT_EXTS]], [CIMG7.FILES_PER_DAY, CIMG7.OUTBOX_FILES_DIR, CIMG7.FILE_TICKETS_DIR, [...CIMG7.DOC_EXTS]]);
+  for (const rel of ["notes/plan.md", "a/über plan.md", "x/.hidden.txt", "games/run.htm", "a/" + "n".repeat(150) + ".csv", "d/data.json"]) {
+    const ext = OF7.fileExtOf(rel)!;
+    const p = OF7.prepareFile(rel, te7.encode("x")) as OF7.PreparedOut;
+    assertEquals(p.name, CIMG7.sentName(rel, ext === "htm" ? "html" : ext), rel);
+  }
+  for (const [project, name, sha] of [["pip", "a.json", "0".repeat(64)], ["p".repeat(80), "reply-1.json", "f".repeat(64)]]) {
+    assertEquals(OF7.fileTicketName(project, name, sha), await CIMG7.fileTicketName(project, name, sha), project.slice(0, 8));
+  }
+  const src = Deno.readTextFileSync(new URL("./prompit_outfiles.ts", import.meta.url));
+  assertEquals(/const LINK_RE = (\/.*\/[a-z]*);/.exec(src)?.[1], String(OB7.NOTIFY_LINK_RE), "the same test for an outside address");
+  assert(Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)).includes("export async function approvedFile("), "the marker PROMPIT looks for is in the courier it ships");
+  // A ticket PROMPIT writes is the one the courier takes.
+  const courier = Deno.makeTempDirSync({ prefix: "prompit_files7t_" }).replaceAll("\\", "/");
+  try {
+    const raw = JSON.stringify({ kind: "telegram", text: "x", file: "notes/plan.md" });
+    const f = OF7.prepareFile("notes/plan.md", te7.encode("# Plan\n")) as OF7.PreparedOut;
+    assert(OF7.writeFileTicket(courier, { project: "pip", name: "a.json", request: te7.encode(raw), f }).ok);
+    assert(OF7.hasFileTicket(courier, "pip", "a.json", te7.encode(raw)) && !OF7.hasFileTicket(courier, "pip", "a.json", te7.encode(raw + " ")));
+    const got = await CIMG7.ruledFile(courier + "/", true, "pip", "a.json", te7.encode(raw), JSON.parse(raw), CIMG7.FILE_CAP_BYTES.telegram, "Telegram", 0);
+    assert(got && got.sha256 === f.sha256, "the courier finds it and the bytes it names");
+  } finally { Deno.removeSync(courier, { recursive: true }); }
+});
+
+Deno.test("files: a channel's goal says how to send a file back only while Files is on for it, within the room the quotes give up for it", () => {
+  for (const kind of ['"message"', '"telegram"', '"email"']) {
+    const s = SUP1285.filesHowTo(kind);
+    assert(s.length <= SUP1285.FILES_HOWTO_ROOM, `${kind}: ${s.length} characters, room for ${SUP1285.FILES_HOWTO_ROOM}`);
+    assert(s.includes(`to the ${kind} request`) && s.includes("5 MB at most") && s.includes("locked frame"), s);
+  }
+  const batch = Number(/export const DISCORD_TASK_BATCH = (\d+)/.exec(Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url)))?.[1] ?? 0);
+  assert(batch >= 5, "VALIDITY: the batch size was found: " + batch);
+  const ids = Array.from({ length: batch }, (_, i) => String(10 ** 19 + i));
+  for (const [name, goal] of [["discord", SUP1285.discordGoal], ["telegram", SUP1285.telegramGoal], ["email", SUP1285.emailGoal]] as const) {
+    const quotes = "Q".repeat(2_400 - SUP1285.IMAGES_HOWTO_ROOM - SUP1285.VIDEOS_HOWTO_ROOM - SUP1285.FILES_HOWTO_ROOM);
+    const all = goal("d".repeat(32), ids, true, quotes, true, true, true);
+    assert(all.includes('"file": "<path of a .txt') && all.endsWith(quotes) && all.length <= GOAL_MAX1253, `${name}: ${all.length} of ${GOAL_MAX1253}`);
+    assert(!goal("d", ids, true, "", true, true, false).includes('"file"'), name + ": nothing about files while they are off");
+  }
+  for (const ch of [SUP1285.DISCORD_CH, SUP1285.TELEGRAM_CH, SUP1285.EMAIL_CH]) assertEquals(typeof ch.files, "function", "each channel says whether its files are on");
+});
+
+Deno.test("files: end to end through the reader: the approve window's read names the hash the approval must give, a fenced file is refused there and in the list, and the approval keeps exactly the locked page", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_files7e_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      mutateState((m) => {
+        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+        m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+          telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, files: true } })!;
+      });
+      assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+      for (const d of ["games", "private", "outbox"]) Deno.mkdirSync(joinPath(root, d), { recursive: true });
+      const game = '<!doctype html><canvas id="c"></canvas><script>c.getContext("2d").fillRect(0,0,9,9)</script>';
+      Deno.writeTextFileSync(joinPath(root, "games/run.html"), game);
+      Deno.writeTextFileSync(joinPath(root, "private/secret.md"), "# secret\n");
+      Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "## PROMPIT-ENFORCE\n- deny-read: private/**\n");
+      const req = (n: string, o: Record<string, unknown>) => Deno.writeTextFileSync(joinPath(root, "outbox/" + n), JSON.stringify({ kind: "telegram", ...o }));
+      req("a.json", { text: "play it", file: "games/run.html" });
+      req("b.json", { text: "no file" });
+      req("c.json", { text: "fenced", file: "private/secret.md" });
+      const look = async (n: string) => { const r = await fileEndpoint7(new Request("http://127.0.0.1/api/outbox/file", { method: "POST", body: JSON.stringify({ project: name, name: n }) })); return { status: r.status, body: await r.json() }; };
+      const a = await look("a.json");
+      const want = OF7.prepareFile("games/run.html", te7.encode(game)) as OF7.PreparedOut;
+      assertEquals([a.status, a.body.kind, a.body.name, a.body.text, a.body.sha256, a.body.bytes], [200, "page", "run.html", game, want.sha256, want.bytes.length], JSON.stringify(a.body).slice(0, 300));
+      assertEquals([(await look("b.json")).status, (await look("b.json")).body.error], [404, "this request names no file"]);
+      const c = await look("c.json");
+      assert(c.status === 400 && /private\/secret\.md/.test(c.body.error), "a file the model may not read is not one it may send, or show: " + JSON.stringify(c.body));
+      // The list reads them through the reader too: the fenced one cannot be approved.
+      const list = await (await listRoute7(new URL("http://127.0.0.1/api/outbox?project=" + encodeURIComponent(name)))).json();
+      const rows = Object.fromEntries((list.pending as { name: string }[]).map((p) => [p.name, p])) as unknown as Record<string, { file?: { kind: string; sha256: string }; blocked?: string; sha256: string }>;
+      assertEquals([rows["a.json"].file?.kind, rows["a.json"].file?.sha256], ["page", want.sha256]);
+      assert(/private\/secret\.md/.test(rows["c.json"].blocked ?? ""), JSON.stringify(rows["c.json"]));
+      // The approval: with another hash refused; with the window's, the locked page is kept, byte for byte.
+      const decide = async (sha: string) => (await decideEndpoint7(new Request("http://127.0.0.1/api/outbox/decide", { method: "POST", body: JSON.stringify({ project: name, name: "a.json", decision: "approve", request_sha256: rows["a.json"].sha256, file_sha256: sha }) }))).json();
+      assert(/not the one shown here/.test((await decide("0".repeat(64))).error ?? ""), "another hash is refused");
+      assert((await decide(a.body.sha256)).ok, "the window's hash goes through");
+      assertEquals(Deno.readFileSync(joinPath(courierDir, `outbox-files/${want.sha256}.html`)), want.bytes);
+      assertEquals(JSON.parse(Deno.readTextFileSync(joinPath(root, "outbox/approved/a.json"))).file_sha256, want.sha256);
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
+Deno.test("files: switching Files on is refused while the installed courier is older than this PROMPIT (it would send the words without the file); off is never refused", () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_files7d_" }).replaceAll("\\", "/");
+  const before = state().deploy ?? null;
+  try {
+    mutateState((m) => { m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir }; });
+    assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder");
+    Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), "// an older courier\n");
+    assert(/press update code first/i.test(filesOnRefusal7(false, true) ?? ""), "on, with an old courier: refused");
+    assertEquals([filesOnRefusal7(true, true), filesOnRefusal7(true, false), filesOnRefusal7(false, false)], [null, null, null], "kept on, turned off, left off");
+    Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+    assertEquals(filesOnRefusal7(false, true), null, "today's courier");
+    // The three save endpoints ask it before anything is saved (SOURCE PIN), and each save carries the switch.
+    const dep = Deno.readTextFileSync(new URL("./prompit_deploy.ts", import.meta.url));
+    assertEquals(dep.split("const filesNo = filesOnRefusal(").length - 1, 3);
+    assert(dep.includes("videos: t.videos === true, files: t.files === true },") && dep.includes("videos: e.videos === true, files: e.files === true,"), "Telegram's and Email's saves keep it");
+  } finally {
+    mutateState((m) => { if (before) m.deploy = before; else delete m.deploy; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
+Deno.test("files (page): each connector's window has a Files switch titled Files with no sentence under it, right after Videos; it opens on what is saved, counts as a change, and Save sends it; OUTBOX says with a file or with a page and the approval names the hash it showed", () => {
+  const ui = pageSource();
+  const fn = v1192Grab(ui, "depFilesField");
+  assert(fn.includes('const f = field("Files");') && !fn.includes("cw-sub") && !fn.includes("cw-aplab") && !/field\("Files", /.test(fn), "the title alone");
+  for (const [label, key] of [["Discord", "files"], ["Telegram", "tg-files"], ["Email", "em-files"]]) {
+    const at = ui.indexOf(`right.appendChild(depFilesField(field, mk, draft, "${label}", "${key}", refresh));`);
+    const vid = ui.lastIndexOf("right.appendChild(depVideosField(", at);
+    assert(at > 0 && vid > 0 && at - vid < 500, label + ": right after Videos");
+  }
+  assert(ui.includes("files: !!d.connectors.discord.files,") && v1192Grab(ui, "depTgSaved").includes("files: !!t.files") && v1192Grab(ui, "depEmSaved").includes("files: !!e.files"), "each window opens on what is saved");
+  assert(v1192Grab(ui, "depConnChanges").includes("if (!!draft.files !== !!saved.files) n++;") && v1192Grab(ui, "depTgSig").includes("f: !!x.files") && v1192Grab(ui, "depEmSig").includes("f: !!x.files"), "a tick is a change to save");
+  assertEquals(ui.split("files: !!draft.files").length - 1, 3, "Save sends it: Discord, Telegram and Email");
+  const decide = v1192Grab(ui, "decideOutbox");
+  assert(decide.includes('await post("/api/outbox/file", { project: t.name, name }).catch(() => null)') && decide.includes("if (doc) req.file_sha256 = doc;") && decide.includes("String(f.text)"), "the approve window reads the file, shows its text, and names its hash");
+  assertEquals(ui.split('line.push(p.file.kind === "page" ? "with a page" : "with a file")').length - 1, 1);
+  assertEquals(ui.split('line.push(h.file.kind === "page" ? "with a page" : "with a file")').length - 1, 1);
 });
 
 /* ---- v12.85: the review's findings (31 October 2026), each held by a test ---- */
@@ -82907,6 +83193,7 @@ Deno.test("vLLM leftovers (2, SOURCE SCAN): no server module cuts text before it
     "prompit_projects.ts retired.dir.slice",                                          // PROMPIT's own folder path
     "prompit_run.ts all.slice",                                                       // a list, inside a redaction
     "prompit_run.ts got.sha256.slice",                                                // a hash
+    "prompit_run.ts got.sha256.slice",                                                // a hash (files out: a file's, as a picture's)
     "prompit_run.ts redactSecrets(all.slice(cap).map((a) => a.rel).join(\",",       // a list, joined whole, then redacted
     "prompit_run.ts sha256HexSync(PROTOCOL_LOOP).slice",                              // a hash
     "prompit_run.ts sha256HexSync(QUICK_SYSTEM).slice",                               // a hash

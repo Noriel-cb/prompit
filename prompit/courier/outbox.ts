@@ -22,6 +22,7 @@
 import { isDiscordKind, receiptPath, stampClaim, NOTIFY_LINK_RE } from "./discord.ts";
 import { isTelegramKind } from "./telegram.ts";
 import { isSlackKind } from "./slack.ts";
+import { namesFile } from "./images.ts";
 
 export interface OutboxRoute {
   /** Absolute path of the project's outbox folder. */
@@ -69,6 +70,8 @@ export function parseApproved(raw: string): { item: Approved } | { error: string
   if ((o.image !== undefined && o.image !== null && o.image !== "") || "image_sha256" in o) return { error: "this request carries an image, which only the Email connector sends (DEPLOY, Email)" };
   // v12.85: a video likewise.
   if ((o.video !== undefined && o.video !== null && o.video !== "") || "video_sha256" in o) return { error: "this request carries a video, which only the Email connector sends (DEPLOY, Email)" };
+  // Files: a file likewise.
+  if (namesFile(o)) return { error: "this request carries a file, which only the Email connector sends (DEPLOY, Email)" };
   const to = (Array.isArray(o.to) ? o.to : [o.to]).map((t) => String(t ?? "").trim().toLowerCase()).filter(Boolean);
   if (!to.length || to.length > 10 || !to.every((t) => EMAIL_RE.test(t))) return { error: "recipients malformed" };
   const subject = String(o.subject ?? "").replace(/[\r\n]+/g, " ").trim().slice(0, 200);
@@ -244,6 +247,8 @@ function autoApprovable(raw: string, auto: string[]): { item: Approved } | null 
   if ((o.image !== undefined && o.image !== null && o.image !== "") || "image_sha256" in o) return null;
   // v12.85: and one that names a video, whatever the route's list says.
   if ((o.video !== undefined && o.video !== null && o.video !== "") || "video_sha256" in o) return null;
+  // Files: and one that names a file.
+  if (namesFile(o)) return null;
   const to = (Array.isArray(o.to) ? o.to : [o.to]).map((t) => String(t ?? "").trim().toLowerCase()).filter(Boolean);
   const ok = new Set(auto.map((a) => a.trim().toLowerCase()));
   if (!to.length || !to.every((t) => ok.has(t))) return null;

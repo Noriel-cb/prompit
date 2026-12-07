@@ -26,7 +26,7 @@
  */
 
 import { discordCandidates, takeImages, approvedImage, ruledImage, namesImage, imageForm, type ImageFetch, type FrozenImage,
-  approvedVideo, namesVideo, DISCORD_VIDEO_MAX_BYTES, type FrozenFile } from "./images.ts";
+  approvedVideo, namesVideo, DISCORD_VIDEO_MAX_BYTES, type FrozenFile, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, isDocExt, type FrozenDoc } from "./images.ts";
 
 export const DISCORD_TEXT_MAX = 1_900;
 /** The same rule as PROMPIT's CONNECTOR_NAME_RE (prompit_state.ts). */
@@ -506,7 +506,9 @@ export interface ConnectorsFile {
   /** `images_auto` (v12.54): a message's image goes by the rule its text goes by, with PROMPIT's ticket. Only with `images`. */
   /** `progress` (v12.70): receipts and status lines go without approval, in the channels the bot reads for a Prop. */
   /** `videos` (v12.85): an APPROVED message may carry one video (images.ts, approvedVideo). Absent = off; no rule sends one. */
-  discord: { enabled: boolean; destinations: DiscordDestination[]; mine_daily_cap: number; images?: true; images_auto?: true; progress?: true; videos?: true };
+  /** `files` (Files): a message may carry one file, which goes the way the message goes (images.ts, approvedFile and
+   *  ruledFile). Absent = off. */
+  discord: { enabled: boolean; destinations: DiscordDestination[]; mine_daily_cap: number; images?: true; images_auto?: true; progress?: true; videos?: true; files?: true };
   routes: DiscordRoute[];
 }
 export type DiscordItem = { kind: "message"; to: string; text: string; reply_to?: string } | { kind: "notify"; text: string };
@@ -530,6 +532,8 @@ export interface DiscordDay {
   auto_done?: string[];
   /** v12.85: videos sent today, every route together (the day's limit is VIDEOS_PER_DAY); optional, as `tests` is. */
   videos?: number;
+  /** Files: files sent today, every route together (the day's limit is FILES_PER_DAY); optional, as `videos` is. */
+  files?: number;
 }
 
 /** How many automatically answered message IDs the courier remembers (v12.33). */
@@ -669,7 +673,7 @@ export function parseConnectorsFile(raw: string): ConnectorsFile | { error: stri
     routes.push({ project: String(r.project ?? "?").slice(0, 60), outbox, allow });
   }
   return {
-    discord: { enabled: d.enabled === true, destinations, mine_daily_cap: Number.isFinite(cap) && cap >= 1 ? Math.min(200, Math.floor(cap)) : 20, ...(d.images === true ? { images: true as const } : {}), ...(d.images === true && d.images_auto === true ? { images_auto: true as const } : {}), ...(d.progress === true ? { progress: true as const } : {}), ...(d.videos === true ? { videos: true as const } : {}) },
+    discord: { enabled: d.enabled === true, destinations, mine_daily_cap: Number.isFinite(cap) && cap >= 1 ? Math.min(200, Math.floor(cap)) : 20, ...(d.images === true ? { images: true as const } : {}), ...(d.images === true && d.images_auto === true ? { images_auto: true as const } : {}), ...(d.progress === true ? { progress: true as const } : {}), ...(d.videos === true ? { videos: true as const } : {}), ...(d.files === true ? { files: true as const } : {}) },
     routes,
   };
 }
@@ -757,7 +761,7 @@ export const discordUpload: DiscordUpload = async (target, body, img) => {
   const token = "token" in target ? target.token : "";
   const scrub = (s: string) => scrubAddresses(token.length >= 20 ? s.split(token).join("<token withheld>") : s);
   // v12.85: what the refusals call the file.
-  const what = img.ext === "webm" ? "video" : "image";
+  const what = img.ext === "webm" ? "video" : isDocExt(img.ext) ? "file" : "image";
   try {
     const form = imageForm({ payload_json: JSON.stringify({ ...body, attachments: [{ id: 0, filename: img.name }] }) }, "files[0]", img);
     const r = "url" in target
@@ -774,7 +778,7 @@ export const discordUpload: DiscordUpload = async (target, body, img) => {
       try { code = Number(JSON.parse(text).code); } catch { /* no body */ }
       // 40005: Discord's "request entity too large"; 50013: the bot may not attach files here.
       if (r.status === 413 || code === 40005) return { ok: false, error: `Discord refused the ${what} as too large for this channel` };
-      if (r.status === 403) return { ok: false, error: `the bot may not post ${what === "video" ? "a video" : "an image"} here: give it Send Messages and Attach Files` + (Number.isFinite(code) ? ` (Discord code ${code})` : "") };
+      if (r.status === 403) return { ok: false, error: `the bot may not post ${what === "image" ? "an image" : `a ${what}`} here: give it Send Messages and Attach Files` + (Number.isFinite(code) ? ` (Discord code ${code})` : "") };
       return { ok: false, error: `Discord answered ${r.status}` + (Number.isFinite(code) ? ` (Discord code ${code})` : "") };
     }
     let id = "";
@@ -862,7 +866,7 @@ export async function deliverDiscord(
     }
   } catch { /* approved/ absent: normal */ }
   // The work: approved Discord requests, then the operator's own notes.
-  const work: { name: string; src: string; claimed: string; o: Record<string, unknown>; auto: boolean; ruled?: { img: FrozenImage; sha256: string } }[] = [];
+  const work: { name: string; src: string; claimed: string; o: Record<string, unknown>; auto: boolean; ruled?: { img: FrozenImage; sha256: string }; ruledDoc?: { file: FrozenDoc; sha256: string } }[] = [];
   try {
     for (const e of Deno.readDirSync(approvedDir)) {
       if (!e.isFile || !nameOk(e.name)) continue;
@@ -898,9 +902,17 @@ export async function deliverDiscord(
           ruled = p.item.kind === "message" && img ? await ruledImage(img.dir, conn.discord.images === true, conn.discord.images_auto === true, route.project, e.name, bytes, o) : null;
           if (!ruled) continue;
         }
+        // Files: a file waits for a person unless it is a MESSAGE, Discord's Files switch is on in this courier's own copy,
+        // and PROMPIT left a ticket for exactly this request (images.ts, ruledFile). Never the words alone.
+        let ruledDoc: { file: FrozenDoc; sha256: string } | null = null;
+        if (namesFile(o)) {
+          const going = work.filter((w) => w.auto && w.ruledDoc).length;
+          ruledDoc = p.item.kind === "message" && img ? await ruledFile(img.dir, conn.discord.files === true, route.project, e.name, bytes, o, FILE_CAP_BYTES.discord, "Discord", (day.files ?? 0) + going) : null;
+          if (!ruledDoc) continue;
+        }
         if (day.auto + work.filter((w) => w.auto).length >= conn.discord.mine_daily_cap) break;
         try { Deno.mkdirSync(approvedDir, { recursive: true }); } catch { /* exists */ }
-        work.push({ name: e.name, src, claimed: `${approvedDir}/${e.name}.sending`, o, auto: true, ...(ruled ? { ruled } : {}) });
+        work.push({ name: e.name, src, claimed: `${approvedDir}/${e.name}.sending`, o, auto: true, ...(ruled ? { ruled } : {}), ...(ruledDoc ? { ruledDoc } : {}) });
       }
     } catch (err) { if (!blocked && !(err instanceof Deno.errors.NotFound)) blocked = `cannot read ${route.outbox}: ${scrubAddresses(err instanceof Error ? err.message : String(err))}`; }
   }
@@ -945,7 +957,17 @@ export async function deliverDiscord(
         : await approvedVideo(img.dir, w.o, conn.discord.videos === true, "Discord", DISCORD_VIDEO_MAX_BYTES, day.videos ?? 0);
       if (got && "error" in got) why = got.error; else if (got) clip = got.video;
     }
-    const attached = pic ?? clip;
+    // Files: the file a MESSAGE carries: by approval, the bytes PROMPIT froze then; by the auto path, only the bytes a ticket
+    // named when the request was taken (ruledDoc). Attached as an image is. A request that names one never goes without it.
+    let doc: FrozenFile | null = null;
+    if (!why && namesFile(w.o)) {
+      const got: { file: FrozenFile } | { error: string } | null = "item" in p && p.item.kind !== "message" ? { error: "a note carries no file: send a message" }
+        : w.auto ? (w.ruledDoc ? { file: w.ruledDoc.file } : { error: "a file goes without the operator's approval only with PROMPIT's ticket" })
+        : !img ? { error: "this courier was not told where approved files are kept" }
+        : await approvedFile(img.dir, w.o, conn.discord.files === true, "Discord", FILE_CAP_BYTES.discord, day.files ?? 0);
+      if (got && "error" in got) why = got.error; else if (got) doc = got.file;
+    }
+    const attached = pic ?? clip ?? doc;
     let outcome: { ok: true; id: string } | { ok: false; retryAfterMs?: number; error: string };
     if (why) outcome = { ok: false, error: why };
     else {
@@ -980,7 +1002,7 @@ export async function deliverDiscord(
     }
     const receipt = {
       ...(w.auto ? { decided: "approve", decided_by: "auto-send", decided_at: now.toISOString() } : {}),
-      courier: { at: now.toISOString(), outcome: outcome.ok ? "sent" : "failed", detail: outcome.ok ? `Discord message ${outcome.id || "(no id)"}` : scrubAddresses(outcome.error), ...(w.ruled ? { image_sha256: w.ruled.sha256, image_by: "rule" } : {}) },
+      courier: { at: now.toISOString(), outcome: outcome.ok ? "sent" : "failed", detail: outcome.ok ? `Discord message ${outcome.id || "(no id)"}` : scrubAddresses(outcome.error), ...(w.ruled ? { image_sha256: w.ruled.sha256, image_by: "rule" } : {}), ...(w.ruledDoc ? { file_sha256: w.ruledDoc.sha256, file_by: "rule" } : {}) },
     };
     try {
       file(outcome.ok ? "sent" : "failed", w.name, w.o, receipt);
@@ -991,7 +1013,7 @@ export async function deliverDiscord(
       else failed.push({ name: w.name, why: `could not file the receipt: ${msg}` });
       continue;
     }
-    if (outcome.ok) { sent.push(w.name); day.sent++; if (w.auto) day.auto++; if (clip) day.videos = (day.videos ?? 0) + 1; day.last_ok = now.toISOString(); }
+    if (outcome.ok) { sent.push(w.name); day.sent++; if (w.auto) day.auto++; if (clip) day.videos = (day.videos ?? 0) + 1; if (doc) day.files = (day.files ?? 0) + 1; day.last_ok = now.toISOString(); }
     else { failed.push({ name: w.name, why: scrubAddresses(outcome.error) }); day.failed++; day.last_error = scrubAddresses(outcome.error); }
   }
   return { sent, failed, stuck, blocked, day };
@@ -2279,6 +2301,8 @@ export function discordStatus(
     ...(conn.discord.images && conn.discord.images_auto ? { images_auto: true } : {}),   // v12.54
     // v12.85: what THIS courier does with videos, and how many it sent today (VIDEOS_PER_DAY at most).
     ...(conn.discord.videos ? { videos: true, videos_today: day.videos ?? 0 } : {}),
+    // Files: what THIS courier does with files, and how many it sent today (FILES_PER_DAY at most).
+    ...(conn.discord.files ? { files: true, files_today: day.files ?? 0 } : {}),
     // v12.70: what THIS courier does with receipts and status lines, and what became of the lines today.
     ...(conn.discord.progress ? { progress: true, status_today: { posted: bot.status?.posted ?? 0, refused: bot.status?.refused ?? 0 }, status_last_refused: bot.status?.last_refused ? scrubAddresses(bot.status.last_refused) : null, status_last_error: bot.status?.last_error ? scrubAddresses(bot.status.last_error) : null } : {}),
     unreadable: permitted.unreadable,
