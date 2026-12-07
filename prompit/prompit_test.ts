@@ -70713,6 +70713,14 @@ Deno.test("record: under a live encode marker the preview port serves PROMPIT's 
         assertEquals([r.status, e.got.took.length, e.got.failed], [status, 0, [words]]);
         PVPREV.dropEncodeMarker(n);
       }
+      // Review: a second result that comes while the first is still being read is 404; the first is the one taken.
+      const slow = encJob1300(dir);
+      let feed!: ReadableStreamDefaultController<Uint8Array>;
+      const firstPost = PVPREV.encodeAnswer(slow.job, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new ReadableStream<Uint8Array>({ start(c) { feed = c; c.enqueue(new Uint8Array([1, 2])); } }), headers: { "content-length": "4" } }));
+      const secondPost = await PVPREV.encodeAnswer(slow.job, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new Uint8Array([9, 9, 9, 9]), headers: { "content-length": "4" } }));
+      feed.enqueue(new Uint8Array([3, 4]));
+      feed.close();
+      assertEquals([secondPost.status, (await firstPost).status, slow.got.took, slow.got.failed], [404, 200, [new Uint8Array([1, 2, 3, 4])], []], "taken once");
       const streamed = encJob1300(dir);
       const n2 = PVPREV.encodeMarker(name, streamed.job);
       const noLength = await PVPREV.encodeAnswer(streamed.job, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new ReadableStream({ start(c) { c.enqueue(new Uint8Array(3)); c.close(); } }) }));
@@ -70778,14 +70786,18 @@ Deno.test("record: the encode run stops its browser at 120 s and at the run's st
   await withProject1237(async ({ name }) => {
     if (!PVPREV.renderBrowserPath()) return;   // the run asks for a browser before anything else; the suite's machine has one
     const job = { page: "<p>x</p>", csp: PV.ENCODE_CSP, frames: [], sound: null, cap: 64 };
-    let seen: { args: string[]; timeout: number; signal?: AbortSignal } | null = null;
+    let seen: { args: string[]; timeout: number; signal?: AbortSignal; opts?: { restricted?: boolean; exe?: string; processes?: number } } | null = null;
     // The browser runs to PROMPIT's 120 s and is stopped: spawnScoped says timedOut.
-    const timed = await PVPREV.runEncodeBrowser(name, job, undefined, (args, _cwd, _in, timeout, signal) => {
-      seen = { args, timeout, signal };
+    const timed = await PVPREV.runEncodeBrowser(name, job, undefined, (args, _cwd, _in, timeout, signal, _cap, opts) => {
+      seen = { args, timeout, signal, opts };
       return Promise.resolve({ code: -1, stdout: "", stderr: "", timedOut: true, flooded: false });
     });
     assertEquals(timed, { ok: false, error: "the encode run did not finish in 120 s" });
     assertEquals(seen!.timeout, 120_000);
+    // Review: the render's scope for this new start of the browser: its job's process cap, and Chrome's own sandbox dropped
+    // only where the Low token is applied (renderPageAt's pairing).
+    assertEquals([seen!.opts?.exe, seen!.opts?.processes], [PVPREV.renderBrowserPath(), RENDER_JOB_PROCESSES], "the render's browser in the render's job");
+    assertEquals(seen!.args.includes("--no-sandbox"), seen!.opts?.restricted === true, "Chrome's own sandbox goes only in exchange for the Low token");
     const nonce = /PROMPIT-render\/(\S+)/.exec(seen!.args.find((a) => a.startsWith("--user-agent=")) ?? "")?.[1] ?? "";
     assert(nonce && seen!.args.some((a) => a.endsWith("/_encode/page")) && !seen!.args.some((a) => /^--(virtual-time-budget|timeout|screenshot|dump-dom)/.test(a)), seen!.args.join(" "));
     const late = await PVPREV.previewListener(name, 8001, new Request("http://127.0.0.1:8001/_encode/result", { method: "POST", body: new Uint8Array(3), headers: { host: "127.0.0.1:8001", "user-agent": PVPREV.RENDER_UA_PREFIX + nonce } }));
@@ -70918,6 +70930,13 @@ Deno.test("record: what stops a recording, each with its reason: the write refus
     assertEquals(why(missing), "sound: clips/none.wav is not a file in the project");
     const odd = await run(spec({ sound: "clips/odd.wav" }));
     assertEquals(why(odd), "sound: clips/odd.wav: it is not a plain speech file (16-bit WAV with nothing else in it): make it again with speech:");
+    // Review: a sound past its cap is refused by its size before a byte of it is read (a sparse file: no disk used).
+    Deno.writeFileSync(joinPath(root, "clips/big.wav"), new Uint8Array(0));
+    Deno.truncateSync(joinPath(root, "clips/big.wav"), PV.RECORD_SOUND_MAX_BYTES + 1);
+    assertEquals(why(await run(spec({ sound: "clips/big.wav" }))), "sound: clips/big.wav is 32.0 MB; 32 MB is the most a recording's sound may be");
+    // Review: a loop folder inside the project would put the frames there: refused before anything is rendered (as a GIF's is).
+    const inside = await PV.recordPage(name, loopDirFor(name), parseEnforce(""), spec(), { refuse: () => null, readRefuse: () => null, render: (() => { throw new Error("rendered"); }) as unknown as typeof PVPREV.renderPageAt });
+    assertEquals(why({ r: inside }), "PROMPIT's loop folder is inside the project, so a recording would be too");
     const fenced = await run(spec(), { fence: 3 });
     assertEquals([why(fenced), fenced.s.renders.length, fenced.s.encodes.length], ["the page asked for private/x.json, which the project's read rules refuse; nothing was recorded", 3, 0], "stops at that frame");
     const failed = await run(spec(), { failFrame: 2 });
@@ -71017,6 +71036,13 @@ Deno.test("record: the PAGE RECORDINGS note fits its room with every sentence on
   assertEquals(run.split("composeLoopProtocol(protoPieces)").length - 1, 1, "VALIDITY: the protocol is composed once");
   assert(run.indexOf("composeLoopProtocol(protoPieces)") < run.indexOf("const recordTick = "), "and before the tick is even read");
   assert(run.includes('const recordTick = mode === "loop" && state().pages_record === true;') && run.includes("const encoderState = recordTick && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;") && run.includes("const recordOffered = encoderState?.ok === true;"), "offered only with the tick, the render's self-test and the encoder's");
+  // Review: a recording goes through this run's own walls: its write refusals (asked before and with the size), the sound
+  // under its read fences, one count for the whole run, its stop and its boundary (SOURCE PIN, as the GIF's context is).
+  const recWire = run.slice(run.indexOf("        ...(recordOffered ? {\n          recordPage: async (ask: RecordRequest) => {"), run.indexOf("        // TRANSCRIPTS (AUD), only when AUD is set up and ticked"));
+  assert(recWire.length > 200 && recWire.length < 1200, "VALIDITY: the recordPage dep was found: " + recWire.length);
+  assert(run.includes("      const recordCounts = { videos: 0, pictures: 0 };") && recWire.includes("project, root, enforce, counts: recordCounts,") &&
+    recWire.includes("refuse: (rel, bytes) => writeRefusal(rel, bytes),") && recWire.includes('readRefuse: guards.pictureReadRefusal("record"),') &&
+    recWire.includes("signal: controller.signal, boundary,") && recWire.includes("if (!r.ok && r.boundary) boundary("), recWire);
 });
 
 Deno.test("record: the tick is opt in, kept only when ticked, audited each way, an alert when turned on; and the page draws it from the answer", async () => {
