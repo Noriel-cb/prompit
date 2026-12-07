@@ -10,7 +10,7 @@ import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
 import { connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
-import { readOutFileWith, FILE_READ_MAX_BYTES, courierKnowsFiles, writeFileTicket, sweepFilesFor, type PreparedOut } from "./prompit_outfiles.ts";
+import { readOutFileWith, readPlainWith, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, type PreparedOut } from "./prompit_outfiles.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
 import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
@@ -1688,15 +1688,25 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // Files: the file a request names, as checkOutbox reads it: fenced and counted once, as before any reader, then read
       // through the reader (with the deny list) and prepared (a text file as it is, a page in its lock). A refusal is the
       // run's, as a picture's is. Nothing is read in this process.
+      // Part B: each file a page packs is one more such read, fenced and counted the same way.
       const runOutboxFile = async (doc: string): Promise<PreparedOut | { error: string }> => {
-        const fenced = readFenceVerdict(enforce, doc, false, root);
-        if (fenced) { boundary("outbox-file", `${doc}: ${fenced.why}`, fenced.immediate); return { error: fenced.why }; }
-        return await readOutFileWith(root, doc, async (abs) => {
-          const real = realRelOf(doc, abs);
+        const fence = (rel: string): string | null => {
+          const fenced = readFenceVerdict(enforce, rel, false, root);
+          if (fenced) { boundary("outbox-file", `${rel}: ${fenced.why}`, fenced.immediate); return fenced.why; }
+          return null;
+        };
+        const bytesOf = (rel: string) => async (abs: string): Promise<{ bytes: Uint8Array } | { error: string }> => {
+          const real = realRelOf(rel, abs);
           const r = await sandboxReadFile(root, real, "bytes", FILE_READ_MAX_BYTES, await readerOpts(true));
           if (r.ok) { const bytes = fromBase64(r.b64); return bytes ? { bytes } : { error: "it could not be read (unreadable reply from the reader)" }; }
-          if (r.refused) return { error: wallRefused("outbox-file", doc, real, r.refused, "all") };
+          if (r.refused) return { error: wallRefused("outbox-file", rel, real, r.refused, "all") };
           return { error: readerFileWords(r) };
+        };
+        const why = fence(doc);
+        if (why) return { error: why };
+        return await readOutFileWith(root, doc, bytesOf(doc), {
+          read: async (rel) => { const w = fence(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },
+          list: async (rel) => { const r = await sandboxList(root, rel, PACK_LIST_MAX, await readerOpts(false)); return r.ok ? r.rows : { error: r.error }; },
         });
       };
       // Read ONCE, before the first cycle. It primes `learned` and the file
@@ -3397,12 +3407,17 @@ export function outboxReads(project: string, root: string, at: string) {
     file: async (doc: string): Promise<PreparedOut | { error: string }> => {
       const why = fencedByName(doc);
       if (why) return { error: why };
-      return await readOutFileWith(root, doc, async (abs) => {
-        const real = realRelIn(root, doc, abs);
+      // Part B: and each file a page packs, the same way.
+      const bytesOf = (rel: string) => async (abs: string): Promise<{ bytes: Uint8Array } | { error: string }> => {
+        const real = realRelIn(root, rel, abs);
         const r = await sandboxReadFile(root, real, "bytes", FILE_READ_MAX_BYTES, await opts());
         if (r.ok) { const bytes = fromBase64(r.b64); return bytes ? { bytes } : { error: "it could not be read (unreadable reply from the reader)" }; }
-        if (r.refused) return { error: refused("outbox-file", doc, real, r.refused) };
+        if (r.refused) return { error: refused("outbox-file", rel, real, r.refused) };
         return { error: readerFileWords(r) };
+      };
+      return await readOutFileWith(root, doc, bytesOf(doc), {
+        read: async (rel) => { const w = fencedByName(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },
+        list: async (rel) => { const r = await sandboxList(root, rel, PACK_LIST_MAX, { deny: null }); return r.ok ? r.rows : { error: r.error }; },
       });
     },
     /** The `reader` figure, once, when any reader started. */

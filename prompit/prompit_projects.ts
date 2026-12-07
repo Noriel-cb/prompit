@@ -203,7 +203,9 @@ export async function outboxFileEndpoint(req: Request): Promise<Response> {
   const got = await reads.file(parsed.item.file);
   reads.done();
   if ("error" in got) return json({ error: `its file ${parsed.item.file}: ${got.error}` }, 400);
-  return json({ ok: true, rel: got.rel, kind: got.kind, name: got.name, bytes: got.bytes.length, sha256: got.sha256, text: got.text, ...(got.link ? { link: true } : {}) });
+  // Part B: and each file packed into a page, with its size, and the text of a script or a style sheet.
+  return json({ ok: true, rel: got.rel, kind: got.kind, name: got.name, bytes: got.bytes.length, sha256: got.sha256, text: got.text, ...(got.link ? { link: true } : {}),
+    ...(got.packed?.length ? { packed: got.packed.map((f) => ({ rel: f.rel, kind: f.kind, bytes: f.bytes, ...(f.text !== undefined ? { text: f.text } : {}) })) } : {}) });
 }
 
 /** Files: the list, with the files its requests name read through the reader first (outboxListEndpoint stays the one

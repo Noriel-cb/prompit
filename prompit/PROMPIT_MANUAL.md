@@ -8479,8 +8479,21 @@ as a **locked page**, PROMPIT's own outer page with no script, holding the Prop'
 that may run its own script, draw and take keys, and nothing more. A locked page cannot load another
 file or anything from the network, move the tab, open a window, show `alert`, `confirm` or
 `prompt`, keep saved data after it is closed, or lock the pointer. A page that loads a file from
-its own folder (a script, a style sheet or a picture beside it) is refused, because that file would
-not go with it: put it inside the page.
+its own folder (a script, a style sheet or a picture beside it) is packed into it first (below).
+
+**A page packed into one page.** When a page's tags load files beside it, PROMPIT packs each of
+them into the page before locking it: a classic `<script src>`, a `<link rel="stylesheet">` (and
+the pictures its own `url(...)` names), an `<img>`, `<audio>`, `<video>` or `<source>`, an icon, and
+`url(...)` in a style. Each becomes part of the page, read through the reader under the project's
+read rules and checked by its first bytes (pictures `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`;
+sound `.mp3`, `.ogg`, `.wav`; video `.webm`), at most 200 files and 18 MB for the page as sent. A
+module script, `srcset`, a frame, `<object>`, `<embed>`, `@import`, any other kind of file, a file
+whose bytes are not what its name says, one outside the project, in `outbox`, `inbox`, `support`,
+`issues` or a folder starting with `.`, or one the read rules fence refuses the whole request, and
+the Prop is told which and why. A packed page holds only what its tags name: what a script loads by
+name while it runs is not in it, and the Prop is told which files in the page's folder were left
+out. OUTBOX says **with a page (N files packed, X MB)**, and APPROVE lists each packed file with its
+size and shows the text of its scripts and style sheets.
 
 ## 9g. Sealed rules and the record a task leaves
 
