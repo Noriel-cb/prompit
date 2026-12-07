@@ -8853,6 +8853,10 @@ Deno.test("GET-purity: every state-changing API route is POST or PUT, because a 
     // probe, safeTarget, a plain file, the cap, the WebM header), for the approval window to play; its own `default-src
     // 'none'` and nosniff. It writes nothing.
     "/api/outbox/video",
+    // Part D (files out): the speech file a pending or held request names, read the same way (outboxSoundRead: readOutMedia
+    // with the read fence as a probe, safeTarget, a plain file, the cap, the WAV header), for the approval window to play;
+    // its own `default-src 'none'` and nosniff. It writes nothing.
+    "/api/outbox/sound",
     "/api/fs/list", "/api/workspace/tree", "/api/workspace/prompit", "/api/chat",
     "/api/chat/sessions", "/api/chat/sessions/cost", "/api/credits", "/api/skills",
     "/api/prefs", "/api/llama/status", "/api/llama/models",
@@ -63741,6 +63745,8 @@ Deno.test({
       assertEquals([parts.rate, parts.data.length], [24000, 3 * len]);
       assertEquals([parts.data[0], parts.data[len], parts.data[2 * len]], ["A".charCodeAt(0), "B".charCodeAt(0), "C".charCodeAt(0)], "the pieces' sound in order");
       assertEquals(new DataView(made.buffer).getUint32(4, true), made.length - 8, "the header's sizes are right");
+      // Speech-wav-strict: the speech file PROMPIT makes is a plain speech file, the only kind that is sent.
+      assert(OF7.plainWav(made, made.length), "the speech made here is a plain speech file");
       assertEquals([r.bytes, r.chars, r.seconds], [made.length, AUD.speakClean(Deno.readTextFileSync(joinPath(proj, "script.md"))).length, 3 * len / 48000]);
       assert(lines.length === 1 && /speaking script\.md \(\d+ characters, 3 pieces, female voice\)/.test(lines[0]) && !lines[0].includes("word word"), "the words are never said: " + lines[0]);
       // (The unload at KEEP LOADED 0 repaints the last one again before the job lets go.)
@@ -67174,11 +67180,13 @@ Deno.test("files: PROMPIT's half and the courier's agree: the limits, the folder
 });
 
 Deno.test("files: a channel's goal says how to send a file back only while Files is on for it, within the room the quotes give up for it", () => {
-  for (const kind of ['"message"', '"telegram"', '"email"']) {
-    const s = SUP1285.filesHowTo(kind);
+  // Re-aimed (Part D): each connector's own cap for a .wav, as videosHowTo names a video's.
+  for (const [kind, cap] of [['"message"', 20], ['"telegram"', 50], ['"email"', 18]] as const) {
+    const s = SUP1285.filesHowTo(kind, cap * 1024 * 1024);
+    assert(s.includes(`or a .wav up to ${cap} MB>`), s);
     assert(s.length <= SUP1285.FILES_HOWTO_ROOM, `${kind}: ${s.length} characters, room for ${SUP1285.FILES_HOWTO_ROOM}`);
     // Re-aimed (Part C): the sentence names the folder; the page's lock (and Part B's packing) is said when a page is sent.
-    assert(s.includes(`to the ${kind} request`) && s.includes("5 MB at most") && s.includes('"folder": "<path of a folder') && s.endsWith("for a zip. A page waits for approval."), s);
+    assert(s.includes(`to the ${kind} request`) && s.includes("5 MB at most") && s.includes('"folder": "<a folder') && s.endsWith("for a zip. A page waits for approval."), s);   // Re-aimed (R2 into D): "path of" gave its room to the page's line
   }
   const batch = Number(/export const DISCORD_TASK_BATCH = (\d+)/.exec(Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url)))?.[1] ?? 0);
   assert(batch >= 5, "VALIDITY: the batch size was found: " + batch);
@@ -67187,7 +67195,7 @@ Deno.test("files: a channel's goal says how to send a file back only while Files
     // Re-aimed (files out, merged with GIF): Files comes after GIFs, and both take their room from the quotes.
     const quotes = "Q".repeat(2_400 - SUP1285.IMAGES_HOWTO_ROOM - SUP1285.VIDEOS_HOWTO_ROOM - SUP1285.GIF_HOWTO_ROOM - SUP1285.FILES_HOWTO_ROOM);
     const all = goal("d".repeat(32), ids, true, quotes, true, true, true, true);
-    assert(all.includes('"file": "<path of a .txt') && all.includes('"gif": "<path of an .html page') && all.endsWith(quotes) && all.length <= GOAL_MAX1253, `${name}: ${all.length} of ${GOAL_MAX1253}`);
+    assert(all.includes('"file": "<a .txt') && all.includes('"gif": "<path of an .html page') && all.endsWith(quotes) && all.length <= GOAL_MAX1253, `${name}: ${all.length} of ${GOAL_MAX1253}`);
     assert(!goal("d", ids, true, "", true, true, true, false).includes('"file"'), name + ": nothing about files while they are off");
   }
   for (const ch of [SUP1285.DISCORD_CH, SUP1285.TELEGRAM_CH, SUP1285.EMAIL_CH]) assertEquals(typeof ch.files, "function", "each channel says whether its files are on");
@@ -67334,7 +67342,7 @@ Deno.test("files (R2): a page, .html or .htm, never goes by a rule whatever the 
   // Whatever called it, no ticket is written for a page; this answers before the courier's folder is looked at.
   assertEquals(fileTicketFor7("K7", "/nowhere", "a.json", raw(pages[0]), page), "a page always waits for the operator's approval");
   // The channel's goal says it.
-  for (const kind of ['"message"', '"telegram"', '"email"']) assert(SUP1285.filesHowTo(kind).endsWith(" A page waits for approval."), kind);   // Re-aimed (Part C): the folder's words took the lock's room
+  for (const kind of ['"message"', '"telegram"', '"email"']) assert(SUP1285.filesHowTo(kind, 50 * 1024 * 1024).endsWith(" A page waits for approval."), kind);   // Re-aimed (Part C): the folder's words took the lock's room
 });
 
 Deno.test("files (R2): a page held by hand (an older PROMPIT's hold) is released when its task ends but gets no ticket and waits; a text file held beside it goes", async () => {
@@ -67410,6 +67418,13 @@ Deno.test("files (review A-F2): while the installed courier does not know a file
     // Part C: a folder too, which a courier that knows files but not folders would leave out the same way.
     const folderReq = JSON.stringify({ kind: "telegram", text: "t", folder: "reports" });
     assertEquals([OF7.fileWriteRefusal(folderReq, old), OF7.fileWriteRefusal(folderReq, now)], [OF7.FILE_OLD_COURIER, null]);
+    // Part D: and a speech file, which a courier that knows files and folders but not a .wav would leave out the same way.
+    const mid = tmp1253("filemid");
+    try {
+      Deno.writeTextFileSync(joinPath(mid, "images.ts"), "export async function approvedFile() {}\nexport function docRefOf() {}\n");
+      const wavReq = JSON.stringify({ kind: "telegram", text: "t", file: "speech/a.wav" });
+      assertEquals([OF7.fileWriteRefusal(wavReq, mid), OF7.fileWriteRefusal(wavReq, now)], [OF7.FILE_OLD_COURIER, null]);
+    } finally { Deno.removeSync(mid, { recursive: true }); }
     // As the courier reads a request, not as PROMPIT's parse does: an escaped key, a file PROMPIT refuses (a script, beside an
     // image, on Slack or a note) and a byte-order mark all hand it a `file`, so an old courier would send each one's words alone.
     for (const raw of ['{"kind":"telegram","text":"t","\\u0066ile":"a.md"}', JSON.stringify({ kind: "telegram", text: "t", file: "a.js" }),
@@ -67606,14 +67621,16 @@ Deno.test("files: the file is read only through the reader and inside the projec
     assertEquals(await OF7.readOutFileWith(root, "notes/plan.md", () => Promise.resolve({ error: "refused by the reader" })), { error: "refused by the reader" }, "the reader's refusal is the answer");
   } finally { Deno.removeSync(root, { recursive: true }); }
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
-  const fn = run.slice(run.indexOf("const runOutboxFile = async (doc: string)"), run.indexOf("// Read ONCE, before the first cycle."));
+  // Re-aimed (Part D): runOutboxFile also takes the request, its grants and whether it is held (a speech file by rule).
+  const fn = run.slice(run.indexOf("const runOutboxFile = async (doc: string, content?: string, grants?: ConnectorGrants, held?: boolean)"), run.indexOf("// Read ONCE, before the first cycle."));
   // Re-aimed (Part B): one fence and one reader read for the page and for each file it packs.
   const iF = fn.indexOf("const fenced = readFenceVerdict(enforce, rel, false, root);"), iB = fn.indexOf('if (fenced) { boundary("outbox-file", `${rel}: ${fenced.why}`, fenced.immediate); return fenced.why; }');
   const iR = fn.indexOf('sandboxReadFile(root, real, "bytes", FILE_READ_MAX_BYTES, await readerOpts(true))'), iW = fn.indexOf('wallRefused("outbox-file", rel, real, r.refused, "all")');
   // Re-aimed (Part C): a folder ("reports/") is fenced by its own path.
   const iD = fn.indexOf('const why = fence(doc.replace(/\\/$/, ""));'), iP = fn.indexOf("read: async (rel) => { const w = fence(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },");
   assert(fn.length > 100 && iF > 0 && iB > iF && iR > iB && iW > iR && iD > iW && iP > iD, "the fence, then the reach (bait stops the run), then the reader with the deny list, its refusal charged; the page and each packed file: " + [iF, iB, iR, iW, iD, iP].join(","));
-  assert(run.includes("const dgot: PreparedOut | { error: string } = wants.doc !== null ? await runOutboxFile(wants.doc) : "), "checkOutbox reads the file between its two passes");
+  // Re-aimed (Part D): with the request, its grants and whether it is held.
+  assert(run.includes("const dgot: PreparedOut | { error: string } = wants.doc !== null ? await runOutboxFile(wants.doc, content, grants, held) : "), "checkOutbox reads the file between its two passes");
 });
 
 /* ---- Files, Part B: a page that loads files beside it is packed into one page ---- */
@@ -68154,7 +68171,8 @@ Deno.test("office in: no new sentence anywhere: the protocol and every channel g
   // SHA-256 of each, measured on the code this change started from (main a9398a5).
   assertEquals(await Promise.all(protos.map(hex)), ["04e79215c2ba5ee7e07c14e1ea36e91b29622a794c40c51ab2307e55b98774ae", "ed756292adc60b37dee16b7f736c9aee6fdc6cacf72cb575e0b8a2c5ac109c78", "e4a3325e4398650c263db4513ddf37cb4ca5df8176d25dbdf6f45cb37392d4e6", "aa2152a48d1ed9991a134df0cc2be3be7c8857ac52c58afe6bef41fffe4c6e45"], "the protocol");
   // Re-measured (PR 29, Prop: Send a folder as a zip): its Files sentence changes the goals with every switch on.
-  assertEquals(await Promise.all(goals.map(hex)), ["97357870acd21974fd4898011ed61e606977d9a02ac888507ea404111a1931a6", "9f899b87a77acafafb6e636af3b8837225017f0c867f5c75e2a65ced219fe060", "f39cc1e4919b5b910b28d060c067a743713459dfa97ca873b4a23bc7af415ed7"], "the goals, every switch on");
+  // Re-measured (PR 30, Prop: Send a speech file): its speech sentence changes the goals with every switch on.
+  assertEquals(await Promise.all(goals.map(hex)), ["e514b2248504875c9ea4e0c4c802eb247e39729c6f2c789e5d4811b028a0a767", "43af7a643f3afad3de31f229e02149adf274f90bd3a813f38eaef1a90250855a", "cd2589a6fdf68d8c8067f393863eaabd2ce7fdf47b2a6be630a0776979778733"], "the goals, every switch on");
   for (const t of [...protos, ...goals]) assert(!/Word|PowerPoint|docx|pptx/.test(t), t);
 });
 
@@ -68428,7 +68446,7 @@ Deno.test("files (folder): the run fences the folder and each folder in it befor
   const reads = run.slice(run.indexOf("export function outboxReads("), run.indexOf("export type OutboxReads"));
   assert(reads.includes('const why = fencedByName(doc.replace(/\\/$/, ""));') && reads.includes("list: async (rel) => { const w = fencedByName(rel); if (w) return { error: w };"), "outside a run, the same");
   const rel = run.slice(run.indexOf("export async function releaseFiles("), run.indexOf("/** The Prop task `taskId` ended with `stop`"));
-  assert(rel.includes('const doc = "item" in parsed ? docOf(parsed.item) : undefined;') && rel.includes('got.kind === "folder" && videoOverCap(parsed.item, got.bytes.length)'), "a held folder is read and held to its connector's cap");
+  assert(rel.includes('const doc = "item" in parsed ? docOf(parsed.item) : undefined;') && rel.includes('capped(got) && videoOverCap(parsed.item, outSize(got))'), "a held folder is read and held to its connector's cap");
 });
 
 Deno.test("files (folder, page): the row says with a folder, how many files and how large; the approve window lists every file with its size and a text file's text, as text, and the approval names the manifest", () => {
@@ -68444,6 +68462,454 @@ Deno.test("files (folder, page): the row says with a folder, how many files and 
   const decide = v1192Grab(ui, "decideOutbox");
   assert(decide.includes("} else if (item.file || item.folder) {") && decide.includes('(!item.folder || typeof r.data.manifest === "string")') && decide.includes("doc = item.folder ? f.manifest : f.sha256;") && decide.includes("folderWords(f.entries)"), "the window reads the folder, lists it, and names the manifest");
   assertEquals(ui.split("line.push(fileRowWords(").length - 1, 2, "the waiting rows and the held ones");
+});
+
+import * as PROJ_SOUND9 from "./prompit_projects.ts";
+import { wavHeader as wavHeader9, pcm16Fmt as pcm16Fmt9, normalizeWavParts as normalizeWavParts9, WavJoiner as WavJoiner9 } from "./prompit_audio.ts";
+/* ---- Part D: one speech file ---- */
+
+// Re-aimed (speech-wav-strict): a speech file of `n` bytes (n even) in the plain layout PROMPIT's own speech files have
+// (wavHeader(pcm16Fmt(1, 16000)), one data block to the end), its samples a pattern.
+function wav9(n: number): Uint8Array {
+  const b = new Uint8Array(n);
+  b.set(wavHeader9(pcm16Fmt9(1, 16_000), n - 44), 0);
+  for (let i = 44; i < n; i++) b[i] = i % 251;
+  return b;
+}
+
+Deno.test({
+  name: "files (speech): the reader's piece answers up to 4 MiB of a file from a byte, with its size, and refuses what a read refuses, a start past the end and a piece over its constant",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const src = Deno.readTextFileSync(new URL("./prompit_reader.ts", import.meta.url));
+    const m = /\nconst PIECE_MAX_BYTES = 4 \* 1024 \* 1024;\n/.exec(src);
+    assert(m && OBWSB.READER_PIECE_MAX_BYTES === 4 * 1024 * 1024, "one constant on both sides");
+    const root = Deno.makeTempDirSync({ prefix: "prompit_piece9_" }).replaceAll("\\", "/");
+    try {
+      assert(rw1Fixture(root), "VALIDITY: this machine made the folder links");
+      const bytes = wav9(9 * 1024 * 1024 + 7);
+      Deno.mkdirSync(`${root}/speech`);
+      Deno.writeFileSync(`${root}/speech/a.wav`, bytes);
+      Deno.writeFileSync(`${root}/private/a.wav`, wav9(100));
+      Deno.writeFileSync(`${root}/locked/a.wav`, wav9(100));
+      Deno.writeFileSync(`${root}/.env`, wav9(100));
+      const deny = rw2Deny(root);
+      const MAX = OBWSB.READER_PIECE_MAX_BYTES;
+      const a = await OBWSB.sandboxPiece(root, "speech/a.wav", 0, MAX, { deny });
+      const b = await OBWSB.sandboxPiece(root, "speech/a.wav", 2 * MAX, MAX, { deny });
+      assert(a.ok && b.ok, JSON.stringify([a, b]).slice(0, 200));
+      assertEquals([a.size, a.bytes.length, b.size, b.bytes.length], [bytes.length, MAX, bytes.length, bytes.length - 2 * MAX], "a whole piece, then the last, shorter one");
+      assertEquals([a.bytes, b.bytes], [bytes.subarray(0, MAX), bytes.subarray(2 * MAX)]);
+      const raw = await obwRaw(root, { op: "piece", rel: "speech/a.wav", at: 5, maxBytes: 3, content: true }, deny);
+      assertEquals([Object.keys(raw).sort(), raw.at, raw.size, atob(String(raw.b64)).length], [["at", "b64", "ok", "size"], 5, bytes.length, 3], "no field but these");
+      const why = async (rel: string, at = 0, max = MAX, list: string[] | null = deny) => {
+        const r = await OBWSB.sandboxPiece(root, rel, at, max, { deny: list });
+        assert(!r.ok, rel + ": " + JSON.stringify(r).slice(0, 200));
+        return [r.error, Object.keys(r).filter((k) => k !== "ok" && k !== "error").map((k) => `${k}=${(r as unknown as Record<string, unknown>)[k]}`).join(" ")];
+      };
+      assertEquals((await why("speech/a.wav", bytes.length))[0], `a piece starts past the file's end (${bytes.length} bytes)`);
+      assertEquals((await why("speech/a.wav", -1))[0], "a piece starts at a byte of the file");
+      assertEquals((await why("speech/a.wav", 0, MAX + 1))[0], `a piece is 1 to ${MAX} bytes`, "never more than one reply carries");
+      assertEquals((await why("speech/a.wav", 0, 0))[0], `a piece is 1 to ${MAX} bytes`);
+      assertEquals((await why("speech/none.wav"))[1], "missing=true");
+      assertEquals((await why("l/a.wav", 0, MAX, null))[1], "refused=link", "a link on the way");
+      assertEquals((await why("../a.wav"))[1], "refused=lexical", "a path out of the project");
+      assertEquals((await why(".env"))[1], "refused=credential", "a credential name");
+      assertEquals((await why("private/a.wav"))[1], "refused=runtime", "a file on the deny list");
+      assert((await OBWSB.sandboxPiece(root, "private/a.wav", 0, MAX, { deny: null })).ok, "VALIDITY: the deny list is what refused it");
+    } finally { Deno.removeSync(root, { recursive: true }); }
+  },
+});
+
+Deno.test("files (speech): pieces are kept only when each says the digest's size and together they hash to the digest's SHA-256; a file changed between two pieces is not kept", async () => {
+  const bytes = wav9(10_000);
+  const sha = sha256HexBytes(bytes);
+  const piecer = (src: (call: number) => Uint8Array) => { let call = 0; return (at: number, n: number) => { const b = src(call++); return Promise.resolve({ bytes: b.slice(at, at + n), size: b.length }); }; };
+  const ok = await OF7.assemblePieces(bytes.length, sha, 4096, piecer(() => bytes));
+  assert("bytes" in ok && sha256HexBytes(ok.bytes) === sha);
+  const changed = wav9(10_000); changed[9_000] ^= 1;
+  assertEquals(await OF7.assemblePieces(bytes.length, sha, 4096, piecer((c) => c < 2 ? bytes : changed)), { error: "it changed while it was read" }, "the same size, other bytes in the last piece");
+  assertEquals(await OF7.assemblePieces(bytes.length, sha, 4096, piecer((c) => c < 1 ? bytes : wav9(12_000))), { error: "it changed while it was read" }, "the file grew between two pieces");
+  assertEquals(await OF7.assemblePieces(bytes.length, sha, 4096, () => Promise.resolve({ error: "the runtime refused speech/a.wav" })), { error: "the runtime refused speech/a.wav" });
+  assertEquals(await OF7.assemblePieces(bytes.length, sha, 4096, (at) => Promise.resolve({ bytes: bytes.slice(at, at + 8192), size: bytes.length })), { error: "it changed while it was read" }, "a piece longer than asked");
+  assertEquals(await OF7.assemblePieces(0, sha, 4096, piecer(() => bytes)), { error: "it could not be read in pieces" });
+});
+
+Deno.test("files (speech): a .wav file is a file; the Prop is told its size and the cap when it is over its connector's, the row says with a sound file, and the approval needs the bytes read in full with the hash the window played", () => {
+  const p = (o: Record<string, unknown>) => OB7.parseOutboxItem(JSON.stringify(o));
+  assert("item" in p({ kind: "telegram", text: "t", file: "speech/a.wav" }) && "item" in p({ kind: "telegram", text: "t", file: "speech/A.WAV" }));
+  assertEquals(OB7.outboxGrantVerdict((p({ kind: "telegram", text: "t", file: "speech/a.wav" }) as { item: OB7.OutboxItem }).item, grants7(false)), "files are switched off for Telegram (DEPLOY, Telegram)");
+  const digested = (size: number) => OF7.preparedSound("speech/a.wav", size, "a".repeat(64));
+  for (const [kind, mb, o] of [["telegram", 50, { kind: "telegram", text: "hi" }], ["message", 20, { kind: "message", to: "me", text: "hi" }], ["email", 18, { kind: "email", to: ["owner@gmail.com"], subject: "s", body: "hi" }]] as const) {
+    const raw = JSON.stringify({ ...o, file: "speech/a.wav" });
+    const fine = OB7.outboxRequestCheck("outbox/a.json", raw, grants7(true), 5, false, undefined, undefined, undefined, undefined, { read: () => digested(mb * 1024 * 1024) });
+    assert(/waiting for the operator's approval/.test(fine.note) && fine.note.includes(`${mb}.0 MB`), kind + ": " + fine.note);
+    const no = OB7.outboxRequestCheck("outbox/a.json", raw, grants7(true), 5, false, undefined, undefined, undefined, undefined, { read: () => digested(mb * 1024 * 1024 + 1) });
+    assert(no.note.startsWith(`[OUTBOX outbox/a.json will NOT be sent: its file speech/a.wav: it is ${mb}.0 MB;`) && no.note.includes(`Name one WAV sound file (.wav) in this project, ${mb}.0 MB at most for`), kind + ": " + no.note);
+  }
+  // By rule, written straight into outbox/: no bytes read means no ticket, and it waits with the reason.
+  const asked: string[] = [];
+  const r = OB7.outboxRequestCheck("outbox/a.json", JSON.stringify({ kind: "telegram", text: "hi", file: "speech/a.wav" }), grants7(true, true), 5, false, undefined, undefined, undefined, undefined,
+    { read: () => OF7.preparedSound("speech/a.wav", 100, "a".repeat(64), { error: "the runtime refused speech/a.wav" }), byRule: (f) => { asked.push(f.unread ?? ""); return f.unread ?? null; } });
+  assert(/It waits for the operator's approval \(the runtime refused speech\/a\.wav\)/.test(r.note), r.note);
+  // The row and the approval.
+  const root = Deno.makeTempDirSync({ prefix: "prompit_speech9_" }).replaceAll("\\", "/");
+  try {
+    Deno.mkdirSync(joinPath(root, "outbox"));
+    Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), JSON.stringify({ kind: "telegram", text: "hi", file: "speech/a.wav" }));
+    const g = grants7(true);
+    const row = OB7.outboxList(root, g, undefined, undefined, undefined, () => digested(2048)).pending[0];
+    assertEquals(row.file, { rel: "speech/a.wav", kind: "sound", name: "a.wav", bytes: 2048, sha256: "a".repeat(64) });
+    const over = OB7.outboxList(root, g, undefined, undefined, undefined, () => digested(50 * 1024 * 1024 + 1)).pending[0];
+    assert(over.blocked?.startsWith("its file speech/a.wav: it is 50.0 MB; Telegram takes 50.0 MB at most") && !over.file, JSON.stringify(over));
+    const whole = wav9(2048);
+    const full = OF7.preparedSound("speech/a.wav", whole.length, sha256HexBytes(whole), whole);
+    const decide = (shown: string, read: () => OF7.PreparedOut | { error: string }) =>
+      OB7.outboxDecide(root, "a.json", "approve", "", g, undefined, row.sha256, undefined, { read, freeze: () => ({ ok: true }), shown });
+    assertEquals(decide(full.sha256, () => digested(2048)).error, "cannot approve: the sound file is not the one shown here (it changed since it was opened, or was not opened yet). Look at it again, then approve");
+    assertEquals(decide("a".repeat(64), () => digested(2048)).error, "cannot approve: its file speech/a.wav: it was not read in full for this approval", "a digest alone never approves");
+    assert(/the sound file is not the one shown here/.test(decide("b".repeat(64), () => full).error ?? ""), "another hash than the window played");
+    const done = decide(full.sha256, () => full);
+    assert(done.ok, JSON.stringify(done));
+    const rec = JSON.parse(Deno.readTextFileSync(joinPath(root, "outbox/approved/a.json")));
+    assertEquals([rec.file, rec.file_sha256, rec.file_ext, rec.file_bytes, rec.file_name], ["speech/a.wav", full.sha256, "wav", 2048, "a.wav"]);
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("files (speech): end to end through the reader: a WAV is checked by its bytes, a fake, a link, an empty and a fenced one are refused; the window plays the bytes the approval names; a held reply goes by the rule with the pieces' bytes, a copied one waits, and an older courier gets none", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_speech9e_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      mutateState((m) => {
+        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+        m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+          telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, auto_send: true, files: true } })!;
+      });
+      assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+      for (const d of ["speech", "private", "outbox"]) Deno.mkdirSync(joinPath(root, d), { recursive: true });
+      const big = wav9(10 * 1024 * 1024);
+      Deno.writeFileSync(joinPath(root, "speech/a.wav"), big);
+      Deno.writeTextFileSync(joinPath(root, "speech/fake.wav"), "MZ not a sound");
+      Deno.writeFileSync(joinPath(root, "speech/empty.wav"), new Uint8Array(0));
+      Deno.writeFileSync(joinPath(root, "private/s.wav"), wav9(100));
+      let linked = false;
+      try { Deno.symlinkSync(joinPath(root, "speech/a.wav"), joinPath(root, "speech/l.wav")); linked = true; } catch { /* no privilege (Windows, os error 1314) */ }
+      Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "## PROMPIT-ENFORCE\n- deny-read: private/**\n");
+      const reads = RUN8.outboxReads(name, root, "a test");
+      const got = await reads.file("speech/a.wav");
+      assert(!("error" in got) && got.kind === "sound" && got.size === big.length && got.sha256 === sha256HexBytes(big) && got.bytes.length === 0, "checked by its digest, no bytes: " + JSON.stringify(got).slice(0, 200));
+      const t0 = performance.now();
+      const all = await reads.file("speech/a.wav", true);
+      const ms = performance.now() - t0;
+      assert(!("error" in all) && OF7.outWhole(all) && sha256HexBytes(all.bytes) === sha256HexBytes(big), "in pieces, the very bytes");
+      assert(ms < 60_000, `10 MB in pieces took ${Math.round(ms)} ms`);
+      // Re-aimed (speech-wav-strict): the words for any .wav that is not a plain speech file.
+      assertEquals(await reads.file("speech/fake.wav"), { error: OF7.PLAIN_WAV_WORDS });
+      assertEquals(await reads.file("speech/empty.wav"), { error: "it is empty" });
+      assert("error" in await reads.file("private/s.wav"), "fenced");
+      Deno.writeFileSync(joinPath(root, "speech/over.wav"), wav9(64));
+      Deno.truncateSync(joinPath(root, "speech/over.wav"), 50 * 1024 * 1024 + 1);
+      assertEquals(await reads.file("speech/over.wav"), { error: "it is 50.0 MB; a sound file may be 50.0 MB at most" }, "the most any connector carries, before a byte is read");
+      assertEquals(RUN8.fileTicketFor(name, root, "x.json", "{}", OF7.preparedSound("speech/a.wav", 10, "a".repeat(64), { error: "the runtime refused speech/a.wav" })), "the runtime refused speech/a.wav", "no ticket without the bytes");
+      if (linked) { const l = await reads.file("speech/l.wav"); assert("error" in l && /^it is not a (plain file|file inside this project)$/.test(l.error), JSON.stringify(l)); }
+      reads.done();
+      // The window plays the bytes; the approval names their hash; a change after that refuses it.
+      const req = (text: string) => JSON.stringify({ kind: "telegram", text, file: "speech/a.wav" });
+      Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), req("hear this"));
+      const play = await PROJ_SOUND9.outboxSoundEndpoint(new URL(`http://127.0.0.1/api/outbox/sound?project=${encodeURIComponent(name)}&name=a.json`));
+      assertEquals([play.status, play.headers.get("content-type"), play.headers.get("x-prompit-sound-sha256")], [200, "audio/wav", sha256HexBytes(big)]);
+      assertEquals(new Uint8Array(await play.arrayBuffer()), big);
+      const list = await (await listRoute7(new URL("http://127.0.0.1/api/outbox?project=" + encodeURIComponent(name)))).json();
+      const row = (list.pending as { name: string; sha256: string; auto?: true; file?: { kind: string; bytes: number } }[]).find((p) => p.name === "a.json")!;
+      assertEquals([row.file?.kind, row.file?.bytes, row.auto], ["sound", big.length, undefined], "copied into outbox/ with no ticket: it waits for a person");
+      const decide = async (sha: string) => (await decideEndpoint7(new Request("http://127.0.0.1/api/outbox/decide", { method: "POST", body: JSON.stringify({ project: name, name: "a.json", decision: "approve", request_sha256: row.sha256, file_sha256: sha }) }))).json();
+      const changed = big.slice(); changed[500] ^= 1;
+      Deno.writeFileSync(joinPath(root, "speech/a.wav"), changed);
+      assert(/the sound file is not the one shown here/.test((await decide(sha256HexBytes(big))).error ?? ""), "changed after the window played it");
+      Deno.writeFileSync(joinPath(root, "speech/a.wav"), big);
+      assert((await decide(sha256HexBytes(big))).ok);
+      assertEquals(Deno.readFileSync(joinPath(courierDir, `outbox-files/${sha256HexBytes(big)}.wav`)), big, "the approved bytes, kept");
+      // By the operator's rule when the task ends: the pieces' bytes, frozen and ticketed.
+      Deno.removeSync(joinPath(courierDir, `outbox-files/${sha256HexBytes(big)}.wav`));
+      holdOutboxRequest(name, 4, "h.json", req("by rule"));
+      assertEquals(await finishHeldOutbox(name, 4, "done_unverified"), { held: 1, released: 1, kept: 0 });
+      assert(OF7.hasFileTicket(courierDir, name, "h.json", Deno.readFileSync(joinPath(root, "outbox/h.json"))), "ticketed");
+      assertEquals(Deno.readFileSync(joinPath(courierDir, `outbox-files/${sha256HexBytes(big)}.wav`)), big, "frozen with the digest's hash");
+      const hraw = Deno.readFileSync(joinPath(root, "outbox/h.json"));
+      const ruled = await CIMG7.ruledFile(courierDir + "/", true, name, "h.json", hraw, JSON.parse(new TextDecoder().decode(hraw)), CIMG7.FILE_CAP_BYTES.telegram, "Telegram", 0);
+      assert(ruled && ruled.file.name === "a.wav" && ruled.file.ext === "wav", "the courier finds it");
+      // A courier from before speech files: no ticket, it waits (its words never go alone).
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), "// a courier from before speech files\nexport async function approvedFile() {}\nexport function docRefOf() {}\n");
+      assert(!OF7.courierKnowsFiles(courierDir));
+      holdOutboxRequest(name, 5, "o.json", req("again"));
+      // Re-aimed (review A-F2, merged in): it is not even put into outbox/, where that courier's rule would take it; it stays held.
+      assertEquals(await finishHeldOutbox(name, 5, "done_unverified"), { held: 1, released: 0, kept: 1 });
+      assert(!exists7(joinPath(root, "outbox/o.json")), "not where the old courier looks");
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
+Deno.test("files (speech, review D-1): a request put into outbox/ by hand that names a speech file the project's rules fence: the window cannot play it, APPROVE is refused, and nothing is kept for the courier", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_speech9f_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      mutateState((m) => {
+        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+        m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+          telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, files: true } })!;
+      });
+      assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+      for (const d of ["speech", "private", "outbox"]) Deno.mkdirSync(joinPath(root, d), { recursive: true });
+      const open = wav9(100), secret = wav9(120);
+      Deno.writeFileSync(joinPath(root, "speech/a.wav"), open);
+      Deno.writeFileSync(joinPath(root, "private/s.wav"), secret);
+      Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "## PROMPIT-ENFORCE\n- deny-read: private/**\n");
+      const req = (file: string) => JSON.stringify({ kind: "telegram", text: "hear this", file });
+      Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), req("speech/a.wav"));
+      Deno.writeTextFileSync(joinPath(root, "outbox/s.json"), req("private/s.wav"));
+      const play = async (n: string) => { const r = await PROJ_SOUND9.outboxSoundEndpoint(new URL(`http://127.0.0.1/api/outbox/sound?project=${encodeURIComponent(name)}&name=${n}`)); return { status: r.status, body: r.status === 200 ? new Uint8Array(await r.arrayBuffer()) : await r.json() }; };
+      const list = await (await listRoute7(new URL("http://127.0.0.1/api/outbox?project=" + encodeURIComponent(name)))).json();
+      const shaOf = (n: string) => (list.pending as { name: string; sha256: string }[]).find((p) => p.name === n)!.sha256;
+      const decide = async (n: string, sha: string) => (await decideEndpoint7(new Request("http://127.0.0.1/api/outbox/decide", { method: "POST", body: JSON.stringify({ project: name, name: n, decision: "approve", request_sha256: shaOf(n), file_sha256: sha }) }))).json();
+      const kept = () => exists7(joinPath(courierDir, "outbox-files")) ? [...Deno.readDirSync(joinPath(courierDir, "outbox-files"))].map((e) => e.name).filter((x) => x.endsWith(".wav")).sort() : [];
+      // The fenced one: never played, never approved, never kept.
+      const s = await play("s.json");
+      assert(s.status === 400 && /private\/s\.wav/.test(String(s.body.error)), "the window cannot play it: " + JSON.stringify(s.body).slice(0, 300));
+      assert(!(await decide("s.json", sha256HexBytes(secret))).ok, "APPROVE, with the very hash, is refused");
+      assertEquals(kept(), [], "nothing is kept for the courier");
+      assert(exists7(joinPath(root, "outbox/s.json")), "the request still waits");
+      // VALIDITY: the open one beside it plays, and its approval keeps its bytes.
+      const a = await play("a.json");
+      assertEquals([a.status, a.body], [200, open]);
+      assert((await decide("a.json", sha256HexBytes(open))).ok);
+      assertEquals(kept(), [`${sha256HexBytes(open)}.wav`]);
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
+/* ---- Speech-wav-strict (7 December 2026): a speech file goes only as a plain 16-bit WAV ---- */
+/** A plain speech file built byte by byte (not with PROMPIT's writer): 1 or 2 channels, 16-bit PCM, `data` bytes. */
+function plainWavS(channels: number, rate: number, data: number): Uint8Array {
+  const b = new Uint8Array(44 + data), dv = new DataView(b.buffer);
+  b.set(te7.encode("RIFF"), 0); dv.setUint32(4, 36 + data, true); b.set(te7.encode("WAVEfmt "), 8); dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); dv.setUint16(22, channels, true); dv.setUint32(24, rate, true); dv.setUint32(28, rate * channels * 2, true);
+  dv.setUint16(32, channels * 2, true); dv.setUint16(34, 16, true); b.set(te7.encode("data"), 36); dv.setUint32(40, data, true);
+  for (let i = 44; i < b.length; i++) b[i] = i % 251;
+  return b;
+}
+/** The brief's cases: each a file, and whether it may go. One table, run through PROMPIT and the courier alike. */
+function plainWavCasesS(): [string, Uint8Array, boolean][] {
+  const set = (b: Uint8Array, f: (dv: DataView) => void) => { const c = b.slice(); f(new DataView(c.buffer)); return c; };
+  const ok = plainWavS(1, 16_000, 400);
+  const join = (...parts: Uint8Array[]) => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
+  // fmt of 18 bytes (cbSize 0): the same sound, a longer block.
+  const fmt18 = (() => { const d = ok.subarray(44); const h = new Uint8Array(46); h.set(ok.subarray(0, 36)); const dv = new DataView(h.buffer); dv.setUint32(4, 38 + d.length, true); dv.setUint32(16, 18, true); h.set(te7.encode("data"), 38); dv.setUint32(42, d.length, true); return join(h, d); })();
+  const list = (() => { const chunk = join(te7.encode("LIST"), new Uint8Array([4, 0, 0, 0]), te7.encode("INFO")); const out = join(ok.subarray(0, 36), chunk, ok.subarray(36)); new DataView(out.buffer).setUint32(4, out.length - 8, true); return out; })();
+  return [
+    ["mono, 16 kHz", ok, true],
+    ["stereo, 48 kHz", plainWavS(2, 48_000, 400), true],
+    ["mono, 8 kHz, one sample", plainWavS(1, 8_000, 2), true],
+    ["fmt size 18", fmt18, false],
+    ["format tag 3", set(ok, (dv) => dv.setUint16(20, 3, true)), false],
+    ["format tag 0xFFFE", set(ok, (dv) => dv.setUint16(20, 0xfffe, true)), false],
+    ["8-bit", set(ok, (dv) => { dv.setUint16(34, 8, true); dv.setUint16(32, 1, true); dv.setUint32(28, 16_000, true); }), false],
+    ["24-bit", set(ok, (dv) => { dv.setUint16(34, 24, true); dv.setUint16(32, 3, true); dv.setUint32(28, 48_000, true); }), false],
+    ["0 channels", set(ok, (dv) => { dv.setUint16(22, 0, true); dv.setUint16(32, 0, true); dv.setUint32(28, 0, true); }), false],
+    ["3 channels", set(ok, (dv) => { dv.setUint16(22, 3, true); dv.setUint16(32, 6, true); dv.setUint32(28, 96_000, true); }), false],
+    ["rate 0", set(ok, (dv) => { dv.setUint32(24, 0, true); dv.setUint32(28, 0, true); }), false],
+    ["rate 96,000", set(ok, (dv) => { dv.setUint32(24, 96_000, true); dv.setUint32(28, 192_000, true); }), false],
+    ["wrong byte rate", set(ok, (dv) => dv.setUint32(28, 32_001, true)), false],
+    ["wrong block align", set(ok, (dv) => dv.setUint16(32, 4, true)), false],
+    ["RIFF size off by one", set(ok, (dv) => dv.setUint32(4, ok.length - 7, true)), false],
+    ["trailing bytes", join(ok, new Uint8Array([1, 2])), false],
+    ["data size larger than the rest", set(ok, (dv) => dv.setUint32(40, 402, true)), false],
+    ["a LIST block before data", list, false],
+    ["an empty data block", plainWavS(1, 16_000, 0), false],
+    ["a 12-byte header alone", ok.slice(0, 12), false],
+    ["an odd data size", (() => { const b = join(plainWavS(1, 16_000, 400).subarray(0, 44), new Uint8Array(401)); const dv = new DataView(b.buffer); dv.setUint32(4, b.length - 8, true); dv.setUint32(40, 401, true); return b; })(), false],
+    // Review (hub): each case below breaks ONE rule and nothing else, so every check of the rule is pinned on its own (in
+    // the cases above, another check refuses the file first).
+    ["fmt size 18, everything else at the plain offsets", set(ok, (dv) => dv.setUint32(16, 18, true)), false],
+    ["3 channels, whole frames", plainWavS(3, 16_000, 402), false],
+    ["rate 7,999", plainWavS(1, 7_999, 400), false],
+    ["rate 48,001", plainWavS(1, 48_001, 400), false],
+    ["8 bits in a 16-bit block", set(ok, (dv) => dv.setUint16(34, 8, true)), false],
+    ["a LIST block in data's place, to the end", (() => { const c = ok.slice(); c.set(te7.encode("LIST"), 36); return c; })(), false],
+    ["bytes after the data block, counted in the RIFF size", (() => { const b = join(ok, new Uint8Array([1, 2])); new DataView(b.buffer).setUint32(4, b.length - 8, true); return b; })(), false],
+    ["RIFX for RIFF", (() => { const c = ok.slice(); c.set(te7.encode("RIFX"), 0); return c; })(), false],
+    ["WAVX for WAVE", (() => { const c = ok.slice(); c.set(te7.encode("WAVX"), 8); return c; })(), false],
+    ["fmtX for fmt", (() => { const c = ok.slice(); c.set(te7.encode("fmtX"), 12); return c; })(), false],
+  ];
+}
+
+Deno.test("files (speech, strict): a .wav may go only when the whole file is a plain 16-bit WAV; PROMPIT (from the whole file, or a digest's first 64 bytes and the size) and the courier decide each of the brief's cases alike", () => {
+  for (const [name, b, want] of plainWavCasesS()) {
+    assertEquals([OF7.plainWav(b, b.length), OF7.plainWav(b.subarray(0, 64), b.length), OF7.WAV_MEDIA.headOk(b.subarray(0, 64), b.length), CIMG7.plainWavOk(b), CIMG7.wavHeadOk(b)], [want, want, want, want, want], name);
+  }
+  assertEquals([OF7.PLAIN_WAV_RATE_MIN, OF7.PLAIN_WAV_RATE_MAX], [8_000, 48_000]);
+  const pcm = wavHeader9(pcm16Fmt9(2, 22_050), 4_000);
+  assert(OF7.plainWav(pcm, 44 + 4_000), "VALIDITY: PROMPIT's own writer makes the plain layout");
+  // The courier is asked for by its strict check's name: one from before it would send a .wav on its first 12 bytes.
+  const old = tmp1253("wavold");
+  try {
+    Deno.writeTextFileSync(joinPath(old, "images.ts"), "export async function approvedFile() {}\nexport function docRefOf() {}\nexport function wavHeadOk() {}\n");
+    assert(!OF7.courierKnowsFiles(old), "a courier with only the 12-byte check does not know speech files");
+    Deno.writeTextFileSync(joinPath(old, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+    assert(OF7.courierKnowsFiles(old), "VALIDITY: today's courier does");
+  } finally { Deno.removeSync(old, { recursive: true }); }
+});
+
+Deno.test("files (speech, strict): PROMPIT's own speech files are plain: 16-bit PCM in a longer fmt block (18 or 40 bytes) and 32-bit float are written with the plain 16-byte header, the samples kept", () => {
+  const engine = (fmt: Uint8Array, data: Uint8Array) => {
+    const b = new Uint8Array(12 + 8 + fmt.length + 8 + data.length), dv = new DataView(b.buffer);
+    b.set(te7.encode("RIFF"), 0); dv.setUint32(4, b.length - 8, true); b.set(te7.encode("WAVEfmt "), 8); dv.setUint32(16, fmt.length, true); b.set(fmt, 20);
+    b.set(te7.encode("data"), 20 + fmt.length); dv.setUint32(24 + fmt.length, data.length, true); b.set(data, 28 + fmt.length);
+    return b;
+  };
+  const fmtOf = (tag: number, ch: number, rate: number, bits: number, extra: number) => {
+    const f = new Uint8Array(16 + extra), dv = new DataView(f.buffer);
+    dv.setUint16(0, tag, true); dv.setUint16(2, ch, true); dv.setUint32(4, rate, true); dv.setUint32(8, rate * ch * bits / 8, true); dv.setUint16(12, ch * bits / 8, true); dv.setUint16(14, bits, true);
+    if (extra >= 2) dv.setUint16(16, extra - 2, true);
+    if (extra === 24) { dv.setUint16(18, bits, true); dv.setUint32(20, ch === 1 ? 4 : 3, true); f[24] = tag === 0xfffe ? 1 : 0; }
+    return f;
+  };
+  const samples = new Uint8Array(800).map((_, i) => i % 251);
+  const floats = new Uint8Array(new Float32Array(200).map((_, i) => (i % 50) / 100).buffer);
+  const cases: [string, Uint8Array][] = [
+    ["16-bit PCM, fmt 16", engine(fmtOf(1, 1, 24_000, 16, 0), samples)],
+    ["16-bit PCM, fmt 18", engine(fmtOf(1, 1, 24_000, 16, 2), samples)],
+    ["16-bit PCM in WAVE_FORMAT_EXTENSIBLE, fmt 40", engine(fmtOf(0xfffe, 2, 24_000, 16, 24), samples)],
+    ["32-bit float", engine(fmtOf(3, 1, 24_000, 32, 0), floats)],
+  ];
+  for (const [name, wav] of cases) {
+    // As makeSpeech writes one: the header from the first piece's normalized fmt, then the joined sound, then the sizes.
+    const sound: Uint8Array[] = [];
+    const j = new WavJoiner9((d) => sound.push(d.slice()));
+    assertEquals(j.add(wav), null, name);
+    assertEquals(j.add(wav), null, name + ": a second piece of the same format joins");
+    const head = j.header()!;
+    const made = new Uint8Array(head.length + j.dataBytes);
+    made.set(head, 0); let at = head.length; for (const d of sound) { made.set(d, at); at += d.length; }
+    assert(OF7.plainWav(made, made.length) && CIMG7.plainWavOk(made), `${name}: a plain speech file (header ${head.length} bytes)`);
+    if (!name.startsWith("32")) assertEquals(made.subarray(44, 44 + samples.length), samples, name + ": the samples as they came");
+  }
+  assertEquals(normalizeWavParts9(cases[2][1])!.channels, 2, "VALIDITY: the extensible case is stereo");
+  // A 16-bit file with another format inside WAVE_FORMAT_EXTENSIBLE is not made plain by this.
+  const other = engine(fmtOf(0xfffe, 1, 24_000, 16, 24).map((v, i) => i === 24 ? 2 : v), samples);
+  assertEquals(normalizeWavParts9(other)!.tag, 0xfffe);
+});
+
+Deno.test("files (speech, strict): a .wav that is not plain is refused at every door: the list and the run's check, the window that plays it, APPROVE, the rule at a task's end, and the freeze itself; a plain one beside it goes", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_speech9s_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      mutateState((m) => {
+        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+        m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+          telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, auto_send: true, files: true } })!;
+      });
+      assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+      for (const d of ["speech", "outbox"]) Deno.mkdirSync(joinPath(root, d), { recursive: true });
+      const good = plainWavS(1, 16_000, 4_000);
+      const cases = plainWavCasesS().filter(([, , ok]) => !ok);
+      const kept = () => { try { return [...Deno.readDirSync(joinPath(courierDir, "outbox-files"))].filter((e) => e.name.endsWith(".wav")).map((e) => e.name).sort(); } catch { return []; } };
+      Deno.writeFileSync(joinPath(root, "speech/good.wav"), good);
+      const reads = RUN8.outboxReads(name, root, "a test");
+      const g = await reads.file("speech/good.wav");
+      assert(!("error" in g) && g.sha256 === sha256HexBytes(good), "VALIDITY: a plain one is checked and goes on");
+      for (const [i, [what, bytes]] of cases.entries()) {
+        const rel = `speech/bad${i}.wav`;
+        Deno.writeFileSync(joinPath(root, rel), bytes);
+        // The list and the run's check: the digest's first bytes and the size.
+        assertEquals(await reads.file(rel), { error: OF7.PLAIN_WAV_WORDS }, `${what}: the list`);
+        // Read in full: the approval's read and the window that plays it.
+        const req = JSON.stringify({ kind: "telegram", text: "hear " + i, file: rel });
+        Deno.writeTextFileSync(joinPath(root, `outbox/b${i}.json`), req);
+        const play = await PROJ_SOUND9.outboxSoundEndpoint(new URL(`http://127.0.0.1/api/outbox/sound?project=${encodeURIComponent(name)}&name=b${i}.json`));
+        assertEquals([play.status, (await play.json()).error], [400, `its file ${rel}: ${OF7.PLAIN_WAV_WORDS}`], `${what}: the window`);
+        const list = await (await listRoute7(new URL("http://127.0.0.1/api/outbox?project=" + encodeURIComponent(name)))).json();
+        const row = (list.pending as { name: string; sha256: string; blocked?: string }[]).find((p) => p.name === `b${i}.json`)!;
+        assert((row.blocked ?? "").includes(OF7.PLAIN_WAV_WORDS), `${what}: the row: ${row.blocked}`);
+        const d = await (await decideEndpoint7(new Request("http://127.0.0.1/api/outbox/decide", { method: "POST", body: JSON.stringify({ project: name, name: `b${i}.json`, decision: "approve", request_sha256: row.sha256, file_sha256: sha256HexBytes(bytes) }) }))).json();
+        assert(!d.ok, `${what}: APPROVE is refused`);
+        // The freeze itself, whatever read the bytes.
+        assertEquals(OF7.freezeFile(courierDir, { bytes, sha256: sha256HexBytes(bytes), ext: "wav" }), { ok: false, error: OF7.PLAIN_WAV_WORDS }, `${what}: the freeze`);
+      }
+      reads.done();
+      // The operator's rule at a task's end: through the reader in pieces; refused, not ticketed, nothing kept.
+      const bad = cases.find(([w]) => w === "a LIST block before data")![1];
+      Deno.writeFileSync(joinPath(root, "speech/held.wav"), bad);
+      holdOutboxRequest(name, 6, "h.json", JSON.stringify({ kind: "telegram", text: "by rule", file: "speech/held.wav" }));
+      holdOutboxRequest(name, 6, "k.json", JSON.stringify({ kind: "telegram", text: "by rule", file: "speech/good.wav" }));
+      assertEquals(await finishHeldOutbox(name, 6, "done_unverified"), { held: 2, released: 2, kept: 0 });
+      assertEquals([OF7.hasFileTicket(courierDir, name, "h.json", Deno.readFileSync(joinPath(root, "outbox/h.json"))), OF7.hasFileTicket(courierDir, name, "k.json", Deno.readFileSync(joinPath(root, "outbox/k.json")))], [false, true], "the plain one goes by the rule, the other waits");
+      assertEquals(kept(), [`${sha256HexBytes(good)}.wav`], "only the plain one's bytes are kept for the courier");
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
+Deno.test({
+  name: "files (speech, strict): in a task's step, a request naming a .wav that is not plain is told why and is not sent; a plain one beside it is checked as before",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withSnapProject(async (project, root) => {
+      const courierDir = Deno.makeTempDirSync({ prefix: "prompit_speech9w_" }).replaceAll("\\", "/");
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+      try {
+        mutateState((m) => {
+          m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+          m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+            telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(project), address: "pip" }], project: chatKey(project), daily_cap: 7, files: true } })!;
+        });
+        Deno.mkdirSync(joinPath(root, "speech"), { recursive: true });
+        Deno.writeFileSync(joinPath(root, "speech/good.wav"), plainWavS(1, 16_000, 4_000));
+        Deno.writeFileSync(joinPath(root, "speech/bad.wav"), plainWavCasesS().find(([w]) => w === "trailing bytes")![1]);
+        const req = (f: string) => JSON.stringify({ kind: "telegram", text: "hear", file: f });
+        const r = await rw2Pump(project, (n) => n === 0 ? "```file:outbox/a.json\n" + req("speech/good.wav") + "\n```\n\n```file:outbox/b.json\n" + req("speech/bad.wav") + "\n```" : null);
+        const obs = r.lastUser(1);
+        assert(obs.includes(`[OUTBOX outbox/b.json will NOT be sent: its file speech/bad.wav: ${OF7.PLAIN_WAV_WORDS}`), "the step says why: " + obs.slice(0, 2000));
+        assert(obs.includes("[OUTBOX outbox/a.json") && !obs.includes("[OUTBOX outbox/a.json will NOT be sent"), "VALIDITY: the plain one is checked as before: " + obs.slice(0, 2000));
+      } finally {
+        mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+        Deno.removeSync(courierDir, { recursive: true });
+      }
+    });
+  },
+});
+
+Deno.test("files (speech, page): the row says with a sound file and its size; APPROVE plays it in the video's window, fetched from /api/outbox/sound, and names the hash it played (SOURCE PIN)", () => {
+  const ui = pageSource();
+  const row = new Function(v1192Grab(ui, "fileRowWords") + "\nreturn fileRowWords;")() as (f: unknown) => string;
+  assertEquals(row({ kind: "sound", bytes: 3 * 1048576 }), "with a sound file (3.0 MB)");
+  const decide = v1192Grab(ui, "decideOutbox");
+  assert(decide.includes("} else if (item.file && /\\.wav$/i.test(item.file)) {") && decide.includes('"APPROVE", "sound");') && decide.includes("if (!doc) return;"), "the sound branch plays it and names what it played");
+  const fetcher = v1192Grab(ui, "outboxVideo");
+  assert(fetcher.includes('"/api/outbox/" + k + "?project="') && fetcher.includes('r.headers.get("x-prompit-" + k + "-sha256")'), fetcher);
+  const http = Deno.readTextFileSync(new URL("./prompit_http.ts", import.meta.url));
+  assert(http.includes('if (pathname === "/api/outbox/sound" && method === "GET") return outboxSoundEndpoint(url);'), "a GET that only reads, as the video's");
+  const proj = Deno.readTextFileSync(new URL("./prompit_projects.ts", import.meta.url));
+  assert(proj.includes("if (want && isSoundRel(want)) fileNow = outboxSoundRead(root, want);"), "the approval reads it in full, the video's way");
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  const fn = run.slice(run.indexOf("const runOutboxFile = async"), run.indexOf("// Read ONCE, before the first cycle."));
+  const iF = fn.indexOf('const why = fence(doc.replace(/\\/$/, ""));'), iS = fn.indexOf("if (isSoundRel(doc)) {"), iD = fn.indexOf("const r = await sandboxDigest(root, real, VIDEO_OUT_MAX_BYTES, await readerOpts(true));");
+  const iR = fn.indexOf("if (!p || !(\"item\" in p) || !outboxAutoSends(p.item, grants!)) return preparedSound(doc, dg.size, dg.sha256);"), iP = fn.indexOf("const r = await sandboxPiece(root, real, at, n, await readerOpts(true));");
+  assert(iF > 0 && iS > iF && iD > iS && iR > iD && iP > iR, "the run fences it, digests it through the reader, and only where it goes now by the rule reads it in pieces: " + [iF, iS, iD, iR, iP].join(","));
 });
 
 /* ---- Next version ("Prop: Record a page as a GIF"): a request may name a page, and PROMPIT records it as its picture ---- */
@@ -69067,7 +69533,9 @@ Deno.test("v12.85 review: the approval window plays the very bytes it approves: 
 Deno.test("v12.85 review: the window fetches the video behind the token, plays it, and answers the hash of what it played; a no or a failure answers nothing", async () => {
   const ui = pageSource();
   const grab = (n: string) => { const i = ui.indexOf("async function " + n + "("); assert(i >= 0, n); return ui.slice(i, ui.indexOf("\n}\n", i) + 2); };
-  const vid = { src: "", hidden: true, paused: 0, loads: 0, readyState: 1, onloadedmetadata: null as null | (() => void), classList: { add: (c: string) => { if (c === "hidden") vid.hidden = true; }, remove: (c: string) => { if (c === "hidden") vid.hidden = false; } }, pause: () => { vid.paused++; }, load: () => { vid.loads++; }, removeAttribute: (a: string) => { if (a === "src") vid.src = ""; } };
+  const vid = { src: "", hidden: true, paused: 0, loads: 0, readyState: 1, onloadedmetadata: null as null | (() => void), classList: { add: (c: string) => { if (c === "hidden") vid.hidden = true; }, remove: (c: string) => { if (c === "hidden") vid.hidden = false; } }, pause: () => { vid.paused++; }, load: () => { vid.loads++; }, removeAttribute: (a: string) => { if (a === "src") vid.src = ""; },
+    // Re-aimed (files out, Part D): the window names what it plays (a video or a sound file) on the element itself.
+    label: "", setAttribute: (a: string, v: string) => { if (a === "aria-label") vid.label = v; } };
   const fetched: { url: string; token: string | null }[] = [], revoked: string[] = [], alerts: string[] = [], asked: string[] = [];
   let reply: () => Response = () => new Response(new Uint8Array([1, 2, 3]), { headers: { "x-prompit-video-sha256": "ab".repeat(32) } });
   let answer = true;
@@ -69082,6 +69550,7 @@ Deno.test("v12.85 review: the window fetches the video behind the token, plays i
   assertEquals(await f.askWithVideo("my proj", "held/3/c.json", "Send this, with this video?", "Video: clips/walk.webm", "APPROVE"), "ab".repeat(32), "yes: the hash of the bytes in the window");
   assertEquals(fetched, [{ url: "/api/outbox/video?project=my%20proj&name=held%2F3%2Fc.json", token: "tok123" }]);
   assertEquals([srcWhileAsked, hiddenWhileAsked], ["blob:clip", false], "the video is in the window while the question is open");
+  assertEquals(vid.label, "The video this request would send");
   assert(/Size: 0\.0 MB · sha256 abababababababab$/.test(asked[0]), asked[0]);
   assertEquals([vid.src, vid.hidden, vid.paused, revoked], ["", true, 1, ["blob:clip"]], "then stopped, emptied, hidden and let go");
   answer = false;

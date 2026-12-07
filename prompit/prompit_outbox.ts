@@ -9,7 +9,7 @@ import { safeTarget, OUTBOX_DIR, OUTBOX_DECIDED } from "./prompit_paths.ts";
 import { isDir, joinPath, statSafe, isFile, exists, sha256HexSync, writeFileAtomic, parentDir } from "./prompit_core.ts";
 import { CONNECTOR_NAME_RE, DISCORD_ID_RE, loopDirFor, CONNECTOR_IMAGE_MAX_BYTES, type ConnectorsState } from "./prompit_state.ts";
 import { requestImagePath, requestVideoPath, requestGifPath, VIDEO_CAP_BYTES, type OutImage, type OutVideo } from "./prompit_images.ts";
-import { requestFilePath, requestFolderPath, isPageRel, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
+import { requestFilePath, requestFolderPath, isPageRel, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
 
 export const OUTBOX_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,118}\.json$/;
 
@@ -105,7 +105,7 @@ const named = (v: unknown): boolean => v !== undefined && v !== null && v !== ""
  *  With the image, the video and the GIF already read, refused when any is named too: one request carries ONE of them. */
 function outboxFile(v: unknown, img: { image?: string }, vid: { video?: string }, gif: { gif?: string }, dir?: unknown): { file?: string; folder?: string } | { error: string } {
   const rel = requestFilePath(v);
-  if (rel === null) return { error: "file must be the path of one .txt, .md, .csv, .json, .html or .htm file in this project, such as notes/report.md" };
+  if (rel === null) return { error: "file must be the path of one .txt, .md, .csv, .json, .html, .htm or .wav file in this project, such as notes/report.md" };
   if (rel && (img.image || vid.video || gif.gif)) return { error: oneOfWords };
   // Part C: a folder, read the same way, refused beside any of the others.
   const fol = requestFolderPath(dir);
@@ -608,11 +608,13 @@ export function outboxRequestCheck(
   if (fr) {
     const isFolder = fr.endsWith("/");
     const got = files?.read ? files.read(fr) : { error: "files cannot be checked here" };
-    // Part C: a zip larger than its connector carries is refused here, before anyone approves it.
-    const over = !("error" in got) && got.kind === "folder" ? videoOverCap(parsed.item, got.bytes.length) : null;
+    // Part C: a zip larger than its connector carries is refused here, before anyone approves it. Part D: a speech file too.
+    const over = !("error" in got) && capped(got) ? videoOverCap(parsed.item, outSize(got)) : null;
     if ("error" in got || over) {
       const why = "error" in got ? got.error : over;
-      const way = isFolder
+      const way = isSoundRel(fr)
+        ? `Name one WAV sound file (.wav) in this project, ${mbWords(videoCapOf(parsed.item).bytes)} at most for ${videoCapOf(parsed.item).label}, or leave "file" out and write the request again.`
+        : isFolder
         ? `Name one folder in this project that holds documents (.txt, .md, .csv, .json), pictures and sound only, ${FOLDER_MAX_FILES} files at most, or leave "folder" out and write the request again.`
         : `Name one .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most, or leave "file" out and write the request again.`;
       return {
@@ -620,8 +622,8 @@ export function outboxRequestCheck(
         audit: `${name}: ${isFolder ? "folder" : "file"} refused: ${isFolder ? fr.slice(0, -1) : fr}: ${why}`,
       };
     }
-    const what = got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : "file";
-    const size = fileSizeWords(got.bytes.length) + (got.entries ? `, ${got.entries.length} file${got.entries.length === 1 ? "" : "s"}` : "");
+    const what = got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : "file";
+    const size = fileSizeWords(outSize(got)) + (got.entries ? `, ${got.entries.length} file${got.entries.length === 1 ? "" : "s"}` : "");
     const sha = `sha256 ${got.sha256.slice(0, 16)}`;
     // Part B: the files a packed page leaves out, named to the Prop (a script that loads them by name finds nothing).
     const tail = leftOutWords(got.leftOut);
@@ -730,7 +732,7 @@ export interface OutboxVideoRow { rel: string; bytes: number; sha256: string }
 /** Files: what OUTBOX shows of the file a pending request names: where it is, whether it goes as a text file or as a locked
  *  page, the name and size it goes under, and the hash of those bytes as they were read just now. The approval names the
  *  hash its own window showed (the file endpoint), which is the same read again. */
-export interface OutboxFileRow { rel: string; kind: "text" | "page" | "folder"; name: string; bytes: number; sha256: string; link?: true; packed?: number; files?: number; manifest?: string }
+export interface OutboxFileRow { rel: string; kind: "text" | "page" | "folder" | "sound"; name: string; bytes: number; sha256: string; link?: true; packed?: number; files?: number; manifest?: string }
 
 /** Pending requests (top-level outbox/*.json) with their parse verdicts, and
  *  counts of the decided folders. A well-formed request this project may not
@@ -818,10 +820,10 @@ function fileOfRow(item: OutboxItem, file?: (rel: string) => PreparedOut | { err
   const rel = docOf(item) ?? "";
   const got = file ? file(rel) : { error: "files cannot be checked here" };
   if ("error" in got) return { blocked: `${docWords(rel)}: ${got.error}` };
-  // Part C: a zip larger than its connector carries cannot be approved; said on the row.
-  const over = got.kind === "folder" ? videoOverCap(item, got.bytes.length) : null;
+  // Part C: a zip larger than its connector carries cannot be approved; said on the row. Part D: a speech file too.
+  const over = capped(got) ? videoOverCap(item, outSize(got)) : null;
   if (over) return { blocked: `${docWords(rel)}: ${over}` };
-  return { file: { rel: got.rel, kind: got.kind, name: got.name, bytes: got.bytes.length, sha256: got.sha256, ...(got.link ? { link: true as const } : {}), ...(got.packed?.length ? { packed: got.packed.length } : {}), ...(got.entries ? { files: got.entries.length, manifest: got.manifest } : {}) } };
+  return { file: { rel: got.rel, kind: got.kind, name: got.name, bytes: outSize(got), sha256: got.sha256, ...(got.link ? { link: true as const } : {}), ...(got.packed?.length ? { packed: got.packed.length } : {}), ...(got.entries ? { files: got.entries.length, manifest: got.manifest } : {}) } };
 }
 
 /** The decision: move the request into approved/ (re-serialised to exactly
@@ -937,9 +939,11 @@ function approvedFile(decision: "approve" | "reject", parsed: { item: OutboxItem
   const got = f.read(ref);
   if ("error" in got) return { ok: false, error: `cannot approve: ${docWords(ref)}: ${got.error}` };
   // Part C: a folder's approval names its manifest (each file's path, size and hash), which the window listed.
-  if (!f.shown || f.shown !== (got.manifest ?? got.sha256)) return { ok: false, error: `cannot approve: the ${got.kind === "folder" ? "folder" : "file"} is not the one shown here (it changed since it was opened, or was not opened yet). Look at it again, then approve` };
-  const over = got.kind === "folder" ? videoOverCap(parsed.item, got.bytes.length) : null;
+  if (!f.shown || f.shown !== (got.manifest ?? got.sha256)) return { ok: false, error: `cannot approve: the ${got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : "file"} is not the one shown here (it changed since it was opened, or was not opened yet). Look at it again, then approve` };
+  const over = capped(got) ? videoOverCap(parsed.item, outSize(got)) : null;
   if (over) return { ok: false, error: `cannot approve: ${docWords(ref)}: ${over}` };
+  // Part D: a speech file is read in full for its approval (the video's path), never approved from its digest alone.
+  if (got.kind === "sound" && (got.bytes.length !== got.size || !got.size)) return { ok: false, error: `cannot approve: ${docWords(ref)}: it was not read in full for this approval` };
   const kept = f.freeze(got);
   if (!kept.ok) return { ok: false, error: `cannot approve: ${kept.error}` };
   return { ok: true, frozen: { file_sha256: got.sha256, file_ext: got.ext, file_bytes: got.bytes.length, file_name: got.name, ...(got.entries ? { file_count: got.entries.length } : {}) } };

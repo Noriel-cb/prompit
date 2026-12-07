@@ -568,16 +568,31 @@ export function requestGifPath(v: unknown): string | null {
  *  read through the handle that was opened and only if that is the very file lstat saw: a link swapped in between would be
  *  followed by the open, and is refused instead. A file that grew while it was read is refused too. */
 export function readOutVideo(root: string, rel: string, fenced: (rel: string) => string | null): OutVideo | { error: string } {
+  return readOutMedia(root, rel, fenced, WEBM_MEDIA);
+}
+
+/** What one kind of large file sent from a request is (a video; a speech file, prompit_outfiles.ts WAV_MEDIA): its name,
+ *  its first bytes, its cap, and the words for each. readOutVideo, listOutVideo and listOutVideoWith are these, for WebM.
+ *  `headOk` is given the first bytes (at least the reader digest's 64, or the whole file) and the file's whole size. */
+export interface OutMedia { nameRe: RegExp; nameWords: string; headOk: (b: Uint8Array, size: number) => boolean; headWords: string; max: number; capWords: string }
+export const WEBM_MEDIA: OutMedia = {
+  nameRe: /\.webm$/i, nameWords: "its name does not end in .webm", headOk: (b) => isWebm(b),
+  headWords: "it is not a WebM video (by its content, whatever its name)", max: VIDEO_OUT_MAX_BYTES, capWords: "a video",
+};
+
+/** readOutVideo's read, for any OutMedia: the read rules, the name, inside the project, a plain file and no link, the size
+ *  before a byte is read, the very file lstat saw, read to its end, then its first bytes. */
+export function readOutMedia(root: string, rel: string, fenced: (rel: string) => string | null, m: OutMedia): OutVideo | { error: string } {
   const why = fenced(rel);
   if (why) return { error: why };
-  if (!/\.webm$/i.test(rel)) return { error: "its name does not end in .webm" };
+  if (!m.nameRe.test(rel)) return { error: m.nameWords };
   const abs = safeTarget(root, rel);
   if (!abs) return { error: "it is not a file inside this project" };
   let st: Deno.FileInfo;
   try { st = Deno.lstatSync(abs); } catch { return { error: "it is not there" }; }
   if (st.isSymlink || !st.isFile) return { error: "it is not a plain file" };
   if (st.size === 0) return { error: "it is empty" };
-  if (st.size > VIDEO_OUT_MAX_BYTES) return { error: `it is ${mbOf(st.size)}; a video may be ${mbOf(VIDEO_OUT_MAX_BYTES)} at most` };
+  if (st.size > m.max) return { error: `it is ${mbOf(st.size)}; ${m.capWords} may be ${mbOf(m.max)} at most` };
   let bytes: Uint8Array;
   let f: Deno.FsFile | null = null;
   try {
@@ -596,7 +611,7 @@ export function readOutVideo(root: string, rel: string, fenced: (rel: string) =>
     if (at !== bytes.length || f.readSync(new Uint8Array(1)) !== null) return { error: "it changed while it was read" };
   } catch (e) { return { error: `it could not be read (${(e as Error).name})` }; }
   finally { try { f?.close(); } catch { /* closed already */ } }
-  if (!isWebm(bytes)) return { error: "it is not a WebM video (by its content, whatever its name)" };
+  if (!m.headOk(bytes, bytes.length)) return { error: m.headWords };
   const sha256 = sha256HexBytes(bytes);
   rememberListedVideo(abs, st, sha256);
   return { rel, bytes, sha256 };
@@ -658,20 +673,30 @@ export async function listOutVideoWith(
   rel: string,
   digest: (abs: string) => Promise<{ size: number; sha256: string; head: Uint8Array } | { error: string }>,
 ): Promise<{ rel: string; size: number; sha256: string } | { error: string }> {
-  if (!/\.webm$/i.test(rel)) return { error: "its name does not end in .webm" };
+  return await listOutMediaWith(root, rel, digest, WEBM_MEDIA);
+}
+
+/** listOutVideoWith's check, for any OutMedia. */
+export async function listOutMediaWith(
+  root: string,
+  rel: string,
+  digest: (abs: string) => Promise<{ size: number; sha256: string; head: Uint8Array } | { error: string }>,
+  m: OutMedia,
+): Promise<{ rel: string; size: number; sha256: string } | { error: string }> {
+  if (!m.nameRe.test(rel)) return { error: m.nameWords };
   const abs = safeTarget(root, rel);
   if (!abs) return { error: "it is not a file inside this project" };
   let st: Deno.FileInfo;
   try { st = Deno.lstatSync(abs); } catch { return { error: "it is not there" }; }
   if (st.isSymlink || !st.isFile) return { error: "it is not a plain file" };
   if (st.size === 0) return { error: "it is empty" };
-  if (st.size > VIDEO_OUT_MAX_BYTES) return { error: `it is ${mbOf(st.size)}; a video may be ${mbOf(VIDEO_OUT_MAX_BYTES)} at most` };
+  if (st.size > m.max) return { error: `it is ${mbOf(st.size)}; ${m.capWords} may be ${mbOf(m.max)} at most` };
   const known = settledVideo(st) ? listedVideos.get(videoIdentity(abs, st)) : undefined;
   if (known) return { rel, size: st.size, sha256: known };
   const got = await digest(abs);
   if ("error" in got) return got;
   if (got.size !== st.size) return { error: "it changed while it was read" };
-  if (!isWebm(got.head)) return { error: "it is not a WebM video (by its content, whatever its name)" };
+  if (!m.headOk(got.head, got.size)) return { error: m.headWords };
   let after: Deno.FileInfo;
   try { after = Deno.lstatSync(abs); } catch { return { error: "it changed while it was read" }; }
   if (after.isSymlink || !after.isFile || videoIdentity(abs, after) !== videoIdentity(abs, st)) return { error: "it changed while it was read" };

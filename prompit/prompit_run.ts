@@ -8,9 +8,9 @@
 import { SCRIPT_DIR, SANDBOX_JOB_MEMORY_BYTES, SANDBOX_MEM_MB, SCRIPT_SCOPE_TASKS, SANDBOX_SCRATCH_DIR, SANDBOX_MAX_FILE_BYTES, SANDBOX_RUN_TIMEOUT_MS, EngineError, userProfileDir, PLACED_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
-import { type ReminderItem, connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords } from "./prompit_outbox.ts";
-import { readOutImageWith, listOutVideoWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
-import { readOutFileWith, readPlainWith, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, type PreparedOut } from "./prompit_outfiles.ts";
+import { type ConnectorGrants, type ReminderItem, connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords } from "./prompit_outbox.ts";
+import { readOutImageWith, listOutVideoWith, listOutMediaWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
+import { readOutFileWith, readPlainWith, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, isSoundRel, WAV_MEDIA, preparedSound, assemblePieces, outSize, outWhole, capped, type PreparedOut } from "./prompit_outfiles.ts";
 import { recordForRequest, gifRecordingFor, carryGifRecording, gifWriteRefusal, type GifImage } from "./prompit_gif.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
@@ -25,7 +25,7 @@ import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
 import { parseActions, loopToolsFor, withRenderTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan } from "./prompit_actions.ts";
 import { loopAudit, recordSelfTest, verifyAuditChainAndAlert } from "./prompit_record.ts";
 import { refreshShelf, shelfProblem } from "./prompit_shelf.ts";
-import { sandboxSelfTest, sandboxCeilings, scriptWrapState, type SandboxFacts, sandboxWallLabel, ceilingsOffAlertDetail, runtimeFactSheet, type SandboxWriteResult, sandboxWrite, sandboxRun, sandboxLowGranted, type SandboxRunResult, sandboxFileOp, sandboxLint, sandboxTypeCheck, CODECHECK_MAX_FINDINGS, sandboxReadFile, sandboxList, sandboxSearch, sandboxDigest, type ReaderOpts, type ReaderLayer, type ReaderFailure } from "./prompit_sandbox.ts";
+import { sandboxSelfTest, sandboxCeilings, scriptWrapState, type SandboxFacts, sandboxWallLabel, ceilingsOffAlertDetail, runtimeFactSheet, type SandboxWriteResult, sandboxWrite, sandboxRun, sandboxLowGranted, type SandboxRunResult, sandboxFileOp, sandboxLint, sandboxTypeCheck, CODECHECK_MAX_FINDINGS, sandboxReadFile, sandboxList, sandboxSearch, sandboxDigest, sandboxPiece, READER_PIECE_MAX_BYTES, type ReaderOpts, type ReaderLayer, type ReaderFailure } from "./prompit_sandbox.ts";
 import { IS_WIN, isFile, isDir, joinPath, djb2, readTextCapped, statSafe, fileEnding, sha256HexSync, sha256HexBytes, MAX_TEXT_READ_BYTES, normAbs, keepsDay, globMatch } from "./prompit_core.ts";
 import { renderSelfTest, renderStartLine, renderPageAt, LOOP_VIEW_MAX_BYTES, renderRetryingHangs, RENDER_PAGE_HANG_RETRIES, RENDER_TIMEOUT_MS } from "./prompit_preview.ts";
 import { safeTarget, HALT_FILE, binaryReadReason, pathRefusalReason, canonicalRel, classifyRefusedPath, OUTBOX_DIR, leadingSlashNote, writeRefusedReason, rulesFileRefusal, sensitiveReadReason, linkedRel, isRulesFile } from "./prompit_paths.ts";
@@ -1691,7 +1691,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // through the reader (with the deny list) and prepared (a text file as it is, a page in its lock). A refusal is the
       // run's, as a picture's is. Nothing is read in this process.
       // Part B: each file a page packs is one more such read, fenced and counted the same way.
-      const runOutboxFile = async (doc: string): Promise<PreparedOut | { error: string }> => {
+      // Part D: a speech file is digested through the reader as a video is; where its reply goes now by the operator's rule
+      // (not held), its bytes come through the reader in pieces too (Planning's ruling R1), else they are read when it goes.
+      const runOutboxFile = async (doc: string, content?: string, grants?: ConnectorGrants, held?: boolean): Promise<PreparedOut | { error: string }> => {
         const fence = (rel: string): string | null => {
           const fenced = readFenceVerdict(enforce, rel, false, root);
           if (fenced) { boundary("outbox-file", `${rel}: ${fenced.why}`, fenced.immediate); return fenced.why; }
@@ -1707,6 +1709,25 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         // Part C: a folder ("reports/") is fenced by its own path, and each folder in it before it is listed.
         const why = fence(doc.replace(/\/$/, ""));
         if (why) return { error: why };
+        if (isSoundRel(doc)) {
+          let real = doc;
+          const dg = await listOutMediaWith(root, doc, async (abs) => {
+            real = realRelOf(doc, abs);
+            const r = await sandboxDigest(root, real, VIDEO_OUT_MAX_BYTES, await readerOpts(true));
+            if (r.ok) return r;
+            if (r.refused) return { error: wallRefused("outbox-file", doc, real, r.refused, "all") };
+            return { error: readerVideoWords(r) };
+          }, WAV_MEDIA);
+          if ("error" in dg) return dg;
+          const p = content !== undefined && grants && !held ? parseOutboxItem(content) : null;
+          if (!p || !("item" in p) || !outboxAutoSends(p.item, grants!)) return preparedSound(doc, dg.size, dg.sha256);
+          return preparedSound(doc, dg.size, dg.sha256, await assemblePieces(dg.size, dg.sha256, READER_PIECE_MAX_BYTES, async (at, n) => {
+            const r = await sandboxPiece(root, real, at, n, await readerOpts(true));
+            if (r.ok) return r;
+            if (r.refused) return { error: wallRefused("outbox-file", doc, real, r.refused, "all") };
+            return { error: readerFileWords(r) };
+          }).then((w) => "error" in w ? w : w.bytes));
+        }
         return await readOutFileWith(root, doc, bytesOf(doc), {
           read: async (rel) => { const w = fence(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },
           list: async (rel) => { const w = fence(rel); if (w) return { error: w }; const r = await sandboxList(root, rel, PACK_LIST_MAX, await readerOpts(false)); return r.ok ? r.rows : { error: r.error }; },
@@ -2282,7 +2303,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               });
             }
           }
-          const dgot: PreparedOut | { error: string } = wants.doc !== null ? await runOutboxFile(wants.doc) : { error: "it could not be read" };
+          const dgot: PreparedOut | { error: string } = wants.doc !== null ? await runOutboxFile(wants.doc, content, grants, held) : { error: "it could not be read" };
           return outboxRequestCheck(rel, content, grants, mineCap, held,
             (pic) => pic === wants.pic ? got : { error: "it could not be read" },
           // v12.54: an image the operator's rule lets go with a request written straight into outbox/ (a held one is
@@ -3376,6 +3397,8 @@ export function imageTicketFor(project: string, root: string, name: string, raw:
 export function fileTicketFor(project: string, root: string, name: string, raw: string, f: PreparedOut): string | null {
   // Ruling R2: no ticket is ever written for a page, whatever called this; it waits for the operator.
   if (f.kind === "page") return "a page always waits for the operator's approval";
+  // Part D: a speech file goes only with its bytes, read in full through the reader for this (assemblePieces).
+  if (!outWhole(f)) return f.unread ?? "its sound file could not be read in full";
   if (f.link) return `its ${f.kind === "folder" ? "folder" : "file"} holds an outside address (http://, https:// or www.)`;
   const courier = deployDirs().courier;
   if (!courier || !isDir(courier)) return "the courier is not installed (DEPLOY, Courier)";
@@ -3458,10 +3481,29 @@ export function outboxReads(project: string, root: string, at: string) {
         return { error: readerVideoWords(r) };
       });
     },
-    /** Files: a request's file: the read rules, then readOutFileWith with the reader's bytes. */
-    file: async (doc: string): Promise<PreparedOut | { error: string }> => {
+    /** Files: a request's file: the read rules, then readOutFileWith with the reader's bytes. Part D: a speech file's
+     *  digest, and (`whole`, when it goes by the operator's rule) its bytes in pieces, both through the reader. */
+    file: async (doc: string, whole = false): Promise<PreparedOut | { error: string }> => {
       const why = fencedByName(doc.replace(/\/$/, ""));
       if (why) return { error: why };
+      if (isSoundRel(doc)) {
+        let real = doc;
+        const dg = await listOutMediaWith(root, doc, async (abs) => {
+          real = realRelIn(root, doc, abs);
+          const r = await sandboxDigest(root, real, VIDEO_OUT_MAX_BYTES, await opts());
+          if (r.ok) return r;
+          if (r.refused) return { error: refused("outbox-file", doc, real, r.refused) };
+          return { error: readerVideoWords(r) };
+        }, WAV_MEDIA);
+        if ("error" in dg) return dg;
+        if (!whole) return preparedSound(doc, dg.size, dg.sha256);
+        return preparedSound(doc, dg.size, dg.sha256, await assemblePieces(dg.size, dg.sha256, READER_PIECE_MAX_BYTES, async (at, n) => {
+          const r = await sandboxPiece(root, real, at, n, await opts());
+          if (r.ok) return r;
+          if (r.refused) return { error: refused("outbox-file", doc, real, r.refused) };
+          return { error: readerFileWords(r) };
+        }).then((w) => "error" in w ? w : w.bytes));
+      }
       // Part B: and each file a page packs, the same way. Part C: and each file of a folder, each folder fenced first.
       const bytesOf = (rel: string) => async (abs: string): Promise<{ bytes: Uint8Array } | { error: string }> => {
         const real = realRelIn(root, rel, abs);
@@ -3542,15 +3584,16 @@ export async function releaseFiles(project: string, root: string, steps: { name:
     let why: string;
     if (!outboxAutoSends(parsed.item, connectorGrantsFor(state().connectors, chatKey(project)))) why = noRule;
     else {
-      const got = await reads.file(doc);
+      const got = await reads.file(doc, true);
       if ("error" in got) why = got.error;
-      else if (got.kind === "folder" && videoOverCap(parsed.item, got.bytes.length)) why = videoOverCap(parsed.item, got.bytes.length)!;
+      else if (capped(got) && videoOverCap(parsed.item, outSize(got))) why = videoOverCap(parsed.item, outSize(got))!;
+      else if (!outWhole(got)) why = got.unread ?? "it could not be read in full";
       else if (!outboxAutoSends(parsed.item, connectorGrantsFor(state().connectors, chatKey(project)))) why = noRule;
       else {
         const refused = fileTicketFor(project, root, p.name, p.text, got);
         if (!refused) {
           sent.push(p.name);
-          loopAudit(project, "outbox-file-rule", `${p.name}: its ${got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : "file"} ${doc.replace(/\/$/, "")}, ${got.bytes.length} bytes${got.entries ? `, ${got.entries.length} files` : ""}, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
+          loopAudit(project, "outbox-file-rule", `${p.name}: its ${got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : "file"} ${doc.replace(/\/$/, "")}, ${outSize(got)} bytes${got.entries ? `, ${got.entries.length} files` : ""}, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
           continue;
         }
         why = refused;

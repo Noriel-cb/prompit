@@ -603,12 +603,13 @@ export async function approvedVideo(dir: string, o: Record<string, unknown>, on:
  * bytes (outbox-files/<sha256>.<ext>) after checking them again, or nothing; it never opens a project for a file. A page
  * was locked by PROMPIT before it was frozen: what is here is PROMPIT's outer page, never the Prop's file as it is.
  * A request may name a folder instead (`folder`): PROMPIT zips its documents, pictures and sound, and the zip is frozen and
- * sent the same way, as <the folder's name>.zip. */
+ * sent the same way, as <the folder's name>.zip. A `file` may also be a speech file (.wav), frozen and sent the same way
+ * after the courier checks its WAV header. */
 
 /** What a frozen file may be (PROMPIT's SENT_EXTS; pinned by a test). */
-export const DOC_EXTS = ["txt", "md", "csv", "json", "html", "zip"] as const;
+export const DOC_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav"] as const;
 export type DocExt = typeof DOC_EXTS[number];
-export const DOC_MIME: Record<DocExt, string> = { txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8", csv: "text/csv; charset=utf-8", json: "application/json; charset=utf-8", html: "text/html; charset=utf-8", zip: "application/zip" };
+export const DOC_MIME: Record<DocExt, string> = { txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8", csv: "text/csv; charset=utf-8", json: "application/json; charset=utf-8", html: "text/html; charset=utf-8", zip: "application/zip", wav: "audio/wav" };
 export function isDocExt(x: unknown): x is DocExt { return typeof x === "string" && (DOC_EXTS as readonly string[]).includes(x); }
 /** Files one connector sends in a day at most, by approval and by rule together (PROMPIT's FILES_PER_DAY; pinned). */
 export const FILES_PER_DAY = 10;
@@ -655,9 +656,32 @@ export function sentName(rel: unknown, ext: DocExt): string {
   return name && (own === ext || (ext === "html" && own === "htm")) ? name.replace(/\.htm$/i, ".html") : `file.${ext}`;
 }
 
+/** Speech-wav-strict (7 December 2026): whether the WHOLE file is the plain WAV PROMPIT's own speech files are, as
+ *  PROMPIT's plainWav decides it (a test runs one table of cases through both): RIFF (size N - 8), WAVE, a 16-byte PCM
+ *  fmt block (1 or 2 channels, 8,000 to 48,000 Hz, 16 bits, its byte rate and block align as they must be), then ONE
+ *  data block of N - 44 bytes (more than 0, whole frames) to the end, and nothing else. PROMPIT asks for this function by
+ *  name before it lets a request with a file into outbox/ (courierKnowsFiles). */
+export function plainWavOk(bytes: Uint8Array): boolean {
+  const size = bytes.length;
+  if (size < 46) return false;
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, 44);
+  const is = (at: number, s: string) => s.split("").every((c, i) => bytes[at + i] === c.charCodeAt(0));
+  const channels = dv.getUint16(22, true), rate = dv.getUint32(24, true), align = channels * 2, data = size - 44;
+  return is(0, "RIFF") && dv.getUint32(4, true) === size - 8 && is(8, "WAVE") && is(12, "fmt ") && dv.getUint32(16, true) === 16
+    && dv.getUint16(20, true) === 1 && (channels === 1 || channels === 2) && rate >= 8_000 && rate <= 48_000
+    && dv.getUint32(28, true) === rate * align && dv.getUint16(32, true) === align && dv.getUint16(34, true) === 16
+    && is(36, "data") && dv.getUint32(40, true) === data && data > 0 && data % align === 0;
+}
+
+/** A speech file's check, by its Part D name: now the whole-file rule (plainWavOk). */
+export function wavHeadOk(bytes: Uint8Array): boolean {
+  return plainWavOk(bytes);
+}
+
 /** Whether the bytes are what a frozen file of this kind must be: valid UTF-8 with no NUL byte; a zip begins with a zip's
- *  first entry and ends with its end record (PROMPIT's zips carry no comment). */
+ *  first entry and ends with its end record (PROMPIT's zips carry no comment); a speech file is a plain WAV (plainWavOk). */
 function docBytesOk(bytes: Uint8Array, ext: DocExt): boolean {
+  if (ext === "wav") return plainWavOk(bytes);
   if (ext === "zip") {
     const n = bytes.length;
     return n >= 22 + 30 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04

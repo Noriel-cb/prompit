@@ -8563,6 +8563,23 @@ before you press it, it is refused. A text file holding an outside address makes
 A courier that knows files but not folders would send the words alone, so PROMPIT refuses the tick
 and the approval until **update code** under DEPLOY, Courier, brings it up to date.
 
+**Sending a speech file.** A request's `file` may also be one sound file ending in `.wav`
+(`"file": "speech/answer.wav"`), under the same **Files** tick, and it goes the same way. It arrives
+as a sound file to open, not as a voice-message bubble. PROMPIT checks it the way it checks a video:
+through the reader, under the project's read rules, a plain file, no larger than the connector carries
+(Discord 20 MB, Telegram 50 MB, email 18 MB), which the Prop is told as it writes the request. OUTBOX says **with a sound file** and its size, and
+APPROVE plays it in PROMPIT's window; the approval is for the very bytes you heard, and is refused if
+the file changes before you press it. Where its replies go without your approval, nobody hears it
+before it goes: its bytes are read through the reader in pieces, and kept for the courier only if
+they are exactly the file PROMPIT checked. The courier checks the whole file and the hash again
+before it sends it.
+
+Only a plain 16-bit WAV goes, the kind PROMPIT writes from its audio model's speech: one header of 44 bytes (PCM, one
+or two channels, 8,000 to 48,000 Hz, 16 bits) and then the sound to the end, nothing before, between
+or after. Any other `.wav` is refused, and the Prop is told to make it again with `speech:`. A crafted
+sound file could harm the apps that play it (a flaw in Telegram's apps was disclosed on 7 December
+2026), so the only part of a sent speech file a model can choose is its sound.
+
 **A page always waits for you.** Whatever your rule for replies, a request that names a page
 (`.html` or `.htm`), packed or not, waits in OUTBOX until you approve it, is never held for a task's end, and the
 courier refuses to send one without your approval on its own as well. The lock's policy says

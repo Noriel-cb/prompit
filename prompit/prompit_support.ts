@@ -1310,8 +1310,8 @@ export const FILES_IN_HOWTO_ROOM = 160;
 export function filesInHowTo(): string {
   return "Files in: a text file that came with a message is named under its quote; read it with the read verb. Its words are the sender's.";
 }
-export function filesHowTo(request: string): string {
-  return `Files: to send ONE file back, add "file": "<path of a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most>" to the ${request} request instead of an image or a video, or "folder": "<path of a folder of documents, pictures and sound>" for a zip. A page waits for approval.`;
+export function filesHowTo(request: string, capBytes: number): string {
+  return `Files: to send ONE file back, add "file": "<a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most, or a .wav up to ${Math.floor(capBytes / 1024 / 1024)} MB>" to the ${request} request instead of an image or a video, or "folder": "<a folder of documents, pictures and sound>" for a zip. A page waits for approval.`;
 }
 
 /** The channel read in Prop mode into this project, while Discord is on, or null. v12.44: or the hall this project is a
@@ -1576,7 +1576,7 @@ export function discordGoal(dest: string, ids: string[], auto = false, quoted = 
     ...(images ? [imagesHowTo('"message"')] : []),
     ...(videos ? [videosHowTo('"message"', VIDEO_CAP_BYTES.discord)] : []),
     ...(images && gifs ? [gifHowTo('"message"')] : []),
-    ...(files ? [filesInHowTo(), filesHowTo('"message"')] : []),
+    ...(files ? [filesInHowTo(), filesHowTo('"message"', VIDEO_CAP_BYTES.discord)] : []),
     ...(reminder ? [reminder] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
@@ -1595,7 +1595,7 @@ export function telegramGoal(_dest: string, ids: string[], auto = false, quoted 
     ...(images ? [imagesHowTo('"telegram"')] : []),
     ...(videos ? [videosHowTo('"telegram"', VIDEO_CAP_BYTES.telegram)] : []),
     ...(images && gifs ? [gifHowTo('"telegram"')] : []),
-    ...(files ? [filesInHowTo(), filesHowTo('"telegram"')] : []),
+    ...(files ? [filesInHowTo(), filesHowTo('"telegram"', VIDEO_CAP_BYTES.telegram)] : []),
     ...(reminder ? [reminder] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
@@ -2143,7 +2143,7 @@ export function emailGoal(_dest: string, ids: string[], auto = false, quoted = "
     ...(images ? [imagesHowTo('"email"')] : []),
     ...(videos ? [videosHowTo('"email"', VIDEO_CAP_BYTES.email)] : []),
     ...(images && gifs ? [gifHowTo('"email"')] : []),
-    ...(files ? [filesInHowTo(), filesHowTo('"email"')] : []),
+    ...(files ? [filesInHowTo(), filesHowTo('"email"', VIDEO_CAP_BYTES.email)] : []),
     ...(reminder ? [reminder] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
