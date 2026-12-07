@@ -8495,6 +8495,24 @@ name while it runs is not in it, and the Prop is told which files in the page's 
 out. OUTBOX says **with a page (N files packed, X MB)**, and APPROVE lists each packed file with its
 size and shows the text of its scripts and style sheets.
 
+**Sending a folder as a zip.** Instead of a file, a request may name one folder in the project
+(`"folder": "reports"`), under the same **Files** tick, and it goes the same way. Not the project
+itself, nor `outbox`, `inbox`, `support`, `issues` or a folder starting with `.`. PROMPIT reads every
+file in it through the reader, under the project's read rules, and follows no link: documents
+(`.txt`, `.md`, `.csv`, `.json`, real UTF-8), pictures and sound (checked by their first bytes, as a
+packed page's are) and `.webm`, 5 MB each, at most 200 files, 8 levels deep and 50 MB in all.
+Anything else refuses the whole request, a page or a script in it among them (a page goes as a
+file, locked), as does a name that starts with `.`, a name another computer could not unpack (one
+with `\ / : * ? " < > |`, ending in a dot or a space, or a device name such as `CON`), and a file
+the read rules fence; the Prop is told which and why. PROMPIT zips the files under the folder's name
+with its own code, nothing in it runs, and the zip goes as `<folder>.zip`, no larger than the
+connector carries (Discord 20 MB, Telegram 50 MB, email 18 MB), which is said before anyone
+approves. OUTBOX says **with a folder (N files, X MB)**; APPROVE lists every file with its size and
+shows each text file's text, and the approval is for that exact list of files: if one changes
+before you press it, it is refused. A text file holding an outside address makes the request wait.
+A courier that knows files but not folders would send the words alone, so PROMPIT refuses the tick
+and the approval until **update code** under DEPLOY, Courier, brings it up to date.
+
 ## 9g. Sealed rules and the record a task leaves
 
 **Sealing.** `prompit_sign.ts seal <project> <key>` signs the project's PROMPIT.md

@@ -8,7 +8,7 @@
 import { SCRIPT_DIR, SANDBOX_JOB_MEMORY_BYTES, SANDBOX_MEM_MB, SCRIPT_SCOPE_TASKS, SANDBOX_SCRATCH_DIR, SANDBOX_MAX_FILE_BYTES, SANDBOX_RUN_TIMEOUT_MS, EngineError, userProfileDir, PLACED_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
-import { connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap } from "./prompit_outbox.ts";
+import { connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
 import { readOutFileWith, readPlainWith, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, type PreparedOut } from "./prompit_outfiles.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
@@ -1702,11 +1702,12 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           if (r.refused) return { error: wallRefused("outbox-file", rel, real, r.refused, "all") };
           return { error: readerFileWords(r) };
         };
-        const why = fence(doc);
+        // Part C: a folder ("reports/") is fenced by its own path, and each folder in it before it is listed.
+        const why = fence(doc.replace(/\/$/, ""));
         if (why) return { error: why };
         return await readOutFileWith(root, doc, bytesOf(doc), {
           read: async (rel) => { const w = fence(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },
-          list: async (rel) => { const r = await sandboxList(root, rel, PACK_LIST_MAX, await readerOpts(false)); return r.ok ? r.rows : { error: r.error }; },
+          list: async (rel) => { const w = fence(rel); if (w) return { error: w }; const r = await sandboxList(root, rel, PACK_LIST_MAX, await readerOpts(false)); return r.ok ? r.rows : { error: r.error }; },
         });
       };
       // Read ONCE, before the first cycle. It primes `learned` and the file
@@ -3321,7 +3322,7 @@ export function imageTicketFor(project: string, root: string, name: string, raw:
  *  picture: the request is read BACK and must be the text that was judged; a file whose sent text holds an outside address
  *  never goes this way. Answers why it could not, or null. */
 export function fileTicketFor(project: string, root: string, name: string, raw: string, f: PreparedOut): string | null {
-  if (f.link) return `its ${f.kind === "page" ? "page" : "file"} holds an outside address (http://, https:// or www.)`;
+  if (f.link) return `its ${f.kind === "page" ? "page" : f.kind === "folder" ? "folder" : "file"} holds an outside address (http://, https:// or www.)`;
   const courier = deployDirs().courier;
   if (!courier || !isDir(courier)) return "the courier is not installed (DEPLOY, Courier)";
   if (!courierKnowsFiles(courier)) return "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier";
@@ -3405,9 +3406,9 @@ export function outboxReads(project: string, root: string, at: string) {
     },
     /** Files: a request's file: the read rules, then readOutFileWith with the reader's bytes. */
     file: async (doc: string): Promise<PreparedOut | { error: string }> => {
-      const why = fencedByName(doc);
+      const why = fencedByName(doc.replace(/\/$/, ""));
       if (why) return { error: why };
-      // Part B: and each file a page packs, the same way.
+      // Part B: and each file a page packs, the same way. Part C: and each file of a folder, each folder fenced first.
       const bytesOf = (rel: string) => async (abs: string): Promise<{ bytes: Uint8Array } | { error: string }> => {
         const real = realRelIn(root, rel, abs);
         const r = await sandboxReadFile(root, real, "bytes", FILE_READ_MAX_BYTES, await opts());
@@ -3417,7 +3418,7 @@ export function outboxReads(project: string, root: string, at: string) {
       };
       return await readOutFileWith(root, doc, bytesOf(doc), {
         read: async (rel) => { const w = fencedByName(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },
-        list: async (rel) => { const r = await sandboxList(root, rel, PACK_LIST_MAX, { deny: null }); return r.ok ? r.rows : { error: r.error }; },
+        list: async (rel) => { const w = fencedByName(rel); if (w) return { error: w }; const r = await sandboxList(root, rel, PACK_LIST_MAX, { deny: null }); return r.ok ? r.rows : { error: r.error }; },
       });
     },
     /** The `reader` figure, once, when any reader started. */
@@ -3479,26 +3480,27 @@ export async function releaseFiles(project: string, root: string, steps: { name:
   const noRule = "its reply does not go by your rule any more";
   for (const p of steps) {
     const parsed = parseOutboxItem(p.text);
-    if ("error" in parsed || parsed.item.kind === "notify" || parsed.item.kind === "slack" || !parsed.item.file) continue;
-    const doc = parsed.item.file;
+    const doc = "item" in parsed ? docOf(parsed.item) : undefined;
+    if (!doc || !("item" in parsed)) continue;
     let why: string;
     if (!outboxAutoSends(parsed.item, connectorGrantsFor(state().connectors, chatKey(project)))) why = noRule;
     else {
       const got = await reads.file(doc);
       if ("error" in got) why = got.error;
+      else if (got.kind === "folder" && videoOverCap(parsed.item, got.bytes.length)) why = videoOverCap(parsed.item, got.bytes.length)!;
       else if (!outboxAutoSends(parsed.item, connectorGrantsFor(state().connectors, chatKey(project)))) why = noRule;
       else {
         const refused = fileTicketFor(project, root, p.name, p.text, got);
         if (!refused) {
           sent.push(p.name);
-          loopAudit(project, "outbox-file-rule", `${p.name}: its ${got.kind === "page" ? "page" : "file"} ${doc}, ${got.bytes.length} bytes, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
+          loopAudit(project, "outbox-file-rule", `${p.name}: its ${got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : "file"} ${doc.replace(/\/$/, "")}, ${got.bytes.length} bytes${got.entries ? `, ${got.entries.length} files` : ""}, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
           continue;
         }
         why = refused;
       }
     }
     waiting.push(p.name);
-    loopAudit(project, "outbox-file-waits", `${p.name}: its file ${doc} waits in OUTBOX for approval: ${redactSecrets(why).slice(0, 200)}`);
+    loopAudit(project, "outbox-file-waits", `${p.name}: ${docWords(doc)} waits in OUTBOX for approval: ${redactSecrets(why).slice(0, 200)}`);
   }
   return { sent, waiting };
 }

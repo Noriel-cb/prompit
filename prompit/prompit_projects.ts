@@ -7,7 +7,7 @@
 
 import { state, appendAlert, cleanPathInput, mutateState, projectRoot, chatKey } from "./prompit_state.ts";
 import { json, broadcast } from "./prompit_wire.ts";
-import { outboxList, outboxDecide, connectorGrantsFor, heldRows, heldDecide, heldTaskDir, heldItems, parseOutboxItem, OUTBOX_NAME_RE, type DecideImage, type DecideVideo, type DecideFile } from "./prompit_outbox.ts";
+import { outboxList, outboxDecide, connectorGrantsFor, heldRows, heldDecide, heldTaskDir, heldItems, parseOutboxItem, OUTBOX_NAME_RE, docOf, docWords, type DecideImage, type DecideVideo, type DecideFile } from "./prompit_outbox.ts";
 import { keepFileForCourier, sweepFilesFor, hasFileTicket, type PreparedOut } from "./prompit_outfiles.ts";
 import { readOutImage, freezeImage, sweepCourierImages, hasRuleTicket, IMAGE_MIME, IMAGE_SHA_RE, imageKind, type OutImage, readOutVideo, listOutVideo, keepVideoForCourier, type OutVideo } from "./prompit_images.ts";
 import { readFenceVerdict } from "./prompit_looptools.ts";
@@ -147,7 +147,8 @@ async function outboxFilesOf(project: string, root: string): Promise<Map<string,
   const rels = new Set<string>();
   const add = (raw: string) => {
     const p = parseOutboxItem(raw);
-    if ("item" in p && p.item.kind !== "notify" && p.item.kind !== "slack" && p.item.file) rels.add(p.item.file);
+    const doc = "item" in p ? docOf(p.item) : undefined;
+    if (doc) rels.add(doc);
   };
   const dir = safeTarget(root, "outbox");
   if (dir && isDir(dir)) {
@@ -198,14 +199,17 @@ export async function outboxFileEndpoint(req: Request): Promise<Response> {
   if (!root) return json({ error: "unknown project" }, 404);
   const parsed = requestOf(project, root, String(body?.name ?? ""));
   if ("missing" in parsed) return json({ error: parsed.missing }, parsed.status);
-  if ("error" in parsed || parsed.item.kind === "notify" || parsed.item.kind === "slack" || !parsed.item.file) return json({ error: "this request names no file" }, 404);
+  const doc = "item" in parsed ? docOf(parsed.item) : undefined;
+  if (!doc) return json({ error: "this request names no file" }, 404);
   const reads = outboxReads(project, root, "OUTBOX's look at a file");
-  const got = await reads.file(parsed.item.file);
+  const got = await reads.file(doc);
   reads.done();
-  if ("error" in got) return json({ error: `its file ${parsed.item.file}: ${got.error}` }, 400);
+  if ("error" in got) return json({ error: `${docWords(doc)}: ${got.error}` }, 400);
   // Part B: and each file packed into a page, with its size, and the text of a script or a style sheet.
   return json({ ok: true, rel: got.rel, kind: got.kind, name: got.name, bytes: got.bytes.length, sha256: got.sha256, text: got.text, ...(got.link ? { link: true } : {}),
-    ...(got.packed?.length ? { packed: got.packed.map((f) => ({ rel: f.rel, kind: f.kind, bytes: f.bytes, ...(f.text !== undefined ? { text: f.text } : {}) })) } : {}) });
+    ...(got.packed?.length ? { packed: got.packed.map((f) => ({ rel: f.rel, kind: f.kind, bytes: f.bytes, ...(f.text !== undefined ? { text: f.text } : {}) })) } : {}),
+    // Part C: a folder's files, each with its size and (a text file) its text, and the manifest hash an approval names.
+    ...(got.entries ? { manifest: got.manifest, entries: got.entries.map((e) => ({ path: e.path, kind: e.kind, bytes: e.bytes, ...(e.text !== undefined ? { text: e.text } : {}) })) } : {}) });
 }
 
 /** Files: the list, with the files its requests name read through the reader first (outboxListEndpoint stays the one
@@ -300,9 +304,10 @@ export async function outboxDecideEndpoint(req: Request): Promise<Response> {
   let fileNow: FileRead | null = null;
   if (decision === "approve") {
     const p = requestOf(project, root, name);
-    if (!("missing" in p) && "item" in p && p.item.kind !== "notify" && p.item.kind !== "slack" && p.item.file) {
+    const want = !("missing" in p) && "item" in p ? docOf(p.item) : undefined;
+    if (want) {
       const reads = outboxReads(project, root, "OUTBOX's approval of a file");
-      fileNow = await reads.file(p.item.file);
+      fileNow = await reads.file(want);
       reads.done();
     }
   }
