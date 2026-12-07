@@ -22,7 +22,8 @@ import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, p
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
-import { parseActions, loopToolsFor, withRenderTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan } from "./prompit_actions.ts";
+import { parseActions, loopToolsFor, withRenderTool, withRecordTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest } from "./prompit_actions.ts";
+import { encoderSelfTest, encoderStartLine, recordForRun, recordNote } from "./prompit_pagevideo.ts";
 // Next version ("Pep: Patch, move, copy and delete"): on a line of its own, so an import added beside the one above does not meet it.
 import { applyHunkPatch, keepLineEndings, actDiff, type ActDiff, type PlanAtKind, type ActReason, ACT_REASONS } from "./prompit_actions.ts";
 import { unsandboxableReason, hardLinkWriteRefusal, credentialChangeRefusal } from "./prompit_paths.ts";
@@ -1522,6 +1523,18 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       emit({ event: "SHELL_OUTPUT", payload: renderStartLine(renderState), is_error: false });
       loopAudit(project, "render-selftest", renderState.ok ? `on: ${renderState.note}` : `off: ${renderState.error}`);
       withRenderTool(offeredTools, renderState.ok);
+      // PAGE RECORDINGS (next version, "Pump: Record a page as a video"): offered only when the operator ticked "Pump and
+      // Prop may record pages" (read here, at the run's start), the render's self-test passed, and the browser's encoder
+      // answered its own self-test (once a PROMPIT start per browser). A failed encoder test is one line where the render's
+      // line is shown, and one audit line.
+      const recordTick = mode === "loop" && state().pages_record === true;
+      const encoderState = recordTick && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;
+      if (encoderState) {
+        if (!encoderState.ok) emit({ event: "SHELL_OUTPUT", payload: redactSecrets(encoderStartLine(encoderState)), is_error: false });
+        loopAudit(project, "record-selftest", encoderState.ok ? "on: the browser's encoder answered" : `off: ${encoderState.error}`);
+      }
+      const recordOffered = encoderState?.ok === true;
+      withRecordTool(offeredTools, recordOffered);
       // The library shelf (v11.81), checked once per run so the fact sheet
       // stays byte-stable for the prompt cache. Said only when there is one.
       const shelfNames = await refreshShelf();
@@ -2038,6 +2051,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       const schTake = (t: ReminderTask | null, rel: string) => (item: ScheduleItem, raw: string, isHeld: boolean) => takeScheduleAsk(t!, rel, item, raw, isHeld);
       // Next version: the steps that recorded a GIF this run (one a step, GIF_PER_RUN a run).
       const gifSteps = new Set<string>();
+      // Next version: what this run recorded as pages (RECORD_VIDEOS_PER_RUN and RECORD_PICTURES_PER_RUN a run).
+      const recordCounts = { videos: 0, pictures: 0 };
       // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
       // step, at most GIF_PER_RUN a run, only where this run's render works (prompit_gif.ts recordForRequest).
       const recordGifFor = (rel: string, content: string, page: string, step?: string): Promise<GifImage | { error: string }> =>
@@ -2219,6 +2234,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             ...(imageNote ? [`--- IMAGES (made by PROMPIT and written into the project through the same refusals as a write) ---`, imageNote, ``] : []),
             // v12.85: likewise, only where models may make videos.
             ...(videoNote ? [`--- VIDEOS (made by PROMPIT and written into the project through the same refusals as a write) ---`, videoNote, ``] : []),
+            // Next version ("Pump: Record a page as a video"): here and nowhere else, only where the record verb is offered.
+            ...(recordOffered ? [`--- PAGE RECORDINGS (made by PROMPIT and written into the project through the same refusals as a write) ---`, recordNote(!!vidProfile, !!imgProfile), ``] : []),
             // AUD: likewise, only where models may transcribe.
             ...(audioSetup ? [`--- AUDIO (transcribed by PROMPIT and written into the project through the same refusals as a write) ---`,
               "Transcribe ONE audio file per step: ```transcribe / <path of a .wav, .mp3 or .flac in the project> ```. PROMPIT's audio model writes the transcript beside it as <name>.transcript.txt and shows it to you; " +
@@ -2614,6 +2631,24 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             return r;
           },
         } : {}),
+        // PAGE RECORDINGS (next version), only where offered: judged, held to this run's counts, recorded through the
+        // render's walls, the sound read under this run's read fences, placed through this run's own writeRefusal and the
+        // sandboxed writer (prompit_pagevideo.ts recordForRun).
+        ...(recordOffered ? {
+          recordPage: async (ask: RecordRequest) => {
+            const r = await recordForRun({
+              project, root, enforce, counts: recordCounts,
+              deps: {
+                refuse: (rel, bytes) => writeRefusal(rel, bytes),
+                readRefuse: guards.pictureReadRefusal("record"),
+                signal: controller.signal, boundary,
+                say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
+              },
+            }, ask);
+            if (!r.ok && r.boundary) boundary("write", `${r.rel}: ${r.error}`);
+            return r;
+          },
+        } : {}),
         // TRANSCRIPTS (AUD), only when AUD is set up and ticked: the audio read under this run's read fences (counted as a
         // read's are), the transcript refused by this run's own writeRefusal and written by the sandboxed worker.
         ...(audioSetup ? {
@@ -3000,13 +3035,14 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         d.checkDone = () => { readerDirty(); return checkDone().finally(readerDirty); };
         d.onHandoff = (h, ledger, learned) => { onHandoff(h, ledger, learned); readerDirty(); };
         const fileOp = d.fileOp, runTool = d.runTool, keepGreen = d.keepGreen, renderPage = d.renderPage;
-        const makeImage = d.makeImage, makeVideo = d.makeVideo, transcribe = d.transcribe, speak = d.speak, makeSpeechDep = d.makeSpeech, typeCheck = d.typeCheck;
+        const makeImage = d.makeImage, makeVideo = d.makeVideo, recordPage = d.recordPage, transcribe = d.transcribe, speak = d.speak, makeSpeechDep = d.makeSpeech, typeCheck = d.typeCheck;
         if (fileOp) d.fileOp = (op) => { readerDirty(); return fileOp(op).finally(readerDirty); };
         if (runTool) d.runTool = (name, args) => { readerDirty(); return runTool(name, args).finally(readerDirty); };
         if (keepGreen) d.keepGreen = (rels) => { readerDirty(); return keepGreen(rels).finally(readerDirty); };
         if (renderPage) d.renderPage = (rel) => { readerDirty(); return renderPage(rel).finally(readerDirty); };
         if (makeImage) d.makeImage = (ask) => { readerDirty(); return makeImage(ask).finally(readerDirty); };
         if (makeVideo) d.makeVideo = (ask) => { readerDirty(); return makeVideo(ask).finally(readerDirty); };
+        if (recordPage) d.recordPage = (ask) => { readerDirty(); return recordPage(ask).finally(readerDirty); };
         if (transcribe) d.transcribe = (rel) => { readerDirty(); return transcribe(rel).finally(readerDirty); };
         if (speak) d.speak = (rel) => { readerDirty(); return speak(rel).finally(readerDirty); };
         if (makeSpeechDep) d.makeSpeech = (ask) => { readerDirty(); return makeSpeechDep(ask).finally(readerDirty); };
