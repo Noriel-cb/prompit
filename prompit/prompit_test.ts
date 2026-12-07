@@ -69395,6 +69395,31 @@ Deno.test("gif: the writer reads only the PNGs a headless browser writes (480 by
   assert(!(r instanceof Uint8Array), "a cut file is refused");
 });
 
+Deno.test("gif: picture data built to unpack without end is stopped after a few KB of it went to the inflater, never unpacked whole first; honest data of many pieces is read exactly", async () => {
+  // 64 MiB of zeros packs to about 64 KB. Handed to the inflater in one piece, all of it is unpacked before the first count.
+  const bomb = new Uint8Array(await zRef(new Uint8Array(64 << 20)));
+  assert(bomb.length > 48_000 && bomb.length < 100_000, "VALIDITY: the packed data is many slices long: " + bomb.length);
+  const fed = { bytes: 0 };
+  assertEquals(await GW.inflateExactly(bomb, 360 * (480 * 3 + 1), fed), null, "more than a frame holds: refused");
+  assert(fed.bytes > 0 && fed.bytes <= 16384, `only its first slices went in, not all ${bomb.length} bytes: ${fed.bytes}`);
+  // The same through the frame reader: a 480 by 360 PNG whose data unpacks to 8 MiB.
+  const r = await GW.decodePng(await pngGifT(new Uint8Array(0), 480, 360, { rows: new Uint8Array(8 << 20) }));
+  assert(!(r instanceof Uint8Array) && /does not unpack to its size/.test(r.error), JSON.stringify(r instanceof Uint8Array ? "read" : r));
+  // Honest data that does not pack, so it is many slices long: every byte comes out, and all of it went in.
+  let s = 11;
+  const raw = new Uint8Array(100_000);
+  for (let i = 0; i < raw.length; i++) { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; raw[i] = s & 0xff; }
+  const z = new Uint8Array(await zRef(raw));
+  assert(z.length > 90_000, "VALIDITY: it did not pack: " + z.length);
+  const all = { bytes: 0 };
+  const got = await GW.inflateExactly(z, raw.length, all);
+  assert(got !== null && same1253(got, raw), "every byte, in order");
+  assertEquals(all.bytes, z.length, "all of the packed data went in");
+  assertEquals(await GW.inflateExactly(z, raw.length - 1), null, "one byte more than its size: refused");
+  assertEquals(await GW.inflateExactly(z, raw.length + 1), null, "one byte fewer: refused");
+  assertEquals(await GW.inflateExactly(z.slice(0, z.length - 9), raw.length), null, "cut short: refused");
+});
+
 Deno.test("gif: the seeded random sequence goes only into a recording's frames: an ordinary render of the same page gets none, and the sequence is the same in every load", async () => {
   const root = tmp1253("gifseed");
   const name = "zz_gifseed_" + Math.random().toString(36).slice(2, 8);
@@ -70433,6 +70458,30 @@ Deno.test("v12.85 references: the worker refuses a broken, crafted, oversized or
       assertEquals(Deno.readDirSync(inner).toArray().length, 0, "nothing written inside the project");
     } finally { Deno.removeSync(outside, { recursive: true }); }
   } finally { clean(); }
+});
+
+import * as WRK_PNG from "./prompit_writer.ts";
+
+Deno.test("v12.85 references: picture data built to unpack without end is stopped after a few KB of it went to the inflater, never unpacked whole first; honest data of many pieces is read exactly", async () => {
+  // 64 MiB of zeros packs to about 64 KB. Handed to the inflater in one piece, all of it is unpacked before the first count.
+  const bomb = new Uint8Array(await zRef(new Uint8Array(64 << 20)));
+  assert(bomb.length > 48_000 && bomb.length < 100_000, "VALIDITY: the packed data is many slices long: " + bomb.length);
+  const why = (p: Promise<Uint8Array>) => p.then(() => "read", (e) => String((e as Error).message));
+  const fed = { bytes: 0 };
+  assertEquals(await why(WRK_PNG.inflateExact(bomb, 3 * (1 + 4 * 3), fed)), "its picture data is larger than its size says");
+  assert(fed.bytes > 0 && fed.bytes <= 16384, `only its first slices went in, not all ${bomb.length} bytes: ${fed.bytes}`);
+  // Honest data that does not pack, so it is many slices long: every byte comes out, and all of it went in.
+  let s = 13;
+  const raw = new Uint8Array(100_000);
+  for (let i = 0; i < raw.length; i++) { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; raw[i] = s & 0xff; }
+  const z = new Uint8Array(await zRef(raw));
+  assert(z.length > 90_000, "VALIDITY: it did not pack: " + z.length);
+  const all = { bytes: 0 };
+  assert(same1253(await WRK_PNG.inflateExact(z, raw.length, all), raw), "every byte, in order");
+  assertEquals(all.bytes, z.length, "all of the packed data went in");
+  assertEquals(await why(WRK_PNG.inflateExact(z, raw.length - 1)), "its picture data is larger than its size says");
+  assertEquals(await why(WRK_PNG.inflateExact(z, raw.length + 1)), "its picture data is shorter than its size says");
+  assert(/^its picture data is (shorter than its size says|damaged)$/.test(await why(WRK_PNG.inflateExact(z.slice(0, z.length - 9), raw.length))), "cut short: refused");
 });
 
 Deno.test("v12.85 placing: the worker lays each picture where it was asked, its own pixels untouched at its own size, and copies the result in as a PNG", async () => {
