@@ -17,13 +17,13 @@
 
 import { joinPath, sha256HexBytes, isDir } from "./prompit_core.ts";
 import { safeTarget, WIN_RESERVED_RE } from "./prompit_paths.ts";
-import { requestImagePath, IMAGE_SHA_RE, RULE_PROJECT_MAX, FROZEN_KEEP_MS, imageKind, isWebm } from "./prompit_images.ts";
+import { requestImagePath, IMAGE_SHA_RE, RULE_PROJECT_MAX, FROZEN_KEEP_MS, imageKind, isWebm, VIDEO_OUT_MAX_BYTES, type OutMedia } from "./prompit_images.ts";
 import { audioHeadKind } from "./prompit_audio.ts";
 
-/** The names a `file` may have: a text document, or a page. */
-export const FILE_EXTS = ["txt", "md", "csv", "json", "html", "htm"] as const;
+/** The names a `file` may have: a text document, a page, or (Part D) a speech file. */
+export const FILE_EXTS = ["txt", "md", "csv", "json", "html", "htm", "wav"] as const;
 /** What a frozen file is kept and sent as (a `.htm` page goes as `.html`, the locked page PROMPIT wrote). */
-export const SENT_EXTS = ["txt", "md", "csv", "json", "html", "zip"] as const;
+export const SENT_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav"] as const;
 export type SentExt = typeof SENT_EXTS[number];
 /** The largest file read for a request: the reader's own text cap (prompit_core.ts MAX_TEXT_READ_BYTES; pinned by a test). */
 export const FILE_READ_MAX_BYTES = 5_000_000;
@@ -273,8 +273,8 @@ export function relativeLoads(html: string): string[] {
 
 /** What goes, prepared: the bytes the courier sends, their hash, and what the operator is shown. */
 export interface PreparedOut {
-  /** A text file as it is, a page in the locked frame, or (Part C) a folder as a zip. */
-  kind: "text" | "page" | "folder";
+  /** A text file as it is, a page in the locked frame, (Part C) a folder as a zip, or (Part D) a speech file. */
+  kind: "text" | "page" | "folder" | "sound";
   /** The path the request names. */
   rel: string;
   /** The name it is sent under. */
@@ -296,6 +296,50 @@ export interface PreparedOut {
    *  which an approval names; `sha256` stays the zip's own, which names the frozen file. */
   entries?: FolderEntry[];
   manifest?: string;
+  /** Part D: a speech file's size, from the reader's digest; its `bytes` are empty until it is read in full to go, and
+   *  `unread` says why they are still empty when they were asked for. */
+  size?: number;
+  unread?: string;
+}
+
+/* ---- Part D: one speech file ------------------------------------------------------------------------------------------
+ *
+ * A `file` that ends in .wav is a speech file, read the way a video is (prompit_images.ts OutMedia): the list and the
+ * run's check digest it through the reader; the approval reads it in full as a video's is; by the operator's rule, its
+ * bytes come through the reader in pieces (Planning's ruling R1, assemblePieces). Never read as text, never locked. */
+export const WAV_MEDIA: OutMedia = {
+  nameRe: /\.wav$/i, nameWords: "its name does not end in .wav", headOk: (b) => audioHeadKind(b) === "wav",
+  headWords: "it is not a WAV sound file (by its content, whatever its name)", max: VIDEO_OUT_MAX_BYTES, capWords: "a sound file",
+};
+/** Whether a request's `file` is a speech file. */
+export const isSoundRel = (rel: string): boolean => /\.wav$/i.test(rel);
+/** A speech file as checked (its size and hash, from a digest; no bytes) or as it goes (`bytes`, read in full). */
+export function preparedSound(rel: string, size: number, sha256: string, bytes?: Uint8Array | { error: string }): PreparedOut {
+  const whole = bytes instanceof Uint8Array ? bytes : undefined;
+  return { kind: "sound", rel, name: sentName(rel), ext: "wav", bytes: whole ?? new Uint8Array(0), size, sha256, text: "", link: false, ...(bytes && !(bytes instanceof Uint8Array) ? { unread: bytes.error } : {}) };
+}
+/** Whether what goes is here in full: a speech file's bytes are read only when it goes. */
+export const outWhole = (got: PreparedOut): boolean => got.kind !== "sound" || (got.bytes.length === got.size && got.size > 0);
+/** How large what goes is: a speech file's size, else its bytes. */
+export const outSize = (got: PreparedOut): number => got.size ?? got.bytes.length;
+/** Whether what goes is held to its connector's cap (a folder's zip, a speech file); a text file and a page are smaller. */
+export const capped = (got: PreparedOut): boolean => got.kind === "folder" || got.kind === "sound";
+
+/** Ruling R1: a file larger than one reader reply, put together from the reader's pieces (`step` bytes at most each) in
+ *  order, after its digest named its size and hash. Each piece must say the file is still that size; the bytes are kept
+ *  only if they hash to the digest's SHA-256. Anything else is said, and nothing is kept. */
+export async function assemblePieces(size: number, sha256: string, step: number, piece: (at: number, n: number) => Promise<{ bytes: Uint8Array; size: number } | { error: string }>): Promise<{ bytes: Uint8Array } | { error: string }> {
+  if (!Number.isSafeInteger(size) || size < 1 || size > VIDEO_OUT_MAX_BYTES || !Number.isSafeInteger(step) || step < 1) return { error: "it could not be read in pieces" };
+  const out = new Uint8Array(size);
+  for (let at = 0; at < size;) {
+    const got = await piece(at, Math.min(step, size - at));
+    if ("error" in got) return got;
+    if (got.size !== size || got.bytes.length < 1 || got.bytes.length > step || at + got.bytes.length > size) return { error: "it changed while it was read" };
+    out.set(got.bytes, at);
+    at += got.bytes.length;
+  }
+  if (sha256HexBytes(out) !== sha256) return { error: "it changed while it was read" };
+  return { bytes: out };
 }
 
 /** The test for an outside address in a text that is sent: prompit_outbox.ts NOTIFY_LINK_RE (a test holds the two equal;
@@ -327,6 +371,8 @@ export function prepareFile(rel: string, bytes: Uint8Array): PreparedOut | { err
 export async function readOutFileWith(root: string, rel: string, read: (abs: string) => Promise<{ bytes: Uint8Array } | { error: string }>, pack?: PackIO): Promise<PreparedOut | { error: string }> {
   // Part C: a reference ending in "/" is a folder (docOf in prompit_outbox.ts), read file by file and zipped.
   if (rel.endsWith("/")) return pack ? await readOutFolderWith(rel.slice(0, -1), pack) : { error: "folders cannot be read here" };
+  // Part D: a speech file is digested, never read as text (its own path, WAV_MEDIA).
+  if (isSoundRel(rel)) return { error: "a sound file cannot be read here" };
   if (!fileExtOf(rel)) return { error: "its name does not end in .txt, .md, .csv, .json, .html or .htm" };
   const got = await readPlainWith(root, rel, read);
   if ("error" in got) return got;
@@ -754,15 +800,16 @@ export function freezeFile(courierDir: string, f: { bytes: Uint8Array; sha256: s
   } catch (e) { return { ok: false, error: `the file could not be kept for the courier (${(e as Error).name})` }; }
 }
 
-/** Whether the courier installed in `courierDir` knows a file and a folder: its images.ts has the check (Part C: docRefOf,
- *  which reads a `folder`; a courier that knows only a `file` would send a folder's words without its zip). One installed
+/** Whether the courier installed in `courierDir` knows a file, a folder and a speech file: its images.ts has the check
+ *  (Part D: wavHeadOk; a courier from before it refuses a .wav at the send, and one from before folders would send a
+ *  folder's words without its zip). One installed
  *  before reads an approved request, knows nothing of its file, and would send the WORDS without it; so PROMPIT asks
  *  first. The file is the courier's CODE, never its settings or its secrets. */
 export function courierKnowsFiles(courierDir: string): boolean {
   try {
     const p = joinPath(courierDir, "images.ts");
     const st = Deno.statSync(p);
-    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export function docRefOf(");
+    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export function wavHeadOk(");
   } catch { return false; }
 }
 

@@ -8513,6 +8513,18 @@ before you press it, it is refused. A text file holding an outside address makes
 A courier that knows files but not folders would send the words alone, so PROMPIT refuses the tick
 and the approval until **update code** under DEPLOY, Courier, brings it up to date.
 
+**Sending a speech file.** A request's `file` may also be one sound file ending in `.wav`
+(`"file": "speech/answer.wav"`), under the same **Files** tick, and it goes the same way. It arrives
+as a sound file to open, not as a voice-message bubble. PROMPIT checks it the way it checks a video:
+through the reader, under the project's read rules, a plain file that is a WAV by its first bytes
+whatever its name, no larger than the connector carries (Discord 20 MB, Telegram 50 MB, email 18 MB),
+which the Prop is told as it writes the request. OUTBOX says **with a sound file** and its size, and
+APPROVE plays it in PROMPIT's window; the approval is for the very bytes you heard, and is refused if
+the file changes before you press it. Where its replies go without your approval, nobody hears it
+before it goes: its bytes are read through the reader in pieces, and kept for the courier only if
+they are exactly the file PROMPIT checked. The courier checks the header and the hash again before
+it sends it.
+
 ## 9g. Sealed rules and the record a task leaves
 
 **Sealing.** `prompit_sign.ts seal <project> <key>` signs the project's PROMPIT.md

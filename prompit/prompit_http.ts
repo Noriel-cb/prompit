@@ -15,7 +15,7 @@ import { ptyMod } from "./prompit_sandbox.ts";
 import { hostAllowed, originAllowed, authOk } from "./prompit_auth.ts";
 import { APP_HOSTS, PAGE_SCRIPTS } from "./prompit_config.ts";
 import { serveStylesheet, serveAsset, serveIndex, serveTokenGate, LOGO_CSP } from "./prompit_assets.ts";
-import { getConfig, getProjects, addProject, outboxListRoute, outboxDecideEndpoint, outboxImageEndpoint, outboxVideoEndpoint, outboxFileEndpoint, openProject, closeProject, removeProject, fsList, workspaceTree, readFileEndpoint, writeFileEndpoint, readPrompitEndpoint, writePrompitEndpoint, termAttachEndpoint } from "./prompit_projects.ts";
+import { getConfig, getProjects, addProject, outboxListRoute, outboxDecideEndpoint, outboxImageEndpoint, outboxVideoEndpoint, outboxFileEndpoint, outboxSoundEndpoint, openProject, closeProject, removeProject, fsList, workspaceTree, readFileEndpoint, writeFileEndpoint, readPrompitEndpoint, writePrompitEndpoint, termAttachEndpoint } from "./prompit_projects.ts";
 import { chatsHomeEndpoint } from "./prompit_chats.ts";
 import { propCreate, propRename, propRemove, propPartnerEndpoint, propAddTask, propDropTask, propStopEndpoint, propForgetTask, propClearTasks, stopEverythingEndpoint, propSetCeiling, propSetQuick, propSetWatch, propAddSchedule, propToggleSchedule, profilesListEndpoint, profilesSaveEndpoint, profilesDropEndpoint, propDropSchedule, propTasksEndpoint, propTaskEndpoint, propThinkingEndpoint, reportGetEndpoint, reportSetEndpoint, readyStatusEndpoint, readyStartEndpoint, readyStopEndpoint, propIssuesWake } from "./prompit_propdesk.ts";
 import { loopAuditClearEndpoint, loopAuditEndpoint, loopAuditVerifyEndpoint, alertsEndpoint, snapshotsListEndpoint, snapshotDiffEndpoint, snapshotRestoreEndpoint, snapshotClearEndpoint, workspaceDeleteEndpoint, getChatEndpoint, sessionsListEndpoint, sessionCostEndpoint, sessionNewEndpoint, sessionOpenEndpoint, sessionRenameEndpoint, chatTitleEndpoint, sessionDeleteEndpoint, chatExportEndpoint, creditsEndpoint, skillsListEndpoint, skillSaveEndpoint, skillDeleteEndpoint, skillRenameEndpoint, skillsRevealEndpoint, samplingEndpoint, prefsGetEndpoint, prefsPostEndpoint, llamaStartEndpoint, llamaStopEndpoint, llamaRestartEndpoint, imageStatusEndpoint, imageSettingsEndpoint, videoStatusEndpoint, videoSettingsEndpoint, audioStatusEndpoint, audioSettingsEndpoint, audioTranscribeEndpoint, audioDictateEndpoint, audioSpeakEndpoint, audioSpeakFileEndpoint, decisionStatusEndpoint, decisionSettingsEndpoint, decisionStartEndpoint, decisionStopEndpoint, embedStatusEndpoint, embedSettingsEndpoint, embedIndexEndpoint, embedSearchEndpoint } from "./prompit_api.ts";
@@ -421,6 +421,8 @@ export function handler(req: Request): Response | Promise<Response> {
     // v12.85 (review): the video a request names, for the approval window to play; it only reads.
     if (pathname === "/api/outbox/video" && method === "GET") return outboxVideoEndpoint(url);
     if (pathname === "/api/outbox/file" && method === "POST") return outboxFileEndpoint(req);
+    // Part D: the speech file a request names, for the approval window to play; it only reads, as the video's does.
+    if (pathname === "/api/outbox/sound" && method === "GET") return outboxSoundEndpoint(url);
     // The Resources tab's readings (prompit_meter.ts). A POST, because each ask keeps the sampler running a few seconds
     // more: it is not a read-only GET. It reads no body.
     if (pathname === "/api/meter" && method === "POST") return meterEndpoint();

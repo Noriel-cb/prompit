@@ -1294,8 +1294,8 @@ export function videosHowTo(request: string, capBytes: number): string {
  *  sentence, in the goal and not in the pinned protocol. FILES_HOWTO_ROOM is the room it is given in the goal, taken from
  *  the quotes' share as the images' is (a test holds the words to it). */
 export const FILES_HOWTO_ROOM = 300;
-export function filesHowTo(request: string): string {
-  return `Files: to send ONE file back, add "file": "<path of a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most>" to the ${request} request instead of an image or a video, or "folder": "<path of a folder of documents, pictures and sound>" to send it as a zip.`;
+export function filesHowTo(request: string, capBytes: number): string {
+  return `Files: to send ONE file back, add "file": "<path of a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most, or a .wav up to ${Math.floor(capBytes / 1024 / 1024)} MB>" to the ${request} request instead of an image or a video, or "folder": "<path of a folder of documents, pictures and sound>" to send it as a zip.`;
 }
 
 /** The channel read in Prop mode into this project, while Discord is on, or null. v12.44: or the hall this project is a
@@ -1559,7 +1559,7 @@ export function discordGoal(dest: string, ids: string[], auto = false, quoted = 
       + "Never write in inbox/discord/.",
     ...(images ? [imagesHowTo('"message"')] : []),
     ...(videos ? [videosHowTo('"message"', VIDEO_CAP_BYTES.discord)] : []),
-    ...(files ? [filesHowTo('"message"')] : []),
+    ...(files ? [filesHowTo('"message"', VIDEO_CAP_BYTES.discord)] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }
@@ -1576,7 +1576,7 @@ export function telegramGoal(_dest: string, ids: string[], auto = false, quoted 
       + "Never write in inbox/telegram/.",
     ...(images ? [imagesHowTo('"telegram"')] : []),
     ...(videos ? [videosHowTo('"telegram"', VIDEO_CAP_BYTES.telegram)] : []),
-    ...(files ? [filesHowTo('"telegram"')] : []),
+    ...(files ? [filesHowTo('"telegram"', VIDEO_CAP_BYTES.telegram)] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }
@@ -2085,7 +2085,7 @@ export function emailGoal(_dest: string, ids: string[], auto = false, quoted = "
       + "Never write in inbox/email/.",
     ...(images ? [imagesHowTo('"email"')] : []),
     ...(videos ? [videosHowTo('"email"', VIDEO_CAP_BYTES.email)] : []),
-    ...(files ? [filesHowTo('"email"')] : []),
+    ...(files ? [filesHowTo('"email"', VIDEO_CAP_BYTES.email)] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }

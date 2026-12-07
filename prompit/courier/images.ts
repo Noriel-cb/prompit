@@ -462,12 +462,13 @@ export async function approvedVideo(dir: string, o: Record<string, unknown>, on:
  * bytes (outbox-files/<sha256>.<ext>) after checking them again, or nothing; it never opens a project for a file. A page
  * was locked by PROMPIT before it was frozen: what is here is PROMPIT's outer page, never the Prop's file as it is.
  * A request may name a folder instead (`folder`): PROMPIT zips its documents, pictures and sound, and the zip is frozen and
- * sent the same way, as <the folder's name>.zip. */
+ * sent the same way, as <the folder's name>.zip. A `file` may also be a speech file (.wav), frozen and sent the same way
+ * after the courier checks its WAV header. */
 
 /** What a frozen file may be (PROMPIT's SENT_EXTS; pinned by a test). */
-export const DOC_EXTS = ["txt", "md", "csv", "json", "html", "zip"] as const;
+export const DOC_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav"] as const;
 export type DocExt = typeof DOC_EXTS[number];
-export const DOC_MIME: Record<DocExt, string> = { txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8", csv: "text/csv; charset=utf-8", json: "application/json; charset=utf-8", html: "text/html; charset=utf-8", zip: "application/zip" };
+export const DOC_MIME: Record<DocExt, string> = { txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8", csv: "text/csv; charset=utf-8", json: "application/json; charset=utf-8", html: "text/html; charset=utf-8", zip: "application/zip", wav: "audio/wav" };
 export function isDocExt(x: unknown): x is DocExt { return typeof x === "string" && (DOC_EXTS as readonly string[]).includes(x); }
 /** Files one connector sends in a day at most, by approval and by rule together (PROMPIT's FILES_PER_DAY; pinned). */
 export const FILES_PER_DAY = 10;
@@ -514,9 +515,16 @@ export function sentName(rel: unknown, ext: DocExt): string {
   return name && (own === ext || (ext === "html" && own === "htm")) ? name.replace(/\.htm$/i, ".html") : `file.${ext}`;
 }
 
+/** Whether the bytes begin as a WAV file does: "RIFF", four bytes of length, then "WAVE" (PROMPIT's audioHeadKind). */
+export function wavHeadOk(bytes: Uint8Array): boolean {
+  return bytes.length >= 12 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+    && bytes[8] === 0x57 && bytes[9] === 0x41 && bytes[10] === 0x56 && bytes[11] === 0x45;
+}
+
 /** Whether the bytes are what a frozen file of this kind must be: valid UTF-8 with no NUL byte; a zip begins with a zip's
- *  first entry and ends with its end record (PROMPIT's zips carry no comment). */
+ *  first entry and ends with its end record (PROMPIT's zips carry no comment); a speech file begins as a WAV does. */
 function docBytesOk(bytes: Uint8Array, ext: DocExt): boolean {
+  if (ext === "wav") return wavHeadOk(bytes);
   if (ext === "zip") {
     const n = bytes.length;
     return n >= 22 + 30 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04

@@ -1766,7 +1766,7 @@ const PLAN = te.encode("# The plan\n\nStep one, then step two.\n");
 
 Deno.test("files: the courier sends a file only as PROMPIT froze it: by its hash, a plain file of real text, within what the connector takes and today's ten; by rule only with PROMPIT's ticket for exactly that request", async () => {
   // Re-aimed (Part C): a folder's zip.
-  assertEquals([FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, [...DOC_EXTS]], [10, "outbox-files", "by-rule", ["txt", "md", "csv", "json", "html", "zip"]]);
+  assertEquals([FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, [...DOC_EXTS]], [10, "outbox-files", "by-rule", ["txt", "md", "csv", "json", "html", "zip", "wav"]]);   // Re-aimed (Part D): a speech file
   assertEquals(FILE_CAP_BYTES, { telegram: 50 * 1024 * 1024, discord: 20 * 1024 * 1024, email: 18 * 1024 * 1024 }, "a file is never more than the connector's video");
   assertEquals(DOC_MIME.html, "text/html; charset=utf-8");
   const dir = tmp();
@@ -2020,5 +2020,52 @@ Deno.test("files (folder): a request's folder goes as <its name>.zip, a zip by i
     assert(/Content-Disposition: attachment; filename="rep\.zip"/.test(box.sent[0].mime) && /Content-Type: application\/zip/.test(box.sent[0].mime), box.sent[0].mime.slice(0, 600));
     // A hand-written mail route never sends one.
     assert(/carries a file/.test((parseApproved(emApproved({ to: ["a@b.co"], folder: "rep" })) as { error: string }).error));
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+/* ---- Files, Part D: one speech file ---- */
+import { wavHeadOk } from "./images.ts";
+
+Deno.test("files (speech): a .wav goes only as PROMPIT froze it, checked again by its WAV header and hash, as audio/wav under its own name by Telegram's sendDocument and Email's attachment; by rule only with a ticket; one count with the other files", async () => {
+  assertEquals(DOC_MIME.wav, "audio/wav");
+  const WAV = te.encode("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00 the rest of a speech file");
+  assert(wavHeadOk(WAV) && !wavHeadOk(te.encode("RIFX\x24\x00\x00\x00WAVE")) && !wavHeadOk(te.encode("RIFF\x24\x00\x00\x00AVI LIST")) && !wavHeadOk(WAV.subarray(0, 11)));
+  const dir = tmp();
+  try {
+    const sha = await frozenDoc(dir, WAV, "wav");
+    const o = { kind: "telegram", text: "hear this", file: "speech/answer.wav", file_sha256: sha, file_ext: "wav", file_bytes: WAV.length };
+    const got = await approvedFile(dir, o, true, "Telegram", FILE_CAP_BYTES.telegram, 0);
+    assert(got && "file" in got && same(got.file.bytes, WAV) && got.file.name === "answer.wav" && got.file.ext === "wav", JSON.stringify(got));
+    const refused = async (over: Record<string, unknown>, today = 0) => { const r = await approvedFile(dir, { ...o, ...over }, true, "Telegram", FILE_CAP_BYTES.telegram, today); return r && "error" in r ? r.error : JSON.stringify(r); };
+    const fake = await frozenDoc(dir, te.encode("MZ not a sound at all"), "wav");
+    assertEquals(await refused({ file_sha256: fake }), "the file is not the kind its name says", "the header, checked again");
+    await frozenDoc(dir, te.encode("RIFF\x24\x00\x00\x00WAVEother"), "wav", "4".repeat(64));
+    assertEquals(await refused({ file_sha256: "4".repeat(64) }), "the file is not the one that was approved", "the hash, checked again");
+    assertEquals(await refused({}, FILES_PER_DAY), "today's limit of 10 files through Telegram is reached, so it was not sent", "one count with the other files");
+    // Telegram: sendDocument, audio/wav, its own name.
+    const outbox = dir + "pip/outbox";
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, tgApproved({ text: "hear this", file: "speech/answer.wav", file_sha256: sha, file_ext: "wav", file_bytes: WAV.length }));
+    const t1 = tg([]), u1 = tgUploads();
+    const r1 = await telegramPass(dir, tgSettings(dir, { files: true }), TG, undefined, TNOW, t1.call, all, { upload: u1.upload });
+    assertEquals([u1.calls.map((c) => c.method), r1.state.files], [["sendDocument"], 1]);
+    const d = u1.calls[0].form.get("document") as File;
+    assert(same(new Uint8Array(await d.arrayBuffer()), WAV) && d.name === "answer.wav" && d.type === "audio/wav", d.name + " " + d.type);
+    // By rule: without a ticket it waits and its words do not go alone; with PROMPIT's ticket it goes.
+    const raw = JSON.stringify({ kind: "telegram", text: "by rule", file: "speech/answer.wav" });
+    Deno.writeTextFileSync(`${outbox}/rule.json`, raw);
+    const t2 = tg([]), u2 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { files: true, auto_send: true }), TG, undefined, TNOW, t2.call, all, { upload: u2.upload });
+    assert(exists(`${outbox}/rule.json`) && u2.calls.length === 0 && t2.calls.filter((c) => c.method === "sendMessage").length === 0, "VALIDITY: without a ticket it waits");
+    await docTicket(dir, "pip", "rule.json", raw, sha, "wav", WAV.length);
+    const t3 = tg([]), u3 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { files: true, auto_send: true }), TG, undefined, TNOW, t3.call, all, { upload: u3.upload });
+    assertEquals(u3.calls.map((c) => (c.form.get("document") as File).name), ["answer.wav"]);
+    // Email: an attachment of type audio/wav.
+    Deno.writeTextFileSync(`${outbox}/approved/e.json`, emApproved({ file: "speech/answer.wav", file_sha256: sha, file_ext: "wav", file_bytes: WAV.length }));
+    const box = mailbox([]);
+    await emailPass(dir, emSettings(dir, { files: true }), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, box.io, all, {});
+    assertEquals(box.sent.length, 1);
+    assert(/Content-Disposition: attachment; filename="answer\.wav"/.test(box.sent[0].mime) && /Content-Type: audio\/wav/.test(box.sent[0].mime), box.sent[0].mime.slice(0, 600));
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });

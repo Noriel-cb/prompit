@@ -1394,6 +1394,25 @@ export async function sandboxReadFile(root: string, rel: string, op: "text" | "b
   return { ok: true, b64, size };
 }
 
+/** The most one `piece` answers: the reader's own PIECE_MAX_BYTES (a test pins the two equal). 4 MiB comes back as
+ *  5,592,408 characters of base64, as a 4 MiB image does, inside SANDBOX_REPLY_CAP. */
+export const READER_PIECE_MAX_BYTES = 4 * 1024 * 1024;
+
+/** Planning's ruling R1: up to `maxBytes` of a file's bytes from byte `at`, with the file's size, through the reader
+ *  (started with the deny list by its caller). The bytes are decoded here; a reply of any other shape, a piece longer
+ *  than was asked or than a piece may be, or one that starts elsewhere, is a failure. */
+export async function sandboxPiece(root: string, rel: string, at: number, maxBytes: number, opts: ReaderOpts): Promise<{ ok: true; bytes: Uint8Array; size: number } | ReaderFailure> {
+  const r = await runReader(root, { op: "piece", rel, at, maxBytes }, opts);
+  if (!r.ok) return r;
+  const { b64, size } = r.reply;
+  const bad = { ok: false as const, error: "the reader returned no result", failed: true as const };
+  if (typeof b64 !== "string" || typeof size !== "number" || !Number.isSafeInteger(size) || size < 1 || r.reply.at !== at) return bad;
+  let bytes: Uint8Array;
+  try { bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)); } catch { return bad; }
+  if (bytes.length < 1 || bytes.length > Math.min(maxBytes, READER_PIECE_MAX_BYTES) || at + bytes.length > size) return bad;
+  return { ok: true, bytes, size };
+}
+
 /** The most of a file's first bytes a `digest` answers: the reader's own DIGEST_HEAD_BYTES (a test pins the two, and
  *  WEBM_HEAD_BYTES, equal). A longer head is not the reader's answer. */
 export const READER_DIGEST_HEAD_BYTES = 64;

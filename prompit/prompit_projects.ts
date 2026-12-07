@@ -8,8 +8,8 @@
 import { state, appendAlert, cleanPathInput, mutateState, projectRoot, chatKey } from "./prompit_state.ts";
 import { json, broadcast } from "./prompit_wire.ts";
 import { outboxList, outboxDecide, connectorGrantsFor, heldRows, heldDecide, heldTaskDir, heldItems, parseOutboxItem, OUTBOX_NAME_RE, docOf, docWords, type DecideImage, type DecideVideo, type DecideFile } from "./prompit_outbox.ts";
-import { keepFileForCourier, sweepFilesFor, hasFileTicket, type PreparedOut } from "./prompit_outfiles.ts";
-import { readOutImage, freezeImage, sweepCourierImages, hasRuleTicket, IMAGE_MIME, IMAGE_SHA_RE, imageKind, type OutImage, readOutVideo, listOutVideo, keepVideoForCourier, type OutVideo } from "./prompit_images.ts";
+import { keepFileForCourier, sweepFilesFor, hasFileTicket, isSoundRel, WAV_MEDIA, preparedSound, outSize, type PreparedOut } from "./prompit_outfiles.ts";
+import { readOutImage, freezeImage, sweepCourierImages, hasRuleTicket, IMAGE_MIME, IMAGE_SHA_RE, imageKind, type OutImage, readOutVideo, readOutMedia, listOutVideo, keepVideoForCourier, type OutVideo } from "./prompit_images.ts";
 import { readFenceVerdict } from "./prompit_looptools.ts";
 import { propRunOf, propWorking, outboxReads } from "./prompit_run.ts";
 import { projectRunHeld } from "./prompit_runs.ts";
@@ -117,6 +117,36 @@ export function outboxVideoEndpoint(url: URL): Response {
   });
 }
 
+/** Part D: the speech file a pending (or held) request names, read in full under the project's read rules the way a
+ *  video's is (readOutMedia, WAV_MEDIA): for the approval window to PLAY, and for the approval itself. */
+function outboxSoundRead(root: string, rel: string): PreparedOut | { error: string } {
+  let rules = parseEnforce("");
+  try { rules = parseEnforce(readPrompit(root)); } catch { /* no rules file */ }
+  const got = readOutMedia(root, rel, (r) => readFenceVerdict(rules, r, true, root)?.why ?? null, WAV_MEDIA);
+  return "error" in got ? got : preparedSound(rel, got.bytes.length, got.sha256, got.bytes);
+}
+
+/** Part D: the speech file a pending (or held) request names, for the approval window to play, as outboxVideoEndpoint
+ *  serves a video: read in full now, its hash in a header, and the approval must name that hash. It only reads (GET). */
+export function outboxSoundEndpoint(url: URL): Response {
+  const project = String(url.searchParams.get("project") ?? "");
+  const root = state().projects[project];
+  if (!root) return json({ error: "unknown project" }, 404);
+  const parsed = requestOf(project, root, String(url.searchParams.get("name") ?? ""));
+  if ("missing" in parsed) return json({ error: parsed.missing }, parsed.status);
+  const doc = "item" in parsed ? docOf(parsed.item) : undefined;
+  if (!doc || !isSoundRel(doc)) return json({ error: "this request names no sound file" }, 404);
+  const got = outboxSoundRead(root, doc);
+  if ("error" in got) return json({ error: `${docWords(doc)}: ${got.error}` }, 400);
+  return new Response(got.bytes as BodyInit, {
+    status: 200,
+    headers: {
+      "content-type": "audio/wav", "content-length": String(got.bytes.length), "cache-control": "no-store",
+      "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'", "x-prompit-sound-sha256": got.sha256,
+    },
+  });
+}
+
 /* ---- Files: what OUTBOX reads of the file a request names ------------------------------------------------------------
  *
  * Through the reader, never in this process (prompit_run.ts outboxReads: the project's read rules by name, then the
@@ -206,7 +236,7 @@ export async function outboxFileEndpoint(req: Request): Promise<Response> {
   reads.done();
   if ("error" in got) return json({ error: `${docWords(doc)}: ${got.error}` }, 400);
   // Part B: and each file packed into a page, with its size, and the text of a script or a style sheet.
-  return json({ ok: true, rel: got.rel, kind: got.kind, name: got.name, bytes: got.bytes.length, sha256: got.sha256, text: got.text, ...(got.link ? { link: true } : {}),
+  return json({ ok: true, rel: got.rel, kind: got.kind, name: got.name, bytes: outSize(got), sha256: got.sha256, text: got.text, ...(got.link ? { link: true } : {}),
     ...(got.packed?.length ? { packed: got.packed.map((f) => ({ rel: f.rel, kind: f.kind, bytes: f.bytes, ...(f.text !== undefined ? { text: f.text } : {}) })) } : {}),
     // Part C: a folder's files, each with its size and (a text file) its text, and the manifest hash an approval names.
     ...(got.entries ? { manifest: got.manifest, entries: got.entries.map((e) => ({ path: e.path, kind: e.kind, bytes: e.bytes, ...(e.text !== undefined ? { text: e.text } : {}) })) } : {}) });
@@ -305,7 +335,9 @@ export async function outboxDecideEndpoint(req: Request): Promise<Response> {
   if (decision === "approve") {
     const p = requestOf(project, root, name);
     const want = !("missing" in p) && "item" in p ? docOf(p.item) : undefined;
-    if (want) {
+    // Part D: a speech file is read in full for its approval, as a video is (the approval path stays the video's).
+    if (want && isSoundRel(want)) fileNow = outboxSoundRead(root, want);
+    else if (want) {
       const reads = outboxReads(project, root, "OUTBOX's approval of a file");
       fileNow = await reads.file(want);
       reads.done();

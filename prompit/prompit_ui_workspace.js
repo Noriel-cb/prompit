@@ -4695,29 +4695,31 @@ async function askWithPicture(project, name, title, body, okLabel, danger, alert
 }
 
 /** v12.85 (review, 31 October 2026): the video a request names, fetched behind the token as the picture is (outboxPicture):
- *  a blob of the bytes, and their hash from the server's header. */
-async function outboxVideo(project, name) {
+ *  a blob of the bytes, and their hash from the server's header. Part D: `kind` "sound" fetches a speech file the same way. */
+async function outboxVideo(project, name, kind) {
+  const k = kind === "sound" ? "sound" : "video", what = k === "sound" ? "the sound file" : "the video";
   const headers = new Headers();
   if (AUTH) headers.set("X-PROMPIT-Token", AUTH);
-  const r = await fetch("/api/outbox/video?project=" + encodeURIComponent(project) + "&name=" + encodeURIComponent(name), { headers }).catch(() => null);
-  if (!r) return { error: "could not reach PROMPIT for the video" };
+  const r = await fetch("/api/outbox/" + k + "?project=" + encodeURIComponent(project) + "&name=" + encodeURIComponent(name), { headers }).catch(() => null);
+  if (!r) return { error: "could not reach PROMPIT for " + what };
   if (!r.ok) {
     let e = null;
     try { e = await r.json(); } catch (x) { e = null; }
-    return { error: (e && e.error) || "the video could not be played" };
+    return { error: (e && e.error) || what + " could not be played" };
   }
-  const sha = r.headers.get("x-prompit-video-sha256") || "";
+  const sha = r.headers.get("x-prompit-" + k + "-sha256") || "";
   const blob = await r.blob().catch(() => null);
-  if (!blob || !sha) return { error: "the video could not be played" };
+  if (!blob || !sha) return { error: what + " could not be played" };
   return { url: URL.createObjectURL(blob), sha, bytes: blob.size };
 }
 
 /** PROMPIT's own window with the video in it, playable (v12.85, review). Resolves to the hash of the bytes in the window
  *  when the operator pressed the button, "" when they did not, or when the video could not be fetched (said). */
-async function askWithVideo(project, name, title, body, okLabel) {
-  const clip = await outboxVideo(project, name);
+async function askWithVideo(project, name, title, body, okLabel, kind) {
+  const clip = await outboxVideo(project, name, kind);
   if (clip.error) { prompitAlert(clip.error); return ""; }
   const vid = $("ask-vid");
+  vid.setAttribute("aria-label", kind === "sound" ? "The sound file this request would send" : "The video this request would send");
   // Whether the window could play it at all: a video that never loaded was not watched, so it is not approved.
   let loaded = false;
   vid.onloadedmetadata = () => { loaded = true; };
@@ -4734,7 +4736,7 @@ async function askWithVideo(project, name, title, body, okLabel) {
     try { vid.load(); } catch (x) { /* nothing loaded */ }
     URL.revokeObjectURL(clip.url);
   }
-  if (ok && !loaded) { prompitAlert("The video could not be played in this window, so it was not approved: nothing was sent."); return ""; }
+  if (ok && !loaded) { prompitAlert((kind === "sound" ? "The sound file" : "The video") + " could not be played in this window, so it was not approved: nothing was sent."); return ""; }
   return ok ? clip.sha : "";
 }
 
@@ -4857,6 +4859,7 @@ async function loadOutbox(t) {
 function fileRowWords(f) {
   const mb = (n) => (n / 1048576).toFixed(1) + " MB";
   if (f.kind === "folder") return "with a folder (" + (Number(f.files) || 0) + " files, " + mb(Number(f.bytes) || 0) + ")";
+  if (f.kind === "sound") return "with a sound file (" + mb(Number(f.bytes) || 0) + ")";
   if (f.kind === "page") return f.packed ? "with a page (" + f.packed + " files packed, " + mb(Number(f.bytes) || 0) + ")" : "with a page";
   return "with a file";
 }
@@ -4921,6 +4924,14 @@ async function decideOutbox(name, decision, item, sha, owner, video) {
         "\n\n" + after + " The video above is what goes, byte for byte, kept for the courier when you approve. This cannot be unsent.",
         "APPROVE");
       if (!clip) return;
+    } else if (item.file && /\.wav$/i.test(item.file)) {
+      // Part D: a speech file plays IN this window, fetched now, and the approval names the hash of those very bytes, as a
+      // video's does: the server reads once more and sends exactly those, or refuses (the file changed since).
+      doc = await askWithVideo(t.name, name, "Send this, with this sound file?",
+        where + "\nSound file: " + item.file + "\n\n" + body +
+        "\n\n" + after + " The sound above is what goes, byte for byte, kept for the courier when you approve. This cannot be unsent.",
+        "APPROVE", "sound");
+      if (!doc) return;
     } else if (item.file || item.folder) {
       // Files: the file is read again now, through the reader, as it would go (a page inside its lock), and its whole
       // text is shown here (for a page, the Prop's page as read). The approval names the hash of what was read: the
