@@ -67359,6 +67359,24 @@ Deno.test("files (folder): documents, pictures and sound go as one zip, sorted u
   assertEquals([named.length, named.endsWith(".zip"), named], [100, true, CIMG7.sentName(CIMG7.docRefOf({ folder: `a/${long}` }), "zip")], "a long name is cut to 100 characters with .zip kept, as the courier cuts it");
 });
 
+// Review C-2 (round 2): the brief's two rules for the zip's own bytes, read from both headers of each entry.
+Deno.test("files (folder): an entry is stored when deflate is not smaller and deflated when it is, and says its name is UTF-8 (bit 11) in its local and its central header", async () => {
+  const noise = crypto.getRandomValues(new Uint8Array(4096));
+  const zip = await OF7.zipFiles("rep", [{ path: "noise.bin", bytes: noise }, { path: "long.txt", bytes: te7.encode("word ".repeat(400)) }, { path: "\u00e9.txt", bytes: te7.encode("\u00e9") }]);
+  const v = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  const name = (at: number, n: number) => new TextDecoder().decode(zip.slice(at, at + n));
+  const local: Record<string, [number, number]> = {}, central: Record<string, [number, number]> = {};
+  for (let at = 0; at + 4 <= zip.length;) {
+    const sig = v.getUint32(at, true);
+    if (sig === 0x04034b50) { const n = v.getUint16(at + 26, true); local[name(at + 30, n)] = [v.getUint16(at + 6, true), v.getUint16(at + 8, true)]; at += 30 + n + v.getUint32(at + 18, true); }
+    else if (sig === 0x02014b50) { const n = v.getUint16(at + 28, true); central[name(at + 46, n)] = [v.getUint16(at + 8, true), v.getUint16(at + 10, true)]; at += 46 + n; }
+    else break;
+  }
+  const want = { "rep/long.txt": [0x0800, 8], "rep/noise.bin": [0x0800, 0], "rep/\u00e9.txt": [0x0800, 0] };
+  assertEquals(local, want, "local headers: [flags, method]");
+  assertEquals(central, want, "central headers: [flags, method]");
+});
+
 Deno.test("files (folder): one bad file refuses the whole request, naming it: a page, a script or a style sheet, another kind, bytes that are not what the name says, a dot name, a name a zip cannot carry, a fenced file, a file that is not plain; 201 files, 9 levels, an empty folder", async () => {
   for (const e of ["html", "htm", "js", "mjs", "css"]) assertEquals(await folder9({ "rep/a.txt": "1", [`rep/g/x.${e}`]: "1" }), `g/x.${e}: a page goes out as a file, not in a folder`);
   assertEquals(await folder9({ "rep/a.exe": "MZ" }), "a.exe is a .exe file; a folder goes with documents (.txt, .md, .csv, .json), pictures and sound only");
