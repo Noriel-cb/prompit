@@ -1097,7 +1097,10 @@ export async function discordPass(
   // Images switch and this one never turn each other on.
   const wantsShots = !!(conn && !("error" in conn) && conn.discord.enabled
     && conn.discord.destinations.some((x) => x.kind === "bot" && x.read?.mode === "issues" && x.read.screenshots === true));
-  const imagesNet = wantsImages || wantsShots ? q({ name: "net", host: `${DISCORD_IMAGE_HOST}:443` }) : true;
+  // Files in: a Prop channel's or a hall's text files come from the same host, under the Files switch.
+  const wantsFilesIn = !!(conn && !("error" in conn) && conn.discord.enabled && conn.discord.files === true
+    && conn.discord.destinations.some((x) => x.kind === "bot" && (x.read?.mode === "butler" || x.read?.mode === "hall")));
+  const imagesNet = wantsImages || wantsShots || wantsFilesIn ? q({ name: "net", host: `${DISCORD_IMAGE_HOST}:443` }) : true;
   // v12.29: held messages are not silent. Before, each one failed and paged "NOT sent"; now they wait,
   // and the phone hears once that they wait, as a broken connectors.json pages once.
   const waiting = !!(conn && !("error" in conn) && conn.discord.enabled && conn.discord.destinations.length > 0 && !net);
@@ -1167,7 +1170,9 @@ export async function discordPass(
       // v12.53: images only when the operator switched them on and this process may reach the host they come from.
       // v12.70: and receipts only with this courier's own copy of the progress switch.
       const imgOn = (x.read.mode === "issues" ? x.read.screenshots === true : wantsImages) && imagesNet;
-      const r = await readChannel(x, token, prev, now, dir, botCall, { on: imgOn, fetch: imageIO.fetch }, conn.discord.progress === true);
+      // Files in: only where readChannel takes them (a Prop channel or a hall), with the host reachable.
+      const filesOn = x.read.mode !== "issues" && wantsFilesIn && imagesNet;
+      const r = await readChannel(x, token, prev, now, dir, botCall, { on: imgOn, files: filesOn, fetch: imageIO.fetch }, conn.discord.progress === true);
       reads[x.channel] = r.rs;
       if (r.rs.failing && r.rs.failing !== prev.failing) out.push({ title: `Discord: cannot read ${x.name}`, message: `${r.rs.failing}\nNothing from this channel reaches ${x.read.project} until this clears.`, priority: 6 });
       else if (!r.rs.failing && prev.failing) out.push({ title: `Discord: reading ${x.name} again`, message: "The problem has cleared; new messages are read again.", priority: 3 });

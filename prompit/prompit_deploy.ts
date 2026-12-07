@@ -6,7 +6,7 @@
 // never meet a binding in its temporal dead zone.
 
 import { joinPath, isFile, parentDir, statSafe, isAbsolutePath, isDir, normAbs, exists, sha256HexBytes, sha256HexSync, writeFileAtomic, IS_WIN, baseName, isFilesystemRoot } from "./prompit_core.ts";
-import { state, appendAlert, loopDirFor, ALERTS_FILE, cleanPathInput, sanitizeDeployDirs, deployPathRefusal, mutateState, SEAL_FP_RE, sealPin, chatKey, sanitizeConnectors, CONNECTOR_MINE_CAP_DEFAULT, DISCORD_ID_RE, type ConnectorsState, CONNECTOR_NAME_RE, HALL_MEMBERS_MAX, readProjectsOf, TELEGRAM_ID_RE, TELEGRAM_ALLOW_MAX, SLACK_ID_RE, SLACK_ALLOW_MAX, EMAIL_ADDRESS_RE, EMAIL_MINE_MAX, CONNECTOR_IMAGE_MAX_BYTES, CONNECTOR_IMAGES_PER_MESSAGE, CONNECTOR_IMAGES_PER_DAY, CONNECTOR_READ_LIMITS, stateIsReadOnly, foreignStateOwner } from "./prompit_state.ts";
+import { state, appendAlert, loopDirFor, ALERTS_FILE, cleanPathInput, sanitizeDeployDirs, deployPathRefusal, mutateState, SEAL_FP_RE, sealPin, chatKey, sanitizeConnectors, CONNECTOR_MINE_CAP_DEFAULT, DISCORD_ID_RE, type ConnectorsState, CONNECTOR_NAME_RE, HALL_MEMBERS_MAX, readProjectsOf, TELEGRAM_ID_RE, TELEGRAM_ALLOW_MAX, SLACK_ID_RE, SLACK_ALLOW_MAX, EMAIL_ADDRESS_RE, EMAIL_MINE_MAX, CONNECTOR_IMAGE_MAX_BYTES, CONNECTOR_IMAGES_PER_MESSAGE, CONNECTOR_IMAGES_PER_DAY, CONNECTOR_FILE_IN_MAX_BYTES, CONNECTOR_FILES_IN_PER_MESSAGE, CONNECTOR_FILES_IN_PER_DAY, FILE_IN_EXTS, CONNECTOR_READ_LIMITS, stateIsReadOnly, foreignStateOwner } from "./prompit_state.ts";
 import { VIDEO_CAP_BYTES, VIDEOS_PER_DAY } from "./prompit_images.ts";
 import { FILES_PER_DAY, courierKnowsFiles } from "./prompit_outfiles.ts";
 import { SCRIPT_DIR, LOOP_DIR, readEnvVar, userProfileDir } from "./prompit_config.ts";
@@ -1038,11 +1038,12 @@ export function connectorsPlan(conn: ConnectorsState | null | undefined, project
     // v12.53: the host Discord serves attachments from, only while Discord is on, images are on, and the bot reads a
     // channel into a Prop (a Prop channel or a hall): the one place an image is ever downloaded from there. A support
     // channel never needs it, and sending an image needs no host beyond discord.com. An issue desk with its Screenshots
-    // switch on needs the same host (its own switch, apart from Images).
+    // switch on needs the same host (its own switch, apart from Images). Files in: so does Files, under Images' conditions:
+    // a Prop channel's or a hall's text files come from the same host.
     net: [...(discord.enabled && discord.destinations.length ? [DISCORD_NET_HOST] : []),
       ...(discord.enabled && destinations.some((d) => {
         const r = (d as { read?: { mode?: string; screenshots?: boolean } }).read;
-        return !!r && ((!!discord.images && (r.mode === "butler" || r.mode === "hall")) || (r.mode === "issues" && r.screenshots === true));
+        return !!r && (((!!discord.images || !!discord.files) && (r.mode === "butler" || r.mode === "hall")) || (r.mode === "issues" && r.screenshots === true));
       }) ? [DISCORD_IMAGE_NET_HOST] : []),
       ...(telegram ? [TELEGRAM_NET_HOST] : []), ...(slack ? [SLACK_NET_HOST] : []), ...(email ? EMAIL_NET_HOSTS : [])],
     refused,
@@ -1682,7 +1683,7 @@ export async function deployConnectorsSaveEndpoint(req: Request): Promise<Respon
   imagesAutoSwitched("Discord", wasImagesAuto, next.discord.enabled && next.discord.images === true && next.discord.images_auto === true);
   progressSwitched("Discord", wasProgress, next.discord.enabled && next.discord.progress === true);
   videosSwitched("Discord", VIDEO_CAP_BYTES.discord, wasVideos, next.discord.enabled && next.discord.videos === true);
-  filesSwitched("Discord", wasFiles, next.discord.enabled && next.discord.files === true);
+  filesSwitched("Discord", wasFiles, next.discord.enabled && next.discord.files === true, plan.net.includes(DISCORD_IMAGE_NET_HOST));
   return json({
     ok: true, installed, restart_needed: lineChanged, refused: plan.refused, launcher: courierLauncher(),
     ...(lineRefused ? { line_refused: lineRefused } : {}),
@@ -1726,12 +1727,12 @@ function videosSwitched(label: string, cap: number, was: boolean, now: boolean):
 /** Files: the Files switch of one connector, recorded when it changes, in the audit and (turned on) in the alerts. On, a
  *  Prop's reply may carry one text file or page, and it goes the way the reply goes: where the operator's rule sends the
  *  reply without approval, the file goes with it unseen. */
-function filesSwitched(label: string, was: boolean, now: boolean): void {
+function filesSwitched(label: string, was: boolean, now: boolean, host = false): void {
   if (was === now) return;
   loopAudit("_install", "connectors-files", now
-    ? `files switched ON for ${label}: a Prop's reply may carry one text file or page (a page inside the locked frame), ${FILES_PER_DAY} a day; it goes the way its reply goes, and waits for approval while its text holds an outside address`
-    : `files switched OFF for ${label}: none is sent`);
-  if (now) appendAlert("files-on", "_install", `a Prop may now send one file with a reply through ${label}; it goes the way the reply goes, so where replies go without your approval, so does the file`, "info");
+    ? `files switched ON for ${label}: a Prop's reply may carry one text file or page (a page inside the locked frame), ${FILES_PER_DAY} a day; it goes the way its reply goes, and waits for approval while its text holds an outside address; text files (${FILE_IN_EXTS.join(", ")}, up to ${CONNECTOR_FILE_IN_MAX_BYTES / 1024 / 1024} MB, ${CONNECTOR_FILES_IN_PER_MESSAGE} a message, ${CONNECTOR_FILES_IN_PER_DAY} a day) are taken in from people who may already instruct a Prop there${host ? `; the courier may now reach ${DISCORD_IMAGE_NET_HOST.split(":")[0]} (after its restart)` : ""}`
+    : `files switched OFF for ${label}: none is sent or taken in`);
+  if (now) appendAlert("files-on", "_install", `a Prop may now send one file with a reply through ${label}; it goes the way the reply goes, so where replies go without your approval, so does the file. Text files people who may instruct a Prop there send now come in too`, "info");
 }
 
 /** Files: switching Files on is refused while the courier installed is older than this PROMPIT: such a courier knows
