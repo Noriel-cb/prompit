@@ -101,6 +101,41 @@ export function profileLoadsOf(profiles: unknown, data: Record<string, unknown>)
   });
 }
 
+/** The stamp a state file carries once a saved CRITICAL PASSES of 2 was set to 0 (`criticalPassesResetOf`). */
+export const CRITICAL_PASSES_STAMP = 1;
+
+/** What the one-time CRITICAL PASSES change did at this start: ENGINE settings' 2 became 0 (`settings`), and the names of
+ *  the engine profiles whose 2 became 0. */
+export interface CriticalPassesReset { settings: boolean; profiles: string[] }
+
+/**
+ * CRITICAL PASSES became opt-in (default 0) on 8 December 2026, and the operator chose that a saved 2 becomes 0, once.
+ * Any change in ENGINE settings saved every field, so nearly every state holds a 2 nobody picked; a new default alone
+ * would change nothing for it. Only in a file without `critical_passes_reset`, and only at this one disk read, ENGINE
+ * settings' `critical_passes` of 2 and each engine profile's become 0. A 1 or a 0 stays; anything else is left for the
+ * clamp (sanitizeSampling). The loader then stamps the state, so the next save carries the stamp and a 2 picked
+ * afterwards is kept. Pure, on the values the loader keeps raw (effortScaleOf's).
+ */
+export function criticalPassesResetOf(data: Record<string, unknown>, raw: { sampling: unknown; engine_profiles: unknown }): { sampling: unknown; engine_profiles: unknown; reset: CriticalPassesReset } {
+  const { sampling, engine_profiles: profiles } = raw;
+  if (data.critical_passes_reset === CRITICAL_PASSES_STAMP) return { sampling, engine_profiles: profiles, reset: { settings: false, profiles: [] } };
+  const two = (s: unknown): s is Record<string, unknown> => !!s && typeof s === "object" && (s as Record<string, unknown>).critical_passes === 2;
+  const settings = two(sampling);
+  const names: string[] = [];
+  const out = Array.isArray(profiles) ? profiles.map((p) => {
+    if (!p || typeof p !== "object" || !two((p as Record<string, unknown>).sampling)) return p;
+    const o = p as Record<string, unknown>;
+    // Named as a profile name may be (PROFILE_NAME_RE, prompit_propstate.ts, which imports this file); a hand-edited name that is not one is not repeated.
+    names.push(typeof o.name === "string" && /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$/.test(o.name) ? o.name : "a profile with an unusable name");
+    return { ...o, sampling: { ...o.sampling as Record<string, unknown>, critical_passes: 0 } };
+  }) : profiles;
+  return {
+    sampling: settings ? { ...sampling as Record<string, unknown>, critical_passes: 0 } : sampling,
+    engine_profiles: out,
+    reset: { settings, profiles: names },
+  };
+}
+
 export function isReasoningEffort(v: unknown): v is ReasoningEffort {
   return typeof v === "string" && (REASONING_EFFORTS as readonly string[]).includes(v);
 }
@@ -133,7 +168,7 @@ export interface SamplingPrefs {
    *  SMALLER of this and the allowance the reply budget already produced. */
   plan_think_cap?: number;
   /** Next version, CRITICAL PASSES: the most times a [TASK_COMPLETE] with no finish line is sent back for a critical
-   *  pass, 0 to LOOP_MAX_REVIEW_ROUNDS; 2 by default; 0 = none. Never sent to the engine: the run passes it to the loop
+   *  pass, 0 to LOOP_MAX_REVIEW_ROUNDS; 0 by default (CRITICAL_PASSES_DEFAULT; 2 before 8 December 2026). Never sent to the engine: the run passes it to the loop
    *  (prompit_run.ts, criticalPassCap). */
   critical_passes?: number;
   /** Step 5 SAMPLING AUTO: use the loaded model file's recommended temperature, top-p, top-k and min-p (its
@@ -632,6 +667,9 @@ export interface State {
   effort_scale?: number;
   /** v12.75: the profiles' load modes were set to auto once (`PROFILE_LOAD_STAMP`). Absent in a file from before. */
   profile_load?: number;
+  /** A saved CRITICAL PASSES of 2 was set to 0 once (`CRITICAL_PASSES_STAMP`, criticalPassesResetOf). Absent in a file
+   *  from before. */
+  critical_passes_reset?: number;
   ui?: UiPrefs | null;
   project_prefs?: Record<string, ProjectPrefs> | null;
   /** When each project was last opened, so RECENT can be ordered by use and
@@ -969,7 +1007,10 @@ export function readStateFromDisk(): State {
       open = open.filter((n) => n in projects);
       if (last && !(last in projects)) last = open.length ? open[0] : null;
       // v12.58: a file from before HIGH and XHIGH were two steps has its stored top step carried over.
-      const efx = effortScaleOf(data);
+      // CRITICAL PASSES opt-in (8 December 2026): and a file from before has a saved 2 set to 0, once, in ENGINE settings
+      // and in each profile (criticalPassesResetOf); said at the start by noteCriticalPassesReset (prompit_api.ts).
+      const efx = criticalPassesResetOf(data, effortScaleOf(data));
+      criticalPassesReset = efx.reset.settings || efx.reset.profiles.length ? efx.reset : null;
       return {
         projects, open_projects: open, last_active: last,
         llama_binary: typeof data.llama_binary === "string" ? data.llama_binary : null,
@@ -1018,6 +1059,7 @@ export function readStateFromDisk(): State {
         sampling: efx.sampling as State["sampling"],
         effort_scale: EFFORT_SCALE,
         profile_load: PROFILE_LOAD_STAMP,
+        critical_passes_reset: CRITICAL_PASSES_STAMP,
         ui: (data.ui && typeof data.ui === "object") ? sanitizeUiPrefs(data.ui) : null,
         project_prefs: dropRetiredProviders(data.project_prefs),
         // Listed explicitly, like every other field: the loader above discards
@@ -1093,6 +1135,8 @@ export function readStateFromDisk(): State {
     } catch (exc) {
       // Do NOT fall through to an empty state and then save over the file — a
       // single corrupt byte would otherwise delete every registered project.
+      // Nothing was changed, so nothing is said: the one-time CRITICAL PASSES change is tried again at the next start.
+      criticalPassesReset = null;
       console.error(`[prompit] WARNING: ${STATE_FILE} is unreadable (${exc}). Refusing to overwrite it; this session runs with an in-memory state only.`);
       stateIsReadOnly = true;
       stateReadOnlyWhy = `${STATE_FILE} could not be read at start (${redactSecrets(String(exc)).slice(0, 200)})`;
@@ -1100,7 +1144,8 @@ export function readStateFromDisk(): State {
     }
   }
   // A new install is on the five-step scale from its first save (v12.58): its "high" is HIGH.
-  return { projects: {}, open_projects: [], last_active: null, llama_binary: null, models_dir: null, llama_opts: null, effort_scale: EFFORT_SCALE, profile_load: PROFILE_LOAD_STAMP };
+  // And it never holds a saved CRITICAL PASSES of 2 that it did not pick: stamped too, so a 2 picked later is kept.
+  return { critical_passes_reset: CRITICAL_PASSES_STAMP, projects: {}, open_projects: [], last_active: null, llama_binary: null, models_dir: null, llama_opts: null, effort_scale: EFFORT_SCALE, profile_load: PROFILE_LOAD_STAMP };
 }
 
 export let migrated = false;
@@ -1743,6 +1788,16 @@ export function takeImageMigration(): string | null {
   return m;
 }
 export function setImageMigrationForTest(name: string | null): void { imageMigratedFrom = name; }
+
+/** What this start's one-time CRITICAL PASSES change did (criticalPassesResetOf), or null when it changed nothing. Set by
+ *  the loader, read once by takeCriticalPassesReset (the start says so in the record and the alert stream). */
+let criticalPassesReset: CriticalPassesReset | null = null;
+export function takeCriticalPassesReset(): CriticalPassesReset | null {
+  const r = criticalPassesReset;
+  criticalPassesReset = null;
+  return r;
+}
+export function setCriticalPassesResetForTest(r: CriticalPassesReset | null): void { criticalPassesReset = r; }
 
 /** v12.73: v12.72's image profiles become the one IMAGE setup, PURE, on raw state data. A state that already has a
  *  setup keeps it. Otherwise the profile models were allowed to use (images_models), else the first image profile, is

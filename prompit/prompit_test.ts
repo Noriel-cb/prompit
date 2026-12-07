@@ -2050,6 +2050,10 @@ function harness(
     signal: ctl.signal,
     handoffTokens: 1000,
     maxItersPerCycle: 4,
+    // Re-aimed (CRITICAL PASSES opt-in, 8 December 2026): every real run is given its number (prompit_run.ts, reviewCap),
+    // and a run given none now gets 0. The loop's review-pass tests stand for a run at 2, the selector's top, as every run
+    // was before; a test of the run given none passes `maxReviewRounds: undefined`.
+    maxReviewRounds: 2,
     now: () => (clock += 10),
     lastPromptTokens: () => prompt,
     lastFinishReason: () => finishReason,
@@ -6540,7 +6544,7 @@ Deno.test("Engine settings groups: only HOW PROMPIT WORKS WITH IT folds; it star
     classList: { toggle: (c, on) => { if (c === "hidden") e.hidden = on === undefined ? !e.hidden : !!on; } } }; return e; };
   const els: Record<string, E> = {};
   for (const id of ["adv-how", "esec-how", "esec-how-mk", "esec-how-set", "reserve", "plancap", "renderview", "critpass"]) els[id] = mk();
-  els["critpass"].value = "2";   // next version: CRITICAL PASSES, whose default is 2
+  els["critpass"].value = "0";   // CRITICAL PASSES, whose default is 0 (opt-in since 8 December 2026; it was 2)
   const saved: unknown[] = [];
   const f = new Function("$", "saveUiPrefs", ui.slice(ui.indexOf("let engineHowOpen = false;"), ui.indexOf("\n}\n", ui.indexOf("function paintEngineHowSet(")) + 2)
     + "\nreturn { fold: foldEngineHow, paint: paintEngineHowSet, open: () => engineHowOpen };")((id: string) => els[id], (p: unknown) => saved.push(p)) as { fold: (o?: unknown) => void; paint: () => void; open: () => boolean };
@@ -6557,13 +6561,13 @@ Deno.test("Engine settings groups: only HOW PROMPIT WORKS WITH IT folds; it star
   assertEquals(saved, [{ engine_how_open: true }], "and is saved in the UI prefs");
   f.fold(); els["reserve"].value = "0"; els["renderview"].value = "0"; f.paint();
   assertEquals([els["esec-how-set"].hidden, els["esec-how-set"].textContent, saved.length], [true, "", 2], "at their defaults, folded says nothing");
-  // Next version: CRITICAL PASSES is named when it is not 2, 0 included.
-  for (const v of ["0", "1"]) {
+  // Re-aimed (opt-in): CRITICAL PASSES is named when it is not 0, 2 included.
+  for (const v of ["1", "2"]) {
     els["critpass"].value = v; f.paint();
     assertEquals([els["esec-how-set"].hidden, els["esec-how-set"].textContent], [false, "changed: CRITICAL PASSES"], "folded, CRITICAL PASSES at " + v);
   }
-  els["critpass"].value = "2"; f.paint();
-  assertEquals(els["esec-how-set"].textContent, "", "at 2, nothing");
+  els["critpass"].value = "0"; f.paint();
+  assertEquals(els["esec-how-set"].textContent, "", "at 0, nothing");
   // Each change of the three, and each opening of the panel, paints it; the saved choice is put back at start.
   assert(ui.includes('async function onSampling() {\n  $("maxreply-val").textContent = sliderTokens("maxreply");\n  paintEngineHowSet();\n'), "onSampling paints it");
   assert(v1192Grab(ui, "toggleEngine").includes("engTypeLoadAll(); paintEngineHowSet(); }"), "opening the panel paints it");
@@ -31696,7 +31700,7 @@ Deno.test("v12.38 B2: a run told maxReviewRounds 1 is asked for ONE review pass;
   assert(run.includes("        maxReviewRounds: reviewCap,\n"), "the loop's deps carry it");
 });
 
-// Next version, CRITICAL PASSES: the most review passes a run may be asked for, 0, 1 or 2 (2 by default), in ENGINE
+// Next version, CRITICAL PASSES: the most review passes a run may be asked for, 0, 1 or 2 (0 by default since 8 December 2026), in ENGINE
 // settings and on every engine profile. It rides SamplingPrefs, is never sent to the engine, and the run passes it to the
 // loop as maxReviewRounds, cut to 1 for a Discord or Telegram task and to 0 for a prompt DCN is sure only asks a question.
 import * as CP_RUN from "./prompit_run.ts";
@@ -31704,18 +31708,19 @@ import * as CP_ENG from "./prompit_engine.ts";
 import { PROP_TAB as CP_PROP_TAB } from "./prompit_propstore.ts";
 import { criticalPassCap as cpCap } from "./prompit_loop.ts";
 
-Deno.test("critical passes: one clamp takes only a whole 0, 1 or 2; anything else reads as the base, and 2 with none; a state file holding 5 restores as 2; never sent to the engine", () => {
-  assertStrictEquals(CP_ENG.SAMPLING_DEFAULTS.critical_passes, 2, "2 is what PROMPIT ships");
+Deno.test("critical passes: one clamp takes only a whole 0, 1 or 2; anything else reads as the base, and 0 with none; a state file holding 5 restores as the base; never sent to the engine", () => {
+  // Re-aimed (opt-in, 8 December 2026): what PROMPIT ships, and the last fallback, are 0; they were 2.
+  assertStrictEquals(CP_ENG.SAMPLING_DEFAULTS.critical_passes, 0, "0 is what PROMPIT ships");
   const none = { ...SAMPLING } as Record<string, unknown>;
   delete none.critical_passes;
-  assertStrictEquals(sanitizeSampling({}, none as never).critical_passes, 2, "absent, with a base that has none: 2");
+  assertStrictEquals(sanitizeSampling({}, none as never).critical_passes, 0, "absent, with a base that has none: 0");
   const base = { ...SAMPLING, critical_passes: 1 };
   assertStrictEquals(sanitizeSampling({}, base).critical_passes, 1, "absent: the base's");
   for (const n of [0, 1, 2]) assertStrictEquals(sanitizeSampling({ critical_passes: n }, base).critical_passes, n, "kept: " + n);
   for (const bad of [-1, 3, 5, 1.5, "1", "0", null, true, false, NaN, Infinity, {}, [1]]) {
     assertStrictEquals(sanitizeSampling({ critical_passes: bad }, base).critical_passes, 1, "reads as the base: " + JSON.stringify(bad));
   }
-  assertStrictEquals(sanitizeSampling({ critical_passes: 9 }, { ...SAMPLING, critical_passes: 7 }).critical_passes, 2, "a bad base cannot raise the cap either");
+  assertStrictEquals(sanitizeSampling({ critical_passes: 9 }, { ...SAMPLING, critical_passes: 7 }).critical_passes, 0, "a bad base cannot raise the count either: 0");
   // The disk path is the same clamp.
   const before = { ...SAMPLING };
   const savedOnDisk = state().sampling ?? null;
@@ -31731,9 +31736,9 @@ Deno.test("critical passes: one clamp takes only a whole 0, 1 or 2; anything els
     Object.assign(SAMPLING, before);
     mutateState((st) => { st.sampling = savedOnDisk; });
   }
-  // And a profile: a stored one without it reads 2; its 0 stays 0.
+  // And a profile: a stored one without it reads 0 (re-aimed: it read 2); its 0 stays 0.
   const prof = (s: Record<string, unknown>) => llamaProfileOf(sanitizeProfile({ name: "cp", engine: { model: "m.gguf" }, sampling: s }))!.sampling.critical_passes;
-  assertEquals([prof({}), prof({ critical_passes: 0 }), prof({ critical_passes: 1 }), prof({ critical_passes: 3 })], [2, 0, 1, 2], "a profile's own value, by the same clamp");
+  assertEquals([prof({}), prof({ critical_passes: 0 }), prof({ critical_passes: 1 }), prof({ critical_passes: 3 })], [0, 0, 1, 0], "a profile's own value, by the same clamp");
   // Never in a request body.
   for (const n of [0, 1, 2]) {
     for (const llamaOnly of [true, false]) {
@@ -31768,7 +31773,8 @@ Deno.test("critical passes: the loop is asked for exactly as many review passes 
   assertEquals([0, 1, 2].map((s) => cpCap(s, false, false)), [0, 1, 2]);
   assertEquals([0, 1, 2].map((s) => cpCap(s, true, false)), [0, 1, 1], "a Discord or Telegram task: at most 1");
   assertEquals([0, 1, 2].map((s) => cpCap(s, true, true)), [0, 0, 0], "a question: none");
-  assertEquals([undefined, 3, -1, 1.5, "1"].map((s) => cpCap(s, false, false)), [2, 2, 2, 2, 2], "never above the cap");
+  // Re-aimed (opt-in): junk reads as 0, CRITICAL_PASSES_DEFAULT; it read as the cap, 2.
+  assertEquals([undefined, 3, -1, 1.5, "1"].map((s) => cpCap(s, false, false)), [0, 0, 0, 0, 0], "junk reads as 0, never above the cap");
 });
 
 /** One real Pump or Prop run (runGeneration, mode "loop") on a fresh project against a stand-in engine that answers
@@ -31850,7 +31856,7 @@ Deno.test({
   },
 });
 
-Deno.test("critical passes (UI): ENGINE and every profile offer exactly 0, 1 and 2 with 2 chosen; a 0 is sent, restored, loaded and saved as 0", () => {
+Deno.test("critical passes (UI): ENGINE and every profile offer exactly 0, 1 and 2 with 0 chosen; a 0 is sent, restored, loaded and saved as 0", () => {
   const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
   const opts = (id: string) => {
     const s = html.slice(html.indexOf(`<select id="${id}"`), html.indexOf("</select>", html.indexOf(`<select id="${id}"`)));
@@ -31858,14 +31864,16 @@ Deno.test("critical passes (UI): ENGINE and every profile offer exactly 0, 1 and
   };
   assertEquals(html.split('id="critpass"').length - 1, 1, "one ENGINE control");
   assertEquals(html.split('id="prof-critpass"').length - 1, 1, "one profile control");
-  assertEquals(opts("critpass"), ["0", "1", "2*"], "ENGINE: 0, 1, 2, with 2 chosen");
-  assertEquals(opts("prof-critpass"), ["0", "1", "2*"], "a profile: 0, 1, 2, with 2 chosen");
+  // Re-aimed (opt-in): 0 is chosen; it was 2.
+  assertEquals(opts("critpass"), ["0*", "1", "2"], "ENGINE: 0, 1, 2, with 0 chosen");
+  assertEquals(opts("prof-critpass"), ["0*", "1", "2"], "a profile: 0, 1, 2, with 0 chosen");
   assert(html.includes('<select id="critpass" onchange="onSampling().catch(oops)">'), "a change goes through onSampling");
   const g = esrGroups(html)["esec-how"];
   assert(g.indexOf('id="renderview"') < g.indexOf('id="critpass"'), "in HOW PROMPIT WORKS WITH IT, right after SHOW RENDERS");
   const prof = html.slice(html.indexOf('id="prof-renderview"'), html.indexOf('id="prof-fa-row"'));
   assert(prof.includes('id="prof-critpass"'), "on the profile, right after its SHOW RENDERS");
-  for (const p of ["Sets the most times PROMPIT sends finished work back for the model to check and improve.", "<b>0</b> means no critical pass: the first \"finished\" is accepted."]) {
+  // Re-aimed (opt-in): the explainer's first and third paragraphs were reworded.
+  for (const p of ["How many review passes (quality assurance) the model does on its finished work.", "<b>0</b> is the default: no review pass, the first \"finished\" is accepted."]) {
     assert(html.includes(p), "the explainer: " + p);
   }
   // The four lines that carry a value, run as written, with a 0.
@@ -31879,12 +31887,183 @@ Deno.test("critical passes (UI): ENGINE and every profile offer exactly 0, 1 and
   new Function("put", "st", line('put("critpass"'))((id: string, v: string) => { puts[id] = v; }, { data: { sampling: { critical_passes: 0 } } });
   assertEquals(puts, { critpass: "0" }, "a stored 0 is put back as 0");
   new Function("put", "st", line('put("critpass"'))((id: string, v: string) => { puts[id] = v; }, { data: { sampling: {} } });
-  assertEquals(puts, { critpass: "2" }, "an old state file without it: 2");
+  assertEquals(puts, { critpass: "0" }, "an old state file without it: 0 (re-aimed: it was 2)");
   els.critpass.value = "2";
   new Function("$", "smp", line('$("prof-critpass").value = '))($, { critical_passes: 0 });
   assertEquals(els["prof-critpass"].value, "0", "a profile's 0 is loaded as 0");
   const saved = new Function("$", "return {" + line("critical_passes: parseInt($(\"prof-critpass\").value, 10)") + "};")($) as Record<string, unknown>;
   assertStrictEquals(llamaProfileOf(sanitizeProfile({ name: "cp", engine: { model: "m.gguf" }, sampling: saved }))!.sampling.critical_passes, 0, "and saved as 0");
+});
+
+import { CRITICAL_PASSES_DEFAULT as CPO_DEFAULT, LOOP_MAX_REVIEW_ROUNDS as CPO_TOP } from "./prompit_config.ts";
+import { criticalPassesResetOf as cpoResetOf, CRITICAL_PASSES_STAMP as CPO_STAMP, takeCriticalPassesReset as cpoTake, setCriticalPassesResetForTest as cpoSet } from "./prompit_state.ts";
+import { noteCriticalPassesReset as cpoNote, criticalPassesResetWords as cpoWords } from "./prompit_api.ts";
+
+Deno.test("critical passes opt-in: 0 at every door (what PROMPIT ships, a fresh state, a state or profile with none, a bad value, a run given none), and a stored 0, 1 or 2 is kept", async () => {
+  assertStrictEquals(CPO_DEFAULT, 0, "the default is 0");
+  assertStrictEquals(CPO_TOP, 2, "2 stays the selector's top");
+  assertStrictEquals(CP_ENG.SAMPLING_DEFAULTS.critical_passes, 0, "what PROMPIT ships");
+  // A fresh state: nothing saved, so SAMPLING stays what PROMPIT ships.
+  const before = { ...SAMPLING };
+  const savedOnDisk = state().sampling ?? null;
+  try {
+    Object.assign(SAMPLING, CP_ENG.SAMPLING_DEFAULTS);
+    mutateState((st) => { st.sampling = null; });
+    restoreSampling();
+    assertStrictEquals(SAMPLING.critical_passes, 0, "a fresh state: 0");
+  } finally {
+    Object.assign(SAMPLING, before);
+    mutateState((st) => { st.sampling = savedOnDisk; });
+  }
+  // A state with no value, and every bad value, with a base that has none either: 0, never more.
+  const none = { ...SAMPLING } as Record<string, unknown>;
+  delete none.critical_passes;
+  assertStrictEquals(sanitizeSampling({}, none as never).critical_passes, 0, "no value: 0");
+  for (const bad of [-1, 3, 1.5, "2", null, true]) {
+    assertStrictEquals(sanitizeSampling({ critical_passes: bad }, none as never).critical_passes, 0, "a bad value: 0: " + JSON.stringify(bad));
+    assertStrictEquals(cpCap(bad, false, false), 0, "and the run's cap reads it as 0: " + JSON.stringify(bad));
+  }
+  // A stored 0, 1 and 2 are each kept as they are, whatever the base.
+  for (const n of [0, 1, 2]) {
+    for (const b of [none, { ...SAMPLING, critical_passes: 0 }, { ...SAMPLING, critical_passes: 2 }]) {
+      assertStrictEquals(sanitizeSampling({ critical_passes: n }, b as never).critical_passes, n, "kept: " + n);
+    }
+  }
+  // A profile with no value, and a bad one: 0.
+  const prof = (s: Record<string, unknown>) => llamaProfileOf(sanitizeProfile({ name: "cpo", engine: { model: "m.gguf" }, sampling: s }))!.sampling.critical_passes;
+  assertEquals([prof({}), prof({ critical_passes: -1 }), prof({ critical_passes: "1" }), prof({ critical_passes: 2 })], [0, 0, 0, 2], "a profile");
+  // A run given none: the first [TASK_COMPLETE] is accepted, with no review step.
+  const { deps, rec } = harness([
+    () => "```file:a.js\nconsole.log(1)\n```", () => "[TASK_COMPLETE]", () => "```file:b.js\nconsole.log(2)\n```", () => "[TASK_COMPLETE]",
+  ], {
+    checkDone: () => Promise.resolve({ pass: true, results: [] }),
+    budget: { maxMs: 60 * 60_000, maxCycles: 9, maxTokens: 1e9, maxBarrenCycles: 5 },
+    maxItersPerCycle: 10, maxReviewRounds: undefined,
+  });
+  assertStrictEquals((deps as { maxReviewRounds?: number }).maxReviewRounds, undefined, "VALIDITY: the run is given no number");
+  const r = await runLoopCore(deps);
+  assertEquals([rec.audit.filter((a) => a.startsWith("review-pass")).length, rec.writes, r.stopReason], [0, ["a.js"], "done_unverified"], "a run given none: no review pass");
+});
+
+Deno.test({
+  name: "critical passes opt-in: on a fresh install the budget line says up to 0 and the first [TASK_COMPLETE] is accepted with no review step",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const before = SAMPLING.critical_passes;
+    try {
+      SAMPLING.critical_passes = CP_ENG.SAMPLING_DEFAULTS.critical_passes;
+      const r = await cpRun("cpo-pump", {}, null);
+      assertEquals(r.budget.map((l) => l.slice(l.lastIndexOf(" / ") + 3)), ["critical passes up to 0"], JSON.stringify(r.budget));
+      assertEquals([r.passes, r.steps], [0, []], "no review step");
+    } finally {
+      SAMPLING.critical_passes = before;
+    }
+  },
+});
+
+Deno.test("critical passes opt-in (UI): the options read 0 (default), 1 and 2; the explainer and the profile's hover hold the new words; the folded header's default is 0", () => {
+  const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
+  const s = html.slice(html.indexOf('<select id="critpass"'), html.indexOf("</select>", html.indexOf('<select id="critpass"')));
+  assertEquals([...s.matchAll(/<option value="[^"]*"(?: selected)?>([^<]*)<\/option>/g)].map((m) => m[1]), ["0 (default)", "1", "2"], "ENGINE's options");
+  const p = html.slice(html.indexOf('<select id="prof-critpass"'), html.indexOf("</select>", html.indexOf('<select id="prof-critpass"')));
+  assertEquals([...p.matchAll(/<option value="[^"]*"(?: selected)?>([^<]*)<\/option>/g)].map((m) => m[1]), ["0", "1", "2"], "a profile's options");
+  const help = html.slice(html.indexOf("<h4>CRITICAL PASSES</h4>"), html.indexOf("</span></span>", html.indexOf("<h4>CRITICAL PASSES</h4>")));
+  const paras = [...help.matchAll(/<p>([\s\S]*?)<\/p>/g)].map((m) => m[1]);
+  assertEquals(paras.length, 5, "five paragraphs: " + help);
+  assertEquals(paras[0], "How many review passes (quality assurance) the model does on its finished work.", "the first, short and plain");
+  assertEquals(paras[1], "When Pump or a Prop says a task is finished and there is no finish line to test it against (no ## PROMPIT-DONE section), PROMPIT can send the work back. The model re-reads what it wrote, names the weakest part, and fixes it.", "the second, unchanged");
+  assertEquals(paras[2], "<b>0</b> is the default: no review pass, the first \"finished\" is accepted. <b>1</b> adds one review pass. <b>2</b> allows a second, and takes the most time.", "the third");
+  assert(paras[3].startsWith("It is a limit, not a target.") && paras[4].startsWith("A Prop on an engine profile uses the profile's own setting."), "the fourth and fifth, unchanged");
+  assert(html.includes('<label title="The most review passes (quality assurance) a task on this profile gets when it has no finish line (same control as SETTINGS, per profile). 0 is the default: no review pass.">CRITICAL PASSES<select id="prof-critpass">'), "the profile's hover");
+  assert(!/2 is the default|2 \(default\)/.test(html), "no word names the old default");
+  assert(pageSource().includes('["critpass", "CRITICAL PASSES", "0"]'), "the folded header's default");
+});
+
+Deno.test("critical passes opt-in: a saved 2 becomes 0 once, in ENGINE settings and in each profile; a 1 and a 0 stay; the stamp stops it; nothing said when nothing changed", () => {
+  const two = { temperature: 0.3, critical_passes: 2 };
+  const profs = [
+    { name: "a", engine: { model: "m.gguf" }, sampling: { critical_passes: 2, top_k: 20 } },
+    { name: "b", engine: { model: "m.gguf" }, sampling: { critical_passes: 1 } },
+    { name: "c", engine: { model: "m.gguf" }, sampling: { critical_passes: 0 } },
+    { name: "d", engine: { model: "m.gguf" } },
+    "junk",
+    { name: "bad\tname\n", engine: { model: "m.gguf" }, sampling: { critical_passes: 2 } },
+  ];
+  const r = cpoResetOf({}, { sampling: two, engine_profiles: profs });
+  assertEquals(r.sampling, { temperature: 0.3, critical_passes: 0 }, "ENGINE settings' 2 is 0, the rest kept");
+  assertEquals((r.engine_profiles as typeof profs).map((p) => typeof p === "object" ? p.sampling?.critical_passes : p), [0, 1, 0, undefined, "junk", 0], "a profile's 2 is 0; 1, 0, none and junk stay");
+  assertEquals((r.engine_profiles as typeof profs)[0], { name: "a", engine: { model: "m.gguf" }, sampling: { critical_passes: 0, top_k: 20 } }, "the rest of the profile kept");
+  assertEquals(r.reset, { settings: true, profiles: ["a", "a profile with an unusable name"] }, "says what changed, never a name a profile cannot have");
+  assertEquals(two.critical_passes, 2, "pure: the input is not changed");
+  assertEquals(cpoResetOf({ critical_passes_reset: CPO_STAMP }, { sampling: two, engine_profiles: profs }), { sampling: two, engine_profiles: profs, reset: { settings: false, profiles: [] } }, "stamped: nothing changes");
+  assertEquals(cpoResetOf({}, { sampling: { critical_passes: 1 }, engine_profiles: [profs[1], profs[2]] }).reset, { settings: false, profiles: [] }, "nothing at 2: nothing to say");
+  assertEquals(cpoResetOf({}, { sampling: null, engine_profiles: null }), { sampling: null, engine_profiles: null, reset: { settings: false, profiles: [] } }, "a state with neither");
+  // Through the loader, on a real file: the first start changes it, the second does not, and a 2 picked after stays.
+  const original = Deno.readTextFileSync(STATE_FILE);
+  try {
+    const data = JSON.parse(original);
+    delete data.critical_passes_reset;
+    data.sampling = { ...(data.sampling ?? {}), critical_passes: 2 };
+    data.engine_profiles = [{ name: "cpo-a", engine: { model: "m.gguf" }, sampling: { critical_passes: 2 } }, { name: "cpo-b", engine: { model: "m.gguf" }, sampling: { critical_passes: 1 } }];
+    Deno.writeTextFileSync(STATE_FILE, JSON.stringify(data));
+    cpoSet(null);
+    const first = readStateFromDisk();
+    assertEquals([first.sampling?.critical_passes, (first.engine_profiles as unknown as { sampling: { critical_passes: number } }[]).map((p) => p.sampling.critical_passes), first.critical_passes_reset], [0, [0, 1], CPO_STAMP], "first start: 2s are 0, stamped");
+    assertEquals(cpoTake(), { settings: true, profiles: ["cpo-a"] }, "and it is to be said");
+    assertEquals(cpoTake(), null, "taken once");
+    Deno.writeTextFileSync(STATE_FILE, JSON.stringify(first));
+    const second = readStateFromDisk();
+    assertEquals([second.sampling?.critical_passes, cpoTake()], [0, null], "second start: nothing changes, nothing said");
+    second.sampling = { ...second.sampling!, critical_passes: 2 };
+    (second.engine_profiles as unknown as { sampling: { critical_passes: number } }[])[0].sampling.critical_passes = 2;
+    Deno.writeTextFileSync(STATE_FILE, JSON.stringify(second));
+    const third = readStateFromDisk();
+    assertEquals([third.sampling?.critical_passes, (third.engine_profiles as unknown as { sampling: { critical_passes: number } }[])[0].sampling.critical_passes, cpoTake()], [2, 2, null], "a 2 picked after the stamp stays");
+  } finally {
+    Deno.writeTextFileSync(STATE_FILE, original);
+    mutateState(() => {});
+    cpoSet(null);
+  }
+  // An unreadable state is left as it is, unstamped, and nothing is said. (Read from the loader's source: reading a broken
+  // file here would leave this whole suite unable to save, with no way back.)
+  const ld = Deno.readTextFileSync(new URL("./prompit_state.ts", import.meta.url));
+  const fail = ld.slice(ld.indexOf("    } catch (exc) {\n      // Do NOT fall through to an empty state"), ld.indexOf("  // A new install is on the five-step scale"));
+  assert(fail.includes("      criticalPassesReset = null;\n") && fail.indexOf("criticalPassesReset = null;") < fail.indexOf("return {"), "the failed read says nothing: " + fail.slice(0, 200));
+  assert(fail.includes("return { projects: {}, open_projects: [], last_active: null, llama_binary: null, models_dir: null, llama_opts: null };") && !fail.includes("critical_passes_reset"), "and stamps nothing");
+});
+
+Deno.test("critical passes opt-in: the start that changed a 2 says where, once, in one audit line and one alert; a start that changed nothing says nothing", () => {
+  assertEquals(cpoWords({ settings: true, profiles: [] }), "CRITICAL PASSES now starts at 0 (no review pass): a saved 2 was set to 0 in ENGINE settings. Pick 1 or 2 there to have review passes again");
+  assertEquals(cpoWords({ settings: false, profiles: ["Coder"] }), "CRITICAL PASSES now starts at 0 (no review pass): a saved 2 was set to 0 in engine profile Coder. Pick 1 or 2 there to have review passes again");
+  assertEquals(cpoWords({ settings: true, profiles: ["Coder", "Writer"] }), "CRITICAL PASSES now starts at 0 (no review pass): a saved 2 was set to 0 in ENGINE settings and engine profiles Coder, Writer. Pick 1 or 2 there to have review passes again");
+  const audit = () => { try { return Deno.readTextFileSync(joinPath(loopDirFor("_profiles"), "audit.log")); } catch { return ""; } };
+  const seq0 = Math.max(0, ...readAlerts(1000).map((a) => a.seq));
+  try {
+    // On disk without the stamp, as a state from before is until this start writes it.
+    const disk = JSON.parse(Deno.readTextFileSync(STATE_FILE));
+    delete disk.critical_passes_reset;
+    Deno.writeTextFileSync(STATE_FILE, JSON.stringify(disk));
+    assertEquals(state().critical_passes_reset, CPO_STAMP, "VALIDITY: stamped in memory by the loader");
+    cpoSet({ settings: true, profiles: ["Coder"] });
+    const auditBefore = audit();
+    cpoNote();
+    const ours = readAlerts(1000).filter((a) => a.seq > seq0 && a.kind === "critical-passes-reset");
+    assertEquals(ours.map((a) => [a.project, a.severity, a.detail]), [["_profiles", "info", cpoWords({ settings: true, profiles: ["Coder"] })]], "one alert");
+    const added = audit().slice(auditBefore.length).trimEnd().split("\n").filter((l) => l);
+    assertEquals(added.map((l) => l.split("\t").slice(1, 3)), [["critical-passes", cpoWords({ settings: true, profiles: ["Coder"] })]], "one audit line, written by this start");
+    assertEquals(JSON.parse(Deno.readTextFileSync(STATE_FILE)).critical_passes_reset, CPO_STAMP, "the stamp is on disk");
+    const was = audit();
+    cpoNote();
+    assertEquals([audit(), readAlerts(1000).filter((a) => a.seq > seq0 && a.kind === "critical-passes-reset").length], [was, 1], "said once");
+  } finally {
+    cpoSet(null);
+    mutateState(() => {});
+  }
+  // A new install is stamped from its first save, so a 2 it picks is never set to 0.
+  const st = Deno.readTextFileSync(new URL("./prompit_state.ts", import.meta.url));
+  assert(st.includes("  return { critical_passes_reset: CRITICAL_PASSES_STAMP, projects: {}, open_projects: [], last_active: null,"), "a new install is stamped");
+  const srv = Deno.readTextFileSync(new URL("./prompit_server.ts", import.meta.url));
+  assert(srv.indexOf("noteCriticalPassesReset();") > 0 && srv.indexOf("noteCriticalPassesReset();") < srv.indexOf("startPropScheduler();"), "said before any task runs");
 });
 
 Deno.test("v12.38 B3: a 'found 0 times' refusal records what a whitespace-tolerant match would have found, and changes nothing else", async () => {
@@ -33724,7 +33903,7 @@ function earlyPressRig(drawn: Record<string, string> = {}, folders: { open: stri
     return e;
   };
   // The page's first values (index.html), and the view as the page starts.
-  const first: Record<string, string> = { temp: "0.30", topp: "0.95", topk: "20", presence: "0", dry: "0", think: "high", reserve: "0", plancap: "0", renderview: "0", critpass: "2", maxreply: "4096", view: "desktop", mode: "oneshot", ...drawn };
+  const first: Record<string, string> = { temp: "0.30", topp: "0.95", topk: "20", presence: "0", dry: "0", think: "high", reserve: "0", plancap: "0", renderview: "0", critpass: "0", maxreply: "4096", view: "desktop", mode: "oneshot", ...drawn };
   for (const [id, v] of Object.entries(first)) $(id).value = v;
   const posts: [string, Record<string, unknown>][] = [], timers: (() => void)[] = [], errors: unknown[] = [], panels: string[] = [], views: string[] = [], hours: string[] = [], activated: string[] = [], noTab: unknown[] = [];
   const held = new Map<string, { resolve: (v: unknown) => void; reject: (e: unknown) => void; p: Promise<unknown> }>();
@@ -33915,7 +34094,7 @@ Deno.test("startup, next version: a SAMPLING control changed before the saved sa
     ["topk", (r) => { r.$("topk").value = "55"; }, "55"], ["presence", (r) => { r.$("presence").value = "0.40"; }, "0.40"],
     ["dry", (r) => { r.$("dry").value = "1.50"; }, "1.50"], ["think", (r) => { r.$("think").value = "medium"; }, "medium"],
     ["reserve", (r) => { r.$("reserve").value = "40"; }, "40"], ["plancap", (r) => { r.$("plancap").value = "2048"; }, "2048"],
-    ["renderview", (r) => { r.$("renderview").value = "1"; }, "1"], ["critpass", (r) => { r.$("critpass").value = "0"; }, "0"],
+    ["renderview", (r) => { r.$("renderview").value = "1"; }, "1"], ["critpass", (r) => { r.$("critpass").value = "2"; }, "2"],
     ["maxreply", (r) => { r.$("maxreply").value = "16384"; }, "16384"],
     ["auto", (r) => { r.env.samplingAuto = false; }, false],
   ];

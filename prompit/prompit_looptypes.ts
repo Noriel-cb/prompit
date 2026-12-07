@@ -262,7 +262,7 @@ export interface LoopDeps {
    *  landed while it works, prompit_support.ts). `signal()` is aborted while one waits, which cuts the step in flight;
    *  `take()` hands over its note once, or null. */
   redirect?: { signal: () => AbortSignal; take: () => string | null };
-  /** v12.38: how many review passes this run may be asked for, when it is not LOOP_MAX_REVIEW_ROUNDS. A
+  /** v12.38: how many review passes this run may be asked for (absent: CRITICAL_PASSES_DEFAULT, 0). A
    *  Prop task made from Discord messages gets one (the operator, 5 October 2026: "cut to 1"): its reply
    *  is held until the task ends, so every pass is time the person in the channel waits. */
   maxReviewRounds?: number;

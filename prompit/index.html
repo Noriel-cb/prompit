@@ -542,17 +542,17 @@
           <span class="mb"><span class="lbl">CRITICAL PASSES</span>
             <span class="hw"><button class="q" onclick="toggleHelp(event)">?</button><span class="pop">
               <h4>CRITICAL PASSES</h4><span class="tag instant">APPLIES TO YOUR NEXT MESSAGE</span>
-              <p>Sets the most times PROMPIT sends finished work back for the model to check and improve.</p>
+              <p>How many review passes (quality assurance) the model does on its finished work.</p>
               <p>When Pump or a Prop says a task is finished and there is no finish line to test it against (no ## PROMPIT-DONE section), PROMPIT can send the work back. The model re-reads what it wrote, names the weakest part, and fixes it.</p>
-              <p><b>2</b> is the default. <b>1</b> finishes sooner. <b>0</b> means no critical pass: the first "finished" is accepted.</p>
+              <p><b>0</b> is the default: no review pass, the first "finished" is accepted. <b>1</b> adds one review pass. <b>2</b> allows a second, and takes the most time.</p>
               <p>It is a limit, not a target. A pass is skipped when the last one changed nothing, in the last 40% of the run's time, or when other work is waiting. A task from Discord or Telegram gets at most 1. A paired Prop, and a prompt DCN is sure only asks a question, get none.</p>
               <p>A Prop on an engine profile uses the profile's own setting. Pump, and a Prop with no profile, use this one.</p>
             </span></span>
           </span>
           <select id="critpass" onchange="onSampling().catch(oops)">
-            <option value="0">0 (none)</option>
+            <option value="0" selected>0 (default)</option>
             <option value="1">1</option>
-            <option value="2" selected>2 (default)</option>
+            <option value="2">2</option>
           </select>
         </div>
       </div>
@@ -2205,8 +2205,8 @@ script: test/run.js</pre>
                       <label title="Attach a render's own screenshot to the message carrying its report, so the model sees the page it just changed (same control as SETTINGS, per profile). Needs an engine with an mmproj. Off by default: an image costs tokens on every render. One image per step either way.">SHOW RENDERS<select id="prof-renderview">
                         <option value="0">off</option><option value="1">on</option>
                       </select></label>
-                      <label title="The most times a task on this profile is sent back to check and improve its own work when it has no finish line (same control as SETTINGS, per profile). 2 is the default; 0 means no critical pass.">CRITICAL PASSES<select id="prof-critpass">
-                        <option value="0">0</option><option value="1">1</option><option value="2" selected>2</option>
+                      <label title="The most review passes (quality assurance) a task on this profile gets when it has no finish line (same control as SETTINGS, per profile). 0 is the default: no review pass.">CRITICAL PASSES<select id="prof-critpass">
+                        <option value="0" selected>0</option><option value="1">1</option><option value="2">2</option>
                       </select></label>
                       <label class="prof-chk" id="prof-fa-row"><input id="prof-fa" type="checkbox" class="cw-switch" role="switch" checked> flash attention</label>
                     </div>

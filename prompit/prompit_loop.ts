@@ -15,7 +15,7 @@ import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextL
 import { redactSecrets } from "./prompit_secrets.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
 import { leadingSlashNote, canonicalRel, binaryReadReason } from "./prompit_paths.ts";
-import { OBS_TRUNCATE, LOOP_MAX_REVIEW_ROUNDS } from "./prompit_config.ts";
+import { OBS_TRUNCATE, LOOP_MAX_REVIEW_ROUNDS, CRITICAL_PASSES_DEFAULT } from "./prompit_config.ts";
 import { HANDOFF_FILE, mechanicalHandoff, carryDone } from "./prompit_handoff.ts";
 export { carryDone, DONE_EARLIER_RE } from "./prompit_handoff.ts";
 import { djb2, withFinalNewline } from "./prompit_core.ts";
@@ -1132,9 +1132,10 @@ export function thinkMetricsReport(log: string): string[] {
 /** Next version, CRITICAL PASSES: the most review passes one run may be asked for. `setting` is the run's own sampling
  *  (a Prop's engine profile, or ENGINE settings for Pump and for a Prop with none); a task from a read channel gets at
  *  most 1 (v12.38, v12.50), and one DCN was sure only asks a question gets 0. A value that is not a whole number from 0
- *  to the cap reads as the cap, which is what every run had before the setting existed. The loop clamps again. Pure. */
+ *  to the cap reads as CRITICAL_PASSES_DEFAULT (0, opt-in since 8 December 2026), so no bad value raises the count. The
+ *  loop clamps again. Pure. */
 export function criticalPassCap(setting: unknown, channel: boolean, questionOnly: boolean): number {
-  const s = typeof setting === "number" && Number.isInteger(setting) && setting >= 0 && setting <= LOOP_MAX_REVIEW_ROUNDS ? setting : LOOP_MAX_REVIEW_ROUNDS;
+  const s = typeof setting === "number" && Number.isInteger(setting) && setting >= 0 && setting <= LOOP_MAX_REVIEW_ROUNDS ? setting : CRITICAL_PASSES_DEFAULT;
   return questionOnly ? 0 : channel ? Math.min(s, 1) : s;
 }
 
@@ -4067,8 +4068,9 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           // Bounded hard, because a model told "keep going" indefinitely
           // rewrites working code to look busy — that is §4.1m, and it is a
           // worse outcome than stopping early.
-          // v12.38: a run may be given fewer (a Prop task made from Discord messages: one).
-          const maxReview = Math.min(LOOP_MAX_REVIEW_ROUNDS, Math.max(0, deps.maxReviewRounds ?? LOOP_MAX_REVIEW_ROUNDS));
+          // v12.38: a run may be given fewer (a Prop task made from Discord messages: one). A run given none gets
+          // CRITICAL_PASSES_DEFAULT (0, opt-in since 8 December 2026).
+          const maxReview = Math.min(LOOP_MAX_REVIEW_ROUNDS, Math.max(0, deps.maxReviewRounds ?? CRITICAL_PASSES_DEFAULT));
           const roomToImprove = verdict.results.length === 0
             && reviewRounds < maxReview
             && !budgetExhausted()

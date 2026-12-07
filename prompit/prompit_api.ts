@@ -8,7 +8,7 @@
 import { chatsHomeRefusal, propWorking, propProviderSave } from "./prompit_run.ts";
 import { joinPath, statSafe, readTextCapped, writeFileAtomic, isFile, IS_WIN } from "./prompit_core.ts";
 import { THINK_LOG_FILE, THINK_LOG_MAX_BYTES, thinkingForChat } from "./prompit_thinking.ts";
-import { loopDirFor, auditHeads, state, projectRoot, appendAlert, ALERTS_FILE, chatKey, SKILLS_DIR, mutateState, sanitizeUiPrefs, sanitizeProjectPrefs, takeImageMigration } from "./prompit_state.ts";
+import { loopDirFor, auditHeads, state, projectRoot, appendAlert, ALERTS_FILE, chatKey, SKILLS_DIR, mutateState, sanitizeUiPrefs, sanitizeProjectPrefs, takeImageMigration, takeCriticalPassesReset } from "./prompit_state.ts";
 import { loopAudit, HASH_RE, verifyAuditChain, readAlerts, verifyAlertChain } from "./prompit_record.ts";
 import { json, broadcast } from "./prompit_wire.ts";
 import { redactSecrets, windowsTool, WINDOWS_PROGRAMS } from "./prompit_secrets.ts";
@@ -1551,6 +1551,28 @@ export async function embedSearchEndpoint(req: Request): Promise<Response> {
   if (!r.ok) return json({ error: r.error }, 400);
   loopAudit(project ?? "_profiles", "meaning", `the page: ${redactSecrets(text).slice(0, 120)} (${r.hits.length} result(s))`);
   return json({ ok: true, hits: r.hits, notes: r.notes });
+}
+
+/** What the one-time CRITICAL PASSES change did, in words: where a saved 2 became 0. Pure. */
+export function criticalPassesResetWords(r: { settings: boolean; profiles: string[] }): string {
+  const where = [
+    ...(r.settings ? ["ENGINE settings"] : []),
+    ...(r.profiles.length ? [`engine ${r.profiles.length === 1 ? "profile" : "profiles"} ${r.profiles.join(", ")}`] : []),
+  ].join(" and ");
+  return `CRITICAL PASSES now starts at 0 (no review pass): a saved 2 was set to 0 in ${where}. Pick 1 or 2 there to have review passes again`;
+}
+
+/** Said once at the first start after CRITICAL PASSES became opt-in, when a saved 2 was set to 0 (criticalPassesResetOf):
+ *  written, so the state on disk holds the 0s and the stamp, recorded, and one alert. Nothing when nothing changed. */
+export function noteCriticalPassesReset(): void {
+  const r = takeCriticalPassesReset();
+  if (!r) return;
+  // The loader changed the state in memory and stamped it; this write puts both on disk. A write refused (another
+  // PROMPIT owns the state) leaves the file as it was, without the stamp, so the change is made again at the next start.
+  try { mutateState(() => {}); } catch { /* the next start changes it again */ }
+  const words = criticalPassesResetWords(r);
+  loopAudit("_profiles", "critical-passes", words);
+  appendAlert("critical-passes-reset", "_profiles", words, "info");
 }
 
 /** v12.73: said once at a start whose state was v12.72's: its image profile became the IMAGE setup. Recorded, and an

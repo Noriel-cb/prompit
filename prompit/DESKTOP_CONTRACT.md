@@ -5369,7 +5369,7 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
   - **Stop confirm (#85):** "Stop the engine too" passes `danger: true` so it wears the red Stop everything style.
   - **Pipe jump pair (#86):** for live LAUNCH-list coding CLIs on the alternate screen, the ▲/▼ pair shows both
     buttons lit and sends one Page Up (`ESC[5~`) or Page Down (`ESC[6~`) per click through the terminal's input.
-  - **CRITICAL PASSES (#87):** selector (0, 1, 2; default 2) in ENGINE settings and every engine profile, clamped
+  - **CRITICAL PASSES (#87):** selector (0, 1, 2; default 2, default 0 since "Engine: Critical passes are opt-in") in ENGINE settings and every engine profile, clamped
     in `sanitizeSampling`, `criticalPassCap` and `runLoopCore`, never sent to an engine; the budget audit line ends
     with `critical passes up to N`.
   - **Public release prep (#84, #88, #89):** personal setup details and handles replaced with neutral placeholders
@@ -5457,3 +5457,12 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
     20 MiB; only its words are written, as `<message id>-f<n>.txt` beside the message. The courier's run line is
     unchanged.
   - **For the shell:** nothing to change, as long as the desktop build ships every file the package list names.
+- **Next version: "Engine: Critical passes are opt-in". No new route, port, network destination, file or permission. The
+  courier's code changes (`courier/courier.ts`: words for one new alert kind), so every courier needs UPDATE CODE for
+  the phone to word it.**
+  - CRITICAL PASSES defaults to 0 (`CRITICAL_PASSES_DEFAULT` in `prompit_config.ts`); `LOOP_MAX_REVIEW_ROUNDS` stays 2,
+    the selector's top. Every fallback (a fresh state, a missing or bad value, a run given none) reads 0.
+  - One time, at the first start after the update: a saved `critical_passes` of 2 in `sampling` and in each engine
+    profile is set to 0, the state is stamped `critical_passes_reset: 1`, and one `critical-passes-reset` alert (info)
+    and one `critical-passes` audit line say where. A 1 or 0 is kept; a 2 picked afterwards is kept.
+  - **For the shell:** nothing to change.
