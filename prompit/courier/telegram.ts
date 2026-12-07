@@ -15,7 +15,7 @@
  * built.
  */
 
-import { NOTIFY_LINK_RE, receiptPath, stampClaim, scrubAddresses, keepsDay, RETRY_AFTER_MAX_MS, DISCORD_CLAIM_STALE_MS, FORMAT_CHARS_RE,
+import { NOTIFY_LINK_RE, reminderPass, receiptPath, stampClaim, scrubAddresses, keepsDay, RETRY_AFTER_MAX_MS, DISCORD_CLAIM_STALE_MS, FORMAT_CHARS_RE,
   RECEIPT_EMOJI, RECEIPT_RETRY_MS, rateLimitHolds, statusPass, newEpoch, type StatusBook } from "./discord.ts";
 import { takeImages, takeFiles, fetchCapped, telegramFileRef, FILE_IN_MAX_BYTES, IMAGE_MAX_BYTES, telegramImageRef, approvedImage, ruledImage, namesImage, imageForm, TELEGRAM_FILE_PATH_RE, type ImageFetch, type FrozenImage,
   approvedVideo, namesVideo, TELEGRAM_VIDEO_MAX_BYTES, type FrozenVideo, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, type FrozenDoc } from "./images.ts";
@@ -701,6 +701,29 @@ export async function telegramPass(
       if (unreadable.includes(m.project)) continue;
       if (!(await pass(m.outbox, "telegram", `@${m.address}: `, m.outbox, m.project))) break;
     }
+  }
+  // Prop: Set a reminder when asked: the reminders PROMPIT filed in telegram-out/ (discord.ts reminderPass), each to the private
+  // chat of the one person it is for (a private chat's ID is that person's), only while they are on the bot's list. One let go
+  // by the rule only while approval is off for Telegram, never with a link, within the daily cap.
+  if (!st.retry_at) {
+    const rr = await reminderPass(dir + TELEGRAM_OUT_DIR, now, async (x) => {
+      if (x.to !== "telegram") return { ok: false, error: "not a reminder in Telegram" };
+      if (!/^\d{1,15}$/.test(x.person) || !settings.allow_ids.includes(x.person)) return { ok: false, error: "the person is no longer on the bot's list" };
+      if (x.by === "rule") {
+        if (!settings.auto_send) return { ok: false, error: "approval is on for Telegram now; a reminder set by the rule waits for it" };
+        if (NOTIFY_LINK_RE.test(x.text)) return { ok: false, error: "a reminder that goes without approval may not hold a link" };
+        if (st.auto >= settings.daily_cap) return { ok: false, error: `over the daily cap of ${settings.daily_cap} sends without approval` };
+      }
+      const a = await call("sendMessage", token, { chat_id: Number(x.person), text: x.text.slice(0, TELEGRAM_TEXT_MAX), link_preview_options: { is_disabled: true } });
+      if (a.status === 429) return { ok: false, retryAfterMs: a.retryAfterMs ?? 5_000, error: "rate-limited by Telegram" };
+      const res = a.status === 200 && a.body && typeof a.body === "object" ? (a.body as Record<string, unknown>).result as Record<string, unknown> | undefined : undefined;
+      if (!res || !Number.isSafeInteger(Number(res.message_id))) return { ok: false, error: telegramCallProblem(a) };
+      st.sent++; if (x.by === "rule") st.auto++;
+      st.last_ok = now.toISOString();
+      return { ok: true, detail: `Telegram message ${x.person}:${Number(res.message_id)}` };
+    });
+    if (rr.retryAfterMs !== undefined) st.retry_at = new Date(now.getTime() + rr.retryAfterMs).toISOString();
+    for (const f of rr.failed) { st.failed++; fail(f.why); messages.push({ title: "Telegram reminder NOT sent", message: `${f.name}: ${f.why}`.slice(0, 200), priority: 5 }); }
   }
   // v12.70: the status lines (discord.ts, statusPass), each a reply to a message from someone still on the list, in that
   // person's chat. An edit goes to the chat and the message Telegram answered the courier's own send with.

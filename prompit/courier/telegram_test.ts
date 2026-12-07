@@ -310,6 +310,45 @@ Deno.test("telegram v12.50: courier.json gains the token's line once, and nothin
   assertEquals(withTelegramTokenPlaceholder("{}"), "{\n  \"telegram_bot_token\": \"PASTE-THE-TELEGRAM-BOT-TOKEN\"\n}");
 });
 
+Deno.test("telegram (Prop: Set a reminder when asked): a reminder goes from telegram-out only, to the private chat of the one person it is for while listed; by the rule only with approval off, no link, within the cap; never from a Prop's outbox", async () => {
+  const dir = tmp();
+  try {
+    const ap = dir + TELEGRAM_OUT_DIR + "/approved/";
+    Deno.mkdirSync(ap, { recursive: true });
+    const rem = (o: Record<string, unknown> = {}) => JSON.stringify({ kind: "reminder", to: "telegram", person: YOU, text: "Reminder: call mum", decided: "approve", decided_by: "operator", project: "pip", reminder: 1, ...o });
+    Deno.writeTextFileSync(ap + "rem-0a1b2c3d-1-100.json", rem());
+    Deno.writeTextFileSync(ap + "rem-0a1b2c3d-2-100.json", rem({ person: STRANGER }));
+    Deno.writeTextFileSync(ap + "rem-0a1b2c3d-3-100.json", rem({ decided_by: "rule" }));
+    Deno.writeTextFileSync(ap + "rem-0a1b2c3d-4-100.json", rem({ to: "slack" }));
+    // A reminder written into a Prop's outbox (and even "approved" there) is not this kind's place: never sent.
+    Deno.mkdirSync(dir + "pip/outbox/approved", { recursive: true });
+    Deno.writeTextFileSync(dir + "pip/outbox/r.json", rem({ text: "FROM-OUTBOX" }));
+    Deno.writeTextFileSync(dir + "pip/outbox/approved/r2.json", rem({ text: "FROM-OUTBOX-APPROVED" }));
+    const t = fakeTelegram([]);
+    const r = await telegramPass(dir, settings(dir, { auto_send: true }), TOKEN, undefined, NOW, t.call, all);
+    const sends = t.calls.filter((c) => c.method === "sendMessage").map((c) => c.body);
+    assertEquals(sends.map((b) => [b.chat_id, b.text]), [[Number(YOU), "Reminder: call mum"], [Number(YOU), "Reminder: call mum"]], "the operator's and the rule's, to that person's chat");
+    assertEquals(sends[0].link_preview_options, { is_disabled: true });
+    assert(!("reply_parameters" in sends[0]), "it answers no remembered message");
+    assertEquals(ls(dir + TELEGRAM_OUT_DIR + "/sent"), ["rem-0a1b2c3d-1-100.json", "rem-0a1b2c3d-3-100.json"]);
+    assertEquals(ls(dir + TELEGRAM_OUT_DIR + "/failed"), ["rem-0a1b2c3d-2-100.json", "rem-0a1b2c3d-4-100.json"], "someone off the list, another connector's");
+    assertEquals([r.state.sent, r.state.auto], [2, 1], "the rule's counted as without approval");
+    assert(!JSON.stringify(t.calls).includes("FROM-OUTBOX"), "nothing from a Prop's outbox");
+    // By the rule: approval on now, a link, or past the cap: not sent.
+    for (const [why, o, s] of [
+      ["approval on", {}, { auto_send: false }],
+      ["a link", { text: "Reminder: https://x.example" }, { auto_send: true }],
+      ["the cap", {}, { auto_send: true, daily_cap: 0 }],
+    ] as [string, Record<string, unknown>, Partial<TelegramSettings>][]) {
+      Deno.writeTextFileSync(ap + "rem-0a1b2c3d-9-100.json", rem({ decided_by: "rule", ...o }));
+      const tx = fakeTelegram([]);
+      await telegramPass(dir, settings(dir, s), TOKEN, undefined, NOW, tx.call, all);
+      assertEquals(tx.calls.filter((c) => c.method === "sendMessage").length, 0, why);
+      assert(ls(dir + TELEGRAM_OUT_DIR + "/failed").some((n) => n.startsWith("rem-0a1b2c3d-9-100")), why);
+    }
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
 Deno.test("telegram v12.50: the mail pass leaves a Telegram request alone, for this file to deliver", async () => {
   const root = Deno.makeTempDirSync({ prefix: "courier1250tgmail_" }).replace(/\\/g, "/");
   try {
