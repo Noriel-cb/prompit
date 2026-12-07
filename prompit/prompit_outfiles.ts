@@ -16,14 +16,14 @@
 // project: every byte of the project comes in through a reader the caller hands in.
 
 import { joinPath, sha256HexBytes, isDir } from "./prompit_core.ts";
-import { safeTarget } from "./prompit_paths.ts";
+import { safeTarget, WIN_RESERVED_RE } from "./prompit_paths.ts";
 import { requestImagePath, IMAGE_SHA_RE, RULE_PROJECT_MAX, FROZEN_KEEP_MS, imageKind, isWebm } from "./prompit_images.ts";
 import { audioHeadKind } from "./prompit_audio.ts";
 
 /** The names a `file` may have: a text document, or a page. */
 export const FILE_EXTS = ["txt", "md", "csv", "json", "html", "htm"] as const;
 /** What a frozen file is kept and sent as (a `.htm` page goes as `.html`, the locked page PROMPIT wrote). */
-export const SENT_EXTS = ["txt", "md", "csv", "json", "html"] as const;
+export const SENT_EXTS = ["txt", "md", "csv", "json", "html", "zip"] as const;
 export type SentExt = typeof SENT_EXTS[number];
 /** The largest file read for a request: the reader's own text cap (prompit_core.ts MAX_TEXT_READ_BYTES; pinned by a test). */
 export const FILE_READ_MAX_BYTES = 5_000_000;
@@ -42,6 +42,18 @@ export function requestFilePath(v: unknown): string | null {
   const rel = requestImagePath(v);
   if (rel === null || rel === "") return rel;
   return fileExtOf(rel) ? rel : null;
+}
+
+/** Part C: the path a request gives for its folder: requestImagePath's rules, never the project itself, never outbox,
+ *  inbox, support or issues or anything under them, never a segment that starts with ".". "" when it names none; null
+ *  when it is not one PROMPIT reads. */
+export function requestFolderPath(v: unknown): string | null {
+  const rel = requestImagePath(v);
+  if (rel === null || rel === "") return rel;
+  const segs = rel.replace(/\/+$/, "").split("/");
+  if (!segs[0] || segs[0] === "." || segs.some((x) => x.startsWith("."))) return null;
+  if (PACK_NEVER_DIRS.includes(segs[0].toLowerCase())) return null;
+  return segs.join("/");
 }
 
 /** The kind a file's name says, or null. */
@@ -269,8 +281,8 @@ export function relativeLoads(html: string): string[] {
 
 /** What goes, prepared: the bytes the courier sends, their hash, and what the operator is shown. */
 export interface PreparedOut {
-  /** A text file as it is, or a page in the locked frame. */
-  kind: "text" | "page";
+  /** A text file as it is, a page in the locked frame, or (Part C) a folder as a zip. */
+  kind: "text" | "page" | "folder";
   /** The path the request names. */
   rel: string;
   /** The name it is sent under. */
@@ -288,6 +300,10 @@ export interface PreparedOut {
   /** Part B: the files packed into a page (absent when none), and the files in its folder its tags do not name. */
   packed?: PackedFile[];
   leftOut?: string[];
+  /** Part C: a folder's files, each with its path in the folder, size and hash, and the hash of that list (the manifest),
+   *  which an approval names; `sha256` stays the zip's own, which names the frozen file. */
+  entries?: FolderEntry[];
+  manifest?: string;
 }
 
 /** The test for an outside address in a text that is sent: prompit_outbox.ts NOTIFY_LINK_RE (a test holds the two equal;
@@ -317,6 +333,8 @@ export function prepareFile(rel: string, bytes: Uint8Array): PreparedOut | { err
  *  plain file and no link, not empty and within the cap (asked of the file, then of the bytes that came back), then
  *  prepareFile. The caller has judged the project's read rules, and `read` answers in these words when it cannot. */
 export async function readOutFileWith(root: string, rel: string, read: (abs: string) => Promise<{ bytes: Uint8Array } | { error: string }>, pack?: PackIO): Promise<PreparedOut | { error: string }> {
+  // Part C: a reference ending in "/" is a folder (docOf in prompit_outbox.ts), read file by file and zipped.
+  if (rel.endsWith("/")) return pack ? await readOutFolderWith(rel.slice(0, -1), pack) : { error: "folders cannot be read here" };
   if (!fileExtOf(rel)) return { error: "its name does not end in .txt, .md, .csv, .json, .html or .htm" };
   const got = await readPlainWith(root, rel, read);
   if ("error" in got) return got;
@@ -582,6 +600,151 @@ export function leftOutWords(leftOut: string[] | undefined): string {
   return ` Not in the packed page: ${shown}${more}. A sent page reaches only what its tags name.`;
 }
 
+/* ---- Part C: a folder as a zip ------------------------------------------------------------------------------------
+ *
+ * Documents, pictures and sound only: nothing in it runs. Walked through the reader's listing (no link is followed: one
+ * listed as a file is refused by the read, which takes plain files only), every file judged by its name AND its bytes, one
+ * bad file refusing the whole request. The zip is PROMPIT's own: the runtime's deflate-raw and a CRC-32, no library. */
+
+export const FOLDER_MAX_FILES = 200;
+export const FOLDER_MAX_DEPTH = 8;
+/** The most a folder's files may add up to before zipping: the largest connector's cap (each connector's own is asked of
+ *  the zip). */
+export const FOLDER_READ_MAX_BYTES = 50 * 1024 * 1024;
+/** One file of a folder: its path inside the folder, size, SHA-256, kind, and (a text file) its text for the window. */
+/** `url` (review C-1): a picture's own data: URL, from the bytes read, for the approve window to show it. */
+export interface FolderEntry { path: string; bytes: number; sha256: string; kind: "text" | "picture" | "sound" | "video"; text?: string; url?: string }
+
+/** Why a name in a folder cannot go into a zip that any computer unpacks, or null. The zip is opened somewhere else, on
+ *  any system, so the Windows rules hold on every system here: a backslash or a colon would be a folder or a drive
+ *  there (a name such as "..\x" unpacks outside the folder in some unpackers), and a trailing dot, a trailing space or
+ *  a device name (CON, NUL) cannot be made. */
+export function zipNameFault(name: string): string | null {
+  // deno-lint-ignore no-control-regex
+  if (/[\\/:*?"<>|\u0000-\u001f\u007f]/.test(name)) return 'a name with \\ / : * ? " < > | or a control character does not go in a zip';
+  if (/[. ]$/.test(name)) return "a name that ends in a dot or a space does not go in a zip";
+  if (WIN_RESERVED_RE.test(name)) return "a Windows device name (CON, NUL, COM1 …) does not go in a zip";
+  return null;
+}
+
+/** What one file of a folder is, by its name and its bytes, or why it cannot go. */
+function folderFileFault(path: string, bytes: Uint8Array): { kind: FolderEntry["kind"]; text?: string } | { error: string } {
+  const ext = extOfName(path);
+  if (["txt", "md", "csv", "json"].includes(ext)) {
+    const t = textOf(bytes);
+    return "error" in t ? { error: `${path}: ${t.error}` } : { kind: "text", text: t.text };
+  }
+  if (["html", "htm", "js", "mjs", "css"].includes(ext)) return { error: `${path}: a page goes out as a file, not in a folder` };
+  if (PICTURE_EXTS.includes(ext)) return mediaFault(path, ext, bytes, "picture") ? { error: `${path} is not the picture its name says` } : { kind: "picture" };
+  if (["mp3", "ogg", "wav", "webm"].includes(ext)) { const f = mediaFault(path, ext, bytes, "sound-or-video"); return f ? { error: f } : { kind: ext === "webm" ? "video" : "sound" }; }
+  return { error: `${path} is a .${ext || "?"} file; a folder goes with documents (.txt, .md, .csv, .json), pictures and sound only` };
+}
+
+/** The folder `folder`: walked with io.list, each file read with io.read and judged, then zipped. */
+export async function readOutFolderWith(folder: string, io: PackIO): Promise<PreparedOut | { error: string }> {
+  if (!io.list) return { error: "folders cannot be listed here" };
+  const files: { path: string; bytes: Uint8Array; kind: FolderEntry["kind"]; text?: string }[] = [];
+  let total = 0;
+  const walk = async (dir: string, depth: number): Promise<string | null> => {
+    const rows = await io.list!(dir ? `${folder}/${dir}` : folder);
+    if ("error" in rows) return `${dir || folder}: ${rows.error}`;
+    for (const r of rows) {
+      const path = dir ? `${dir}/${r.n}` : r.n;
+      if (r.n.startsWith(".")) return `${path}: a name that starts with "." does not go`;
+      const bad = zipNameFault(r.n);
+      if (bad) return `${path}: ${bad}`;
+      if (r.d) {
+        if (depth + 1 >= FOLDER_MAX_DEPTH) return `${path} is more than ${FOLDER_MAX_DEPTH} levels deep`;
+        const why = await walk(path, depth + 1);
+        if (why) return why;
+        continue;
+      }
+      if (files.length >= FOLDER_MAX_FILES) return `it holds more than ${FOLDER_MAX_FILES} files`;
+      const got = await io.read(`${folder}/${path}`);
+      if ("error" in got) return `${path}: ${got.error}`;
+      total += got.bytes.length;
+      if (total > FOLDER_READ_MAX_BYTES) return `its files come to more than ${mbOf(FOLDER_READ_MAX_BYTES)}`;
+      const k = folderFileFault(path, got.bytes);
+      if ("error" in k) return k.error;
+      files.push({ path, bytes: got.bytes, ...k });
+    }
+    return null;
+  };
+  const why = await walk("", 0);
+  if (why) return { error: why };
+  if (!files.length) return { error: "it holds no file" };
+  files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
+  // The courier names it the same way (courier/images.ts docRefOf, then sentName): the folder's base name and ".zip".
+  const name = sentName(`${folder}.zip`, "folder.zip");
+  const base = name.slice(0, -4) || "folder";
+  const entries: FolderEntry[] = files.map((f) => ({ path: f.path, bytes: f.bytes.length, sha256: sha256HexBytes(f.bytes), kind: f.kind, ...(f.text !== undefined ? { text: f.text } : {}),
+    ...(f.kind === "picture" ? { url: `data:${PACK_MIME[(f.path.split(".").pop() ?? "").toLowerCase()]};base64,${b64(f.bytes)}` } : {}) }));
+  const zip = await zipFiles(base, files);
+  const texts = files.filter((f) => f.text !== undefined).map((f) => f.text!);
+  return {
+    kind: "folder", rel: folder, name, ext: "zip", bytes: zip, sha256: sha256HexBytes(zip), text: "",
+    link: texts.some((t) => LINK_RE.test(t)), entries, manifest: folderManifest(entries),
+  };
+}
+
+/** The hash an approval of a folder names: each file's path, size and SHA-256, one line each, sorted by path. */
+export function folderManifest(entries: { path: string; bytes: number; sha256: string }[]): string {
+  const lines = [...entries].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0).map((e) => `${e.path}\t${e.bytes}\t${e.sha256}\n`).join("");
+  return sha256HexBytes(new TextEncoder().encode(lines));
+}
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+/** The CRC-32 a zip names each file by. */
+export function crc32(b: Uint8Array): number {
+  let c = 0xffffffff;
+  for (let i = 0; i < b.length; i++) c = CRC_TABLE[(c ^ b[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+async function deflateRaw(b: Uint8Array): Promise<Uint8Array> {
+  const out = await new Response(new Blob([b as BlobPart]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer();
+  return new Uint8Array(out);
+}
+/** A zip of `files` under one top folder `top`: sorted, UTF-8 names (flag bit 11), deflate unless it is not smaller, a
+ *  fixed date (1 January 1980), no extra fields, no zip64. */
+export async function zipFiles(top: string, files: { path: string; bytes: Uint8Array }[]): Promise<Uint8Array> {
+  const enc = new TextEncoder();
+  const parts: Uint8Array[] = [], central: Uint8Array[] = [];
+  let at = 0;
+  const DATE = 0x0021, TIME = 0;
+  for (const f of [...files].sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)) {
+    const name = enc.encode(`${top}/${f.path}`);
+    const crc = crc32(f.bytes);
+    const packed = await deflateRaw(f.bytes);
+    const stored = packed.length >= f.bytes.length;
+    const body = stored ? f.bytes : packed;
+    const method = stored ? 0 : 8;
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, method, true);
+    lh.setUint16(10, TIME, true); lh.setUint16(12, DATE, true); lh.setUint32(14, crc, true); lh.setUint32(18, body.length, true);
+    lh.setUint32(22, f.bytes.length, true); lh.setUint16(26, name.length, true); lh.setUint16(28, 0, true);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, method, true);
+    ch.setUint16(12, TIME, true); ch.setUint16(14, DATE, true); ch.setUint32(16, crc, true); ch.setUint32(20, body.length, true); ch.setUint32(24, f.bytes.length, true);
+    ch.setUint16(28, name.length, true); ch.setUint32(42, at, true);
+    parts.push(new Uint8Array(lh.buffer), name, body);
+    central.push(new Uint8Array(ch.buffer), name);
+    at += 30 + name.length + body.length;
+  }
+  const cdSize = central.reduce((n, c) => n + c.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true); end.setUint32(16, at, true);
+  const all = [...parts, ...central, new Uint8Array(end.buffer)];
+  const out = new Uint8Array(all.reduce((n, c) => n + c.length, 0));
+  let o = 0;
+  for (const c of all) { out.set(c, o); o += c.length; }
+  return out;
+}
+
 /* ---- frozen for the courier ----------------------------------------------------------------------------------------- */
 
 /** Freeze what goes: <courier>/outbox-files/<sha256>.<ext>, written once (the name IS the content). */
@@ -603,19 +766,20 @@ export function freezeFile(courierDir: string, f: { bytes: Uint8Array; sha256: s
   } catch (e) { return { ok: false, error: `the file could not be kept for the courier (${(e as Error).name})` }; }
 }
 
-/** Whether the courier installed in `courierDir` knows a file: its images.ts has the check. One installed before reads an
- *  approved request, knows nothing of its file, and would send the WORDS without it; so PROMPIT asks first. The file is
- *  the courier's CODE, never its settings or its secrets. */
+/** Whether the courier installed in `courierDir` knows a file and a folder: its images.ts has the check (Part C: docRefOf,
+ *  which reads a `folder`; a courier that knows only a `file` would send a folder's words without its zip). One installed
+ *  before reads an approved request, knows nothing of its file, and would send the WORDS without it; so PROMPIT asks
+ *  first. The file is the courier's CODE, never its settings or its secrets. */
 export function courierKnowsFiles(courierDir: string): boolean {
   try {
     const p = joinPath(courierDir, "images.ts");
     const st = Deno.statSync(p);
-    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export async function approvedFile(");
+    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export function docRefOf(");
   } catch { return false; }
 }
 
 /** The words for a courier too old to know a request's file. */
-export const FILE_OLD_COURIER = "the courier's code is older than this PROMPIT's and would send this request's words without its file: the operator presses update code first (DEPLOY, Courier)";
+export const FILE_OLD_COURIER = "the courier's code is older than this PROMPIT's and would send this request's words without its file or folder: the operator presses update code first (DEPLOY, Courier)";
 
 /** Review (A-F2): why the text of a request may not be put into outbox/ now, or null. It names a file, and the courier
  *  installed in `courierDir` knows nothing of one, so its rule could send the words alone. With no courier installed nothing
@@ -627,8 +791,9 @@ export function fileWriteRefusal(content: string | undefined, courierDir: string
   let o: unknown;
   try { o = JSON.parse(content.replace(/^\uFEFF/, "")); } catch { return null; }
   if (!o || typeof o !== "object") return null;
-  const f = (o as Record<string, unknown>).file;
-  if (f === undefined || f === null || f === "") return null;
+  // Part C: or a folder, which a courier that knows files but not folders would leave out just the same.
+  const named = (v: unknown) => v !== undefined && v !== null && v !== "";
+  if (!named((o as Record<string, unknown>).file) && !named((o as Record<string, unknown>).folder)) return null;
   if (!courierDir || !isDir(courierDir) || courierKnowsFiles(courierDir)) return null;
   return FILE_OLD_COURIER;
 }

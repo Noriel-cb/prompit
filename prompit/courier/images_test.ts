@@ -1820,7 +1820,8 @@ async function docTicket(dir: string, project: string, name: string, raw: string
 const PLAN = te.encode("# The plan\n\nStep one, then step two.\n");
 
 Deno.test("files: the courier sends a file only as PROMPIT froze it: by its hash, a plain file of real text, within what the connector takes and today's ten; by rule only with PROMPIT's ticket for exactly that request", async () => {
-  assertEquals([FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, [...DOC_EXTS]], [10, "outbox-files", "by-rule", ["txt", "md", "csv", "json", "html"]]);
+  // Re-aimed (Part C): a folder's zip.
+  assertEquals([FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, [...DOC_EXTS]], [10, "outbox-files", "by-rule", ["txt", "md", "csv", "json", "html", "zip"]]);
   assertEquals(FILE_CAP_BYTES, { telegram: 50 * 1024 * 1024, discord: 20 * 1024 * 1024, email: 18 * 1024 * 1024 }, "a file is never more than the connector's video");
   assertEquals(DOC_MIME.html, "text/html; charset=utf-8");
   const dir = tmp();
@@ -1837,7 +1838,7 @@ Deno.test("files: the courier sends a file only as PROMPIT froze it: by its hash
     assertEquals(await refused({}, false), "files are switched off for Telegram (DEPLOY, Telegram)");
     assertEquals(await refused({ file_sha256: undefined }), "its file was not approved in PROMPIT's OUTBOX");
     assertEquals(await refused({}, true, FILES_PER_DAY), "today's limit of 10 files through Telegram is reached, so it was not sent");
-    assertEquals(await refused({ image: "a.png" }), "a request carries one of image, video or file, never two");
+    assertEquals(await refused({ image: "a.png" }), "a request carries one of image, video, file or folder, never two");   // Re-aimed (Part C)
     assertEquals(await refused({ file_ext: "js" }), "the request's file is not named the way PROMPIT names one");
     // Bytes swapped under the approved name, bytes that are not text, and a link in its place: none goes.
     const other = "1".repeat(64);
@@ -2023,6 +2024,82 @@ Deno.test("email (files): an approved email with a file carries it as an attachm
     const rr = await deliverOutbox({ outbox: ro, allow_to: ["a@b.co"], auto_approve_to: ["a@b.co"] }, { host: "x", port: 465, user: "u", pass: "p", from: "f@x.co" }, () => { sends++; return Promise.resolve({ ok: true as const, reply: "250" }); });
     assertEquals([sends, rr.sent], [1, ["plain.json"]], "VALIDITY: the plain one on the list went");
     assert(exists(`${ro}/pending.json`), "the one with a file is left for the operator");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+/* ---- Files, Part C: a folder goes as one zip PROMPIT made ---- */
+import { docRefOf } from "./images.ts";
+
+/** A zip as PROMPIT's own writer lays one out (stored, one entry): a local header first, the end record last. */
+function zipOf(name: string, body: Uint8Array): Uint8Array {
+  const n = te.encode(name);
+  const lh = new Uint8Array(30 + n.length), ch = new Uint8Array(46 + n.length), end = new Uint8Array(22);
+  const lv = new DataView(lh.buffer), cv = new DataView(ch.buffer), ev = new DataView(end.buffer);
+  lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true); lv.setUint32(18, body.length, true); lv.setUint32(22, body.length, true); lv.setUint16(26, n.length, true); lh.set(n, 30);
+  cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true); cv.setUint32(20, body.length, true); cv.setUint32(24, body.length, true); cv.setUint16(28, n.length, true); ch.set(n, 46);
+  ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, 1, true); ev.setUint16(10, 1, true); ev.setUint32(12, ch.length, true); ev.setUint32(16, lh.length + body.length, true);
+  const out = new Uint8Array(lh.length + body.length + ch.length + end.length);
+  out.set(lh, 0); out.set(body, lh.length); out.set(ch, lh.length + body.length); out.set(end, lh.length + body.length + ch.length);
+  return out;
+}
+
+Deno.test("files (folder): a request's folder goes as <its name>.zip, a zip by its first and last bytes, only as a zip PROMPIT froze; by Telegram's sendDocument, Discord's attachment and Email's attachment as application/zip; by rule only with PROMPIT's ticket; never by a hand-written mail route", async () => {
+  assertEquals(DOC_MIME.zip, "application/zip");
+  assertEquals([docRefOf({ folder: "games/Reports/" }), docRefOf({ file: "a.md" }), docRefOf({ file: "a.md", folder: "r" }), docRefOf({})], ["games/Reports.zip", "a.md", null, null]);
+  assert(namesFile({ folder: "r" }) && !namesFile({ folder: "" }), "a folder is a file the request names");
+  assertEquals([courierSentName("games/My Reports.zip", "zip"), courierSentName(docRefOf({ folder: "a/" }), "zip")], ["My_Reports.zip", "a.zip"]);
+  const ZIP = zipOf("rep/a.md", PLAN);
+  const dir = tmp();
+  try {
+    const sha = await frozenDoc(dir, ZIP, "zip");
+    const o = { kind: "telegram", text: "x", folder: "rep", file_sha256: sha, file_ext: "zip", file_bytes: ZIP.length };
+    const got = await approvedFile(dir, o, true, "Telegram", FILE_CAP_BYTES.telegram, 0);
+    assert(got && "file" in got && same(got.file.bytes, ZIP) && got.file.name === "rep.zip" && got.file.ext === "zip", JSON.stringify(got));
+    const refused = async (over: Record<string, unknown>) => { const r = await approvedFile(dir, { ...o, ...over }, true, "Telegram", FILE_CAP_BYTES.telegram, 0); return r && "error" in r ? r.error : JSON.stringify(r); };
+    assertEquals(await refused({ file: "a.md" }), "a request carries one of image, video, file or folder, never two");
+    assertEquals(await refused({ folder: undefined, file: "a.md" }), "the request's file is not named the way PROMPIT names one", "a zip is a folder's only");
+    const md = await frozenDoc(dir, PLAN, "md");
+    assertEquals(await refused({ file_sha256: md, file_ext: "md" }), "the request's file is not named the way PROMPIT names one", "a folder goes only as a zip");
+    for (const [label, bytes] of [["no zip at all", PLAN], ["no end record", ZIP.slice(0, -1)], ["no first entry", new Uint8Array([0, ...ZIP])]] as const) {
+      const s2 = await frozenDoc(dir, bytes, "zip");
+      assertEquals(await refused({ file_sha256: s2 }), "the file is not the kind its name says", label);
+    }
+    // Telegram: sendDocument, the zip exactly, under the folder's name.
+    const outbox = dir + "pip/outbox";
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, tgApproved({ text: "the reports", folder: "rep", file_sha256: sha, file_ext: "zip", file_bytes: ZIP.length }));
+    const t1 = tg([]), u1 = tgUploads();
+    const r1 = await telegramPass(dir, tgSettings(dir, { files: true }), TG, undefined, TNOW, t1.call, all, { upload: u1.upload });
+    assertEquals([u1.calls.map((c) => c.method), r1.state.files], [["sendDocument"], 1]);
+    const d = u1.calls[0].form.get("document") as File;
+    assert(same(new Uint8Array(await d.arrayBuffer()), ZIP) && d.name === "rep.zip" && d.type === "application/zip", d.name + " " + d.type);
+    // By rule: without a ticket it waits and its words do not go alone; with PROMPIT's ticket it goes.
+    const raw = JSON.stringify({ kind: "telegram", text: "the reports, by rule", folder: "rep" });
+    Deno.writeTextFileSync(`${outbox}/rule.json`, raw);
+    const t2 = tg([]), u2 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { files: true, auto_send: true }), TG, undefined, TNOW, t2.call, all, { upload: u2.upload });
+    assert(exists(`${outbox}/rule.json`) && u2.calls.length === 0 && t2.calls.filter((c) => c.method === "sendMessage").length === 0, "VALIDITY: without a ticket it waits");
+    await docTicket(dir, "pip", "rule.json", raw, sha, "zip", ZIP.length);
+    const t3 = tg([]), u3 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { files: true, auto_send: true }), TG, undefined, TNOW, t3.call, all, { upload: u3.upload });
+    assertEquals(u3.calls.map((c) => (c.form.get("document") as File).name), ["rep.zip"]);
+    // Discord: the attachment.
+    const dout = dir + "proj/outbox";
+    Deno.mkdirSync(dout + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${dout}/approved/a.json`, approved({ folder: "rep", file_sha256: sha, file_ext: "zip", file_bytes: ZIP.length }));
+    const du = uploads();
+    const dr = await deliverDiscord({ project: "proj", outbox: dout, allow: ["team", "me"] }, connFile({ files: true }), { team: HOOK, me: HOOK }, freshDiscordDay(), now, noPost, undefined, { dir, upload: du.upload });
+    assertEquals([dr.sent, du.calls.length], [["a.json"], 1]);
+    assert(same(du.calls[0].img.bytes, ZIP) && du.calls[0].img.name === "rep.zip" && du.calls[0].img.ext === "zip");
+    // Email: an attachment of type application/zip, only to the operator.
+    const eout = dir + "pip/outbox";
+    Deno.writeTextFileSync(`${eout}/approved/e.json`, emApproved({ folder: "rep", file_sha256: sha, file_ext: "zip", file_bytes: ZIP.length }));
+    const box = mailbox([]);
+    await emailPass(dir, emSettings(dir, { files: true }), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, box.io, all, {});
+    assertEquals(box.sent.length, 1);
+    assert(/Content-Disposition: attachment; filename="rep\.zip"/.test(box.sent[0].mime) && /Content-Type: application\/zip/.test(box.sent[0].mime), box.sent[0].mime.slice(0, 600));
+    // A hand-written mail route never sends one.
+    assert(/carries a file/.test((parseApproved(emApproved({ to: ["a@b.co"], folder: "rep" })) as { error: string }).error));
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });
 

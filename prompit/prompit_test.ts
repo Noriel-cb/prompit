@@ -67021,8 +67021,8 @@ Deno.test("files: a request names ONE of image, video or file; a file is a .txt,
     const r = parse({ kind: "telegram", text: "x", file: bad });
     assert("error" in r && r.error.startsWith("file must be the path of one .txt"), String(bad) + ": " + JSON.stringify(r));
   }
-  // Re-aimed (merged with GIF): a GIF is one of them too.
-  const two = "a request carries one of image, video, GIF or file, never two: send the other in a request of its own";
+  // Re-aimed (Part C, merged with GIF): the folder and the GIF are among them too.
+  const two = "a request carries one of image, video, GIF, file or folder, never two: send the other in a request of its own";
   assertEquals((parse({ kind: "message", to: "team", text: "x", file: "a.md", gif: "g/p.html" }) as { error: string }).error, two);
   assertEquals((parse({ kind: "telegram", text: "x", file: "a.md", image: "a.png" }) as { error: string }).error, two);
   assertEquals((parse({ kind: "email", subject: "s", body: "b", file: "a.md", video: "v.webm" }) as { error: string }).error, two);
@@ -67109,9 +67109,10 @@ Deno.test("files: the model is told what happens to its request with a file (ref
   assert(asked === 1 && /held until this task ends/.test(r6.note), "a held one is ticketed when its task ends, not now: " + r6.note);
   const r7 = check(grants7(false), good);
   assert(/will NOT be sent/.test(r7.note) && r7.note.includes("files are switched off for Telegram"), r7.note);
-  assert(!r7.note.includes(", file)"), "the shapes named in a refusal leave the file out while it is off: " + r7.note);
+  // Re-aimed (Part C): the shapes name the folder beside the file.
+  assert(!r7.note.includes(", file, folder)"), "the shapes named in a refusal leave the file out while it is off: " + r7.note);
   const r8 = OB7.outboxRequestCheck("outbox/a.json", raw({ kind: "nope", text: "x" }), grants7(true), 5);
-  assert(r8.note.includes('"telegram" (text, reply_to, file)'), "and name it while it is on: " + r8.note);
+  assert(r8.note.includes('"telegram" (text, reply_to, file, folder)'), "and name it while it is on: " + r8.note);
 });
 
 Deno.test("files: an approval goes through only for the very bytes its window showed, keeps them in the courier's folder after checking the courier knows a file, and records what was kept", () => {
@@ -67176,7 +67177,8 @@ Deno.test("files: a channel's goal says how to send a file back only while Files
   for (const kind of ['"message"', '"telegram"', '"email"']) {
     const s = SUP1285.filesHowTo(kind);
     assert(s.length <= SUP1285.FILES_HOWTO_ROOM, `${kind}: ${s.length} characters, room for ${SUP1285.FILES_HOWTO_ROOM}`);
-    assert(s.includes(`to the ${kind} request`) && s.includes("5 MB at most") && s.includes("locked frame"), s);
+    // Re-aimed (Part C): the sentence names the folder; the page's lock (and Part B's packing) is said when a page is sent.
+    assert(s.includes(`to the ${kind} request`) && s.includes("5 MB at most") && s.includes('"folder": "<path of a folder') && s.endsWith("for a zip. A page waits for approval."), s);
   }
   const batch = Number(/export const DISCORD_TASK_BATCH = (\d+)/.exec(Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url)))?.[1] ?? 0);
   assert(batch >= 5, "VALIDITY: the batch size was found: " + batch);
@@ -67332,7 +67334,7 @@ Deno.test("files (R2): a page, .html or .htm, never goes by a rule whatever the 
   // Whatever called it, no ticket is written for a page; this answers before the courier's folder is looked at.
   assertEquals(fileTicketFor7("K7", "/nowhere", "a.json", raw(pages[0]), page), "a page always waits for the operator's approval");
   // The channel's goal says it.
-  for (const kind of ['"message"', '"telegram"', '"email"']) assert(SUP1285.filesHowTo(kind).includes("A page goes in a locked frame, must not load other files, and waits for approval."), kind);
+  for (const kind of ['"message"', '"telegram"', '"email"']) assert(SUP1285.filesHowTo(kind).endsWith(" A page waits for approval."), kind);   // Re-aimed (Part C): the folder's words took the lock's room
 });
 
 Deno.test("files (R2): a page held by hand (an older PROMPIT's hold) is released when its task ends but gets no ticket and waits; a text file held beside it goes", async () => {
@@ -67405,6 +67407,9 @@ Deno.test("files (review A-F2): while the installed courier does not know a file
     assertEquals(OF7.fileWriteRefusal(fileReq, old), OF7.FILE_OLD_COURIER, "an old courier: refused, and the operator is told what to press");
     assertEquals([OF7.fileWriteRefusal(fileReq, now), OF7.fileWriteRefusal(plain, old), OF7.fileWriteRefusal("not json", old), OF7.fileWriteRefusal(fileReq, joinPath(old, "none")), OF7.fileWriteRefusal(fileReq, "")],
       [null, null, null, null, null], "today's courier, another request, or no courier at all");
+    // Part C: a folder too, which a courier that knows files but not folders would leave out the same way.
+    const folderReq = JSON.stringify({ kind: "telegram", text: "t", folder: "reports" });
+    assertEquals([OF7.fileWriteRefusal(folderReq, old), OF7.fileWriteRefusal(folderReq, now)], [OF7.FILE_OLD_COURIER, null]);
     // As the courier reads a request, not as PROMPIT's parse does: an escaped key, a file PROMPIT refuses (a script, beside an
     // image, on Slack or a note) and a byte-order mark all hand it a `file`, so an old courier would send each one's words alone.
     for (const raw of ['{"kind":"telegram","text":"t","\\u0066ile":"a.md"}', JSON.stringify({ kind: "telegram", text: "t", file: "a.js" }),
@@ -67605,7 +67610,8 @@ Deno.test("files: the file is read only through the reader and inside the projec
   // Re-aimed (Part B): one fence and one reader read for the page and for each file it packs.
   const iF = fn.indexOf("const fenced = readFenceVerdict(enforce, rel, false, root);"), iB = fn.indexOf('if (fenced) { boundary("outbox-file", `${rel}: ${fenced.why}`, fenced.immediate); return fenced.why; }');
   const iR = fn.indexOf('sandboxReadFile(root, real, "bytes", FILE_READ_MAX_BYTES, await readerOpts(true))'), iW = fn.indexOf('wallRefused("outbox-file", rel, real, r.refused, "all")');
-  const iD = fn.indexOf("const why = fence(doc);"), iP = fn.indexOf("read: async (rel) => { const w = fence(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },");
+  // Re-aimed (Part C): a folder ("reports/") is fenced by its own path.
+  const iD = fn.indexOf('const why = fence(doc.replace(/\\/$/, ""));'), iP = fn.indexOf("read: async (rel) => { const w = fence(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },");
   assert(fn.length > 100 && iF > 0 && iB > iF && iR > iB && iW > iR && iD > iW && iP > iD, "the fence, then the reach (bait stops the run), then the reader with the deny list, its refusal charged; the page and each packed file: " + [iF, iB, iR, iW, iD, iP].join(","));
   assert(run.includes("const dgot: PreparedOut | { error: string } = wants.doc !== null ? await runOutboxFile(wants.doc) : "), "checkOutbox reads the file between its two passes");
 });
@@ -67775,8 +67781,8 @@ Deno.test("files (pack): OUTBOX's row follows the files a page packs: one added 
 
 Deno.test("files (pack, page): the row says how many files a page packs and how large it goes; the approve window lists each with its size and shows a script's or style sheet's text, as text", () => {
   const ui = pageSource();
-  assert(ui.includes('line.push(p.file.kind === "page" ? (p.file.packed ? "with a page (" + p.file.packed + " files packed, " + (p.file.bytes / 1048576).toFixed(1) + " MB)" : "with a page") : "with a file");'));
-  assert(ui.includes('line.push(h.file.kind === "page" ? (h.file.packed ? "with a page (" + h.file.packed + " files packed, " + (h.file.bytes / 1048576).toFixed(1) + " MB)" : "with a page") : "with a file");'));
+  // Re-aimed (Part C): the row's words are fileRowWords now, held by the folder's own test, which holds a page's too.
+  assert(v1192Grab(ui, "fileRowWords").includes('if (f.kind === "page") return f.packed ? "with a page (" + f.packed + " files packed, " + mb(Number(f.bytes) || 0) + ")" : "with a page";'));
   const words = new Function(v1192Grab(ui, "packedWords") + "\nreturn packedWords;")() as (p: unknown) => string;
   assertEquals(words(undefined), "");
   assertEquals(words([{ rel: "g/a.js", kind: "script", bytes: 2048, text: "go()" }, { rel: "g/a.png", kind: "picture", bytes: 3 * 1048576 }]),
@@ -67797,10 +67803,13 @@ Deno.test("files (pack, page, review B-2): the approve window shows each packed 
   show([{ rel: "g/a.png", kind: "picture", url: png }, { rel: "g/a.js", kind: "script", text: "go()" }, { rel: "g/x.png", url: "javascript:alert(1)" },
     { rel: "g/y.svg", url: "data:image/svg+xml;base64,PHN2Zz4=" }, { rel: "g/z.png", url: "data:text/html;base64,PGI+" }]);
   assertEquals([kids.map((k) => [k.className, k.alt, k.src]), hidden], [[["ask-pic", "g/a.png", png]], false], "only a picture's data: address is shown");
+  show([{ path: "img/p.png", kind: "picture", url: png }]);
+  assertEquals(kids.map((k) => k.alt), ["img/p.png"], "a folder's picture is named by its path in the folder");
   show([]);
   assertEquals([kids.length, hidden], [0, true], "and cleared");
   const decide = v1192Grab(ui, "decideOutbox");
-  const at = decide.indexOf("askPictures(f.packed);");
+  // Re-aimed (Part C, review C-1): a folder's pictures show the same way.
+  const at = decide.indexOf("askPictures(item.folder ? f.entries : f.packed);");
   assert(at > 0 && decide.indexOf('yes = await prompitConfirm("Send this, with this file?",') > at && decide.includes("} finally { askPictures([]); }\n      if (!yes) return;"), "shown while the window asks, cleared however it closes");
   assert(Deno.readTextFileSync(new URL("./index.html", import.meta.url)).includes('<div id="ask-pics" class="hidden"></div>'), "the window has the place for them");
 });
@@ -68144,7 +68153,8 @@ Deno.test("office in: no new sentence anywhere: the protocol and every channel g
   const goals = [SUP.discordGoal("d", ids, true, "Q", true, true, true, true), SUP.telegramGoal("d", ids, false, "Q", true, true, true, true), SUP.emailGoal("d", ["e1"], true, "Q", true, true, true, true)];
   // SHA-256 of each, measured on the code this change started from (main a9398a5).
   assertEquals(await Promise.all(protos.map(hex)), ["04e79215c2ba5ee7e07c14e1ea36e91b29622a794c40c51ab2307e55b98774ae", "ed756292adc60b37dee16b7f736c9aee6fdc6cacf72cb575e0b8a2c5ac109c78", "e4a3325e4398650c263db4513ddf37cb4ca5df8176d25dbdf6f45cb37392d4e6", "aa2152a48d1ed9991a134df0cc2be3be7c8857ac52c58afe6bef41fffe4c6e45"], "the protocol");
-  assertEquals(await Promise.all(goals.map(hex)), ["7bfdf2b7e7f437e7f3b9beb72139a8189bc1d0b07bf75f902bac4a71b6eed7aa", "c61f0a96b0edeb5daa15bb8f7034fd516c9f0f15de6bc73941d5505b7f3a8b16", "f5f90bf3c41844bc0ac8afb4cceee441cf6b034bdbdad6a843ea1e30a4dfc80f"], "the goals, every switch on");
+  // Re-measured (PR 29, Prop: Send a folder as a zip): its Files sentence changes the goals with every switch on.
+  assertEquals(await Promise.all(goals.map(hex)), ["97357870acd21974fd4898011ed61e606977d9a02ac888507ea404111a1931a6", "9f899b87a77acafafb6e636af3b8837225017f0c867f5c75e2a65ced219fe060", "f39cc1e4919b5b910b28d060c067a743713459dfa97ca873b4a23bc7af415ed7"], "the goals, every switch on");
   for (const t of [...protos, ...goals]) assert(!/Word|PowerPoint|docx|pptx/.test(t), t);
 });
 
@@ -68162,9 +68172,278 @@ Deno.test("files (page): each connector's window has a Files switch titled Files
   assertEquals(ui.split("files: !!draft.files").length - 1, 3, "Save sends it: Discord, Telegram and Email");
   const decide = v1192Grab(ui, "decideOutbox");
   assert(decide.includes('await post("/api/outbox/file", { project: t.name, name }).catch(() => null)') && decide.includes("if (doc) req.file_sha256 = doc;") && decide.includes("String(f.text)"), "the approve window reads the file, shows its text, and names its hash");
-  // Re-aimed (Part B): a packed page also says how many files it packs (its own test).
-  assertEquals(ui.split('line.push(p.file.kind === "page" ? (p.file.packed ? "with a page (" + p.file.packed + " files packed, " + (p.file.bytes / 1048576).toFixed(1) + " MB)" : "with a page") : "with a file");').length - 1, 1);
-  assertEquals(ui.split('line.push(h.file.kind === "page" ? (h.file.packed ? "with a page (" + h.file.packed + " files packed, " + (h.file.bytes / 1048576).toFixed(1) + " MB)" : "with a page") : "with a file");').length - 1, 1);
+  // Re-aimed (Part B): a packed page also says how many files it packs (its own test). Re-aimed (Part C): through fileRowWords.
+  assertEquals(ui.split("if (it && p.file) line.push(fileRowWords(p.file));").length - 1, 1);
+  assertEquals(ui.split("if (it && h.file) line.push(fileRowWords(h.file));").length - 1, 1);
+});
+
+/* ---- Part C: a folder as a zip ---- */
+
+/** A folder's files for readOutFolderWith: each path's folders listed from the paths themselves. */
+function folderIO9(files: Record<string, Uint8Array | string>, fenced: string[] = [], extra: Record<string, { n: string; d: boolean }[]> = {}) {
+  const dirs: Record<string, { n: string; d: boolean }[]> = { ...extra };
+  for (const p of Object.keys(files)) {
+    const segs = p.split("/");
+    for (let i = 1; i < segs.length; i++) {
+      const list = dirs[segs.slice(0, i).join("/")] ??= [];
+      if (!list.some((r) => r.n === segs[i])) list.push({ n: segs[i], d: i < segs.length - 1 });
+    }
+  }
+  return packIO8(files, fenced, dirs);
+}
+const folder9 = async (files: Record<string, Uint8Array | string>, fenced: string[] = [], at = "rep") => {
+  const r = await OF7.readOutFolderWith(at, folderIO9(files, fenced).io);
+  return "error" in r ? r.error : r;
+};
+
+Deno.test("files (folder): a request names ONE of image, video, file or folder; a folder is one in the project, never the project itself, outbox, inbox, support, issues or a dot folder; never on a note or on Slack; under each connector's Files switch", () => {
+  const p = (o: Record<string, unknown>) => OB7.parseOutboxItem(JSON.stringify(o));
+  for (const kind of ["telegram", "message", "email"]) {
+    const base = kind === "email" ? { kind, to: ["owner@gmail.com"], subject: "s", body: "b" } : kind === "message" ? { kind, to: "me", text: "t" } : { kind, text: "t" };
+    const r = p({ ...base, folder: "reports/" });
+    assert("item" in r && (r.item as { folder?: string }).folder === "reports" && OB7.docOf(r.item) === "reports/", kind + ": " + JSON.stringify(r));
+    for (const [k, v] of [["file", "a.md"], ["image", "a.png"], ["video", "a.webm"], ["gif", "g/p.html"]]) {
+      // Re-aimed (merged with GIF): a GIF is among them too.
+      assertEquals(p({ ...base, folder: "reports", [k]: v }), { error: "a request carries one of image, video, GIF, file or folder, never two: send the other in a request of its own" }, kind + " " + k);
+    }
+  }
+  for (const bad of [".", "./", "outbox", "inbox/x", "Support", "issues/a/b", ".git", "docs/.hidden", "../x", 5]) {
+    const r = p({ kind: "telegram", text: "t", folder: bad });
+    assert("error" in r && r.error.startsWith("folder must be the path of one folder in this project"), JSON.stringify(bad) + ": " + JSON.stringify(r));
+  }
+  assertEquals(p({ kind: "notify", text: "t", folder: "r" }), { error: 'a note carries no folder: send it as a "message" or a "telegram" request' });
+  assertEquals(p({ kind: "slack", text: "t", folder: "r" }), { error: 'Slack takes text only for now: leave "folder" out' });
+  // Merged with reminders: a reminder carries no folder either.
+  assertEquals(p({ kind: "reminder", reply_to: "12", text: "t", in_minutes: 5, folder: "r" }), { error: 'a reminder carries no folder: leave "folder" out' });
+  assert("item" in p({ kind: "reminder", reply_to: "12", text: "t", in_minutes: 5 }), "VALIDITY: the same reminder without it parses");
+  assert("error" in p({ kind: "telegram", text: "x".repeat(OB7.OUTBOX_CAPTION_MAX + 1), folder: "r" }), "beside a folder, Telegram's text is a caption");
+  const item = (o: Record<string, unknown>) => (p(o) as { item: OB7.OutboxItem }).item;
+  assertEquals(OB7.outboxGrantVerdict(item({ kind: "telegram", text: "t", folder: "r" }), grants7(false)), "files are switched off for Telegram (DEPLOY, Telegram)");
+  assertEquals(OB7.outboxGrantVerdict(item({ kind: "message", to: "me", text: "t", folder: "r" }), grants7(false)), "files are switched off for Discord (DEPLOY, Discord)");
+  assertEquals(OB7.outboxGrantVerdict(item({ kind: "email", to: ["x@y.example"], subject: "s", body: "b", folder: "r" }), grants7(true)), "an email with a file goes only to the operator's own addresses");
+  assertEquals(OB7.outboxGrantVerdict(item({ kind: "telegram", text: "t", folder: "r" }), grants7(true)), null);
+  assert(OB7.fileGoesByRule(item({ kind: "telegram", text: "t", folder: "r" }), grants7(true)) && !OB7.fileGoesByRule(item({ kind: "telegram", text: "t", folder: "r" }), grants7(false)), "it goes the way its reply goes, under the same switch");
+  assertEquals(OB7.outboxSummary(item({ kind: "telegram", text: "t", folder: "r" })), "Telegram message (1 chars) with the folder r");
+});
+
+Deno.test("files (folder): documents, pictures and sound go as one zip, sorted under the folder's name, read back to the same bytes by PROMPIT's own zip reader; the manifest names each file's path, size and hash and changes when one file does", async () => {
+  const files = { "rep/a.md": "# A\n", "rep/sub/b.csv": "x,y\n1,2\n", "rep/img/p.png": PNG8, "rep/snd/s.wav": WAV8, "rep/snd/o.ogg": OGG8, "rep/v.webm": WEBM8, "rep/long.txt": "word ".repeat(400) };
+  const got = await folder9(files);
+  if (typeof got === "string") throw new Error(got);
+  assertEquals([got.kind, got.rel, got.name, got.ext, got.text, got.link], ["folder", "rep", "rep.zip", "zip", "", false]);
+  assertEquals(got.entries!.map((e) => [e.path, e.kind]), [["a.md", "text"], ["img/p.png", "picture"], ["long.txt", "text"], ["snd/o.ogg", "sound"], ["snd/s.wav", "sound"], ["sub/b.csv", "text"], ["v.webm", "video"]]);
+  assertEquals(got.entries!.find((e) => e.path === "a.md")!.text, "# A\n", "a text file's text, for the approve window");
+  // Review C-1: and a picture's own data: address, the bytes read, for the window to show it; nothing else carries one.
+  assertEquals(got.entries!.map((e) => e.url ?? ""), ["", "data:image/png;base64," + btoa(String.fromCharCode(...PNG8)), "", "", "", "", ""]);
+  assertEquals(got.sha256, sha256HexBytes(got.bytes));
+  // Read back through prompit_engineunpack.ts: every member, its size and its hash.
+  const kept: Record<string, Uint8Array> = {};
+  const spec = { format: "zip" as const, archive: "", staging: "", entries: 7, allBytes: 1 << 20, links: [],
+    files: got.entries!.map((e, i) => ({ member: `rep/${e.path}`, size: e.bytes, sha256: e.sha256, name: `f${i}` })) };
+  const sink = { open: (name: string) => { const parts: Uint8Array[] = []; return Promise.resolve({ write: (b: Uint8Array) => { parts.push(b.slice()); return Promise.resolve(); }, close: () => { kept[name] = new Uint8Array(parts.flatMap((x) => [...x])); } }); } };
+  const n = await ENG_UNPACK.unpackZip({ size: got.bytes.length, read: (at: number, k: number) => Promise.resolve(got.bytes.slice(at, at + k)) }, spec, sink);
+  assertEquals(n, 7);
+  got.entries!.forEach((e, i) => assertEquals(kept[`f${i}`], typeof files[`rep/${e.path}` as keyof typeof files] === "string" ? te7.encode(files[`rep/${e.path}` as keyof typeof files] as string) : files[`rep/${e.path}` as keyof typeof files], e.path));
+  // The same folder makes the same zip; one changed byte changes the manifest and the zip.
+  const again = await folder9(files) as OF7.PreparedOut;
+  assertEquals([again.sha256, again.manifest], [got.sha256, got.manifest]);
+  const changed = await folder9({ ...files, "rep/a.md": "# B\n" }) as OF7.PreparedOut;
+  assert(changed.manifest !== got.manifest && changed.sha256 !== got.sha256);
+  assertEquals(got.manifest, OF7.folderManifest([...got.entries!].reverse()), "sorted by path, whatever order it is given in");
+  assertEquals(OF7.crc32(te7.encode("123456789")), 0xcbf43926, "the CRC-32 every zip uses");
+  // A text file with an outside address marks the folder, as a page's does.
+  assertEquals((await folder9({ ...files, "rep/links.md": "see www.example.com" }) as OF7.PreparedOut).link, true);
+  // The name the zip goes under: the folder's own, held to [A-Za-z0-9._-].
+  assertEquals((await folder9({ "a/My Games/x.txt": "1" }, [], "a/My Games") as OF7.PreparedOut).name, "My_Games.zip");
+  const long = "x".repeat(120);
+  const named = (await folder9({ [`a/${long}/x.txt`]: "1" }, [], `a/${long}`) as OF7.PreparedOut).name;
+  assertEquals([named.length, named.endsWith(".zip"), named], [100, true, CIMG7.sentName(CIMG7.docRefOf({ folder: `a/${long}` }), "zip")], "a long name is cut to 100 characters with .zip kept, as the courier cuts it");
+});
+
+// Review C-2 (round 2): the brief's two rules for the zip's own bytes, read from both headers of each entry.
+Deno.test("files (folder): an entry is stored when deflate is not smaller and deflated when it is, and says its name is UTF-8 (bit 11) in its local and its central header", async () => {
+  const noise = crypto.getRandomValues(new Uint8Array(4096));
+  const zip = await OF7.zipFiles("rep", [{ path: "noise.bin", bytes: noise }, { path: "long.txt", bytes: te7.encode("word ".repeat(400)) }, { path: "\u00e9.txt", bytes: te7.encode("\u00e9") }]);
+  const v = new DataView(zip.buffer, zip.byteOffset, zip.byteLength);
+  const name = (at: number, n: number) => new TextDecoder().decode(zip.slice(at, at + n));
+  const local: Record<string, [number, number]> = {}, central: Record<string, [number, number]> = {};
+  for (let at = 0; at + 4 <= zip.length;) {
+    const sig = v.getUint32(at, true);
+    if (sig === 0x04034b50) { const n = v.getUint16(at + 26, true); local[name(at + 30, n)] = [v.getUint16(at + 6, true), v.getUint16(at + 8, true)]; at += 30 + n + v.getUint32(at + 18, true); }
+    else if (sig === 0x02014b50) { const n = v.getUint16(at + 28, true); central[name(at + 46, n)] = [v.getUint16(at + 8, true), v.getUint16(at + 10, true)]; at += 46 + n; }
+    else break;
+  }
+  const want = { "rep/long.txt": [0x0800, 8], "rep/noise.bin": [0x0800, 0], "rep/\u00e9.txt": [0x0800, 0] };
+  assertEquals(local, want, "local headers: [flags, method]");
+  assertEquals(central, want, "central headers: [flags, method]");
+});
+
+Deno.test("files (folder): one bad file refuses the whole request, naming it: a page, a script or a style sheet, another kind, bytes that are not what the name says, a dot name, a name a zip cannot carry, a fenced file, a file that is not plain; 201 files, 9 levels, an empty folder", async () => {
+  for (const e of ["html", "htm", "js", "mjs", "css"]) assertEquals(await folder9({ "rep/a.txt": "1", [`rep/g/x.${e}`]: "1" }), `g/x.${e}: a page goes out as a file, not in a folder`);
+  assertEquals(await folder9({ "rep/a.exe": "MZ" }), "a.exe is a .exe file; a folder goes with documents (.txt, .md, .csv, .json), pictures and sound only");
+  assertEquals(await folder9({ "rep/README": "1" }), "README is a .? file; a folder goes with documents (.txt, .md, .csv, .json), pictures and sound only");
+  assertEquals(await folder9({ "rep/a.png": "not a picture" }), "a.png is not the picture its name says");
+  assertEquals(await folder9({ "rep/a.wav": PNG8 }), "a.wav is not the sound its name says");
+  assertEquals(await folder9({ "rep/a.webm": WAV8 }), "a.webm is not the video its name says");
+  assertEquals(await folder9({ "rep/a.txt": new Uint8Array([0x61, 0, 0x62]) }), "a.txt: it holds a NUL byte, so it is not a text file");
+  assertEquals(await folder9({ "rep/.env": "K=1" }), '.env: a name that starts with "." does not go');
+  assertEquals(await folder9({ "rep/.git/c.txt": "1" }), '.git: a name that starts with "." does not go');
+  assertEquals(await folder9({ "rep/a\\x.txt": "1" }), 'a\\x.txt: a name with \\ / : * ? " < > | or a control character does not go in a zip');
+  assertEquals(await folder9({ "rep/a.txt ": "1" }), "a.txt : a name that ends in a dot or a space does not go in a zip");
+  assertEquals(await folder9({ "rep/con.txt": "1" }), "con.txt: a Windows device name (CON, NUL, COM1 …) does not go in a zip");
+  assertEquals(await folder9({ "rep/a.txt": "1", "rep/private/s.txt": "1" }, ["rep/private/s.txt"]), "private/s.txt: the project's rules keep it out of reach");
+  const { io } = folderIO9({ "rep/a.txt": "1" });
+  const linkIO: OF7.PackIO = { ...io, read: () => Promise.resolve({ error: "it is not a plain file" }) };
+  assertEquals(await OF7.readOutFolderWith("rep", linkIO), { error: "a.txt: it is not a plain file" }, "a link is refused by the read, which takes plain files only");
+  assertEquals(await OF7.readOutFolderWith("rep", { read: io.read }), { error: "folders cannot be listed here" });
+  assertEquals(await OF7.readOutFileWith("/nowhere", "rep/", () => Promise.resolve({ error: "x" })), { error: "folders cannot be read here" });
+  const many = (n: number) => Object.fromEntries(Array.from({ length: n }, (_, i) => [`rep/f${String(i).padStart(3, "0")}.txt`, "1"]));
+  assertEquals((await folder9(many(200)) as OF7.PreparedOut).entries!.length, 200);
+  assertEquals(await folder9(many(201)), "it holds more than 200 files");
+  assertEquals((await folder9({ "rep/1/2/3/4/5/6/7/f.txt": "1" }) as OF7.PreparedOut).entries![0].path, "1/2/3/4/5/6/7/f.txt", "8 levels, the folder itself the first");
+  assertEquals(await folder9({ "rep/1/2/3/4/5/6/7/8/f.txt": "1" }), "1/2/3/4/5/6/7/8 is more than 8 levels deep");
+  assertEquals(await OF7.readOutFolderWith("rep", folderIO9({}, [], { rep: [] }).io), { error: "it holds no file" });
+  const big = "a".repeat(4_900_000);
+  assertEquals(await folder9(Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`rep/b${i}.txt`, big]))), "its files come to more than 50.0 MB");
+});
+
+Deno.test("files (folder): a zip larger than its connector carries is refused before anyone approves it: in what the Prop is told, on its OUTBOX row, and at the approval; the approval names the manifest the window listed and records the zip it kept", async () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_files9_" }).replaceAll("\\", "/");
+  const courier = Deno.makeTempDirSync({ prefix: "prompit_files9c_" }).replaceAll("\\", "/");
+  try {
+    Deno.mkdirSync(joinPath(root, "outbox"));
+    const got = await folder9({ "rep/a.md": "# A\n", "rep/b.txt": "b" }) as OF7.PreparedOut;
+    const over = (bytes: number): OF7.PreparedOut => ({ ...got, bytes: new Uint8Array(bytes) });
+    const reqs = { telegram: { kind: "telegram", text: "the reports", folder: "rep" }, message: { kind: "message", to: "me", text: "the reports", folder: "rep" }, email: { kind: "email", to: ["owner@gmail.com"], subject: "s", body: "the reports", folder: "rep" } };
+    for (const [kind, mb] of [["telegram", 50], ["message", 20], ["email", 18]] as const) {
+      const raw = JSON.stringify(reqs[kind]);
+      const fine = OB7.outboxRequestCheck("outbox/a.json", raw, grants7(true), 5, false, undefined, undefined, undefined, undefined, { read: () => over(mb * 1024 * 1024) });
+      assert(/waiting for the operator's approval/.test(fine.note), kind + ": at the cap it goes: " + fine.note);
+      const no = OB7.outboxRequestCheck("outbox/a.json", raw, grants7(true), 5, false, undefined, undefined, undefined, undefined, { read: () => over(mb * 1024 * 1024 + 1) });
+      assert(no.note.startsWith(`[OUTBOX outbox/a.json will NOT be sent: its folder rep: it is ${mb}.0 MB;`) && no.note.includes(`takes ${mb}.0 MB at most`) && no.note.includes('leave "folder" out'), kind + ": " + no.note);
+      assert(no.audit.includes("folder refused: rep: "), no.audit);
+      Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), raw);
+      const row = OB7.outboxList(root, grants7(true), undefined, undefined, undefined, () => over(mb * 1024 * 1024 + 1)).pending[0];
+      assert(row.blocked?.startsWith("its folder rep: it is ") && !row.file, kind + ": the row says so, and offers no approval: " + JSON.stringify(row));
+    }
+    const ok = OB7.outboxRequestCheck("outbox/a.json", JSON.stringify(reqs.telegram), grants7(true), 5, false, undefined, undefined, undefined, undefined, { read: () => got });
+    assert(ok.audit.includes(", 2 files, sha256 ") && /waiting for the operator's approval/.test(ok.note), ok.audit);
+    const bad = OB7.outboxRequestCheck("outbox/a.json", JSON.stringify(reqs.telegram), grants7(true), 5, false, undefined, undefined, undefined, undefined, { read: () => ({ error: "it is not there" }) });
+    assert(bad.note.startsWith("[OUTBOX outbox/a.json will NOT be sent: its folder rep: it is not there. Name one folder in this project"), bad.note);
+    // The row and the approval.
+    Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), JSON.stringify(reqs.telegram));
+    const g = grants7(true);
+    const row = OB7.outboxList(root, g, undefined, undefined, undefined, () => got).pending[0];
+    assertEquals(row.file, { rel: "rep", kind: "folder", name: "rep.zip", bytes: got.bytes.length, sha256: got.sha256, files: 2, manifest: got.manifest });
+    Deno.writeTextFileSync(joinPath(courier, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+    const decide = (shown: string, read: () => OF7.PreparedOut | { error: string } = () => got) =>
+      OB7.outboxDecide(root, "a.json", "approve", "", g, undefined, row.sha256, undefined, { read, freeze: (f) => OF7.keepFileForCourier(courier, f), shown });
+    assert(/cannot approve: the folder is not the one shown here/.test(decide(got.sha256).error ?? ""), "the zip's own hash is not what the window listed");
+    assert(/cannot approve: the folder is not the one shown here/.test(decide(got.manifest!, () => ({ ...got, manifest: "0".repeat(64) })).error ?? ""), "a file changed since the window listed it");
+    assertEquals(decide(got.manifest!, () => over(50 * 1024 * 1024 + 1)).error, "cannot approve: its folder rep: it is 50.0 MB; Telegram takes 50.0 MB at most");
+    const done = decide(got.manifest!);
+    assert(done.ok && done.summary === `Telegram message (11 chars) with the folder rep (sha256 ${got.sha256.slice(0, 16)}, ${got.bytes.length} bytes, 2 files)`, JSON.stringify(done));
+    assertEquals(Deno.readFileSync(joinPath(courier, `outbox-files/${got.sha256}.zip`)), got.bytes, "exactly the zip");
+    const rec = JSON.parse(Deno.readTextFileSync(joinPath(root, "outbox/approved/a.json")));
+    assertEquals([rec.folder, rec.file, rec.file_sha256, rec.file_ext, rec.file_bytes, rec.file_name, rec.file_count], ["rep", undefined, got.sha256, "zip", got.bytes.length, "rep.zip", 2]);
+    const sent = await CIMG7.approvedFile(courier + "/", rec, true, "Telegram", CIMG7.FILE_CAP_BYTES.telegram, 0);
+    assert(sent && "file" in sent && sent.file.name === "rep.zip" && sent.file.ext === "zip" && sent.file.bytes.length === got.bytes.length, "the courier takes what PROMPIT kept, under the same name: " + JSON.stringify(sent && "error" in sent ? sent : ""));
+  } finally { Deno.removeSync(root, { recursive: true }); Deno.removeSync(courier, { recursive: true }); }
+});
+
+Deno.test("files (folder): end to end through the reader: the approve window lists every file and the manifest the approval names; a fenced file or a link inside refuses the request; a held reply goes by the rule with a ticket, waits for an outside address, and waits for a courier that knows no folder", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_files9e_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      mutateState((m) => {
+        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+        m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+          telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, auto_send: true, files: true } })!;
+      });
+      assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+      for (const d of ["rep/sub", "sec/private", "lk", "lnk", "outbox"]) Deno.mkdirSync(joinPath(root, d), { recursive: true });
+      Deno.writeTextFileSync(joinPath(root, "rep/a.md"), "# A\n");
+      Deno.writeTextFileSync(joinPath(root, "rep/sub/b.csv"), "x,y\n");
+      Deno.writeFileSync(joinPath(root, "rep/p.png"), PNG8);
+      Deno.writeTextFileSync(joinPath(root, "sec/a.md"), "# A\n");
+      Deno.writeTextFileSync(joinPath(root, "sec/private/s.txt"), "secret");
+      Deno.writeTextFileSync(joinPath(root, "lk/links.md"), "see https://x.example\n");
+      Deno.writeTextFileSync(joinPath(root, "lnk/a.md"), "# A\n");
+      let linked = false;
+      try { Deno.symlinkSync(joinPath(root, "rep/a.md"), joinPath(root, "lnk/b.md")); linked = true; } catch { /* no privilege (Windows, os error 1314) */ }
+      Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "## PROMPIT-ENFORCE\n- deny-read: sec/private/**\n");
+      const req = (text: string, folder: string) => JSON.stringify({ kind: "telegram", text, folder });
+      Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), req("the reports", "rep"));
+      Deno.writeTextFileSync(joinPath(root, "outbox/c.json"), req("fenced", "sec"));
+      const look = async (n: string) => { const r = await fileEndpoint7(new Request("http://127.0.0.1/api/outbox/file", { method: "POST", body: JSON.stringify({ project: name, name: n }) })); return { status: r.status, body: await r.json() }; };
+      const a = await look("a.json");
+      assertEquals([a.status, a.body.kind, a.body.name, (a.body.entries as { path: string; kind: string; bytes: number; text?: string }[]).map((e) => [e.path, e.kind, e.bytes, e.text ?? ""])],
+        [200, "folder", "rep.zip", [["a.md", "text", 4, "# A\n"], ["p.png", "picture", PNG8.length, ""], ["sub/b.csv", "text", 4, "x,y\n"]]]);
+      // Review C-1: the window is handed the picture itself, as read.
+      assertEquals((a.body.entries as { url?: string }[]).map((e) => e.url ?? ""), ["", "data:image/png;base64," + btoa(String.fromCharCode(...PNG8)), ""]);
+      const c = await look("c.json");
+      assert(c.status === 400 && /^its folder sec: private/.test(c.body.error), JSON.stringify(c.body));
+      if (linked) {
+        Deno.writeTextFileSync(joinPath(root, "outbox/d.json"), req("linked", "lnk"));
+        const d = await look("d.json");
+        assert(d.status === 400 && /^its folder lnk: b\.md: /.test(d.body.error), JSON.stringify(d.body));
+      }
+      const list = await (await listRoute7(new URL("http://127.0.0.1/api/outbox?project=" + encodeURIComponent(name)))).json();
+      const row = (list.pending as { name: string; sha256: string; file?: { kind: string; files?: number; manifest?: string } }[]).find((p) => p.name === "a.json")!;
+      assertEquals([row.file?.kind, row.file?.files, row.file?.manifest], ["folder", 3, a.body.manifest]);
+      const decide = async (sha: string) => (await decideEndpoint7(new Request("http://127.0.0.1/api/outbox/decide", { method: "POST", body: JSON.stringify({ project: name, name: "a.json", decision: "approve", request_sha256: row.sha256, file_sha256: sha }) }))).json();
+      assert(/not the one shown here/.test((await decide(a.body.sha256)).error ?? ""), "the zip's hash is not the list the window showed");
+      assert((await decide(a.body.manifest)).ok, "the manifest is");
+      assert(exists7(joinPath(courierDir, `outbox-files/${a.body.sha256}.zip`)));
+      // By the operator's rule, when the task ends: a ticket for the plain one; the one with an outside address waits.
+      holdOutboxRequest(name, 4, "h.json", req("the reports", "rep"));
+      holdOutboxRequest(name, 4, "l.json", req("the links", "lk"));
+      assertEquals(await finishHeldOutbox(name, 4, "done_unverified"), { held: 2, released: 2, kept: 0 });
+      const ticket = (n: string) => OF7.hasFileTicket(courierDir, name, n, Deno.readFileSync(joinPath(root, "outbox/" + n)));
+      assertEquals([ticket("h.json"), ticket("l.json")], [true, false]);
+      const raw = Deno.readFileSync(joinPath(root, "outbox/h.json"));
+      const ruled = await CIMG7.ruledFile(courierDir + "/", true, name, "h.json", raw, JSON.parse(new TextDecoder().decode(raw)), CIMG7.FILE_CAP_BYTES.telegram, "Telegram", 0);
+      assert(ruled && ruled.file.name === "rep.zip" && ruled.sha256 === a.body.sha256, "the courier finds the ticket and the zip it names");
+      // A courier that knows a file but not a folder would send the words without the zip: it waits.
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), "// a courier from before folders\nexport async function approvedFile() {}\n");
+      assert(!OF7.courierKnowsFiles(courierDir));
+      holdOutboxRequest(name, 5, "o.json", req("again", "rep"));
+      // Re-aimed (review A-F2, merged in): it is not even put into outbox/, where that courier's rule would take it; it stays held.
+      assertEquals(await finishHeldOutbox(name, 5, "done_unverified"), { held: 1, released: 0, kept: 1 });
+      assert(!exists7(joinPath(root, "outbox/o.json")), "not where the old courier looks");
+      assertEquals(Deno.readTextFileSync(joinPath(root, "rep/a.md")), "# A\n", "the project's files are never changed");
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
+Deno.test("files (folder): the run fences the folder and each folder in it before the reader lists it, and the list and the release name the folder (SOURCE PIN)", () => {
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  const fn = run.slice(run.indexOf("const runOutboxFile = async"), run.indexOf("// Read ONCE, before the first cycle."));
+  assert(fn.includes('const why = fence(doc.replace(/\\/$/, ""));') && fn.includes("list: async (rel) => { const w = fence(rel); if (w) return { error: w }; const r = await sandboxList(root, rel, PACK_LIST_MAX, await readerOpts(false));"), fn);
+  const reads = run.slice(run.indexOf("export function outboxReads("), run.indexOf("export type OutboxReads"));
+  assert(reads.includes('const why = fencedByName(doc.replace(/\\/$/, ""));') && reads.includes("list: async (rel) => { const w = fencedByName(rel); if (w) return { error: w };"), "outside a run, the same");
+  const rel = run.slice(run.indexOf("export async function releaseFiles("), run.indexOf("/** The Prop task `taskId` ended with `stop`"));
+  assert(rel.includes('const doc = "item" in parsed ? docOf(parsed.item) : undefined;') && rel.includes('got.kind === "folder" && videoOverCap(parsed.item, got.bytes.length)'), "a held folder is read and held to its connector's cap");
+});
+
+Deno.test("files (folder, page): the row says with a folder, how many files and how large; the approve window lists every file with its size and a text file's text, as text, and the approval names the manifest", () => {
+  const ui = pageSource();
+  const row = new Function(v1192Grab(ui, "fileRowWords") + "\nreturn fileRowWords;")() as (f: unknown) => string;
+  assertEquals(row({ kind: "folder", files: 3, bytes: 1.5 * 1048576 }), "with a folder (3 files, 1.5 MB)");
+  assertEquals(row({ kind: "page", packed: 2, bytes: 1048576 }), "with a page (2 files packed, 1.0 MB)");
+  assertEquals([row({ kind: "page" }), row({ kind: "text" })], ["with a page", "with a file"]);
+  const words = new Function(v1192Grab(ui, "folderWords") + "\nreturn folderWords;")() as (e: unknown) => string;
+  assertEquals(words(undefined), "");
+  assertEquals(words([{ path: "a.md", kind: "text", bytes: 4, text: "<b>hi</b>" }, { path: "p.png", kind: "picture", bytes: 2 * 1048576 }]),
+    "\n\nIn the zip (2):\n  a.md (text, 1 KB)\n  p.png (picture, 2.0 MB)\n\n--- a.md ---\n<b>hi</b>");
+  const decide = v1192Grab(ui, "decideOutbox");
+  assert(decide.includes("} else if (item.file || item.folder) {") && decide.includes('(!item.folder || typeof r.data.manifest === "string")') && decide.includes("doc = item.folder ? f.manifest : f.sha256;") && decide.includes("folderWords(f.entries)"), "the window reads the folder, lists it, and names the manifest");
+  assertEquals(ui.split("line.push(fileRowWords(").length - 1, 2, "the waiting rows and the held ones");
 });
 
 /* ---- Next version ("Prop: Record a page as a GIF"): a request may name a page, and PROMPIT records it as its picture ---- */
