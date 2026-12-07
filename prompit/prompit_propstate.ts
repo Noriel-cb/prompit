@@ -360,8 +360,9 @@ function loadReminders(raw: unknown): PropReminder[] {
 export interface PropSchedule {
   id: number;
   goal: string;
-  /** "daily" at a wall-clock time, or "every" N hours from the last run. */
-  kind: "daily" | "every";
+  /** "daily" at a wall-clock time, or "every" N hours from the last run. Prop: Ask for a scheduled task: or "once", at `next`,
+   *  then removed (only a schedule a Prop asked for). */
+  kind: "daily" | "every" | "once";
   /** "HH:MM" for daily. */
   at: string;
   /** hours, for "every". */
@@ -373,9 +374,16 @@ export interface PropSchedule {
   fails: number;
   /** Engine profile every task it fires asks for (v11.19). */
   profile?: string;
+  /** Prop: Ask for a scheduled task: a schedule a Prop asked for, and who asked (PROMPIT's words: the typed task, or the
+   *  person and the connector), and when. */
+  asked?: { by: string; at: number };
+  /** And not yet approved by the operator: kept off, never due, until APPROVE (only with `asked`). */
+  unapproved?: true;
 }
 
 export const PROP_SCHED_MAX = 12;
+/** Prop: Ask for a scheduled task: the most asks a Prop may have waiting for the operator's APPROVE. */
+export const SCHEDULE_ASK_UNAPPROVED_MAX = 3;
 
 export const PROP_CEILING_MIN_M = 1;
 
@@ -394,6 +402,8 @@ export const PROP_CEILING_DEFAULT_M = 10;
  *  would mean a laptop shut for a week woke to seven backlogged runs of the
  *  same task, which is the opposite of what a daily job is for. */
 export function propNextRun(sch: PropSchedule, from = Date.now()): number {
+  // Prop: Ask for a scheduled task: a one-time schedule's time never moves.
+  if (sch.kind === "once") return sch.next > 0 ? sch.next : from;
   if (sch.kind === "every") {
     const raw = Math.round(sch.hours);
     const h = Number.isFinite(raw) && raw > 0 ? Math.min(168, raw) : 6;
@@ -412,6 +422,8 @@ export function propNextRun(sch: PropSchedule, from = Date.now()): number {
  *  propNextRun clamps it), a day plus an hour for "daily" (a clock change at a season's turn moves a local time by an hour).
  *  A stored next run further ahead than this was worked out by a clock that has since moved back. */
 export function scheduleLongestMs(sch: PropSchedule): number {
+  // A one-time schedule is set up to 366 days ahead, and its time is never worked out again.
+  if (sch.kind === "once") return Infinity;
   if (sch.kind === "every") {
     const raw = Math.round(sch.hours);
     const h = Number.isFinite(raw) && raw > 0 ? Math.min(168, raw) : 6;
@@ -424,7 +436,8 @@ export function scheduleLongestMs(sch: PropSchedule): number {
  *  schedule that is off); "recompute" when its next run lies further ahead than it ever waits (scheduleLongestMs), which only
  *  a clock that moved back since can cause: it is worked out again from now, not fired. */
 export function scheduleDue(sch: PropSchedule, now: number): "fire" | "wait" | "recompute" {
-  if (!sch.on) return "wait";
+  // Prop: Ask for a scheduled task: one the operator has not approved is never due, whatever it says of itself.
+  if (!sch.on || sch.unapproved) return "wait";
   const w = waitHolds(sch.next, now, scheduleLongestMs(sch));
   return w === "over" ? "fire" : w === "clock-back" ? "recompute" : "wait";
 }
@@ -442,7 +455,7 @@ export function sanitizeSchedule(raw: unknown, id: number): PropSchedule | null 
   const o = (raw && typeof raw === "object") ? raw as Record<string, unknown> : {};
   const goal = String(o.goal ?? "").trim().slice(0, PROP_GOAL_MAX);
   if (!goal) return null;
-  const kind = o.kind === "every" ? "every" : "daily";
+  const kind = o.kind === "every" ? "every" : o.kind === "once" ? "once" : "daily";
   // Range-checked, not just shape-checked: "99:99" matches HH:MM and is not a
   // time. propNextRun clamps it, so behaviour was safe either way — but the
   // nonsense was being STORED and shown back, which is its own kind of wrong.
@@ -464,6 +477,15 @@ export function sanitizeSchedule(raw: unknown, id: number): PropSchedule | null 
   // strip it off every schedule that used it.
   const profile = String(o.profile ?? "").trim();
   if (profile && PROFILE_NAME_RE.test(profile)) sch.profile = profile;
+  // Prop: Ask for a scheduled task. Who asked, rebuilt; a one-time schedule exists only as one a Prop asked for, with its time.
+  // One not yet approved stays off, and never carries a profile (a Prop names none).
+  const a = o.asked && typeof o.asked === "object" && !Array.isArray(o.asked) ? o.asked as Record<string, unknown> : null;
+  // deno-lint-ignore no-control-regex
+  const by = a && typeof a.by === "string" ? a.by.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 120) : "";
+  const at2 = a ? Number(a.at) : NaN;
+  if (by && Number.isSafeInteger(at2) && at2 >= 0) sch.asked = { by, at: at2 };
+  if (kind === "once" && (!sch.asked || !(sch.next > 0))) return null;
+  if (sch.asked && o.unapproved === true) { sch.unapproved = true; sch.on = false; delete sch.profile; }
   if (!sch.next) sch.next = propNextRun(sch);
   return sch;
 }

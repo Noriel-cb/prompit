@@ -1955,7 +1955,8 @@ The other five buttons decide which view fills the rest of the desk:
     schedule the failure backoff switched off still appears in the list, but it is not
     counted, because it is no longer doing anything. A reminder the Prop set when asked (9f)
     has its own row, marked **set by the Prop**, with who asked, where, when it is due and its
-    words.
+    words, and a schedule the Prop asked for is marked **asked by the Prop**, showing its whole
+    goal and **APPROVE** until you approve it.
 * **LOGS** (DONE before v12.75) is what finished, and what each one did on disk. Under the
   list is the **AUDIT LOG** section, with its **Clear** (in SETUP before).
 * **TRANSCRIPTS** is what it *said*, one collapsed line per task. Nothing opens until you
@@ -7757,6 +7758,22 @@ did not take at a task's step, or one changed since, can never be approved. Canc
 is not built: remove it in ACTIVE TASKS. With QUICK ANSWERS on, a message asking for one may get
 a quick answer, which sets nothing. The audit says `reminder-set`, `reminder-sent` and
 `reminder-dropped`.
+
+**A scheduled task a Prop asks for.** With **SELF-SCHEDULING** ticked, a Prop task you typed,
+or one started by a message from someone on that connector's **May command** list (a Discord
+hall's, Telegram's or Slack's; a Prop channel and Email have none, so no one there can ask), may
+write `outbox/<name>.json` holding `{"kind": "schedule", "goal": "..."}` and one of `"daily":
+"HH:MM"`, `"every_hours": N` (1 to 168), `"at": "YYYY-MM-DD HH:MM"` or `"in_minutes": N`, with
+`"reply_to"` naming the asking message when it came from a chat. It never lands in `outbox/` and
+is never sent: PROMPIT keeps it beside itself and, only when the task ends cleanly, adds it to
+ACTIVE TASKS **switched off**, marked **asked by the Prop**, and sends you an alert; a task that
+fails or is stopped drops it. Nothing runs until you press **APPROVE** on its row, which starts
+it from now (`at` and `in_minutes` make a one-time schedule that runs once and is then removed;
+approved after its time, it runs at the next pass). A schedule a Prop asks for is **words a model
+wrote**: read the whole goal before you approve it, because every task it starts runs on them.
+The goal is never cut (over 4,000 characters it is refused), the Prop names no engine profile,
+at most 3 asks wait at once, and all of a Prop's schedules still count toward its 12. A task a
+schedule starts can ask for neither a reminder nor a schedule.
 
 **Seeing that a Prop has your message (v12.70).** The Discord, Telegram and Slack windows
 under DEPLOY (9h) each have a **Show progress** switch, off until you tick it (Slack's since

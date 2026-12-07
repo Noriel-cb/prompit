@@ -4730,6 +4730,8 @@ async function loadOutbox(t) {
     const line = !it ? [p.name, "cannot be sent: " + (p.error || "malformed")]
       // Prop: Set a reminder when asked: who it is for, where, and when, from PROMPIT's record (none: it cannot be approved).
       : it.kind === "reminder" ? reminderLine(p, p.name.startsWith("reminder/") ? "its time came while your approval is on" : "")
+      // Prop: Ask for a scheduled task: never approved here (its row says why).
+      : it.kind === "schedule" ? ["SCHEDULE"]
       : it.kind === "message" ? ["Discord", it.to, ...by, ...auto]
       : it.kind === "notify" ? ["Discord", "a note to you"]
       // v12.50: a Telegram message, or PROMPIT's answer to a command there.
@@ -4745,7 +4747,7 @@ async function loadOutbox(t) {
     sepText(head, line);
     head.title = p.name + " · " + p.bytes + " bytes";
     const what = document.createElement("i");
-    const text = !it ? "" : it.kind === "email" ? it.body : it.text;
+    const text = !it ? "" : it.kind === "email" ? it.body : it.kind === "schedule" ? it.goal : it.text;
     what.textContent = text.slice(0, 160).replace(/\s+/g, " ");
     what.title = text.slice(0, 2000);
     const acts = document.createElement("span");
@@ -4770,6 +4772,7 @@ async function loadOutbox(t) {
     // Parts (sepText), as for a waiting one.
     const line = !it ? [h.name, "cannot be sent: " + (h.error || "malformed")]
       : it.kind === "reminder" ? reminderLine(h, "")
+      : it.kind === "schedule" ? ["SCHEDULE"]
       : it.kind === "message" ? ["Discord", it.to] : it.kind === "notify" ? ["Discord", "a note to you"]
       : it.kind === "telegram" ? ["Telegram", ...(it.reply_to ? ["a reply"] : [])] : it.kind === "slack" ? ["Slack", ...(it.reply_to ? ["a reply"] : [])]
       : [it.to.length ? it.to.join(", ") : "you", it.subject];
@@ -4782,7 +4785,7 @@ async function loadOutbox(t) {
     sepText(head, line);
     head.title = "task #" + h.task + " · " + h.bytes + " bytes";
     const what = document.createElement("i");
-    const text = !it ? "" : it.kind === "email" ? it.body : it.text;
+    const text = !it ? "" : it.kind === "email" ? it.body : it.kind === "schedule" ? it.goal : it.text;
     what.textContent = text.slice(0, 160).replace(/\s+/g, " ");
     what.title = text.slice(0, 2000);
     const acts = document.createElement("span");

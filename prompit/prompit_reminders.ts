@@ -18,14 +18,14 @@
 // Nothing here may import from prompit_server.ts, the run core, prompit_support.ts or the courier's modules: the layering
 // points down, and the courier's folder is handed in.
 
-import { state, chatKey, loopDirFor, type ConnectorsState } from "./prompit_state.ts";
+import { state, chatKey, loopDirFor, appendAlert, type ConnectorsState } from "./prompit_state.ts";
 import { joinPath, writeFileAtomic, sha256HexSync, statSafe, isFile } from "./prompit_core.ts";
 import { safeTarget } from "./prompit_paths.ts";
 import { loopAudit } from "./prompit_record.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
-import { loadProp, propNextRun, strictTimeOf, REMINDER_PROP_MAX, REMINDER_PERSON_MAX, type PropReminder, type PropState, type ReminderVia, type PropSchedule } from "./prompit_propstate.ts";
+import { loadProp, propNextRun, strictTimeOf, REMINDER_PROP_MAX, REMINDER_PERSON_MAX, PROP_SCHED_MAX, SCHEDULE_ASK_UNAPPROVED_MAX, type PropReminder, type PropState, type ReminderVia, type PropSchedule } from "./prompit_propstate.ts";
 import { saveProp } from "./prompit_propstore.ts";
-import { connectorGrantsFor, autoSendDest, parseOutboxItem, reminderDateOf, dropHeld, NOTIFY_LINK_RE, REMINDER_NOT_HERE, type ConnectorGrants, type ReminderItem, type HeldItem } from "./prompit_outbox.ts";
+import { connectorGrantsFor, autoSendDest, parseOutboxItem, reminderDateOf, dropHeld, NOTIFY_LINK_RE, REMINDER_NOT_HERE, SCHEDULE_NOT_HERE, type ConnectorGrants, type ReminderItem, type ScheduleItem, type HeldItem } from "./prompit_outbox.ts";
 
 /** What a reminder's words open with when it is sent. Fixed: nothing else is added but the late mark (and, in Discord, the
  *  courier's ping of the one person). */
@@ -187,18 +187,25 @@ export function limitRefusal(st: PropState, person: string): string | null {
 }
 
 /** The grants of a Prop task's run with what a reminder needs (ConnectorGrants.reminder): only for a task whose source may set
- *  one, with Self-scheduling on. Every other run's grants are left as they are, so a reminder there is refused. */
+ *  one, with Self-scheduling on. Prop: Ask for a scheduled task: and what a schedule request needs (ConnectorGrants.schedule),
+ *  for a task the operator typed or one started by a message (who may ask is checked per request: May command). Every other
+ *  run's grants are left as they are, so a reminder or a schedule there is refused. */
 export function reminderGrants(g: ConnectorGrants, t: ReminderTask | null, now = () => Date.now()): ConnectorGrants {
-  if (!t || !reminderViaOf(t.src) || !loadProp(t.project)?.selfsched) return g;
+  if (!t || !loadProp(t.project)?.selfsched) return g;
+  const via = reminderViaOf(t.src);
+  if (!via && t.src !== "typed") return g;
   return {
     ...g,
-    reminder: {
-      auto: (item) => {
-        const j = judgeAsk(t, item, now());
-        return !("error" in j) && ruleLetsGo(state().connectors, t.project, j.origin.via, j.origin.place) && !NOTIFY_LINK_RE.test(item.text);
+    ...(via ? {
+      reminder: {
+        auto: (item: ReminderItem) => {
+          const j = judgeAsk(t, item, now());
+          return !("error" in j) && ruleLetsGo(state().connectors, t.project, j.origin.via, j.origin.place) && !NOTIFY_LINK_RE.test(item.text);
+        },
+        check: (item: ReminderItem) => { const j = judgeAsk(t, item, now()); return "error" in j ? j.error : null; },
       },
-      check: (item) => { const j = judgeAsk(t, item, now()); return "error" in j ? j.error : null; },
-    },
+    } : {}),
+    schedule: { check: (item) => { const j = judgeScheduleAsk(t, item, now()); return "error" in j ? j.error : null; } },
   };
 }
 
@@ -310,6 +317,8 @@ export interface ReminderRowInfo { via: ReminderVia; person_name: string; due: n
 export function reminderRowInfo(tk: ReminderTicket): ReminderRowInfo {
   return { via: tk.via, person_name: tk.person_name, due: tk.due, due_words: dueWords(tk.due), ...(tk.daily ? { daily: tk.daily } : {}), task: tk.task };
 }
+/** Why a schedule request in OUTBOX cannot be approved there (Prop: Ask for a scheduled task). */
+export const SCHEDULE_ROW_BLOCKED = "a scheduled task is never sent: a Prop's ask is kept in ACTIVE TASKS when its task ends cleanly, and approved there. Reject this one";
 /** Why a reminder request in OUTBOX with no record of PROMPIT's cannot be approved. */
 export const REMINDER_NO_TICKET = "PROMPIT has no record of a Prop task asking for this reminder (it was not written at a task's step, or was changed since), so it cannot be approved";
 
@@ -317,6 +326,9 @@ export const REMINDER_NO_TICKET = "PROMPIT has no record of a Prop task asking f
  *  never by the grants (which hold no reminder outside a task's run). Changed in place. */
 export function judgeReminderRows(project: string, rows: { item?: { kind: string }; sha256?: string; blocked?: string; auto?: true; reminder?: ReminderRowInfo }[]): void {
   for (const row of rows) {
+    // Prop: Ask for a scheduled task: a schedule request is never sent, so OUTBOX never approves one (one here was written
+    // outside a Prop task that may ask, or held by a task that ended without settling it).
+    if (row.item?.kind === "schedule") { delete row.auto; row.blocked = SCHEDULE_ROW_BLOCKED; continue; }
     if (row.item?.kind !== "reminder") continue;
     delete row.auto;
     const tk = row.sha256 ? reminderTicket(project, row.sha256) : null;
@@ -492,4 +504,191 @@ export const REMINDER_RECEIPT_RE = /^rem-[0-9a-f]{8}-\d{1,9}-\d{1,15}(\.\d+)?\.j
  *  now with its zone. Within REMINDER_GOAL_ROOM (a test holds it). */
 export function reminderGoalLine(now = Date.now()): string {
   return `To set a reminder for the person who asked, write outbox/<name>.json holding {"kind": "reminder", "reply_to": "<its message_id>", "text": "...", and one of "in_minutes": N, "at": "YYYY-MM-DD HH:MM" or "daily": "HH:MM"}. Local time now: ${dueWords(now)}.`;
+}
+
+/* ---- Prop: Ask for a scheduled task ------------------------------------------------------------------------------------
+ *
+ * A Prop task the operator typed, or one started by a message from someone on that connector's May command list, may write
+ * outbox/<name>.json {"kind": "schedule", "goal", one time} (prompit_outbox.ts, ScheduleItem). It is never sent and never lands
+ * in outbox/: the step holds it (goesOutByItself), PROMPIT keeps a record of who asked by the request's bytes, and only a clean
+ * end of the task stores it, OFF and unapproved, inside PROP_SCHED_MAX, with an alert. Nothing runs until the operator reads the
+ * whole goal and presses APPROVE in ACTIVE TASKS. A task a schedule fires (src "sched") can ask for neither kind. */
+
+/** The records of schedule asks, under each Prop's loop folder, beside the reminders'. */
+export const SCHEDULE_ASKS_DIR = "schedule-asks";
+/** The room the protocol's schedule sentence has (prompit_protocol.ts PROTOCOL_LOOP_SCHEDULE; a test holds it). */
+export const SCHEDULE_ASK_ROOM = 360;
+
+/** Why this person may not ask for a scheduled task there, or null: they must be on that connector's May command list. A
+ *  connector with no such list (a Prop channel in Discord, Email) has no one who may. */
+export function mayCommandRefusal(conn: ConnectorsState | null | undefined, o: { via: ReminderVia; place: string; person: string }): string | null {
+  if (!conn) return "no connector is set up";
+  if (o.via === "telegram" || o.via === "slack") {
+    const c = o.via === "telegram" ? conn.telegram : conn.slack;
+    return c && c.may_command.includes(o.person) ? null : `the person is not on ${LABEL[o.via]}'s May command list`;
+  }
+  if (o.via === "discord") {
+    const d = conn.discord.destinations.find((x) => x.name === o.place);
+    const r = d && d.kind === "bot" ? d.read : undefined;
+    if (!r || r.mode !== "hall") return `"${o.place}" has no May command list, so no one there may ask for a scheduled task`;
+    return (r.may_command ?? []).includes(o.person) ? null : "the person is not on that hall's May command list";
+  }
+  return "Email has no May command list, so no one there may ask for a scheduled task";
+}
+
+/** When a schedule request runs, from the step (`now`): its kind, time and hours as a schedule keeps them, or why not. */
+export function scheduleAskWhen(item: ScheduleItem, now: number): { kind: "daily" | "every" | "once"; at: string; hours: number; next: number } | { error: string } {
+  if (item.every_hours !== undefined) return { kind: "every", at: "08:00", hours: item.every_hours, next: now + item.every_hours * 3_600_000 };
+  if (item.daily !== undefined) {
+    const at = strictTimeOf(item.daily);
+    return at ? { kind: "daily", at, hours: 24, next: nextDaily(at, now) } : { error: 'daily must be a local time, written "HH:MM"' };
+  }
+  if (item.in_minutes !== undefined) return { kind: "once", at: "08:00", hours: 24, next: now + item.in_minutes * 60_000 };
+  const t = reminderDateOf(item.at ?? "");
+  if (t === null) return { error: 'at must be a real local date and time, written "YYYY-MM-DD HH:MM"' };
+  if (t - now < REMINDER_AHEAD_MIN_MS) return { error: `at must be at least a minute ahead; the local time now is ${dueWords(now)}` };
+  if (t - now > REMINDER_AHEAD_MAX_MS) return { error: "at must be at most 366 days ahead" };
+  return { kind: "once", at: "08:00", hours: 24, next: t };
+}
+
+/** How a schedule's time is said: "daily 08:00", "every 6h", "once at <local time>". */
+export function scheduleWhenWords(s: { kind: "daily" | "every" | "once"; at: string; hours: number; next: number }): string {
+  return s.kind === "daily" ? `daily ${s.at}` : s.kind === "every" ? `every ${s.hours}h` : `once at ${dueWords(s.next)}`;
+}
+
+/** Over either count, why; else null: the unapproved asks, and every schedule the Prop keeps. */
+export function scheduleLimitRefusal(st: PropState): string | null {
+  const waiting = st.schedules.filter((x) => x.unapproved).length;
+  if (waiting >= SCHEDULE_ASK_UNAPPROVED_MAX) return `this Prop has ${waiting} scheduled tasks waiting for the operator's approval already, the most it may (${SCHEDULE_ASK_UNAPPROVED_MAX})`;
+  if (st.schedules.length >= PROP_SCHED_MAX) return `this Prop has ${st.schedules.length} schedules already, the most it may (${PROP_SCHED_MAX})`;
+  return null;
+}
+
+/** Why this request may not be asked from this task, or null; who asked and when it runs when it may. */
+function judgeScheduleAsk(t: ReminderTask, item: ScheduleItem, now: number): { error: string } | { by: string; when: { kind: "daily" | "every" | "once"; at: string; hours: number; next: number } } {
+  const st = loadProp(t.project);
+  if (!st?.selfsched) return { error: SCHEDULE_NOT_HERE };
+  let by: string;
+  if (t.src === "typed") by = `a task you typed (#${t.task})`;
+  else {
+    const via = reminderViaOf(t.src);
+    if (!via) return { error: SCHEDULE_NOT_HERE };
+    if (!item.reply_to) return { error: "reply_to is needed: name the message_id of the message that asked for it" };
+    const origin = originOf(t.project, via, t.handed, item.reply_to);
+    if ("error" in origin) return origin;
+    const conn = state().connectors;
+    const why = reachRefusal(conn, t.project, origin) ?? mayCommandRefusal(conn, origin);
+    if (why) return { error: why };
+    by = `${origin.person_name} in ${LABEL[via]}`;
+  }
+  const when = scheduleAskWhen(item, now);
+  if ("error" in when) return when;
+  const over = scheduleLimitRefusal(st);
+  if (over) return { error: over };
+  return { by, when };
+}
+
+/** What PROMPIT took at the step for a schedule request, beside it, by the hash of its bytes. */
+export interface ScheduleTicket { task: number; by: string; goal: string; kind: "daily" | "every" | "once"; at: string; hours: number; next: number; asked: number }
+function scheduleTicketDir(project: string): string { return joinPath(loopDirFor(project), SCHEDULE_ASKS_DIR); }
+
+export function scheduleTicket(project: string, sha256: string): ScheduleTicket | null {
+  if (!/^[0-9a-f]{64}$/.test(sha256)) return null;
+  const p = joinPath(scheduleTicketDir(project), `${sha256}.json`);
+  try {
+    if ((statSafe(p)?.size ?? 0) > 64_000) return null;
+    const o = JSON.parse(Deno.readTextFileSync(p)) as Record<string, unknown>;
+    const kind = o.kind === "daily" || o.kind === "every" || o.kind === "once" ? o.kind : null;
+    const task = Number(o.task), hours = Number(o.hours), next = Number(o.next), asked = Number(o.asked);
+    if (!kind || typeof o.by !== "string" || typeof o.goal !== "string" || typeof o.at !== "string") return null;
+    if (![task, hours, next, asked].every(Number.isSafeInteger)) return null;
+    return { task, by: o.by.slice(0, 120), goal: o.goal, kind, at: o.at, hours, next, asked };
+  } catch { return null; }
+}
+export function dropScheduleTicket(project: string, sha256: string): void {
+  if (!/^[0-9a-f]{64}$/.test(sha256)) return;
+  try { Deno.removeSync(joinPath(scheduleTicketDir(project), `${sha256}.json`)); } catch { /* gone */ }
+}
+
+/** The request passed its check at the step: PROMPIT's record of it is kept, and the model is told it waits for the
+ *  operator. Only a held one is taken: the hold is what keeps it out of outbox/. */
+export function takeScheduleAsk(t: ReminderTask, rel: string, item: ScheduleItem, raw: string, held: boolean, now = Date.now()): { note: string; audit: string } {
+  const name = rel.split("/").pop() ?? rel;
+  const j = judgeScheduleAsk(t, item, now);
+  if ("error" in j) return { note: `[OUTBOX ${rel} will NOT be set: ${j.error}.]`, audit: `${name}: schedule refused: ${j.error}` };
+  if (!held) return { note: `[OUTBOX ${rel} will NOT be set: a scheduled task is asked for only by a write of this task's own.]`, audit: `${name}: schedule refused: not held` };
+  const sha = sha256HexSync(raw);
+  const ticket: ScheduleTicket = { task: t.task, by: j.by, goal: item.goal, ...j.when, asked: now };
+  try {
+    Deno.mkdirSync(scheduleTicketDir(t.project), { recursive: true });
+    sweepDir(scheduleTicketDir(t.project), now);
+    writeFileAtomic(joinPath(scheduleTicketDir(t.project), `${sha}.json`), JSON.stringify(ticket, null, 2) + "\n");
+  } catch (e) {
+    const why = `PROMPIT could not keep its record of it (${(e as Error).name})`;
+    return { note: `[OUTBOX ${rel} will NOT be set: ${why}.]`, audit: `${name}: schedule refused: ${why}` };
+  }
+  const words = scheduleWhenWords(j.when);
+  return {
+    note: `[OUTBOX ${rel}: a scheduled task (${words}), asked by ${j.by}. It is kept when this task ends cleanly, switched OFF until the operator reads the whole goal and approves it. It is not in outbox/: do not look for it there and do not write it again (writing the same name replaces it).]`,
+    audit: `${name}: scheduled task (${words}) asked by ${j.by}: held until the task ends, then kept off for approval`,
+  };
+}
+
+/** Records older than REMINDER_ASK_KEEP_MS go. Never throws. */
+function sweepDir(dir: string, now: number): void {
+  try {
+    for (const e of Deno.readDirSync(dir)) {
+      if (!e.isFile || !/^[0-9a-f]{64}\.json$/.test(e.name)) continue;
+      const m = statSafe(joinPath(dir, e.name))?.mtime?.getTime() ?? now;
+      if (now - m > REMINDER_ASK_KEEP_MS) { try { Deno.removeSync(joinPath(dir, e.name)); } catch { /* next time */ } }
+    }
+  } catch { /* none yet */ }
+}
+
+/** A task ended: the schedule requests it held. A clean end (`clean`) stores each of this task's, from its record, OFF and
+ *  unapproved, with an alert; any other end, or one held before `since`, or one with no record, drops it, said in the audit.
+ *  Never in outbox/, never left for OUTBOX. Answers the held items it took. */
+export async function settleScheduleAsks(project: string, taskId: number, held: HeldItem[], clean: boolean, stop: string, since: number): Promise<Set<HeldItem>> {
+  const took = new Set<HeldItem>();
+  for (const h of held) {
+    let raw: string;
+    try { raw = Deno.readTextFileSync(h.abs); } catch { continue; }
+    const p = parseOutboxItem(raw);
+    if (!("item" in p) || p.item.kind !== "schedule") continue;
+    took.add(h);
+    const sha = sha256HexSync(raw);
+    const tk = scheduleTicket(project, sha);
+    const drop = (why: string) => { dropHeld(h); dropScheduleTicket(project, sha); loopAudit(project, "butler-sched", `task #${taskId}'s ask for a scheduled task (${h.name}) is dropped: ${why}`); };
+    if (!clean) { drop(`the task did not end cleanly (${stop})`); continue; }
+    if (h.task !== taskId || h.at < since || !tk || tk.task !== taskId) { drop("PROMPIT has no record of it from this task's step"); continue; }
+    const st = loadProp(project);
+    if (!st?.selfsched) { drop("Self-scheduling is off for this Prop"); continue; }
+    const over = scheduleLimitRefusal(st);
+    if (over) { drop(over); continue; }
+    const id = st.schedules.reduce((n, x) => Math.max(n, x.id), 0) + 1;
+    const sch: PropSchedule = { id, goal: tk.goal, kind: tk.kind, at: tk.at, hours: tk.hours, on: false, next: tk.next, fails: 0, asked: { by: tk.by, at: tk.asked }, unapproved: true };
+    st.schedules.push(sch);
+    const bad = await saveProp(project, st);
+    if (bad) { st.schedules = st.schedules.filter((x) => x !== sch); drop(`the Prop's state could not be saved (${bad})`); continue; }
+    dropHeld(h);
+    dropScheduleTicket(project, sha);
+    loopAudit(project, "butler-sched", `asked by the Prop (${tk.by}, task #${taskId}): #${id}, ${scheduleWhenWords(tk)}, kept OFF until you approve it: ${redactSecrets(tk.goal).slice(0, 160)}`);
+    appendAlert("prop-schedule-ask", project, `${st.name} asks for a scheduled task (${scheduleWhenWords(tk)}, asked by ${tk.by}). Read the whole goal in ACTIVE TASKS, then APPROVE it or remove it with x`, "warn");
+  }
+  return took;
+}
+
+/** Whether a Prop task may ask for a scheduled task, as its protocol says it: "typed" (a task the operator typed), "chat" (a
+ *  message handed to it is from someone on that connector's May command list), or null (it is told nothing). */
+export function scheduleAskerOf(t: ReminderTask | null): "typed" | "chat" | null {
+  if (!t || !loadProp(t.project)?.selfsched) return null;
+  if (t.src === "typed") return "typed";
+  const via = reminderViaOf(t.src);
+  if (!via) return null;
+  const conn = state().connectors;
+  for (const id of t.handed) {
+    const o = originOf(t.project, via, [id], id);
+    if (!("error" in o) && !reachRefusal(conn, t.project, o) && !mayCommandRefusal(conn, o)) return "chat";
+  }
+  return null;
 }

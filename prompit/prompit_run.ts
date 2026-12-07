@@ -48,7 +48,7 @@ import { partnerExchangeOver, partnerInboxText, PARTNER_TURN_CYCLES_DEFAULT, wri
 import { captureSnapshot } from "./prompit_snapshots.ts";
 import { progressBusyFrom, writeProgress, minutesSince } from "./prompit_progress.ts";
 import { runSupportTurn, supportEnqueue, supportTurnDone, supportTurnFailed, SUPPORT_SYSTEM, channelTaskEnded, channelEnqueue, channelLine, failStreak, setRedirectSink, redirectTaken, takeDiscordRedirectedAt, channelOf, quotesOf, type SupportModel, type SupportTurnResult, supportWallRefusal, quickEligible, quickInput, parseQuickReply, quickRequest, QUICK_SYSTEM, connectorMessageIds, loadRead } from "./prompit_support.ts";
-import { reminderGrants, takeReminderAsk, storeHeldReminders, courierKnowsReminders, dueWords, type ReminderTask } from "./prompit_reminders.ts";
+import { reminderGrants, takeReminderAsk, storeHeldReminders, courierKnowsReminders, dueWords, takeScheduleAsk, settleScheduleAsks, scheduleAskerOf, type ReminderTask } from "./prompit_reminders.ts";
 import { deployDirs } from "./prompit_deploy.ts";
 import { imageStatus, imageBusy, setImageIdleHook, makeImage, imageFailureGate, type ImageAsk, IMAGE_SIZES, IMAGE_REFS_MAX, IMAGE_PLACES_MAX, PLACE_ANCHORS, imageTakesRefs } from "./prompit_imagegen.ts";
 import { makeVideo, videoFailureGate, videoHasAudio, videoMaxSeconds, VIDEO_FAMILIES, type VideoAsk } from "./prompit_videogen.ts";
@@ -911,6 +911,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       ...(grants.email ? { email: { auto: grants.email.auto, mine: grants.email.mine } } : {}),
       // v12.91 (C1): a Pump run runs Deno.test files as tests; a Prop's sandbox still runs a file as a plain script.
       tests: tabId !== PROP_TAB,
+      // Prop: Ask for a scheduled task: the line, only for a Prop task that may ask (its Prop's Self-scheduling on, and the
+      // operator typed it or a person on that connector's May command list wrote to it).
+      schedule: tabId === PROP_TAB && project ? scheduleAskerOf(propAskTask(project)) : null,
     };
     systemContent += (mode === "loop" ? composeLoopProtocol(protoPieces) : PROTOCOL_PEP);
     // v12.72: the image profile models may use, read once a run; null makes no image. v12.73: Pump and Prop only (the
@@ -2232,7 +2235,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           // videos): checked above, through the reader, never read in this process.
           (vid) => vid === wants.vid ? vgot : { error: "it could not be read" },
           // Prop: Set a reminder when asked: a reminder this check passed is taken here, PROMPIT's record of it kept.
-          (item, raw, isHeld) => takeReminderAsk(remTask!, rel, item, raw, isHeld));
+          (item, raw, isHeld) => takeReminderAsk(remTask!, rel, item, raw, isHeld),
+          // Prop: Ask for a scheduled task: likewise a schedule request (held, kept only at the task's clean end).
+          (item, raw, isHeld) => takeScheduleAsk(remTask!, rel, item, raw, isHeld));
         },
         ...(toolSet.tools.length ? {
           runTool: async (name: string, args: string) => {
@@ -3420,8 +3425,12 @@ export async function releaseImages(project: string, root: string, steps: { name
 /** v12.70: `tally`, when given, counts the released replies that go out by themselves and those that wait for a person,
  *  for the task's status line (prompit_progress.ts). */
 export async function finishHeldOutbox(project: string, taskId: number, stop: string, since = 0, redirectedAt = 0, tally?: { auto: number; waiting: number }): Promise<{ held: number; released: number; kept: number } | null> {
+  // Prop: Ask for a scheduled task: the schedule requests this task held are settled first, whatever the ending: kept (off,
+  // for the operator's APPROVE) on a clean end, dropped on any other. Never released into outbox/, never left for OUTBOX.
+  const asks = await settleScheduleAsks(project, taskId, heldItems(project).filter((h) => h.task === taskId), stop === "done_verified" || stop === "done_unverified", stop, Math.max(since, redirectedAt));
+  if (asks.size) propBroadcast();
   const mine = heldItems(project).filter((h) => h.task === taskId && h.at >= since);
-  if (!mine.length) return null;
+  if (!mine.length) return asks.size ? { held: asks.size, released: 0, kept: 0 } : null;
   const root = projectRoot(project);
   // v12.41: held before the task was last given a newer Discord message, so it answers what that message replaced. It is
   // never released by the task's ending: the operator decides it in OUTBOX. A reply the model wrote again afterwards is
@@ -3517,6 +3526,16 @@ export function propWorkingInFolder(project: string): boolean {
 }
 /** Next version: THIS Prop's task in flight, or null. */
 export function propRunOf(project: string): PropRunNow | null { return propRuns.get(project) ?? null; }
+/** Prop: Ask for a scheduled task: the task in flight for `project`, as the protocol's schedule line is judged for (its source
+ *  and the messages handed to it, as reminderTask in the run reads them). */
+function propAskTask(project: string): ReminderTask | null {
+  const run = propRunOf(project);
+  if (!run) return null;
+  const ch = channelOf(run.src);
+  let handed: string[] = [];
+  if (ch) { try { const rec = loadRead(ch, project); if (rec.task === run.taskId) handed = rec.ids.slice(); } catch { /* none handed */ } }
+  return { project, task: run.taskId, src: run.src, handed };
+}
 /** Next version: every task in flight. */
 export function propRunsNow(): PropRunNow[] { return [...propRuns.values()]; }
 
@@ -3825,7 +3844,8 @@ export function propStatus(): Record<string, unknown> {
       ink: sanitizeInk(r.st.ink, avatarById(r.st.avatar)),
       queued: r.st.queue.length,
       queue: r.st.queue,
-      schedules: r.st.schedules,
+      // Prop: Ask for a scheduled task: one the Prop asked for carries its goal's hash, which APPROVE hands back.
+      schedules: r.st.schedules.map((x) => x.asked ? { ...x, goal_sha256: sha256HexSync(x.goal), next_words: dueWords(x.next) } : x),
       watch: r.st.watch ?? { on: false, globs: "", goal: "" },
       watching: propWatchers.has(r.project),
       // Held by the kill-switch file. Reported so the UI can say WHY nothing
