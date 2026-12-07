@@ -7563,6 +7563,30 @@ before: a picture sent to a Prop is named and dropped, and a Prop cannot send on
   credential file, a file your rules fence, or anything that is not one of the four types
   is refused, and the Prop is told why while it can still fix it. In Telegram the text
   beside an image may be 950 characters.
+- **A GIF of a page.** Instead of an image, a request may name one page of its own project,
+  `"gif": "game/index.html"` (`.html` or `.htm`; on a `message`, a `telegram` and an
+  `email`; never beside an image or a video; never on a `notify` or to Slack). When a step
+  of Pump or a Prop writes the request, PROMPIT records the page with the render browser,
+  behind the same walls as a render: 24 fresh loads at 250 ms to 6 s of page time, in a
+  480 by 360 window, with nothing clicked or typed. Each of those loads gets one fixed
+  sequence for `Math.random` and `crypto.getRandomValues`, so a page drawn at random draws
+  the same picture in every frame (ordinary renders never get it). Page time is the
+  browser's own, and how evenly a page moves in it differs by browser build and system:
+  in tests timers moved evenly everywhere, while CSS animations and animation-frame loops
+  recorded smoothly on one system and in uneven steps, or hardly at all, on another. A
+  page whose motion runs on timers records most evenly. The frames become
+  one looping GIF of at most 256 colours; over 4 MB every second frame is dropped, and if
+  it is still over, the request is refused and the Prop is told why. The GIF is kept beside
+  PROMPIT (`.prompit_loop/<project>/gif/`), never in the project, until the request is
+  decided or sent, and 7 days at most. From then on it is a request with an image: the
+  Images switch and the second box decide, **view image** shows the recording, and what
+  you approve is those bytes. A step records one page, a run 6, and only where the render
+  self-test passed; a request written in Pep mode, moved, copied, or changed other than by
+  a step has no recording and cannot be approved. The record has a `gif` line (the page,
+  frames, bytes, the start of the SHA-256, seconds) or a `gif-refused` line with the
+  reason. A courier whose code is older than this would send the words without the GIF, so
+  until you press **update code** (DEPLOY, Courier) PROMPIT writes no such request into
+  `outbox/` and approves none.
 - **An image waits for you, unless you tick the second box (v12.54).** Even where you
   switched approval off, a request with an image waits in OUTBOX. Its row says **with an
   image**; **view image** shows it; and **approve** shows the picture in the question

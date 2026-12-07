@@ -3714,7 +3714,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       // refused here: the file waits for the operator either way.
       if (deps.checkOutbox) {
         for (const [rel, content] of outboxChecks) {
-          const v = await deps.checkOutbox(rel, content);
+          const v = await deps.checkOutbox(rel, content, `${cycle}.${it}`);
           deps.audit("outbox-request", v.audit);
           obs.push(v.note);
           for (const [k, i] of heldReplies.get(rel) ?? []) acts.set(k, i, "held", v.note);
