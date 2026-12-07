@@ -2050,6 +2050,10 @@ function harness(
     signal: ctl.signal,
     handoffTokens: 1000,
     maxItersPerCycle: 4,
+    // Re-aimed (CRITICAL PASSES opt-in, 8 December 2026): every real run is given its number (prompit_run.ts, reviewCap),
+    // and a run given none now gets 0. The loop's review-pass tests stand for a run at 2, the selector's top, as every run
+    // was before; a test of the run given none passes `maxReviewRounds: undefined`.
+    maxReviewRounds: 2,
     now: () => (clock += 10),
     lastPromptTokens: () => prompt,
     lastFinishReason: () => finishReason,
@@ -31694,7 +31698,7 @@ Deno.test("v12.38 B2: a run told maxReviewRounds 1 is asked for ONE review pass;
   assert(run.includes("        maxReviewRounds: reviewCap,\n"), "the loop's deps carry it");
 });
 
-// Next version, CRITICAL PASSES: the most review passes a run may be asked for, 0, 1 or 2 (2 by default), in ENGINE
+// Next version, CRITICAL PASSES: the most review passes a run may be asked for, 0, 1 or 2 (0 by default since 8 December 2026), in ENGINE
 // settings and on every engine profile. It rides SamplingPrefs, is never sent to the engine, and the run passes it to the
 // loop as maxReviewRounds, cut to 1 for a Discord or Telegram task and to 0 for a prompt DCN is sure only asks a question.
 import * as CP_RUN from "./prompit_run.ts";
@@ -31890,7 +31894,7 @@ Deno.test("critical passes (UI): ENGINE and every profile offer exactly 0, 1 and
 });
 
 import { CRITICAL_PASSES_DEFAULT as CPO_DEFAULT, LOOP_MAX_REVIEW_ROUNDS as CPO_TOP } from "./prompit_config.ts";
-import { criticalPassesResetOf as cpoResetOf, CRITICAL_PASSES_STAMP as CPO_STAMP, takeCriticalPassesReset as cpoTake, setCriticalPassesResetForTest as cpoSet, holdStateFileForTest as cpoHold } from "./prompit_state.ts";
+import { criticalPassesResetOf as cpoResetOf, CRITICAL_PASSES_STAMP as CPO_STAMP, takeCriticalPassesReset as cpoTake, setCriticalPassesResetForTest as cpoSet } from "./prompit_state.ts";
 import { noteCriticalPassesReset as cpoNote, criticalPassesResetWords as cpoWords } from "./prompit_api.ts";
 
 Deno.test("critical passes opt-in: 0 at every door (what PROMPIT ships, a fresh state, a state or profile with none, a bad value, a run given none), and a stored 0, 1 or 2 is kept", async () => {
@@ -31932,7 +31936,7 @@ Deno.test("critical passes opt-in: 0 at every door (what PROMPIT ships, a fresh 
   ], {
     checkDone: () => Promise.resolve({ pass: true, results: [] }),
     budget: { maxMs: 60 * 60_000, maxCycles: 9, maxTokens: 1e9, maxBarrenCycles: 5 },
-    maxItersPerCycle: 10,
+    maxItersPerCycle: 10, maxReviewRounds: undefined,
   });
   assertStrictEquals((deps as { maxReviewRounds?: number }).maxReviewRounds, undefined, "VALIDITY: the run is given no number");
   const r = await runLoopCore(deps);
@@ -31981,16 +31985,17 @@ Deno.test("critical passes opt-in: a saved 2 becomes 0 once, in ENGINE settings 
     { name: "c", engine: { model: "m.gguf" }, sampling: { critical_passes: 0 } },
     { name: "d", engine: { model: "m.gguf" } },
     "junk",
+    { name: "bad\tname\n", engine: { model: "m.gguf" }, sampling: { critical_passes: 2 } },
   ];
-  const r = cpoResetOf({}, two, profs);
+  const r = cpoResetOf({}, { sampling: two, engine_profiles: profs });
   assertEquals(r.sampling, { temperature: 0.3, critical_passes: 0 }, "ENGINE settings' 2 is 0, the rest kept");
-  assertEquals((r.engine_profiles as typeof profs).map((p) => typeof p === "object" ? p.sampling?.critical_passes : p), [0, 1, 0, undefined, "junk"], "a profile's 2 is 0; 1, 0, none and junk stay");
+  assertEquals((r.engine_profiles as typeof profs).map((p) => typeof p === "object" ? p.sampling?.critical_passes : p), [0, 1, 0, undefined, "junk", 0], "a profile's 2 is 0; 1, 0, none and junk stay");
   assertEquals((r.engine_profiles as typeof profs)[0], { name: "a", engine: { model: "m.gguf" }, sampling: { critical_passes: 0, top_k: 20 } }, "the rest of the profile kept");
-  assertEquals(r.reset, { settings: true, profiles: ["a"] }, "says what changed");
+  assertEquals(r.reset, { settings: true, profiles: ["a", "a profile with an unusable name"] }, "says what changed, never a name a profile cannot have");
   assertEquals(two.critical_passes, 2, "pure: the input is not changed");
-  assertEquals(cpoResetOf({ critical_passes_reset: CPO_STAMP }, two, profs), { sampling: two, engine_profiles: profs, reset: { settings: false, profiles: [] } }, "stamped: nothing changes");
-  assertEquals(cpoResetOf({}, { critical_passes: 1 }, [profs[1], profs[2]]).reset, { settings: false, profiles: [] }, "nothing at 2: nothing to say");
-  assertEquals(cpoResetOf({}, null, null), { sampling: null, engine_profiles: null, reset: { settings: false, profiles: [] } }, "a state with neither");
+  assertEquals(cpoResetOf({ critical_passes_reset: CPO_STAMP }, { sampling: two, engine_profiles: profs }), { sampling: two, engine_profiles: profs, reset: { settings: false, profiles: [] } }, "stamped: nothing changes");
+  assertEquals(cpoResetOf({}, { sampling: { critical_passes: 1 }, engine_profiles: [profs[1], profs[2]] }).reset, { settings: false, profiles: [] }, "nothing at 2: nothing to say");
+  assertEquals(cpoResetOf({}, { sampling: null, engine_profiles: null }), { sampling: null, engine_profiles: null, reset: { settings: false, profiles: [] } }, "a state with neither");
   // Through the loader, on a real file: the first start changes it, the second does not, and a 2 picked after stays.
   const original = Deno.readTextFileSync(STATE_FILE);
   try {
@@ -32012,19 +32017,17 @@ Deno.test("critical passes opt-in: a saved 2 becomes 0 once, in ENGINE settings 
     Deno.writeTextFileSync(STATE_FILE, JSON.stringify(second));
     const third = readStateFromDisk();
     assertEquals([third.sampling?.critical_passes, (third.engine_profiles as unknown as { sampling: { critical_passes: number } }[])[0].sampling.critical_passes, cpoTake()], [2, 2, null], "a 2 picked after the stamp stays");
-    // An unreadable state is left as it is, unstamped, and nothing is said.
-    Deno.writeTextFileSync(STATE_FILE, JSON.stringify(data).slice(0, -1));
-    cpoSet({ settings: true, profiles: [] });
-    // The loader marks the session read-only on an unreadable file; put that back, so the rest of the suite still saves.
-    const ro = cpoHold(false);
-    let bad: ReturnType<typeof readStateFromDisk>;
-    try { bad = readStateFromDisk(); assert(cpoHold(ro), "VALIDITY: read as an unreadable start"); } finally { cpoHold(ro); }
-    assertEquals([bad.critical_passes_reset, cpoTake(), Deno.readTextFileSync(STATE_FILE)], [undefined, null, JSON.stringify(data).slice(0, -1)], "unreadable: unchanged, unstamped, not said");
   } finally {
     Deno.writeTextFileSync(STATE_FILE, original);
     mutateState(() => {});
     cpoSet(null);
   }
+  // An unreadable state is left as it is, unstamped, and nothing is said. (Read from the loader's source: reading a broken
+  // file here would leave this whole suite unable to save, with no way back.)
+  const ld = Deno.readTextFileSync(new URL("./prompit_state.ts", import.meta.url));
+  const fail = ld.slice(ld.indexOf("    } catch (exc) {\n      // Do NOT fall through to an empty state"), ld.indexOf("  // A new install is on the five-step scale"));
+  assert(fail.includes("      criticalPassesReset = null;\n") && fail.indexOf("criticalPassesReset = null;") < fail.indexOf("return {"), "the failed read says nothing: " + fail.slice(0, 200));
+  assert(fail.includes("return { projects: {}, open_projects: [], last_active: null, llama_binary: null, models_dir: null, llama_opts: null };") && !fail.includes("critical_passes_reset"), "and stamps nothing");
 });
 
 Deno.test("critical passes opt-in: the start that changed a 2 says where, once, in one audit line and one alert; a start that changed nothing says nothing", () => {
@@ -32056,7 +32059,7 @@ Deno.test("critical passes opt-in: the start that changed a 2 says where, once, 
   }
   // A new install is stamped from its first save, so a 2 it picks is never set to 0.
   const st = Deno.readTextFileSync(new URL("./prompit_state.ts", import.meta.url));
-  assert(st.includes("effort_scale: EFFORT_SCALE, profile_load: PROFILE_LOAD_STAMP, critical_passes_reset: CRITICAL_PASSES_STAMP };"), "a new install is stamped");
+  assert(st.includes("  return { critical_passes_reset: CRITICAL_PASSES_STAMP, projects: {}, open_projects: [], last_active: null,"), "a new install is stamped");
   const srv = Deno.readTextFileSync(new URL("./prompit_server.ts", import.meta.url));
   assert(srv.indexOf("noteCriticalPassesReset();") > 0 && srv.indexOf("noteCriticalPassesReset();") < srv.indexOf("startPropScheduler();"), "said before any task runs");
 });
@@ -34089,7 +34092,7 @@ Deno.test("startup, next version: a SAMPLING control changed before the saved sa
     ["topk", (r) => { r.$("topk").value = "55"; }, "55"], ["presence", (r) => { r.$("presence").value = "0.40"; }, "0.40"],
     ["dry", (r) => { r.$("dry").value = "1.50"; }, "1.50"], ["think", (r) => { r.$("think").value = "medium"; }, "medium"],
     ["reserve", (r) => { r.$("reserve").value = "40"; }, "40"], ["plancap", (r) => { r.$("plancap").value = "2048"; }, "2048"],
-    ["renderview", (r) => { r.$("renderview").value = "1"; }, "1"], ["critpass", (r) => { r.$("critpass").value = "0"; }, "0"],
+    ["renderview", (r) => { r.$("renderview").value = "1"; }, "1"], ["critpass", (r) => { r.$("critpass").value = "2"; }, "2"],
     ["maxreply", (r) => { r.$("maxreply").value = "16384"; }, "16384"],
     ["auto", (r) => { r.env.samplingAuto = false; }, false],
   ];

@@ -114,9 +114,10 @@ export interface CriticalPassesReset { settings: boolean; profiles: string[] }
  * would change nothing for it. Only in a file without `critical_passes_reset`, and only at this one disk read, ENGINE
  * settings' `critical_passes` of 2 and each engine profile's become 0. A 1 or a 0 stays; anything else is left for the
  * clamp (sanitizeSampling). The loader then stamps the state, so the next save carries the stamp and a 2 picked
- * afterwards is kept. Pure, on the values the loader keeps raw (after effortScaleOf and profileLoadsOf).
+ * afterwards is kept. Pure, on the values the loader keeps raw (effortScaleOf's).
  */
-export function criticalPassesResetOf(data: Record<string, unknown>, sampling: unknown, profiles: unknown): { sampling: unknown; engine_profiles: unknown; reset: CriticalPassesReset } {
+export function criticalPassesResetOf(data: Record<string, unknown>, raw: { sampling: unknown; engine_profiles: unknown }): { sampling: unknown; engine_profiles: unknown; reset: CriticalPassesReset } {
+  const { sampling, engine_profiles: profiles } = raw;
   if (data.critical_passes_reset === CRITICAL_PASSES_STAMP) return { sampling, engine_profiles: profiles, reset: { settings: false, profiles: [] } };
   const two = (s: unknown): s is Record<string, unknown> => !!s && typeof s === "object" && (s as Record<string, unknown>).critical_passes === 2;
   const settings = two(sampling);
@@ -124,7 +125,8 @@ export function criticalPassesResetOf(data: Record<string, unknown>, sampling: u
   const out = Array.isArray(profiles) ? profiles.map((p) => {
     if (!p || typeof p !== "object" || !two((p as Record<string, unknown>).sampling)) return p;
     const o = p as Record<string, unknown>;
-    names.push(typeof o.name === "string" ? o.name.slice(0, 40) : "a profile with no name");
+    // Named as a profile name may be (PROFILE_NAME_RE, prompit_propstate.ts, which imports this file); a hand-edited name that is not one is not repeated.
+    names.push(typeof o.name === "string" && /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,39}$/.test(o.name) ? o.name : "a profile with an unusable name");
     return { ...o, sampling: { ...o.sampling as Record<string, unknown>, critical_passes: 0 } };
   }) : profiles;
   return {
@@ -1002,12 +1004,10 @@ export function readStateFromDisk(): State {
       open = open.filter((n) => n in projects);
       if (last && !(last in projects)) last = open.length ? open[0] : null;
       // v12.58: a file from before HIGH and XHIGH were two steps has its stored top step carried over.
-      const efx = effortScaleOf(data);
-      // CRITICAL PASSES opt-in (8 December 2026): a file from before has a saved 2 set to 0, once, in ENGINE settings and
-      // in each profile (criticalPassesResetOf); said at the start by takeCriticalPassesReset's caller.
-      // v12.75: and a file from before then has every profile's load mode set to auto, once (profileLoadsOf).
-      const cpx = criticalPassesResetOf(data, efx.sampling, profileLoadsOf(efx.engine_profiles, data));
-      criticalPassesReset = cpx.reset.settings || cpx.reset.profiles.length ? cpx.reset : null;
+      // CRITICAL PASSES opt-in (8 December 2026): and a file from before has a saved 2 set to 0, once, in ENGINE settings
+      // and in each profile (criticalPassesResetOf); said at the start by noteCriticalPassesReset (prompit_api.ts).
+      const efx = criticalPassesResetOf(data, effortScaleOf(data));
+      criticalPassesReset = efx.reset.settings || efx.reset.profiles.length ? efx.reset : null;
       return {
         projects, open_projects: open, last_active: last,
         llama_binary: typeof data.llama_binary === "string" ? data.llama_binary : null,
@@ -1050,10 +1050,10 @@ export function readStateFromDisk(): State {
         // reads SAMPLING and the loop caps, which are consts declared far
         // below (a const in its TDZ is a ReferenceError, not a hoist - the
         // Sec4.5g class; found live when a restart refused its own state).
-        // v12.75: and a file from before then has every profile's load mode set to auto, once (profileLoadsOf, in cpx above).
-        engine_profiles: cpx.engine_profiles as State["engine_profiles"],
+        // v12.75: and a file from before then has every profile's load mode set to auto, once (profileLoadsOf).
+        engine_profiles: profileLoadsOf(efx.engine_profiles, data) as State["engine_profiles"],
         ui_opts: (data.ui_opts && typeof data.ui_opts === "object") ? data.ui_opts : null,
-        sampling: cpx.sampling as State["sampling"],
+        sampling: efx.sampling as State["sampling"],
         effort_scale: EFFORT_SCALE,
         profile_load: PROFILE_LOAD_STAMP,
         critical_passes_reset: CRITICAL_PASSES_STAMP,
@@ -1140,7 +1140,7 @@ export function readStateFromDisk(): State {
   }
   // A new install is on the five-step scale from its first save (v12.58): its "high" is HIGH.
   // And it never holds a saved CRITICAL PASSES of 2 that it did not pick: stamped too, so a 2 picked later is kept.
-  return { projects: {}, open_projects: [], last_active: null, llama_binary: null, models_dir: null, llama_opts: null, effort_scale: EFFORT_SCALE, profile_load: PROFILE_LOAD_STAMP, critical_passes_reset: CRITICAL_PASSES_STAMP };
+  return { critical_passes_reset: CRITICAL_PASSES_STAMP, projects: {}, open_projects: [], last_active: null, llama_binary: null, models_dir: null, llama_opts: null, effort_scale: EFFORT_SCALE, profile_load: PROFILE_LOAD_STAMP };
 }
 
 export let migrated = false;
