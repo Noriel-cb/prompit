@@ -67729,6 +67729,49 @@ Deno.test("files (speech): end to end through the reader: a WAV is checked by it
   }
 });
 
+Deno.test("files (speech, review D-1): a request put into outbox/ by hand that names a speech file the project's rules fence: the window cannot play it, APPROVE is refused, and nothing is kept for the courier", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_speech9f_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      mutateState((m) => {
+        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+        m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+          telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, files: true } })!;
+      });
+      assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+      for (const d of ["speech", "private", "outbox"]) Deno.mkdirSync(joinPath(root, d), { recursive: true });
+      const open = wav9(100), secret = wav9(120);
+      Deno.writeFileSync(joinPath(root, "speech/a.wav"), open);
+      Deno.writeFileSync(joinPath(root, "private/s.wav"), secret);
+      Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "## PROMPIT-ENFORCE\n- deny-read: private/**\n");
+      const req = (file: string) => JSON.stringify({ kind: "telegram", text: "hear this", file });
+      Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), req("speech/a.wav"));
+      Deno.writeTextFileSync(joinPath(root, "outbox/s.json"), req("private/s.wav"));
+      const play = async (n: string) => { const r = await PROJ_SOUND9.outboxSoundEndpoint(new URL(`http://127.0.0.1/api/outbox/sound?project=${encodeURIComponent(name)}&name=${n}`)); return { status: r.status, body: r.status === 200 ? new Uint8Array(await r.arrayBuffer()) : await r.json() }; };
+      const list = await (await listRoute7(new URL("http://127.0.0.1/api/outbox?project=" + encodeURIComponent(name)))).json();
+      const shaOf = (n: string) => (list.pending as { name: string; sha256: string }[]).find((p) => p.name === n)!.sha256;
+      const decide = async (n: string, sha: string) => (await decideEndpoint7(new Request("http://127.0.0.1/api/outbox/decide", { method: "POST", body: JSON.stringify({ project: name, name: n, decision: "approve", request_sha256: shaOf(n), file_sha256: sha }) }))).json();
+      const kept = () => exists7(joinPath(courierDir, "outbox-files")) ? [...Deno.readDirSync(joinPath(courierDir, "outbox-files"))].map((e) => e.name).filter((x) => x.endsWith(".wav")).sort() : [];
+      // The fenced one: never played, never approved, never kept.
+      const s = await play("s.json");
+      assert(s.status === 400 && /private\/s\.wav/.test(String(s.body.error)), "the window cannot play it: " + JSON.stringify(s.body).slice(0, 300));
+      assert(!(await decide("s.json", sha256HexBytes(secret))).ok, "APPROVE, with the very hash, is refused");
+      assertEquals(kept(), [], "nothing is kept for the courier");
+      assert(exists7(joinPath(root, "outbox/s.json")), "the request still waits");
+      // VALIDITY: the open one beside it plays, and its approval keeps its bytes.
+      const a = await play("a.json");
+      assertEquals([a.status, a.body], [200, open]);
+      assert((await decide("a.json", sha256HexBytes(open))).ok);
+      assertEquals(kept(), [`${sha256HexBytes(open)}.wav`]);
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
 Deno.test("files (speech, page): the row says with a sound file and its size; APPROVE plays it in the video's window, fetched from /api/outbox/sound, and names the hash it played (SOURCE PIN)", () => {
   const ui = pageSource();
   const row = new Function(v1192Grab(ui, "fileRowWords") + "\nreturn fileRowWords;")() as (f: unknown) => string;
