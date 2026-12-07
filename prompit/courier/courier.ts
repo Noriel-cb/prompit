@@ -1309,7 +1309,7 @@ export function courierHere(moduleUrl: string): string {
 }
 
 /** The courier's code files (v12.29), the same list as PROMPIT's COURIER_CODE_FILES. */
-export const COURIER_CODE_FILES = ["courier.ts", "discord.ts", "outbox.ts", "setup.ts", "telegram.ts", "email.ts", "images.ts", "slack.ts"];
+export const COURIER_CODE_FILES = ["courier.ts", "discord.ts", "outbox.ts", "setup.ts", "telegram.ts", "email.ts", "images.ts", "slack.ts", "office.ts"];
 
 /* ---- v12.75: a connector reset, asked for by PROMPIT ----
  * RESET in a connector's window in PROMPIT's DEPLOY turns the connector off, rewrites connectors.json and this courier's run

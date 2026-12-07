@@ -67251,6 +67251,68 @@ Deno.test("files in: Discord's attachment host is on the courier's run line unde
   } finally { Deno.removeSync(rootA, { recursive: true }); }
 });
 
+/* ---- Word and PowerPoint files in: their words, as a text file --------------------------------------------------------- */
+import { CONNECTOR_OFFICE_IN_MAX_BYTES as OFFIN_MAX7 } from "./prompit_state.ts";
+import * as COFF7 from "./courier/office.ts";
+
+Deno.test("office in: PROMPIT and the courier agree on the cap; the reader is courier code, installed, digested, packaged and signed like the rest", async () => {
+  assertEquals([OFFIN_MAX7, COFF7.OFFICE_IN_MAX_BYTES], [20 * 1024 * 1024, 20 * 1024 * 1024]);
+  const pkg = await import("./prompit_package.ts");
+  const signer = await import("./prompit_sign.ts");
+  const dep = await import("./prompit_deploy.ts");
+  const own = await import("./courier/courier.ts");
+  for (const [name, list] of [["DEPLOY's install", dep.COURIER_FILES], ["the code digest", dep.COURIER_CODE_FILES], ["the courier's own digest", own.COURIER_CODE_FILES], ["the package", pkg.COURIER], ["the signed set", signer.INTEGRITY_SUBDIRS.courier ?? []]] as const) {
+    assert(list.includes("office.ts") && !list.includes("office_test.ts"), name + ": " + list.join(" "));
+  }
+  // It reads bytes and nothing else: no import but none, no Deno call.
+  const src = Deno.readTextFileSync(new URL("./courier/office.ts", import.meta.url));
+  assert(!/^import /m.test(src) && !src.includes("Deno.") && !src.includes("fetch("), "office.ts has no I/O of its own");
+});
+
+Deno.test("office in: a Word file's words go to the Prop as a text file, with the courier's note under the quote; the record's file-in line says it came from a Word file, with that file's size and hash", async () => {
+  await withTelegram1250(({ A, rootA, courier, drop, deps, stA }) => {
+    const now = Date.now();
+    const inDir = joinPath(courier, TG1250.TELEGRAM_IN), inbox = joinPath(rootA, "inbox/telegram");
+    const words = new TextEncoder().encode("# Plan\nStep one");
+    const note = "file 1 is the text of a Word file (37 KB, sha256 0123456789abcdef): pictures, layout, comments and notes are not in it";
+    SUP.channelFirstLook(SUP.TELEGRAM_CH, A, now);
+    drop("7821", "@pip summarise", { files: ["7821-f1.txt"], file_notes: [note, "file 2 not taken: it is encrypted"] });
+    Deno.writeFileSync(joinPath(inDir, "7821-f1.txt"), words);
+    assertEquals(TG1250.telegramIntake(courier, deps, now), { routed: 1, commands: 0, dropped: 0 });
+    assertEquals(ls1253(inbox), ["7821-f1.txt", "7821.json"]);
+    const st = stA as unknown as Parameters<typeof SUP.channelEnqueue>[2];
+    assert(SUP.channelEnqueue(SUP.TELEGRAM_CH, A, st, { busy: false, running: false }, now), "VALIDITY: queued");
+    const task = (st as unknown as { queue: { id: number; goal: string }[] }).queue[0];
+    assert(task.goal.includes(`> summarise\n> [a file came with it: inbox/telegram/7821-f1.txt]\n> [${note}]\n> [file 2 not taken: it is encrypted]`), task.goal);
+    assert(!task.goal.includes("Step one"), "PROMPIT quotes no file's words");
+    const audit = auditOf1253(A);
+    assert(audit.includes(`file-in\t#${task.id}: inbox/telegram/7821-f1.txt (1 KB, sha256 ${sha256HexBytes(words).slice(0, 16)}, from a Word file of 37 KB, sha256 0123456789abcdef) came with Telegram message 7821`), audit.slice(-600));
+    assertEquals(audit.split("file-in").length - 1, 1, "once");
+    const q = SUP.quickInput(SUP.TELEGRAM_CH, A, task.id);
+    assert("skip" in q && /came with a file/.test(q.skip), "QUICK ANSWERS is not tried: " + JSON.stringify(q));
+  }, { files: true });
+  // The note is read only for the file it names, and only in the courier's exact words.
+  assertEquals(SUP.OFFICE_NOTE_RE.exec("file 2 is the text of a PowerPoint file (1 KB, sha256 00112233aabbccdd): x")?.slice(1), ["2", "PowerPoint", "1", "00112233aabbccdd"]);
+  assertEquals([SUP.OFFICE_NOTE_RE.exec("file 1 is the text of a Excel file (1 KB, sha256 00112233aabbccdd): x"), SUP.OFFICE_NOTE_RE.exec("xfile 1 is the text of a Word file (1 KB, sha256 00112233aabbccdd): x")], [null, null]);
+});
+
+Deno.test("office in: no new sentence anywhere: the protocol and every channel goal are byte for byte what they were before Word and PowerPoint files came in", async () => {
+  const hex = async (s: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const two = ["a@example.com", "b@example.com"];
+  const protos = [
+    composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true, auto: "x" }),
+    composeLoopProtocol({ view: true, outbox: true, telegram: { auto: true } }),
+    composeLoopProtocol({ view: true, outbox: true, email: { auto: false, mine: two } }),
+    composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true, auto: "x", telegram: { auto: true }, email: { auto: true, mine: two }, tests: true }),
+  ];
+  const ids = ["1234567890123456789", "1234567890123456790"];
+  const goals = [SUP.discordGoal("d", ids, true, "Q", true, true, true, true), SUP.telegramGoal("d", ids, false, "Q", true, true, true, true), SUP.emailGoal("d", ["e1"], true, "Q", true, true, true, true)];
+  // SHA-256 of each, measured on the code this change started from (main a9398a5).
+  assertEquals(await Promise.all(protos.map(hex)), ["04e79215c2ba5ee7e07c14e1ea36e91b29622a794c40c51ab2307e55b98774ae", "ed756292adc60b37dee16b7f736c9aee6fdc6cacf72cb575e0b8a2c5ac109c78", "e4a3325e4398650c263db4513ddf37cb4ca5df8176d25dbdf6f45cb37392d4e6", "aa2152a48d1ed9991a134df0cc2be3be7c8857ac52c58afe6bef41fffe4c6e45"], "the protocol");
+  assertEquals(await Promise.all(goals.map(hex)), ["7bfdf2b7e7f437e7f3b9beb72139a8189bc1d0b07bf75f902bac4a71b6eed7aa", "c61f0a96b0edeb5daa15bb8f7034fd516c9f0f15de6bc73941d5505b7f3a8b16", "f5f90bf3c41844bc0ac8afb4cceee441cf6b034bdbdad6a843ea1e30a4dfc80f"], "the goals, every switch on");
+  for (const t of [...protos, ...goals]) assert(!/Word|PowerPoint|docx|pptx/.test(t), t);
+});
+
 Deno.test("files (page): each connector's window has a Files switch titled Files with no sentence under it, right after Videos; it opens on what is saved, counts as a change, and Save sends it; OUTBOX says with a file or with a page and the approval names the hash it showed", () => {
   const ui = pageSource();
   const fn = v1192Grab(ui, "depFilesField");

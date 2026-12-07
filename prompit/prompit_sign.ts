@@ -211,7 +211,7 @@ async function loadKey(keyPath: string): Promise<{ priv: CryptoKey; pubkey: stri
 export const INTEGRITY_SUBDIRS: Record<string, string[]> = {
   // The .sh files are the Linux counterparts (v12.12); each is signed where it is present.
   deploy: ["watchdog.ps1", "register-watchdog.ps1", "setup-butler-user.ps1", "run-as-butler.bat", "watchdog.sh", "setup-butler-user.sh", "run-as-butler.sh"],
-  courier: ["courier.ts", "outbox.ts", "discord.ts", "setup.ts", "telegram.ts", "email.ts", "images.ts", "slack.ts", "courier.bat", "courier.sh"],
+  courier: ["courier.ts", "outbox.ts", "discord.ts", "setup.ts", "telegram.ts", "email.ts", "images.ts", "slack.ts", "office.ts", "courier.bat", "courier.sh"],
 };
 
 /** Is this manifest key a shape a manifest may name? Bare filename, or one of
