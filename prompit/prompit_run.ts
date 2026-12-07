@@ -3343,9 +3343,11 @@ export function imageTicketFor(project: string, root: string, name: string, raw:
  *  picture: the request is read BACK and must be the text that was judged; a file whose sent text holds an outside address
  *  never goes this way. Answers why it could not, or null. */
 export function fileTicketFor(project: string, root: string, name: string, raw: string, f: PreparedOut): string | null {
+  // Ruling R2: no ticket is ever written for a page, whatever called this; it waits for the operator.
+  if (f.kind === "page") return "a page always waits for the operator's approval";
   // Part D: a speech file goes only with its bytes, read in full through the reader for this (assemblePieces).
   if (!outWhole(f)) return f.unread ?? "its sound file could not be read in full";
-  if (f.link) return `its ${f.kind === "page" ? "page" : f.kind === "folder" ? "folder" : "file"} holds an outside address (http://, https:// or www.)`;
+  if (f.link) return `its ${f.kind === "folder" ? "folder" : "file"} holds an outside address (http://, https:// or www.)`;
   const courier = deployDirs().courier;
   if (!courier || !isDir(courier)) return "the courier is not installed (DEPLOY, Courier)";
   if (!courierKnowsFiles(courier)) return "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier";
