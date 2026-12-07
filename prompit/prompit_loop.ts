@@ -11,7 +11,7 @@ import { type SamplingPrefs } from "./prompit_state.ts";
 import { llama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, engineAskUrl } from "./prompit_engine.ts";
 import { truncateForContext, PAGECHECK_MAX_FILES_PER_STEP, pageParseObservations, pageSmokeObservation } from "./prompit_pages.ts";
 import { type DoneOutcome, unrunTestsWhy, UNRUN_TESTS_FIX } from "./prompit_rules.ts";
-import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent,usedForeignToolSyntax, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind } from "./prompit_actions.ts";
+import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent,usedForeignToolSyntax, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, RECORD_FORM } from "./prompit_actions.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
 import { leadingSlashNote, canonicalRel, binaryReadReason } from "./prompit_paths.ts";
@@ -2649,6 +2649,39 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
             say("videos", 0, "refused", `[video NOT made: ${r.rel}: ${redactSecrets(r.error ?? "unknown")}]`);
           }
           if (r.restart) obs.push(`[${r.restart}]`);
+        }
+      }
+
+      // PAGE RECORDINGS (next version, "Pump: Record a page as a video"): ONE per step, recorded by PROMPIT from a page in
+      // the project (deps.recordPage: judged, held to the run's counts, recorded through the render's walls, encoded by the
+      // browser's own encoder, placed through this run's write refusals). A recording that lands is a file written and
+      // counts as one. Absent: refused, naming the tick.
+      for (const [bi, b] of plan.badRecords.entries()) say("badRecords", bi, "refused", `[record REFUSED: ${b}. The form: ${RECORD_FORM}.]`);
+      if (plan.records.length) {
+        if (!deps.recordPage) {
+          obs.push("[record REFUSED: PROMPIT records no pages in this run (\"Pump and Prop may record pages\" is unticked under VDO in the engine settings, or this machine's browser cannot render or encode).]");
+          acts.rest("records", 0, "refused", obs[obs.length - 1]);
+        } else {
+          const ask = plan.records[0];
+          if (plan.records.length > 1) { obs.push(`[record: one per step; not recorded this step: ${plan.records.slice(1).map((x) => x.rel).join(", ")}.]`); acts.rest("records", 1, "not run", obs[obs.length - 1]); }
+          let r: Awaited<ReturnType<NonNullable<LoopDeps["recordPage"]>>>;
+          try { r = await deps.recordPage(ask); } catch (e) { r = { ok: false, rel: ask.rel, error: (e as Error).message }; }
+          if (r.ok) {
+            filesWritten++; wroteThisStep++; noteWritten(r.rel); deps.onFileWritten(r.rel);
+            ledger.delete(r.rel);
+            placedThisRun.add(fileOpKey(r.rel));
+            acts.done("records", 0);
+            if (r.kind === "png") {
+              deps.audit("record", `${r.rel}: ${r.page}, picture, ${r.size}, page time ${r.atMs} ms, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
+              obs.push(`[picture recorded: ${r.rel} (${r.size}, page time ${r.atMs / 1000} s of ${r.page}, ${kb(r.bytes)}). It is a picture: do not read it as text${deps.viewImage ? "; view it to look at it" : ""}.]`);
+            } else {
+              deps.audit("record", `${r.rel}: ${r.page}, video, ${r.size}, ${r.seconds} s, ${r.frames} frames at ${r.fps} fps, ${r.sound ? "with sound" : "silent"}, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
+              obs.push(`[video recorded: ${r.rel} (${r.size}, ${r.seconds} s, ${r.fps} frames a second, ${r.sound ? "with sound" : "silent"}, ${kb(r.bytes)}, from ${r.page}). It is a video: do not read it, view it or render it.]`);
+            }
+          } else {
+            deps.audit("record-refused", `${r.rel}: ${r.error}`);
+            say("records", 0, "refused", `[record NOT made: ${r.rel}: ${redactSecrets(r.error)}${r.form ? `. The form: ${RECORD_FORM}` : ""}]`);
+          }
         }
       }
 

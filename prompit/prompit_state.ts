@@ -551,6 +551,9 @@ export interface State {
   /** v12.85: true only when the operator unticked "Pump and Prop may make videos" under VDO. Absent: they may, once the
    *  video model is set up, as for pictures. */
   videos_off?: boolean;
+  /** Next version ("Pump: Record a page as a video"): true only when the operator ticked "Pump and Prop may record pages"
+   *  under VDO. Absent: no run is offered the record verb. Opt IN, off on every install. */
+  pages_record?: true;
   /** AUD: the audio model's settings, the engine settings' AUD type (AudioOpts): what transcribes an audio file, the
    *  microphone's words in the composer, and Pump's and Prop's transcribe tool. Kept RAW and sanitised at every read
    *  (audioDraft in prompit_audio.ts, by sanitizeAudioDraft), as image_setup is. Absent: no audio model is set up. */
@@ -1076,6 +1079,8 @@ export function readStateFromDisk(): State {
         // v12.85: the VDO setup and its tick, named here (§4.2 #16) and only when set; sanitised at every read.
         ...(data.video_setup && typeof data.video_setup === "object" ? { video_setup: data.video_setup } : {}),
         ...(data.videos_off === true ? { videos_off: true } : {}),
+        // Next version ("Pump: Record a page as a video"): "Pump and Prop may record pages", opt IN: kept only when ticked.
+        ...(data.pages_record === true ? { pages_record: true } : {}),
         // AUD: the audio setup and its tick, named here (§4.2 #16) and only when set; sanitised at every read.
         ...(data.audio_setup && typeof data.audio_setup === "object" ? { audio_setup: data.audio_setup } : {}),
         ...(data.audio_off === true ? { audio_off: true } : {}),

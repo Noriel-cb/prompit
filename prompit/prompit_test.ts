@@ -65229,6 +65229,8 @@ Deno.test({
 const SW_ROWS: [string, string][] = [
   ["eimg-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="eimg-on" checked onchange="imgToggleOn().catch(oops)"> Pump and Prop may make pictures</label>`],
   ["evdo-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="evdo-on" checked onchange="vdoToggleOn().catch(oops)"> Pump and Prop may make videos</label>`],
+  // Next version ("Pump: Record a page as a video"): opt in, so it starts unticked.
+  ["evdo-rec", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="evdo-rec" onchange="vdoToggleRecord().catch(oops)"> Pump and Prop may record pages</label>`],
   ["eaud-speak", `<label class="eimg-on" id="eaud-speak-l"><input type="checkbox" class="cw-switch" role="switch" id="eaud-speak" onchange="audSetupChanged().catch(oops)"> Read replies aloud</label>`],
   ["eaud-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="eaud-on" checked onchange="audToggleOn().catch(oops)"> Pump and Prop may transcribe</label>`],
   // AUD speech files: opt-out like transcribe, images and videos (checked by default once a speaking encoder is set up).
@@ -66662,7 +66664,7 @@ Deno.test("v12.85 page: VDO shows its family's rows, the family change clears th
     appendChild(o: Opt) { this.options.push(o); return o; }
   }
   const cls = () => { const s = new Set<string>(); return { has: (c: string) => s.has(c), toggle: (c: string, on: boolean) => { if (on) s.add(c); else s.delete(c); }, list: () => [...s].sort() }; };
-  const els: Record<string, Record<string, unknown> | Sel> = { "eng-video": { classList: cls() }, "evdo-note": { textContent: "", className: "" }, "evdo-sd": { textContent: "", title: "" }, "evdo-on": { checked: false } };
+  const els: Record<string, Record<string, unknown> | Sel> = { "eng-video": { classList: cls() }, "evdo-note": { textContent: "", className: "" }, "evdo-sd": { textContent: "", title: "" }, "evdo-on": { checked: false }, "evdo-rec": { checked: false } };
   // Re-aimed in v12.85: and CLIP VISION and START FRAME.
   for (const id of ["evdo-family", "evdo-gen", "evdo-high", "evdo-vae", "evdo-avae", "evdo-enc", "evdo-conn", "evdo-vision", "evdo-clip", "evdo-size", "evdo-fps"]) els[id] = new Sel();
   for (const id of ["evdo-gen", "evdo-high", "evdo-vae", "evdo-avae", "evdo-enc", "evdo-conn", "evdo-vision", "evdo-clip"]) els[id + "-size"] = { textContent: "" };
@@ -81972,6 +81974,7 @@ const SIX_VERB_BLOCKS: Record<string, string[]> = {
   file: ["```file:notes v2.md\nx\n```"], continue: ["```continue:notes v2.md\nrest\n```"], patch: ["```patch:my file.js:3-4\nx\n```"],
   image: ["```image:img/a cat.png 512x512\na cat\n```"], video: ["```video:v/a.webm 1280x720 5s\nend: a.png\na dog\n```"],
   speech: ["```speech:audio/intro.wav male en\nHello world.\n```"],
+  record: ["```record:clips/a chart.webm 1280x720 5s\npage: charts/a.html\nfps: 12\n```"],
   run: ["```run this\nnode t.js\n```", "```runner\nnode t.js\n```"], read: ["```read these\na.js\nb.js:1-20\n```", "```readme\na.md\n```"],
   outline: ["```outline please\nc.js\n```"], view: ["```view it\np.png\n```", "```viewer\np.png\n```"],
   tool: ["```tool call\nfmt\n--all\n```", "```toolbox\nfmt\n```"], list: ["```list all of it\nsrc\n```", "```listing\n```"],
