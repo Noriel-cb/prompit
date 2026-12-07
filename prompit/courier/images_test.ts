@@ -1796,3 +1796,232 @@ Deno.test("email v12.85: a hand-written mail route never sends a request that na
     assert(exists(`${outbox}/pending.json`), "the pending one with a video is left for the operator");
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });
+
+/* ---- Files: one text file or one locked page out with a reply (7 December 2026) ---- */
+import {
+  approvedFile, ruledFile, frozenFile, fileTicketName, sentName as courierSentName, namesFile,
+  FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, FILE_CAP_BYTES, DOC_EXTS, DOC_MIME,
+} from "./images.ts";
+
+/** Freeze `bytes` as PROMPIT does, under their own hash unless a test names another. */
+async function frozenDoc(dir: string, bytes: Uint8Array, ext: string, as?: string): Promise<string> {
+  const sha = as ?? await sha256Hex(bytes);
+  Deno.mkdirSync(dir + OUTBOX_FILES_DIR, { recursive: true });
+  Deno.writeFileSync(`${dir}${OUTBOX_FILES_DIR}/${sha}.${ext}`, bytes);
+  return sha;
+}
+/** PROMPIT's ticket for exactly the request `raw` named `name` of `project`, as prompit_outfiles.ts writeFileTicket writes it. */
+async function docTicket(dir: string, project: string, name: string, raw: string, sha: string, ext: string, bytes: number): Promise<void> {
+  const requestSha = await sha256Hex(te.encode(raw));
+  Deno.mkdirSync(`${dir}${OUTBOX_FILES_DIR}/${FILE_TICKETS_DIR}`, { recursive: true });
+  Deno.writeTextFileSync(`${dir}${OUTBOX_FILES_DIR}/${FILE_TICKETS_DIR}/${await fileTicketName(project, name, requestSha)}`,
+    JSON.stringify({ v: 1, project, name, request_sha256: requestSha, file_sha256: sha, file_ext: ext, file_bytes: bytes, at: TNOW.toISOString() }));
+}
+const PLAN = te.encode("# The plan\n\nStep one, then step two.\n");
+
+Deno.test("files: the courier sends a file only as PROMPIT froze it: by its hash, a plain file of real text, within what the connector takes and today's ten; by rule only with PROMPIT's ticket for exactly that request", async () => {
+  assertEquals([FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, [...DOC_EXTS]], [10, "outbox-files", "by-rule", ["txt", "md", "csv", "json", "html"]]);
+  assertEquals(FILE_CAP_BYTES, { telegram: 50 * 1024 * 1024, discord: 20 * 1024 * 1024, email: 18 * 1024 * 1024 }, "a file is never more than the connector's video");
+  assertEquals(DOC_MIME.html, "text/html; charset=utf-8");
+  const dir = tmp();
+  try {
+    const sha = await frozenDoc(dir, PLAN, "md");
+    const o = { kind: "telegram", text: "x", file: "notes/plan.md", file_sha256: sha, file_ext: "md", file_bytes: PLAN.length };
+    const got = await approvedFile(dir, o, true, "Telegram", FILE_CAP_BYTES.telegram, 0);
+    assert(got && "file" in got && same(got.file.bytes, PLAN) && got.file.name === "plan.md" && got.file.ext === "md", JSON.stringify(got));
+    assertEquals(await approvedFile(dir, { kind: "telegram", text: "x" }, true, "Telegram", 1, 0), null, "none named, none sent");
+    const refused = async (over: Record<string, unknown>, on = true, today = 0) => {
+      const r = await approvedFile(dir, { ...o, ...over }, on, "Telegram", FILE_CAP_BYTES.telegram, today);
+      return r && "error" in r ? r.error : JSON.stringify(r);
+    };
+    assertEquals(await refused({}, false), "files are switched off for Telegram (DEPLOY, Telegram)");
+    assertEquals(await refused({ file_sha256: undefined }), "its file was not approved in PROMPIT's OUTBOX");
+    assertEquals(await refused({}, true, FILES_PER_DAY), "today's limit of 10 files through Telegram is reached, so it was not sent");
+    assertEquals(await refused({ image: "a.png" }), "a request carries one of image, video or file, never two");
+    assertEquals(await refused({ file_ext: "js" }), "the request's file is not named the way PROMPIT names one");
+    // Bytes swapped under the approved name, bytes that are not text, and a link in its place: none goes.
+    const other = "1".repeat(64);
+    await frozenDoc(dir, te.encode("not the plan"), "md", other);
+    assertEquals(await refused({ file_sha256: other }), "the file is not the one that was approved");
+    const bin = new Uint8Array([0x23, 0x00, 0x41]), bsha = await frozenDoc(dir, bin, "txt");
+    assertEquals(await refused({ file_sha256: bsha, file_ext: "txt" }), "the file is not the kind its name says");
+    let linked = false;
+    try { Deno.symlinkSync(`${dir}${OUTBOX_FILES_DIR}/${sha}.md`, `${dir}${OUTBOX_FILES_DIR}/${"2".repeat(64)}.md`); linked = true; } catch { /* Windows without the privilege */ }
+    if (linked) assertEquals(await refused({ file_sha256: "2".repeat(64) }), "the file PROMPIT kept for this request is not a plain file");
+    // Too large for the connector: the size is read before the bytes are.
+    const big = "3".repeat(64);
+    Deno.writeFileSync(`${dir}${OUTBOX_FILES_DIR}/${big}.md`, te.encode("#"));
+    Deno.truncateSync(`${dir}${OUTBOX_FILES_DIR}/${big}.md`, FILE_CAP_BYTES.discord + 1);
+    const r = await approvedFile(dir, { ...o, file_sha256: big }, true, "Discord", FILE_CAP_BYTES.discord, 0);
+    assertEquals(r && "error" in r ? r.error : "", "the file is 20.0 MB; Discord takes 20.0 MB at most");
+    // By rule: only with a ticket for exactly these request bytes, and the switch on, and room today.
+    const raw = JSON.stringify({ kind: "telegram", text: "the plan", file: "notes/plan.md" });
+    const req = te.encode(raw), po = JSON.parse(raw);
+    assertEquals(await ruledFile(dir, true, "pip", "a.json", req, po, FILE_CAP_BYTES.telegram, "Telegram", 0), null, "VALIDITY: no ticket yet, so it waits");
+    await docTicket(dir, "pip", "a.json", raw, sha, "md", PLAN.length);
+    const ok = await ruledFile(dir, true, "pip", "a.json", req, po, FILE_CAP_BYTES.telegram, "Telegram", 0);
+    assert(ok && ok.sha256 === sha && same(ok.file.bytes, PLAN), "the ticket's bytes");
+    assertEquals(await ruledFile(dir, false, "pip", "a.json", req, po, FILE_CAP_BYTES.telegram, "Telegram", 0), null, "switched off");
+    assertEquals(await ruledFile(dir, true, "pip", "a.json", req, po, FILE_CAP_BYTES.telegram, "Telegram", FILES_PER_DAY), null, "today's ten");
+    assertEquals(await ruledFile(dir, true, "other", "a.json", req, po, FILE_CAP_BYTES.telegram, "Telegram", 0), null, "another project's");
+    const edited = te.encode(raw.replace("the plan", "the plan, edited"));
+    assertEquals(await ruledFile(dir, true, "pip", "a.json", edited, JSON.parse(new TextDecoder().decode(edited)), FILE_CAP_BYTES.telegram, "Telegram", 0), null, "a request edited after its ticket has none");
+    assertEquals(await ruledFile(dir, true, "pip", "a.json", req, { ...po, file_sha256: sha }, FILE_CAP_BYTES.telegram, "Telegram", 0), null, "one carrying an approval's fields never goes by rule");
+    // The name it goes under: the request's own, held to [A-Za-z0-9._-]; a page always .html.
+    assertEquals([courierSentName("notes/plan.md", "md"), courierSentName("a/über plan.md", "md"), courierSentName("x/game.htm", "html"), courierSentName("x/.hidden.txt", "txt"), courierSentName("x/plan.md", "txt")],
+      ["plan.md", "_ber_plan.md", "game.html", "hidden.txt", "file.txt"]);
+    assert(namesFile({ file: "a.md" }) && namesFile({ file_sha256: sha }) && !namesFile({ file: "" }) && !namesFile({ text: "x" }));
+    assert("error" in await frozenFile(dir, sha, "md", "a.md", PLAN.length - 1, "Email"), "a cap smaller than the file refuses it");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("files (R2): the courier never sends a page by rule, on its own check: a hand-made ticket for a .html or .htm request, or one naming a page's bytes under a text file's name, sends nothing", async () => {
+  const dir = tmp();
+  try {
+    const page = te.encode("<!doctype html><p>play</p>");
+    const sha = await frozenDoc(dir, page, "html");
+    for (const file of ["game/index.html", "game/PLAY.HTM", "a.htm"]) {
+      const raw = JSON.stringify({ kind: "telegram", text: "the game", file });
+      await docTicket(dir, "pip", "p.json", raw, sha, "html", page.length);
+      assertEquals(await ruledFile(dir, true, "pip", "p.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0), null, file);
+      // The request's own name decides, whatever the ticket says it froze.
+      const tsha = await frozenDoc(dir, PLAN, "txt");
+      await docTicket(dir, "pip", "p.json", raw, tsha, "txt", PLAN.length);
+      assertEquals(await ruledFile(dir, true, "pip", "p.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0), null, file + " with a text file's ticket");
+    }
+    const raw = JSON.stringify({ kind: "telegram", text: "the plan", file: "notes/plan.txt" });
+    await docTicket(dir, "pip", "t.json", raw, sha, "html", page.length);
+    assertEquals(await ruledFile(dir, true, "pip", "t.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0), null, "a page's bytes under a text file's name");
+    // VALIDITY: the same hand-made ticket for a text file's own bytes goes.
+    const psha = await frozenDoc(dir, PLAN, "txt");
+    await docTicket(dir, "pip", "t.json", raw, psha, "txt", PLAN.length);
+    const ok = await ruledFile(dir, true, "pip", "t.json", te.encode(raw), JSON.parse(raw), FILE_CAP_BYTES.telegram, "Telegram", 0);
+    assert(ok && ok.sha256 === psha, "a text file still goes by its ticket");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("telegram (files): an approved reply with a file goes by sendDocument, its text as the caption, the frozen bytes exactly under the request's own name; refused when off, never approved or over today's ten; by rule only with PROMPIT's ticket", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const sha = await frozenDoc(dir, PLAN, "md");
+    const on: Partial<TelegramSettings> = { files: true };
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, tgApproved({ text: "the plan", file: "notes/plan.md", file_sha256: sha, file_ext: "md", file_bytes: PLAN.length }));
+    const t1 = tg([]), u1 = tgUploads();
+    const r1 = await telegramPass(dir, tgSettings(dir, on), TG, undefined, TNOW, t1.call, all, { upload: u1.upload });
+    assertEquals([u1.calls.map((c) => c.method), t1.calls.filter((c) => c.method === "sendMessage").length, r1.state.sent, r1.state.files], [["sendDocument"], 0, 1, 1]);
+    const f = u1.calls[0].form;
+    assertEquals([[...f.keys()].sort(), f.get("caption")], [["caption", "chat_id", "document"], "@pip: the plan"]);
+    const d = f.get("document") as File;
+    assert(same(new Uint8Array(await d.arrayBuffer()), PLAN) && d.name === "plan.md" && d.type === "text/markdown; charset=utf-8", d.name + " " + d.type);
+    assertEquals([(r1.status.today as Record<string, unknown>).files, r1.status.files], [1, true]);
+    // Refused: nothing uploaded, no words in its place.
+    const cases: [string, Record<string, unknown>, Partial<TelegramSettings>, TelegramState | undefined, RegExp][] = [
+      ["off.json", { file: "x.md", file_sha256: sha, file_ext: "md" }, {}, undefined, /^files are switched off for Telegram \(DEPLOY, Telegram\)$/],
+      ["nosha.json", { file: "x.md" }, on, undefined, /^its file was not approved in PROMPIT's OUTBOX$/],
+      ["tenth.json", { file: "x.md", file_sha256: sha, file_ext: "md" }, on, { ...r1.state, files: FILES_PER_DAY }, /^today's limit of 10 files through Telegram is reached, so it was not sent$/],
+      ["long.json", { text: "x".repeat(TELEGRAM_CAPTION_TEXT_MAX + 1), file: "x.md", file_sha256: sha, file_ext: "md" }, on, undefined, /^text longer than 950 characters, the most that goes with a file$/],
+    ];
+    for (const [name, o, over, st, why] of cases) {
+      Deno.writeTextFileSync(`${outbox}/approved/${name}`, tgApproved(o));
+      const t = tg([]), u = tgUploads();
+      await telegramPass(dir, tgSettings(dir, over), TG, st, TNOW, t.call, all, { upload: u.upload });
+      assertEquals([u.calls.length, t.calls.filter((c) => c.method === "sendMessage").length], [0, 0], name);
+      const detail = String((readJson(`${outbox}/failed/${name}`).courier as { detail: string }).detail);
+      assert(why.test(detail), name + ": " + detail);
+    }
+    // By rule: approval off for Telegram and Files on. Without a ticket it waits; with PROMPIT's ticket it goes, said so.
+    const raw = JSON.stringify({ kind: "telegram", text: "the plan, by rule", file: "notes/plan.md" });
+    Deno.writeTextFileSync(`${outbox}/rule.json`, raw);
+    const t2 = tg([]), u2 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, { ...on, auto_send: true }), TG, undefined, TNOW, t2.call, all, { upload: u2.upload });
+    assert(exists(`${outbox}/rule.json`) && u2.calls.length === 0 && t2.calls.filter((c) => c.method === "sendMessage").length === 0, "VALIDITY: without a ticket it waits, and its words do not go alone");
+    await docTicket(dir, "pip", "rule.json", raw, sha, "md", PLAN.length);
+    const t3 = tg([]), u3 = tgUploads();
+    const r3 = await telegramPass(dir, tgSettings(dir, { ...on, auto_send: true }), TG, undefined, TNOW, t3.call, all, { upload: u3.upload });
+    assertEquals([u3.calls.map((c) => c.method), r3.state.auto, r3.state.files], [["sendDocument"], 1, 1]);
+    const c = readJson(`${outbox}/sent/rule.json`).courier as Record<string, unknown>;
+    assertEquals([c.auto, c.file_sha256, c.file_by], [true, sha, "rule"]);
+    // One of PROMPIT's own answers never carries a file.
+    Deno.mkdirSync(dir + "telegram-out/approved", { recursive: true });
+    Deno.writeTextFileSync(dir + "telegram-out/approved/41.json", JSON.stringify({ kind: "reply", to: "telegram", text: "PROMPIT: ok", decided: "approve", decided_by: "operator", file_sha256: sha, file_ext: "md" }));
+    const t6 = tg([]), u6 = tgUploads();
+    await telegramPass(dir, tgSettings(dir, on), TG, undefined, TNOW, t6.call, all, { upload: u6.upload });
+    assertEquals([u6.calls.length, t6.calls.filter((c) => c.method === "sendMessage").length], [0, 0]);
+    assert(/a file goes only with a Prop's message/.test(Deno.readTextFileSync(dir + "telegram-out/failed/41.json")));
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("discord (files): an approved message with a file is uploaded as its attachment, exactly the frozen bytes under the request's own name; refused when off; by rule only with PROMPIT's ticket", async () => {
+  const dir = tmp(); const outbox = dir + "proj/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const sha = await frozenDoc(dir, PLAN, "md");
+    const route = { project: "proj", outbox, allow: ["team", "me"] };
+    const hooks = { team: HOOK, me: HOOK };
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, approved({ file: "notes/plan.md", file_sha256: sha, file_ext: "md", file_bytes: PLAN.length }));
+    const u1 = uploads();
+    const r1 = await deliverDiscord(route, connFile({ files: true }), hooks, freshDiscordDay(), now, noPost, undefined, { dir, upload: u1.upload });
+    assertEquals([r1.sent, u1.calls.length, r1.day.files], [["a.json"], 1, 1]);
+    assert(same(u1.calls[0].img.bytes, PLAN) && u1.calls[0].img.name === "plan.md" && u1.calls[0].img.ext === "md", "the frozen bytes, under the request's own name");
+    assertEquals(u1.calls[0].body, { content: "here it is", allowed_mentions: { parse: [] }, flags: SUPPRESS_EMBEDS });
+    Deno.writeTextFileSync(`${outbox}/approved/off.json`, approved({ file: "x.md", file_sha256: sha, file_ext: "md" }));
+    const u2 = uploads();
+    const r2 = await deliverDiscord(route, connFile(), hooks, freshDiscordDay(), now, noPost, undefined, { dir, upload: u2.upload });
+    assertEquals([r2.sent, u2.calls.length], [[], 0]);
+    assert(/^files are switched off for Discord \(DEPLOY, Discord\)$/.test(r2.failed[0]?.why ?? ""), JSON.stringify(r2.failed));
+    // By rule: to Mine, whose messages go without approval. Without a ticket it waits; with one it goes.
+    const raw = JSON.stringify({ kind: "message", to: "me", text: "the plan", file: "notes/plan.md" });
+    Deno.writeTextFileSync(`${outbox}/rule.json`, raw);
+    const u3 = uploads();
+    const r3 = await deliverDiscord(route, connFile({ files: true }), hooks, freshDiscordDay(), now, noPost, undefined, { dir, upload: u3.upload });
+    assertEquals([r3.sent, u3.calls.length, r3.failed], [[], 0, []], "VALIDITY: without a ticket it waits, and no failure is reported");
+    assert(exists(`${outbox}/rule.json`));
+    await docTicket(dir, "proj", "rule.json", raw, sha, "md", PLAN.length);
+    const u4 = uploads();
+    const r4 = await deliverDiscord(route, connFile({ files: true }), hooks, freshDiscordDay(), now, noPost, undefined, { dir, upload: u4.upload });
+    assertEquals([r4.sent, u4.calls.length, r4.day.files], [["rule.json"], 1, 1]);
+    assertEquals((readJson(`${outbox}/sent/rule.json`).courier as Record<string, unknown>).file_by, "rule");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("email (files): an approved email with a file carries it as an attachment, the frozen bytes exactly, only to the operator's own address; a hand-written mail route never sends one", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const sha = await frozenDoc(dir, PLAN, "md");
+    const on: Partial<EmailSettings> = { files: true };
+    Deno.writeTextFileSync(`${outbox}/approved/a.json`, emApproved({ file: "notes/plan.md", file_sha256: sha, file_ext: "md", file_bytes: PLAN.length }));
+    const box = mailbox([]);
+    const r = await emailPass(dir, emSettings(dir, on), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, box.io, all, {});
+    assertEquals([box.sent.length, box.sent[0]?.to, r.state.files], [1, [OWNER], 1]);
+    const mime = box.sent[0].mime;
+    const boundary = /Content-Type: multipart\/mixed; boundary="([^"]+)"/.exec(mime)?.[1] ?? "";
+    const chunks = mime.split("--" + boundary);
+    assertEquals(chunks.length, 4, "the head, the text, the file, the close");
+    assert(/Content-Disposition: attachment; filename="plan\.md"/.test(chunks[2]) && /Content-Type: text\/markdown; charset=utf-8/.test(chunks[2]), chunks[2].slice(0, 200));
+    assert(same(base64Bytes(chunks[2].split("\r\n\r\n")[1], FILE_CAP_BYTES.email)!, PLAN), "the frozen bytes, exactly");
+    assert(!mime.includes("notes/plan.md"), "the path in the project is not in the mail");
+    for (const [name, o, over, why] of [
+      ["off.json", { file: "x.md", file_sha256: sha, file_ext: "md" }, {}, /files are switched off for Email \(DEPLOY, Email\)/],
+      ["else.json", { to: ["someone@example.org"], file: "x.md", file_sha256: sha, file_ext: "md" }, on, /sends only to your own addresses/],
+    ] as [string, Record<string, unknown>, Partial<EmailSettings>, RegExp][]) {
+      Deno.writeTextFileSync(`${outbox}/approved/${name}`, emApproved(o));
+      const b = mailbox([]);
+      await emailPass(dir, emSettings(dir, over), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, b.io, all, {});
+      assertEquals(b.sent.length, 0, name);
+      assert(why.test(Deno.readTextFileSync(`${outbox}/failed/${name}`)), name);
+    }
+    // A hand-written route: refused approved, and left pending whatever its auto-approve list says.
+    assert(/carries a file/.test((parseApproved(emApproved({ to: ["a@b.co"], file: "x.md" })) as { error: string }).error));
+    assert(/carries a file/.test((parseApproved(emApproved({ to: ["a@b.co"], file_sha256: sha })) as { error: string }).error));
+    const ro = dir + "route";
+    Deno.mkdirSync(ro + "/approved", { recursive: true });
+    Deno.writeTextFileSync(`${ro}/pending.json`, JSON.stringify({ kind: "email", to: ["a@b.co"], subject: "s", body: "b", file: "x.md" }));
+    Deno.writeTextFileSync(`${ro}/plain.json`, JSON.stringify({ kind: "email", to: ["a@b.co"], subject: "s", body: "b" }));
+    let sends = 0;
+    const rr = await deliverOutbox({ outbox: ro, allow_to: ["a@b.co"], auto_approve_to: ["a@b.co"] }, { host: "x", port: 465, user: "u", pass: "p", from: "f@x.co" }, () => { sends++; return Promise.resolve({ ok: true as const, reply: "250" }); });
+    assertEquals([sends, rr.sent], [1, ["plain.json"]], "VALIDITY: the plain one on the list went");
+    assert(exists(`${ro}/pending.json`), "the one with a file is left for the operator");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});

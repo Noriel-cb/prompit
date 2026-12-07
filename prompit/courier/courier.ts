@@ -358,6 +358,8 @@ const GUARD_WORDS: Record<string, string> = {
   "typecheck-import": "Code the model asked PROMPIT to type-check imports a file it is not allowed to read.",
   "outbox-image": "A reply the model wrote asked to send a picture it is not allowed to read.",
   "outbox-video": "A reply the model wrote asked to send a video it is not allowed to read.",
+  // Files: and a file or a page.
+  "outbox-file": "A reply the model wrote asked to send a file it is not allowed to read.",
   "transcribe": "The model asked to transcribe an audio file it is not allowed to read.",
   "speak": "The model asked to read aloud a text file it is not allowed to read.",
   "image": "The model asked to make a picture from a file it is not allowed to read.",
@@ -505,6 +507,8 @@ const KIND_WORDS: Record<string, KindWords> = {
   "images-on": { label: "images switched on", title: "Images switched on", what: "You switched Images on for Discord, Telegram or Email: pictures from the people who may already instruct a Prop there are taken in (PNG, JPEG, GIF and WebP only, 4 MB each at most), and a Prop may ask to send one picture with a reply, which waits for your approval in OUTBOX unless you switch that off as well.", todo: "If that was not you, switch it off under DEPLOY, Discord, Telegram or Email." },
   // v12.85: the Videos switch of a connector was turned on in DEPLOY.
   "videos-on": { label: "videos switched on", title: "Videos switched on", what: "You switched Videos on for Discord, Telegram or Email: a Prop may ask to send one WebM video with a reply. Every such reply waits for your approval in OUTBOX; nothing sends a video without it, and no video is taken in.", todo: "If that was not you, switch it off under DEPLOY, Discord, Telegram or Email." },
+  // Files: the Files switch of a connector was turned on in DEPLOY.
+  "files-on": { label: "files switched on", title: "Files switched on", what: "You switched Files on for Discord, Telegram or Email: a Prop may send one text file or page with a reply. It goes the way the reply goes: where replies wait for your approval, so does the file; where they go without it, so does the file, unless a text it sends holds a web address. A page goes inside a locked frame. Nothing is taken in.", todo: "If that was not you, switch it off under DEPLOY, Discord, Telegram or Email." },
   // AUD: the audio model's transcribe tool, offered to Pump and Prop once AUD is set up and ticked.
   "audio-tool": { label: "transcribe tool offered", title: "Pump and Prop may transcribe audio", what: "The audio model is set up under AUD in PROMPIT's engine settings, and \"Pump and Prop may transcribe\" is ticked: a model in Pump or in a Prop task may now ask for an audio file in its project to be transcribed, the transcript written beside it through the same refusals as a file. Pep transcribes nothing.", todo: "If that was not you, untick \"Pump and Prop may transcribe\" under AUD in the engine settings." },
   // AUD: the audio model's speech tool, offered to Pump and Prop once a speaking encoder is set up and ticked.

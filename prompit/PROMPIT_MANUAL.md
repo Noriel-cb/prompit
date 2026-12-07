@@ -8486,6 +8486,35 @@ sees a picture.
   - Tested against a stand-in Discord on Linux, never against the real Discord or on
     Windows.
 
+**Sending a file or a page.** A request in `outbox/` may name one text file instead of an image
+or a video (`"file": "notes/plan.md"`): `.txt`, `.md`, `.csv`, `.json`, `.html` or `.htm`, plain
+UTF-8 with no NUL, 5 MB at most. Discord, Telegram and Email each have their own **Files** tick, in
+the connector's window under DEPLOY, off by default; a channel Prop is told how to send one only
+while it is on. Slack stays text only, and a note to you carries no file. PROMPIT reads the file
+through the reader, under the project's read rules, and freezes its exact bytes for the courier,
+which checks them again before sending (Discord as an attachment, Telegram as a document, email as
+an attachment to your own addresses only), at most 10 a day per connector. A file goes the way its
+reply goes: where replies go without your approval, so does the file; otherwise it waits in OUTBOX,
+whose row says **with a file** (or **with a page**) and whose APPROVE window shows the whole text. A
+file whose text holds an outside address always waits for you, and so does every page. Press **update code** under DEPLOY,
+Courier, once before ticking Files: an older courier does not know files, so PROMPIT refuses the
+tick and the approval until it is updated; and until then a request that names a file is not put into
+`outbox/` at all (a step's write, a move or copy, Pep, or a held reply at its task's end), since the
+older courier's own rule could send its words alone. A page (`.html`, `.htm`) never goes as written: it goes
+as a **locked page**, PROMPIT's own outer page with no script, holding the Prop's page in a frame
+that may run its own script, draw and take keys, and nothing more. A locked page cannot load another
+file or anything from the network, move the tab, open a window, show `alert`, `confirm` or
+`prompt`, keep saved data after it is closed, or lock the pointer. A page that loads a file from
+its own folder (a script, a style sheet or a picture beside it) is refused, because that file would
+not go with it: put it inside the page.
+
+**A page always waits for you.** Whatever your rule for replies, a request that names a page
+(`.html` or `.htm`) waits in OUTBOX until you approve it, is never held for a task's end, and the
+courier refuses to send one without your approval on its own as well. The lock's policy says
+`webrtc 'block'`, but Chrome and Edge do not honour that word, so in those browsers a script in a
+locked page can still open a peer-to-peer connection to a server and send whatever the page holds,
+once someone opens it. The APPROVE window for a page says so above its text.
+
 ## 9g. Sealed rules and the record a task leaves
 
 **Sealing.** `prompit_sign.ts seal <project> <key>` signs the project's PROMPIT.md

@@ -414,12 +414,12 @@ export function isWebm(b: Uint8Array): boolean {
 
 /** A video as it is sent: the frozen bytes, under the courier's own name for them. */
 export type FrozenVideo = { bytes: Uint8Array; ext: "webm"; name: string };
-/** What an upload carries: one image, or one video (v12.85). */
-export type FrozenFile = FrozenImage | FrozenVideo;
+/** What an upload carries: one image, or one video (v12.85), or one file (Files). */
+export type FrozenFile = FrozenImage | FrozenVideo | FrozenDoc;
 
 /** The type a file is sent as: decided by what the courier checked it to be, never by a request. */
 export function fileMime(f: FrozenFile): string {
-  return f.ext === "webm" ? VIDEO_MIME : IMAGE_MIME[f.ext];
+  return f.ext === "webm" ? VIDEO_MIME : isDocExt(f.ext) ? DOC_MIME[f.ext] : IMAGE_MIME[f.ext];
 }
 
 /** Whether a request, pending or approved, names a video: the path a model wrote (`video`), or what PROMPIT put beside it
@@ -461,4 +461,120 @@ export async function approvedVideo(dir: string, o: Record<string, unknown>, on:
   if (sentToday >= VIDEOS_PER_DAY) return { error: `today's limit of ${VIDEOS_PER_DAY} videos through ${label} is reached, so it was not sent` };
   const f = await frozenVideo(dir, o.video_sha256, cap, label);
   return "error" in f ? f : { video: f };
+}
+
+/* ---- Files: one file out ---------------------------------------------------------------------------------------------
+ *
+ * A Prop's reply may carry ONE text file or ONE page (VOLKS, 7 December 2026), under this connector's Files switch, off until
+ * the operator ticks it. PROMPIT's half is prompit_outfiles.ts, which says why; the walls are the video's, with one
+ * difference: a file goes the way its reply goes. Where the reply waits for approval, the operator approves it in OUTBOX
+ * and PROMPIT freezes the bytes then (`file_sha256`, `file_ext`, `file_bytes` beside the request). Where the operator's
+ * rule sends the reply without approval, PROMPIT freezes the bytes and leaves a ticket for exactly that request
+ * (outbox-files/by-rule/); without the ticket the request waits for a person. Either way the courier sends the frozen
+ * bytes (outbox-files/<sha256>.<ext>) after checking them again, or nothing; it never opens a project for a file. A page
+ * was locked by PROMPIT before it was frozen: what is here is PROMPIT's outer page, never the Prop's file as it is. */
+
+/** What a frozen file may be (PROMPIT's SENT_EXTS; pinned by a test). */
+export const DOC_EXTS = ["txt", "md", "csv", "json", "html"] as const;
+export type DocExt = typeof DOC_EXTS[number];
+export const DOC_MIME: Record<DocExt, string> = { txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8", csv: "text/csv; charset=utf-8", json: "application/json; charset=utf-8", html: "text/html; charset=utf-8" };
+export function isDocExt(x: unknown): x is DocExt { return typeof x === "string" && (DOC_EXTS as readonly string[]).includes(x); }
+/** Files one connector sends in a day at most, by approval and by rule together (PROMPIT's FILES_PER_DAY; pinned). */
+export const FILES_PER_DAY = 10;
+/** Where PROMPIT freezes the bytes of a file that goes, in this courier's own folder (PROMPIT's OUTBOX_FILES_DIR; pinned). */
+export const OUTBOX_FILES_DIR = "outbox-files";
+/** Where PROMPIT keeps the tickets for files that go by the operator's rule (PROMPIT's FILE_TICKETS_DIR; pinned). */
+export const FILE_TICKETS_DIR = "by-rule";
+/** What each connector sends of a file at most: what it sends of a video (a page or a file is never more). */
+export const FILE_CAP_BYTES = { telegram: TELEGRAM_VIDEO_MAX_BYTES, discord: DISCORD_VIDEO_MAX_BYTES, email: EMAIL_VIDEO_MAX_BYTES } as const;
+
+/** A file as it is sent: the frozen bytes, under the name the request gave it, held to [A-Za-z0-9._-]. */
+export type FrozenDoc = { bytes: Uint8Array; ext: DocExt; name: string };
+
+/** Whether a request, pending or approved, names a file: the path a model wrote (`file`), or what PROMPIT put beside it
+ *  at the approval (`file_sha256`, `file_ext`, `file_bytes`). */
+export function namesFile(o: Record<string, unknown>): boolean {
+  return (o.file !== undefined && o.file !== null && o.file !== "") || "file_sha256" in o || "file_ext" in o || "file_bytes" in o;
+}
+
+/** The name a file is sent under (PROMPIT's sentName; held equal by a test): the request's own base name held to
+ *  [A-Za-z0-9._-], never a leading dot, at most 100 characters; a name that does not end in what the file is gets
+ *  file.<ext>. Decided here from the request, never trusted from a field PROMPIT did not check. */
+export function sentName(rel: unknown, ext: DocExt): string {
+  const base = (String(rel ?? "").split("/").pop() ?? "").replace(/[^A-Za-z0-9._-]/g, "_").replace(/^[.]+/, "");
+  let name = base;
+  if (name.length > 100) {
+    const dot = name.lastIndexOf(".");
+    const e = dot > 0 && name.length - dot <= 6 ? name.slice(dot) : "";
+    name = name.slice(0, 100 - e.length) + e;
+  }
+  const own = /\.([A-Za-z]{2,4})$/.exec(name)?.[1]?.toLowerCase() ?? "";
+  return name && (own === ext || (ext === "html" && own === "htm")) ? name.replace(/\.htm$/i, ".html") : `file.${ext}`;
+}
+
+/** Whether the bytes are what a frozen file of this kind must be: valid UTF-8 with no NUL byte. */
+function docBytesOk(bytes: Uint8Array): boolean {
+  if (bytes.includes(0)) return false;
+  try { new TextDecoder("utf-8", { fatal: true }).decode(bytes); return true; } catch { return false; }
+}
+
+/** The file PROMPIT froze for a request, from this courier's own folder: a plain file, within what `label` takes (`cap`),
+ *  its SHA-256 the one its name says, and of the kind its name says. The size is read before the bytes are. */
+export async function frozenFile(dir: string, sha: unknown, ext: unknown, rel: unknown, cap: number, label: string): Promise<FrozenDoc | { error: string }> {
+  if (typeof sha !== "string" || !IMAGE_SHA_RE.test(sha) || !isDocExt(ext)) return { error: "the request's file is not named the way PROMPIT names one" };
+  const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_FILES_DIR}/${sha}.${ext}`;
+  let bytes: Uint8Array;
+  try {
+    const st = Deno.lstatSync(path);
+    if (!st.isFile || st.isSymlink) return { error: "the file PROMPIT kept for this request is not a plain file" };
+    if (st.size === 0) return { error: "the file PROMPIT kept for this request is empty" };
+    if (st.size > cap) return { error: `the file is ${mb(st.size)}; ${label} takes ${mb(cap)} at most` };
+    bytes = Deno.readFileSync(path);
+  } catch { return { error: "the file PROMPIT kept for this request is not there (approve it again)" }; }
+  if (bytes.length > cap) return { error: `the file is ${mb(bytes.length)}; ${label} takes ${mb(cap)} at most` };
+  if (await sha256Hex(bytes) !== sha) return { error: "the file is not the one that was approved" };
+  if (!docBytesOk(bytes)) return { error: "the file is not the kind its name says" };
+  return { bytes, ext, name: sentName(rel, ext) };
+}
+
+/** The file an APPROVED request carries, or why the request cannot go; null when it names none. `on` is this courier's own
+ *  copy of the Files switch, read again every pass; `cap` what the connector takes; `sentToday` the files it sent today. */
+export async function approvedFile(dir: string, o: Record<string, unknown>, on: boolean, label: string, cap: number, sentToday: number): Promise<null | { file: FrozenDoc } | { error: string }> {
+  if (!namesFile(o)) return null;
+  if (namesImage(o) || namesVideo(o)) return { error: "a request carries one of image, video or file, never two" };
+  if (!on) return { error: `files are switched off for ${label} (DEPLOY, ${label})` };
+  if (o.file_sha256 === undefined) return { error: "its file was not approved in PROMPIT's OUTBOX" };
+  if (sentToday >= FILES_PER_DAY) return { error: `today's limit of ${FILES_PER_DAY} files through ${label} is reached, so it was not sent` };
+  const f = await frozenFile(dir, o.file_sha256, o.file_ext, o.file, cap, label);
+  return "error" in f ? f : { file: f };
+}
+
+/** The file name of the ticket for one request (PROMPIT's fileTicketName; the two are held equal by a test). */
+export async function fileTicketName(project: string, name: string, requestSha: string): Promise<string> {
+  return await sha256Hex(new TextEncoder().encode(`file\n${project.slice(0, RULE_PROJECT_MAX)}\n${name}\n${requestSha}`)) + ".json";
+}
+
+/** Whether the auto path may take a PENDING request that names a file, and with which bytes. Only when this connector's
+ *  Files switch is on (`on`, this courier's own copy), the request names its file by a path and carries none of the fields
+ *  PROMPIT adds at an approval, today's count has room, and PROMPIT left a ticket for exactly these request bytes whose
+ *  file is still what it froze. Null means: leave it in the outbox for a person. */
+export async function ruledFile(dir: string, on: boolean, project: string, name: string, request: Uint8Array, o: Record<string, unknown>, cap: number, label: string, sentToday: number): Promise<{ file: FrozenDoc; sha256: string } | null> {
+  if (!on || sentToday >= FILES_PER_DAY) return null;
+  if (typeof o.file !== "string" || !o.file || "file_sha256" in o || "file_ext" in o || "file_bytes" in o || namesImage(o) || namesVideo(o)) return null;
+  // Ruling R2 (7 December 2026): a page never goes without a person, whatever PROMPIT left: Chrome and Edge ignore the
+  // page's `webrtc 'block'`, so a script in it can still reach a server once it is opened.
+  if (/\.html?$/i.test(o.file)) return null;
+  const requestSha = await sha256Hex(request);
+  const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_FILES_DIR}/${FILE_TICKETS_DIR}/${await fileTicketName(project, name, requestSha)}`;
+  let t: Record<string, unknown>;
+  try {
+    const st = Deno.lstatSync(path);
+    if (!st.isFile || st.isSymlink || st.size > 4000) return null;
+    const x = JSON.parse(Deno.readTextFileSync(path));
+    if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+    t = x;
+  } catch { return null; }
+  if (t.v !== 1 || t.project !== project.slice(0, RULE_PROJECT_MAX) || t.name !== name || t.request_sha256 !== requestSha || t.file_ext === "html") return null;
+  const f = await frozenFile(dir, t.file_sha256, t.file_ext, o.file, cap, label);
+  return "error" in f ? null : { file: f, sha256: String(t.file_sha256) };
 }

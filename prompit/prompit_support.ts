@@ -33,6 +33,7 @@ import { state, mutateState, loopDirFor, chatKey, appendAlert, existsPath, DISCO
 import { safeTarget, canonicalRel, HALT_FILE, linkedRel } from "./prompit_paths.ts";
 import { connectorGrantsFor, autoSendDest } from "./prompit_outbox.ts";
 import { messageImages, messageImageNotes, moveImagesOf, VIDEO_CAP_BYTES } from "./prompit_images.ts";
+import { FILE_READ_MAX_BYTES } from "./prompit_outfiles.ts";
 import { loopAudit, recordSelfTest } from "./prompit_record.ts";
 import { readPrompit, parseEnforce, denyReadRefusal, canaryRefusal, rulesTextForModel, type EnforceRules } from "./prompit_rules.ts";
 import { CHARS_PER_TOKEN } from "./prompit_chats.ts";
@@ -1259,7 +1260,7 @@ export interface ReadChannel {
   /** Whether a reply from this project goes out without approval (the operator's rule). */
   auto: (project: string, dest: string) => boolean;
   /** The task's goal. */
-  goal: (dest: string, ids: string[], auto: boolean, quoted: string, images?: boolean, videos?: boolean, gifs?: boolean) => string;
+  goal: (dest: string, ids: string[], auto: boolean, quoted: string, images?: boolean, videos?: boolean, gifs?: boolean, files?: boolean) => string;
   /** The note a running task is given with newer messages. */
   newerNote: (dest: string, ids: string[], quoted: string) => string;
   /** Where the people who wrote are said to be, in the quotes' head ("in Discord"). */
@@ -1269,6 +1270,8 @@ export interface ReadChannel {
   images: () => boolean;
   /** v12.85: whether the operator switched videos on for this channel: the goal then says how to send one back. */
   videos: () => boolean;
+  /** Files: whether the operator switched Files on for this channel: the goal then says how to send one back. */
+  files: () => boolean;
 }
 
 /** v12.53: what a channel's goal says about images, when the operator switched them on for it. One sentence each way, in
@@ -1294,6 +1297,14 @@ export function videosHowTo(request: string, capBytes: number): string {
 export const GIF_HOWTO_ROOM = 220;
 export function gifHowTo(request: string): string {
   return `GIFs: to send a moving picture of a page instead, add "gif": "<path of an .html page in this project>" to the ${request} request; PROMPIT records about 6 seconds of it, untouched, when you write it.`;
+}
+
+/** Files: what a channel's goal says about files, when the operator switched Files on for it: how to send one back. One
+ *  sentence, in the goal and not in the pinned protocol. FILES_HOWTO_ROOM is the room it is given in the goal, taken from
+ *  the quotes' share as the images' is (a test holds the words to it). */
+export const FILES_HOWTO_ROOM = 300;
+export function filesHowTo(request: string): string {
+  return `Files: to send ONE file back, add "file": "<path of a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most>" to the ${request} request instead of an image or a video. A page goes in a locked frame, must not load other files, and waits for approval.`;
 }
 
 /** The channel read in Prop mode into this project, while Discord is on, or null. v12.44: or the hall this project is a
@@ -1546,7 +1557,7 @@ export function newDiscordMessages(project: string, rec: DiscordReadRecord): str
  *  approval off for this very channel (it is the destination marked as theirs), so the answer goes out
  *  without waiting; otherwise a person approves it, as before. `quoted` (v12.47): the messages' own words
  *  (discordQuotes), after everything else, so a long message is what gets cut and never the instructions. */
-export function discordGoal(dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false): string {
+export function discordGoal(dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false, files = false): string {
   return [
     `New Discord message${ids.length === 1 ? "" : "s"} in "${dest}", from people you may take instructions from (the channel's Who may write list):`,
     ...ids.map((id) => `inbox/discord/${id}.json`),
@@ -1558,12 +1569,13 @@ export function discordGoal(dest: string, ids: string[], auto = false, quoted = 
     ...(images ? [imagesHowTo('"message"')] : []),
     ...(videos ? [videosHowTo('"message"', VIDEO_CAP_BYTES.discord)] : []),
     ...(images && gifs ? [gifHowTo('"message"')] : []),
+    ...(files ? [filesHowTo('"message"')] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }
 
 /** v12.50: a Telegram batch's goal, in the same shape: the files, the quotes, and how to answer (the `telegram` kind). */
-export function telegramGoal(_dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false): string {
+export function telegramGoal(_dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false, files = false): string {
   return [
     `New Telegram message${ids.length === 1 ? "" : "s"} to your Props, from people you may take instructions from (the Telegram bot's list):`,
     ...ids.map((id) => `inbox/telegram/${id}.json`),
@@ -1575,6 +1587,7 @@ export function telegramGoal(_dest: string, ids: string[], auto = false, quoted 
     ...(images ? [imagesHowTo('"telegram"')] : []),
     ...(videos ? [videosHowTo('"telegram"', VIDEO_CAP_BYTES.telegram)] : []),
     ...(images && gifs ? [gifHowTo('"telegram"')] : []),
+    ...(files ? [filesHowTo('"telegram"')] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }
@@ -1808,8 +1821,9 @@ export function channelEnqueue(ch: ReadChannel, project: string, st: PropState, 
   // goal is cut at PROP_GOAL_MAX, the newest message is the last thing in it, and a full batch left it no slack.
   // v12.85: and with videos on, how to send one back, with room of its own.
   // Next version: and with images on where the render's browser is, how to send a GIF of a page, with room of its own.
-  const pics = ch.images(), vids = ch.videos(), gifs = pics && renderBrowserPath() !== null;
-  const task: PropTask = { id, goal: ch.goal(br.dest, ids, auto, quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0)), pics, vids, gifs), src: ch.source, at: now, ...(profile ? { profile } : {}) };
+  // Files: and with Files on, how to send one back, with room of its own.
+  const pics = ch.images(), vids = ch.videos(), gifs = pics && renderBrowserPath() !== null, docs = ch.files();
+  const task: PropTask = { id, goal: ch.goal(br.dest, ids, auto, quotesOf(ch, project, ids, 2_400 - (pics ? IMAGES_HOWTO_ROOM : 0) - (vids ? VIDEOS_HOWTO_ROOM : 0) - (gifs ? GIF_HOWTO_ROOM : 0) - (docs ? FILES_HOWTO_ROOM : 0)), pics, vids, gifs, docs), src: ch.source, at: now, ...(profile ? { profile } : {}) };
   st.queue.push(task);
   // v12.53: each image that comes with the batch, once (a later try of the same batch does not say it again).
   if (rec.fails === 0) auditImagesIn(ch, project, id, ids);
@@ -2072,7 +2086,7 @@ export function discordRedirectNote(dest: string, ids: string[], quoted = ""): s
 
 /** v12.50: the same note for a Telegram task. */
 /** An email Prop's task (v12.50): the operator's emails, how to answer, and their words quoted. */
-export function emailGoal(_dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false): string {
+export function emailGoal(_dest: string, ids: string[], auto = false, quoted = "", images = false, videos = false, gifs = false, files = false): string {
   return [
     `New email${ids.length === 1 ? "" : "s"} from the operator, authenticated as theirs:`,
     ...ids.map((id) => `inbox/email/${id}.json`),
@@ -2084,6 +2098,7 @@ export function emailGoal(_dest: string, ids: string[], auto = false, quoted = "
     ...(images ? [imagesHowTo('"email"')] : []),
     ...(videos ? [videosHowTo('"email"', VIDEO_CAP_BYTES.email)] : []),
     ...(images && gifs ? [gifHowTo('"email"')] : []),
+    ...(files ? [filesHowTo('"email"')] : []),
     ...(quoted ? ["", quoted] : []),
   ].join("\n").slice(0, PROP_GOAL_MAX);
 }
@@ -2186,6 +2201,7 @@ export const DISCORD_CH: ReadChannel = {
   where: "in Discord",
   images: () => { const d = state().connectors?.discord; return !!(d && d.enabled && d.images); },
   videos: () => { const d = state().connectors?.discord; return !!(d && d.enabled && d.videos); },
+  files: () => { const d = state().connectors?.discord; return !!(d && d.enabled && d.files); },
 };
 
 /** v12.50: Telegram's. Its inbox is written only by PROMPIT, from the courier's telegram-in/, once Telegram is on, so a first
@@ -2204,6 +2220,7 @@ export const TELEGRAM_CH: ReadChannel = {
   where: "in Telegram",
   images: () => { const tg = state().connectors?.telegram; return !!(tg && tg.enabled && tg.images); },
   videos: () => { const tg = state().connectors?.telegram; return !!(tg && tg.enabled && tg.videos); },
+  files: () => { const tg = state().connectors?.telegram; return !!(tg && tg.enabled && tg.files); },
 };
 
 /** Slack's, as Telegram's: written only by PROMPIT, from the courier's slack-in/, whose numbers the courier gives and only
@@ -2220,6 +2237,7 @@ export const SLACK_CH: ReadChannel = {
   where: "in Slack",
   images: () => false,
   videos: () => false,
+  files: () => false,
 };
 
 /** v12.50: Email's. Its inbox is written only by PROMPIT, from the courier's email-in/, once Email is on; each file is
@@ -2236,6 +2254,7 @@ export const EMAIL_CH: ReadChannel = {
   where: "by email",
   images: () => { const em = state().connectors?.email; return !!(em && em.enabled && em.images); },
   videos: () => { const em = state().connectors?.email; return !!(em && em.enabled && em.videos); },
+  files: () => { const em = state().connectors?.email; return !!(em && em.enabled && em.files); },
 };
 
 /** The channel a task's source reads, or null for a task no channel started (v12.50). */

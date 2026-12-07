@@ -27,7 +27,7 @@
 
 import { NOTIFY_LINK_RE, receiptPath, stampClaim, scrubAddresses, keepsDay, RETRY_AFTER_MAX_MS, DISCORD_CLAIM_STALE_MS, FORMAT_CHARS_RE, newEpoch,
   RECEIPT_RETRY_MS, rateLimitHolds, statusPass, type StatusBook } from "./discord.ts";
-import { namesImage, namesVideo } from "./images.ts";
+import { namesImage, namesVideo, namesFile } from "./images.ts";
 import { telegramText, withTokenPlaceholder } from "./telegram.ts";
 
 export const SLACK_API = "https://slack.com/api";
@@ -563,7 +563,7 @@ export async function slackPass(
           const t = telegramText(o.text);
           if ("error" in t || NOTIFY_LINK_RE.test(t.text)) continue;   // for a person, in OUTBOX
           // Text only: a request naming a picture or a video is never taken here (PROMPIT refuses it when it is written).
-          if (namesImage(o) || namesVideo(o)) continue;
+          if (namesImage(o) || namesVideo(o) || namesFile(o)) continue;
           if (st.auto + work.filter((w) => w.auto).length >= settings.daily_cap) break;
           try { Deno.mkdirSync(approved, { recursive: true }); } catch { /* exists */ }
           work.push({ name: e.name, src, claimed: `${approved}/${e.name}.sending`, o, auto: true });
@@ -577,6 +577,7 @@ export async function slackPass(
       const t = telegramText(w.o.text);
       const why = !ok ? "not approved by the operator" : "error" in t ? t.error : (kind === "reply" && w.o.to !== "slack") ? "not an answer in Slack"
         : namesImage(w.o) || namesVideo(w.o) ? "Slack takes text only for now: no picture or video is sent"
+        : namesFile(w.o) ? "Slack takes text only for now: no file is sent"
         : null;
       const out = why ? { ok: false as const, error: why } : await send((prefix + (t as { text: string }).text).slice(0, SLACK_TEXT_MAX), w.o.reply_to);
       if (!out.ok && out.retryAfterMs !== undefined) {
