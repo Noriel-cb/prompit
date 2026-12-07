@@ -8,7 +8,7 @@
 import { SCRIPT_DIR, SANDBOX_JOB_MEMORY_BYTES, SANDBOX_MEM_MB, SCRIPT_SCOPE_TASKS, SANDBOX_SCRATCH_DIR, SANDBOX_MAX_FILE_BYTES, SANDBOX_RUN_TIMEOUT_MS, EngineError, userProfileDir, PLACED_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
-import { connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords } from "./prompit_outbox.ts";
+import { type ReminderItem, connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
 import { readOutFileWith, readPlainWith, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, type PreparedOut } from "./prompit_outfiles.ts";
 import { recordForRequest, gifRecordingFor, carryGifRecording, gifWriteRefusal, type GifImage } from "./prompit_gif.ts";
@@ -49,7 +49,8 @@ import { propWatchers, propNoteSelfWrite, propLastRunEnd } from "./prompit_watch
 import { partnerExchangeOver, partnerInboxText, PARTNER_TURN_CYCLES_DEFAULT, writePartnerHandover } from "./prompit_partner.ts";
 import { captureSnapshot } from "./prompit_snapshots.ts";
 import { progressBusyFrom, writeProgress, minutesSince } from "./prompit_progress.ts";
-import { runSupportTurn, supportEnqueue, supportTurnDone, supportTurnFailed, SUPPORT_SYSTEM, channelTaskEnded, channelEnqueue, channelLine, failStreak, setRedirectSink, redirectTaken, takeDiscordRedirectedAt, channelOf, quotesOf, type SupportModel, type SupportTurnResult, supportWallRefusal, quickEligible, quickInput, parseQuickReply, quickRequest, QUICK_SYSTEM, connectorMessageIds } from "./prompit_support.ts";
+import { runSupportTurn, supportEnqueue, supportTurnDone, supportTurnFailed, SUPPORT_SYSTEM, channelTaskEnded, channelEnqueue, channelLine, failStreak, setRedirectSink, redirectTaken, takeDiscordRedirectedAt, channelOf, quotesOf, type SupportModel, type SupportTurnResult, supportWallRefusal, quickEligible, quickInput, parseQuickReply, quickRequest, QUICK_SYSTEM, connectorMessageIds, loadRead } from "./prompit_support.ts";
+import { reminderGrants, takeReminderAsk, storeHeldReminders, courierKnowsReminders, dueWords, type ReminderTask } from "./prompit_reminders.ts";
 import { deployDirs } from "./prompit_deploy.ts";
 import { imageStatus, imageBusy, setImageIdleHook, makeImage, imageFailureGate, type ImageAsk, IMAGE_SIZES, IMAGE_REFS_MAX, IMAGE_PLACES_MAX, PLACE_ANCHORS, imageTakesRefs } from "./prompit_imagegen.ts";
 import { makeVideo, videoFailureGate, videoHasAudio, videoMaxSeconds, VIDEO_FAMILIES, type VideoAsk } from "./prompit_videogen.ts";
@@ -1791,6 +1792,20 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // for every other run (propTask and holdTask are read above, for CRITICAL PASSES); `heldRels` is what this run
       // has held, so the note after the step can say so.
       const heldRels = new Set<string>();
+      // Prop: Set a reminder when asked. The task a reminder request is judged for: this Prop task, its source, and the
+      // messages handed to it (its batch's record, newer ones handed to it included). Null for every other run, whose grants
+      // then hold no reminder, so one is refused (prompit_reminders.ts).
+      const reminderTask = (): ReminderTask | null => {
+        if (holdTask === null || !propTask) return null;
+        const ch = channelOf(propTask.src);
+        let handed: string[] = [];
+        if (ch) { try { const rec = loadRead(ch, project); if (rec.task === holdTask) handed = rec.ids.slice(); } catch { /* none handed */ } }
+        return { project, task: holdTask, src: propTask.src, handed };
+      };
+      // The grants a request is held and checked by: the run's, with a reminder's for this Prop task (reminderGrants); and what
+      // takes a reminder the check passed, PROMPIT's record of it kept (takeReminderAsk).
+      const remGrants = (t: ReminderTask | null) => reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), t);
+      const remTake = (t: ReminderTask | null, rel: string) => (item: ReminderItem, raw: string, isHeld: boolean) => takeReminderAsk(t!, rel, item, raw, isHeld);
       // Next version: the steps that recorded a GIF this run (one a step, GIF_PER_RUN a run).
       const gifSteps = new Set<string>();
       // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
@@ -2119,7 +2134,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           // (a valid request, granted to this project, that goes out without a person). A hold that cannot be made is a
           // refused write, never an unheld one.
           const heldAt: Map<number, SandboxWriteResult> = holdTask === null ? new Map()
-            : divertHeldWrites(project, holdTask, batch, refusedAt, connectorGrantsFor(state().connectors, chatKey(project)), isOutboxRequest, canonicalRel, heldRels);
+            : divertHeldWrites(project, holdTask, batch, refusedAt, reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), reminderTask()), isOutboxRequest, canonicalRel, heldRels);
           const toWrite = allowed.filter((_, k) => !heldAt.has(allowedAt[k]));
           // Stitched back together BY INDEX. Mapping by `rel` merged two blocks
           // for the same path onto one verdict, so a refused write could be
@@ -2220,7 +2235,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         // through the reader exactly once, and the check is asked again with what was read. What is ticketed is the reader's
         // bytes; nothing is read again in this process.
         checkOutbox: async (rel, content, step) => {
-          const grants = connectorGrantsFor(state().connectors, chatKey(project));
+          const remTask = reminderTask();
+          const grants = remGrants(remTask);
           const mineCap = state().connectors?.discord.mine_daily_cap ?? CONNECTOR_MINE_CAP_DEFAULT;
           const held = heldRels.has(canonicalRel(rel));
           const wants: { pic: string | null; vid: string | null; gif: string | null; doc: string | null } = { pic: null, vid: null, gif: null, doc: null };
@@ -2277,7 +2293,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           // hash is kept while the file is unchanged, as OUTBOX's list keeps it. Next version (the outbox's pictures and
           // videos): checked above, through the reader, never read in this process.
           (vid) => vid === wants.vid ? vgot : { error: "it could not be read" },
-          (page) => page === wants.gif ? gifGot : { error: "it could not be recorded" }, fileAnswer(wants, dgot));
+          (page) => page === wants.gif ? gifGot : { error: "it could not be recorded" }, fileAnswer(wants, dgot), remTake(remTask, rel));
         },
         ...(toolSet.tools.length ? {
           runTool: async (name: string, args: string) => {
@@ -3564,6 +3580,10 @@ export async function finishHeldOutbox(project: string, taskId: number, stop: st
   // a new file time, and goes out as usual.
   const stale = redirectedAt ? mine.filter((h) => h.at < redirectedAt).length : 0;
   if (root && (stop === "done_verified" || stop === "done_unverified")) {
+    // Prop: Set a reminder when asked: each reminder this task held is stored now, by the reply rule, from PROMPIT's record of
+    // it (never written into outbox/; releasePlan leaves them out). One that cannot be stored stays held for the operator.
+    const rem = await storeHeldReminders(project, taskId, mine, Math.max(since, redirectedAt));
+    if (rem.stored) propBroadcast();
     const { plan: planned, failed, superseded } = releasePlan(root, project, taskId, Math.max(since, redirectedAt));
     // Next version and review (A-F2): a reply naming a GIF or a file stays held while the courier is too old to know one (it would send the words alone).
     const courierNow = deployDirs().courier;
@@ -3974,6 +3994,10 @@ export function propStatus(): Record<string, unknown> {
       profile: r.st.profile ?? null,
       // v12.70: QUICK ANSWERS, for the switch on SETUP.
       quick: r.st.quick === true,
+      // Prop: Set a reminder when asked: the switch, the reminders for ACTIVE TASKS, and whether the courier's code can send one.
+      selfsched: r.st.selfsched === true,
+      reminders: (r.st.reminders ?? []).map((x) => ({ ...x, due_words: dueWords(x.due) })),
+      ...((r.st.reminders ?? []).some((x) => x.on) ? { reminders_courier: courierKnowsReminders(deployDirs().courier) } : {}),
       partner: r.st.partner ?? null,
       spentToday: keepsDay(r.st.spentDay, propToday()) ? r.st.spentToday : 0,
       remaining: propRemainingToday(r.st),

@@ -37,6 +37,7 @@ import { deployDirs, deployStatus, readCourierStatus, setConnectorResetHooks } f
 import { issuesPass, issuesEnqueue } from "./prompit_issues.ts";
 import { sandboxSelfTest } from "./prompit_sandbox.ts";
 import { outboxList, heldItems, connectorGrantsFor } from "./prompit_outbox.ts";
+import { remindersDue, reminderReceipts, nextDaily, dueWords } from "./prompit_reminders.ts";
 
 // v12.75: what a connector's RESET (prompit_deploy.ts) needs of the desk: the Props whose task from that connector is queued
 // or running (a reset would move its messages away under it), and Telegram's entries out of the record of commands run.
@@ -203,6 +204,9 @@ export function propSchedulerTick(): void {
       changed = true;
       queueDueSchedule(row.project, row.st, sch, now);
     }
+    // Prop: Set a reminder when asked: the reminders that are due, judged again and handed to the courier, on this same save.
+    try { if (remindersDue(row.project, row.st, deployDirs().courier, now)) changed = true; }
+    catch (e) { console.error(`[prompit] reminders: ${e}`); }
     if (changed) { void saveProp(row.project, row.st); }
   }
   propBroadcast();
@@ -247,6 +251,8 @@ export function hallCourierPass(roster: { project: string; st: PropState }[], no
   const changed = new Set<string>();
   const courier = deployDirs().courier;
   try { hallReceipts(courier); } catch (e) { console.error(`[prompit] hall receipts: ${e}`); }
+  // Prop: Set a reminder when asked: the courier's receipts for reminder sends, in each connector's out folder.
+  try { reminderReceipts(courier); } catch (e) { console.error(`[prompit] reminder receipts: ${e}`); }
   // v12.50: one set of what a command needs, for Discord's halls and for Telegram; only the words of a stop differ.
   const deps = (via: string): HallDeps => ({
     roster,
@@ -1312,6 +1318,60 @@ export async function propSetQuick(req: Request): Promise<Response> {
   }
   propBroadcast();
   return json({ ok: true, quick: body.on });
+}
+
+/** SELF-SCHEDULING on or off for one Prop (Prop: Set a reminder when asked), set the way QUICK ANSWERS is: only `true` is kept,
+ *  and each change is an audit line. Off, a reminder request is refused with the reason, the goal says nothing of it, and the
+ *  reminders already set are not sent (each is dropped, said, when it comes due). */
+export async function propSetSelfSched(req: Request): Promise<Response> {
+  const body = await req.json().catch(() => ({} as Record<string, unknown>));
+  const project = propProjectFrom(body);
+  const st = project ? loadProp(project) : null;
+  if (!project || !st) return json({ error: "no Prop for that project" }, 404);
+  if (typeof body.on !== "boolean") return json({ error: "on is true or false" }, 400);
+  const was = st.selfsched === true;
+  if (body.on) st.selfsched = true; else delete st.selfsched;
+  { const bad = await savedOrAnswer(project, st); if (bad) return bad; }
+  if (was !== body.on) loopAudit(project, "butler-selfsched", body.on ? "self-scheduling switched on" : "self-scheduling switched off");
+  propBroadcast();
+  return json({ ok: true, selfsched: body.on });
+}
+
+/** A reminder's ON/OFF in ACTIVE TASKS. A daily one switched back on is next due from now; a one-time one keeps its time, and
+ *  goes at the next pass, marked late, when that has passed. */
+export async function propToggleReminder(req: Request): Promise<Response> {
+  const body = await req.json().catch(() => ({} as Record<string, unknown>));
+  const project = propProjectFrom(body);
+  const st = project ? loadProp(project) : null;
+  if (!project || !st) return json({ error: "no Prop for that project" }, 404);
+  const r = (st.reminders ?? []).find((x) => x.id === Number(body.id));
+  if (!r) return json({ error: "no such reminder" }, 404);
+  r.on = !r.on;
+  if (r.on && r.daily) r.due = nextDaily(r.daily, Date.now());
+  // Switched off, a send that waits for approval in OUTBOX goes with it.
+  const waited = !r.on && r.waiting !== undefined;
+  if (!r.on) delete r.waiting;
+  { const bad = await savedOrAnswer(project, st); if (bad) return bad; }
+  loopAudit(project, "butler-reminder", `#${r.id} for ${r.person_name} ${r.on ? `switched on, due ${dueWords(r.due)}` : "switched off"}`);
+  propBroadcast();
+  if (waited) broadcast({ event: "OUTBOX_CHANGED", project });
+  return json({ ok: true, reminder: r });
+}
+
+/** A reminder's x in ACTIVE TASKS: removed, a send that waits for approval with it. */
+export async function propDropReminder(req: Request): Promise<Response> {
+  const body = await req.json().catch(() => ({} as Record<string, unknown>));
+  const project = propProjectFrom(body);
+  const st = project ? loadProp(project) : null;
+  if (!project || !st) return json({ error: "no Prop for that project" }, 404);
+  const r = (st.reminders ?? []).find((x) => x.id === Number(body.id));
+  if (!r) return json({ error: "no such reminder" }, 404);
+  st.reminders = (st.reminders ?? []).filter((x) => x !== r);
+  { const bad = await savedOrAnswer(project, st); if (bad) return bad; }
+  loopAudit(project, "reminder-dropped", `#${r.id} for ${r.person_name}: removed by the operator`);
+  propBroadcast();
+  broadcast({ event: "OUTBOX_CHANGED", project });
+  return json({ ok: true });
 }
 
 export async function propAddSchedule(req: Request): Promise<Response> {

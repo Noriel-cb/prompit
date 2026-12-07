@@ -17,7 +17,7 @@ import { APP_HOSTS, PAGE_SCRIPTS } from "./prompit_config.ts";
 import { serveStylesheet, serveAsset, serveIndex, serveTokenGate, LOGO_CSP } from "./prompit_assets.ts";
 import { getConfig, getProjects, addProject, outboxListRoute, outboxDecideEndpoint, outboxImageEndpoint, outboxVideoEndpoint, outboxFileEndpoint, openProject, closeProject, removeProject, fsList, workspaceTree, readFileEndpoint, writeFileEndpoint, readPrompitEndpoint, writePrompitEndpoint, termAttachEndpoint } from "./prompit_projects.ts";
 import { chatsHomeEndpoint } from "./prompit_chats.ts";
-import { propCreate, propRename, propRemove, propPartnerEndpoint, propAddTask, propDropTask, propStopEndpoint, propForgetTask, propClearTasks, stopEverythingEndpoint, propSetCeiling, propSetQuick, propSetWatch, propAddSchedule, propToggleSchedule, profilesListEndpoint, profilesSaveEndpoint, profilesDropEndpoint, propDropSchedule, propTasksEndpoint, propTaskEndpoint, propThinkingEndpoint, reportGetEndpoint, reportSetEndpoint, readyStatusEndpoint, readyStartEndpoint, readyStopEndpoint, propIssuesWake } from "./prompit_propdesk.ts";
+import { propCreate, propRename, propRemove, propPartnerEndpoint, propAddTask, propDropTask, propStopEndpoint, propForgetTask, propClearTasks, stopEverythingEndpoint, propSetCeiling, propSetQuick, propSetSelfSched, propToggleReminder, propDropReminder, propSetWatch, propAddSchedule, propToggleSchedule, profilesListEndpoint, profilesSaveEndpoint, profilesDropEndpoint, propDropSchedule, propTasksEndpoint, propTaskEndpoint, propThinkingEndpoint, reportGetEndpoint, reportSetEndpoint, readyStatusEndpoint, readyStartEndpoint, readyStopEndpoint, propIssuesWake } from "./prompit_propdesk.ts";
 import { loopAuditClearEndpoint, loopAuditEndpoint, loopAuditVerifyEndpoint, alertsEndpoint, snapshotsListEndpoint, snapshotDiffEndpoint, snapshotRestoreEndpoint, snapshotClearEndpoint, workspaceDeleteEndpoint, getChatEndpoint, sessionsListEndpoint, sessionCostEndpoint, sessionNewEndpoint, sessionOpenEndpoint, sessionRenameEndpoint, chatTitleEndpoint, sessionDeleteEndpoint, chatExportEndpoint, creditsEndpoint, skillsListEndpoint, skillSaveEndpoint, skillDeleteEndpoint, skillRenameEndpoint, skillsRevealEndpoint, samplingEndpoint, prefsGetEndpoint, prefsPostEndpoint, llamaStartEndpoint, llamaStopEndpoint, llamaRestartEndpoint, imageStatusEndpoint, imageSettingsEndpoint, videoStatusEndpoint, videoSettingsEndpoint, audioStatusEndpoint, audioSettingsEndpoint, audioTranscribeEndpoint, audioDictateEndpoint, audioSpeakEndpoint, audioSpeakFileEndpoint, decisionStatusEndpoint, decisionSettingsEndpoint, decisionStartEndpoint, decisionStopEndpoint, embedStatusEndpoint, embedSettingsEndpoint, embedIndexEndpoint, embedSearchEndpoint } from "./prompit_api.ts";
 import { roundTo1024, stateReadOnlyNotice } from "./prompit_state.ts";
 import { imageCardHeld, imageStatus } from "./prompit_imagegen.ts";
@@ -318,6 +318,10 @@ export function handler(req: Request): Response | Promise<Response> {
     if (pathname === "/api/butler/ceiling" && method === "POST") return propSetCeiling(req);
     // v12.70: QUICK ANSWERS, per Prop.
     if (pathname === "/api/butler/quick" && method === "POST") return propSetQuick(req);
+    // Prop: Set a reminder when asked: SELF-SCHEDULING per Prop, and a reminder's ON/OFF and x in ACTIVE TASKS.
+    if (pathname === "/api/butler/selfsched" && method === "POST") return propSetSelfSched(req);
+    if (pathname === "/api/butler/reminder/toggle" && method === "POST") return propToggleReminder(req);
+    if (pathname === "/api/butler/reminder/drop" && method === "POST") return propDropReminder(req);
     if (pathname === "/api/butler/watch" && method === "POST") return propSetWatch(req);
     if (pathname === "/api/butler/schedule" && method === "POST") return propAddSchedule(req);
     if (pathname === "/api/butler/schedule/toggle" && method === "POST") return propToggleSchedule(req);
