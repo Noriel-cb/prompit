@@ -555,6 +555,25 @@
             <option value="2" selected>2 (default)</option>
           </select>
         </div>
+        <div class="g">
+          <span class="mb"><span class="lbl">PEP COMPACT AT</span>
+            <span class="hw"><button class="q" onclick="toggleHelp(event)">?</button><span class="pop">
+              <h4>PEP COMPACT AT</h4><span class="tag instant">APPLIES TO YOUR NEXT MESSAGE</span>
+              <p>How full Pep's context gets before older turns are summarised.</p>
+              <p>At that point the model writes one summary of the older turns. The summary and the newest turns are sent from then on. The full chat stays on screen and on disk.</p>
+              <p><b>Auto</b> is the default: it compacts only when the chat no longer fits. A lower share compacts sooner: shorter prompts and faster replies, with more summaries.</p>
+              <p>Pump and Props are not affected. They use HANDOFF AT. With a cloud provider it always works as Auto.</p>
+            </span></span>
+          </span>
+          <select id="pepcompact" onchange="onSampling().catch(oops)">
+            <option value="0" selected>Auto</option>
+            <option value="90">90%</option>
+            <option value="80">80%</option>
+            <option value="70">70%</option>
+            <option value="60">60%</option>
+            <option value="50">50%</option>
+          </select>
+        </div>
       </div>
     </div>
 

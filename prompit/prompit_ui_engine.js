@@ -278,6 +278,8 @@ async function onSampling() {
     auto_view_render: $("renderview").value === "1",
     // Next version, CRITICAL PASSES: no `|| 2` here, which would send 0 as 2. The server clamps (sanitizeSampling).
     critical_passes: parseInt($("critpass").value, 10),
+    // Next version, PEP COMPACT AT: no `|| ...` either: Auto is 0 and stays 0. The server takes only its six values.
+    pep_compact_at: parseInt($("pepcompact").value, 10),
     sampling_auto: samplingAuto,
     max_tokens: sliderTokens("maxreply"),
   }).catch(oops);
@@ -291,7 +293,7 @@ let samplingAuto = true;
 
 /* The SAMPLING controls as the page shows them (next version). init reads them before and after /api/llama/status is on its way,
    and its restore leaves alone any the operator changed in between; samplingRestored is false until then. */
-const SAMPLING_BOXES = ["temp", "topp", "topk", "presence", "dry", "think", "reserve", "plancap", "renderview", "critpass"];
+const SAMPLING_BOXES = ["temp", "topp", "topk", "presence", "dry", "think", "reserve", "plancap", "renderview", "critpass", "pepcompact"];
 let samplingRestored = false;
 function samplingNow() {
   const o = { auto: samplingAuto, maxreply: sliderTokens("maxreply") };
@@ -302,12 +304,12 @@ function samplingNow() {
 function samplingMoved(a, b) { return Object.keys(a).filter((k) => a[k] !== b[k]); }
 
 /* Next version: HOW PROMPIT WORKS WITH IT, the one group of the TXT page that folds. It starts folded; the operator's own fold
-   or unfold is kept in the UI prefs (engine_how_open). Folded, its header names each of its four that is not at its
+   or unfold is kept in the UI prefs (engine_how_open). Folded, its header names each of its five that is not at its
    default, so a changed value is never hidden without a word. */
 let engineHowOpen = false;
-/** The group's four, with the label its header names and each one's default, the server's too: "0" for the first three
- *  (Auto, Full, Off), "2" for CRITICAL PASSES (next version). */
-const ENGINE_HOW = [["reserve", "WRITE RESERVE", "0"], ["plancap", "PLAN STEP THINKING", "0"], ["renderview", "SHOW RENDERS", "0"], ["critpass", "CRITICAL PASSES", "2"]];
+/** The group's five, with the label its header names and each one's default, the server's too: "0" for the first three
+ *  (Auto, Full, Off), "2" for CRITICAL PASSES (next version), "0" (Auto) for PEP COMPACT AT (next version). */
+const ENGINE_HOW = [["reserve", "WRITE RESERVE", "0"], ["plancap", "PLAN STEP THINKING", "0"], ["renderview", "SHOW RENDERS", "0"], ["critpass", "CRITICAL PASSES", "2"], ["pepcompact", "PEP COMPACT AT", "0"]];
 /** Fold or unfold the group: no argument is the operator's press (saved), a boolean is the saved choice put back. */
 function foldEngineHow(open) {
   const byOperator = typeof open !== "boolean";
@@ -318,7 +320,7 @@ function foldEngineHow(open) {
   if (byOperator) saveUiPrefs({ engine_how_open: engineHowOpen });
   paintEngineHowSet();
 }
-/** The folded header's words: which of the four is not at its default. Text only; nothing when open or all at default. */
+/** The folded header's words: which of the five is not at its default. Text only; nothing when open or all at default. */
 function paintEngineHowSet() {
   const el = $("esec-how-set");
   if (!el) return;

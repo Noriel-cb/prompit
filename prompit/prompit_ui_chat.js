@@ -525,7 +525,8 @@ function buildHandoff(spec) {
   mark.className = "foldmark";
   mark.textContent = "▾";
   tag.appendChild(mark);
-  tag.appendChild(document.createTextNode("HANDOFF NOTE"));
+  // Next version, PEP COMPACT AT: a compaction note's card is this card under its own title (spec.label).
+  tag.appendChild(document.createTextNode(spec.label || "HANDOFF NOTE"));
   const sum = document.createElement("span");
   sum.className = "blocksum";
   tag.appendChild(sum);
@@ -2128,7 +2129,8 @@ function chatTopLine(t) {
 function turnEl(t, i, fresh) {
   const msg = t.messages[i], seq = msgSeq(t, i);
   let turn;
-  if (msg.role === "system") {
+  if (msg.role === "system" || (msg.role === "note" && msg.compact)) {
+    // Next version, PEP COMPACT AT: a compaction note is drawn as the HANDOFF NOTE card is, in a PROMPIT turn (sysTurnEl).
     turn = sysTurnEl(t, msg, i, fresh ? i : Number.MAX_SAFE_INTEGER).turn;
   } else if (msg.role === "note") {
     // PROMPIT's PERSISTENT voice: stored in the transcript server-side, so
@@ -2227,8 +2229,13 @@ function sysTurnEl(t, msg, i, freshFrom) {
   body.dataset.foldkey = activeId + "#" + seq;
   // Next version: a handoff note PROMPIT wrote itself is a folded HANDOFF NOTE card in place of the line, in this same
   // turn; its summary is the line's words. Every other line is drawn as before.
+  const compact = msg.role === "note" && msg.compact ? msg.compact : null;
   if (msg.handoff) body.appendChild(buildHandoff({ kind: "handoff", id: "h", key: body.dataset.foldkey + ":h",
     text: handoffListText(msg.handoff), sum: String(msg.handoff.sum || msg.content), streaming: false, mech: true }));
+  // Next version, PEP COMPACT AT: the note of a compaction, one folded card titled by its count, opening to the summary
+  // as plain text (textContent, in patchHandoff).
+  else if (compact) body.appendChild(buildHandoff({ kind: "handoff", id: "h", key: body.dataset.foldkey + ":h",
+    label: "Compacted: " + compact.turns + " earlier turn(s)", text: String(compact.summary), sum: "", streaming: false, mech: true }));
   else renderBody(body, msg.content, false, "");
   if (card) { if (pgHeadAt(t, i)) turn.appendChild(pgBar(turn, msg)); }
   else if (!contiguous) turn.appendChild(who);
@@ -2246,7 +2253,13 @@ function sysTurnEl(t, msg, i, freshFrom) {
    exported or audited changes, and no field is added to a message. */
 /** Whether message `m` folds into one of PROMPIT's cards: its own line (an error too; not a HANDOFF NOTE card) or a saved
  *  note. */
-function pgFolds(m) { return !!m && ((m.role === "system" && !m.handoff) || m.role === "note"); }
+function pgFolds(m) { return !!m && ((m.role === "system" && !m.handoff) || (m.role === "note" && !m.compact)); }
+/** Next version, PEP COMPACT AT: a note's compaction record when it is one ({ summary, turns }), else null. Data from the
+ *  server: only a text summary and a whole count from 1 are taken (the live event's note is checked with it). */
+function pepCompactOf(m) {
+  const c = m && m.role === "note" ? m.compact : null;
+  return c && typeof c.summary === "string" && c.summary && Number.isSafeInteger(c.turns) && c.turns >= 1 ? c : null;
+}
 /** Whether message `i` of `t` starts a card: the message before it does not fold into one, or folds into the other
  *  colour's (an error's card is red, every other green). */
 function pgHeadAt(t, i) { return !(i > 0 && pgFolds(t.messages[i - 1]) && !!t.messages[i - 1].err === !!t.messages[i].err); }

@@ -882,6 +882,12 @@ function wholePasses(v: unknown): number | null {
   return typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= LOOP_MAX_REVIEW_ROUNDS ? v : null;
 }
 
+/** Next version, PEP COMPACT AT as stored: 50, 60, 70, 80 or 90 (a share of the context), else 0 (Auto). The same list
+ *  as prompit_pep.ts's PEP_COMPACT_SHARES; a test holds the two equal. */
+function compactShare(v: unknown): number {
+  return typeof v === "number" && [50, 60, 70, 80, 90].includes(v) ? v : 0;
+}
+
 /**
  * One clamp, used by the endpoint AND by the restore-from-disk path.
  *
@@ -930,6 +936,9 @@ export function sanitizeSampling(raw: unknown, base: SamplingPrefs): SamplingPre
     // LOOP_MAX_REVIEW_ROUNDS is taken; anything else (absent, out of range, a fraction, a string, null, a boolean) reads
     // as the base's value, and the cap when the base has none, so no value can raise the loop's own cap.
     critical_passes: wholePasses(r.critical_passes) ?? wholePasses(base.critical_passes) ?? LOOP_MAX_REVIEW_ROUNDS,
+    // Next version, PEP COMPACT AT: never put in a request body either; Pep reads it (prompit_run.ts). Only 0, 50, 60, 70, 80
+    // and 90 are taken; anything else reads as 0, Auto.
+    pep_compact_at: compactShare(r.pep_compact_at),
     reasoning_effort: readEffort(r, base.reasoning_effort),
     // Clamped to the same ceiling the UI offers, then snapped to a whole 1024
     // block — the allocation the engine makes anyway.

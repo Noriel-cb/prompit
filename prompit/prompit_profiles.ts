@@ -78,7 +78,8 @@ export function sanitizeProfile(raw: unknown): EngineProfile | null {
   // is sanitised again at each one) and the profile SAVE and DROP baked the dials into every other profile when they
   // wrote the list back. Absent is the default now, as absent is auto for the load mode above. (ctx, ngl, threads and
   // flash attention are not treated so: sanitizeOpts fills every one when a profile is SAVED, so a stored profile has them.)
-  const s = sanitizeSampling(o.sampling, SAMPLING_DEFAULTS);
+  // Next version: PEP COMPACT AT is Pep's alone, so a profile never carries it.
+  const { pep_compact_at: _pepOnly, ...s } = sanitizeSampling(o.sampling, SAMPLING_DEFAULTS);
   const b = (o.budget && typeof o.budget === "object") ? o.budget as Record<string, unknown> : {};
   return {
     name, engine,

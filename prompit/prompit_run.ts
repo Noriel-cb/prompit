@@ -16,7 +16,7 @@ import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedP
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
 import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
 import { claimProjectRun, ownsProjectRun, releaseProjectRun, runningProjects, projectRunHeld, projectRuns, readyHeld } from "./prompit_runs.ts";
-import { chatGeneration, type ChatMsg, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures } from "./prompit_chats.ts";
+import { chatGeneration, type ChatMsg, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures, chatForPage } from "./prompit_chats.ts";
 import { readPrompit, rulesBlockForModel, modelViewOf, scriptFenceFor, rulesCopyRefusal, parseEnforce, parseDoneChecks, parseTestScript, hasPrompitSection, canaryRefusal, denyWriteRefusal, persistenceRefusal, enforceRefusal, denyReadRefusal, denyReadChangeRefusal, FencedMoves, evaluateDone, projectRulesPath, type EnforceRules, unrunTestsIn, testsRunIn } from "./prompit_rules.ts";
 import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol } from "./prompit_protocol.ts";
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
@@ -41,7 +41,7 @@ import { type ScriptReadFence, relInsideRoot, scriptDenyList, denySpellings } fr
 import { renderRepoMap, LOOP_MAP_CHARS } from "./prompit_outline.ts";
 import { fromBase64 } from "./prompit_terminals.ts";
 import { THINK_BUF_FLUSH_BYTES, appendThinking, THINK_LOG_FILE } from "./prompit_thinking.ts";
-import { writePepFiles, pepTranscript, pepTurnFigures, type PepVerdict } from "./prompit_pep.ts";
+import { writePepFiles, pepTranscript, pepTurnFigures, type PepVerdict, pepCompactPlan, pepCompactPoint, pepSummaryCap, pepAcceptSummary, pepCompactNote, PEP_SUMMARY_REFUSALS } from "./prompit_pep.ts";
 import { redactSecrets, secretHoldBack } from "./prompit_secrets.ts";
 import { engineMatches, ProfileRefused, taskNeedsSwitch, pickWithProfiles, engineProfiles, effectiveProfileName, profileByName, profileRunFields, imageProfileForModels, videoProfileForModels } from "./prompit_profiles.ts";
 import { loadProp, schedInFlight, type PropState, type PropTask, type TaskReply, avatarById, sanitizeInk, ceilingWords } from "./prompit_propstate.ts";
@@ -1052,14 +1052,20 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         payload: `Your PROMPIT.md and the protocol take up most of a ${modelContextTokens()}-token context, so almost no conversation fits. Raise CTX in the model bar, or shorten PROMPIT.md.`,
       });
     }
-    const fullTurn: ChatMsg[] = [...history, userMsg];
+    // Next version, PEP COMPACT AT: `let`, because a compaction puts its note into it before the first request.
+    let fullTurn: ChatMsg[] = [...history, userMsg];
     transcriptToSave = fullTurn;
     // Next version: Pep's copy holds one copy of each file and drops its oldest turns in blocks (pepTranscript). A loop
     // cycle does not send this array at all (it opens from the mission and the handoff), and keeps today's.
     const pepSend = mode === "loop" ? null : pepTranscript(fullTurn, budget);
     let messages: ChatMsg[] = pepSend ? pepSend.messages : normalizeTranscript(fullTurn, budget);
+    // Next version, PEP COMPACT AT: the compaction this message calls for, worked out once, before its first request, or
+    // null. The point is the operator's share of the context, or today's room for Auto, a cloud provider and an unknown
+    // context. Pump and Props never get here.
+    const compactPlan = pepSend ? pepCompactPlan(fullTurn, budget, pepCompactPoint(budget, isLocal ? samp.pep_compact_at ?? 0 : 0, isLocal ? modelContextTokens() : 0, systemContent.length)) : null;
     // Next version: said only when turns were dropped, with their number. A file sent as one line is not a dropped turn.
-    if (pepSend && pepSend.dropped) {
+    // PEP COMPACT AT: not when a compaction is to be tried; its own NOTICE says what became of the older turns.
+    if (pepSend && pepSend.dropped && !compactPlan) {
       emit({ event: "NOTICE", payload: `${pepSend.dropped} older turn(s) were not sent to the model this time, they did not fit its context window. They are still saved.` });
     }
     // Next version: this Pep message's budget figures, KEPT with its turn (pepTurnFigures), from the arithmetic the request
@@ -2904,6 +2910,67 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         }
         return outputBuffer.join("");
       };
+      // --- next version, PEP COMPACT AT: the chat is compacted before the message is answered -------------------------
+      //
+      // One request: the turns before the cut as they were last sent, then PROMPIT's ask. Its reply is TEXT ONLY: it is
+      // never parsed for actions, so nothing in it is written, run or counted. Kept (pepAcceptSummary), it goes on a note
+      // before the first turn kept, and the copy is made again from there. Any failure leaves the chat as it was and the
+      // message goes on with today's drop; a stop ends the message as any stop does.
+      if (compactPlan && pepSend) {
+        emit({ event: "SHELL_OUTPUT", payload: `● compacting the chat: summarising ${compactPlan.turns} older turn(s)`, is_error: false });
+        const capAt = pepSummaryCap(isLocal ? modelContextTokens() : 0);
+        let failed: string | null = null;
+        let summary = "";
+        if (requestBudget(systemContent, compactPlan.request, isLocal, false, samp, "reduced", capAt).budget.limitedBy === "floor") {
+          failed = PEP_SUMMARY_REFUSALS.room;
+        } else {
+          const out: string[] = [];
+          try {
+            // Its last turn holds only the ask: the cap goes to the engine, the budget note is not added to it.
+            for await (const delta of streamModel(compactPlan.request, undefined, "reduced", { replyCapAt: capAt, figuresKept: true })) {
+              // Its thinking is counted with the message's figures and taken off; nothing of it is shown as a reply.
+              if (delta.kind === "think") { thinkChars += delta.d.length; continue; }
+              if (delta.kind === "retag") { out.length = 0; continue; }
+              out.push(delta.d);
+            }
+          } catch {
+            failed = PEP_SUMMARY_REFUSALS.engine;
+          }
+          // A stop ends the whole message, as on any request: the outer catch stays silent and nothing is stored.
+          if (controller.signal.aborted) throw new DOMException("stopped while compacting", "AbortError");
+          if (!failed) {
+            const v = pepAcceptSummary(out.join(""), finish.reason === "length" || finish.reason === "max_tokens", parseEnforce(projectRules));
+            if (v.ok) summary = v.summary; else failed = v.why;
+          }
+        }
+        if (!failed) {
+          const note = pepCompactNote({ summary, turns: compactPlan.turns, files: compactPlan.files }, Date.now());
+          fullTurn = [...fullTurn.slice(0, compactPlan.at), note, ...fullTurn.slice(compactPlan.at)];
+          transcriptToSave = fullTurn;
+          const again = pepTranscript(fullTurn, budget);
+          messages = again.messages;
+          // The figures are worked out again for the copy the compaction leaves, as above, from the same arithmetic.
+          delete userMsg.figures;
+          if (userMsg.content.trim()) {
+            const kept = pepTurnFigures(messages, (msgs) => {
+              const r = requestBudget(systemContent, msgs, isLocal, false, samp, "full");
+              return r.think ? stepFigures(r.budget.cap, r.think.budget) : "";
+            });
+            if (kept.figures) { userMsg.figures = kept.figures; messages = kept.messages; }
+          }
+          // The page draws the card at the cut now (counted in operator messages back from this one); a reload draws it
+          // from the saved note.
+          emit({ event: "PEP_COMPACTED", payload: { back: compactPlan.back, note: chatForPage([note])[0] } });
+          emit({ event: "NOTICE", payload: `${compactPlan.turns} older turn(s) are now sent to the model as a summary. They are still saved.` });
+          if (again.dropped) {
+            emit({ event: "NOTICE", payload: `${again.dropped} older turn(s) were not sent to the model this time, they did not fit its context window. They are still saved.` });
+          }
+        } else {
+          emit({ event: "NOTICE", payload: pepSend.dropped
+            ? `The older turns could not be summarised (${failed}), so ${pepSend.dropped} of them were not sent this time. They are still saved.`
+            : `The older turns could not be summarised (${failed}), so the whole chat was sent this time.` });
+        }
+      }
       let answer = await pepRequest(messages, "full");
       iterations = 1;
 

@@ -327,6 +327,8 @@ export const SAMPLING_DEFAULTS: Readonly<SamplingPrefs> = Object.freeze({
   sampling_auto: true,
   // Next version: CRITICAL PASSES, 2, which is what every run was allowed before the setting existed.
   critical_passes: 2,
+  // Next version: PEP COMPACT AT, Auto.
+  pep_compact_at: 0,
   max_tokens: DEFAULT_LOCAL_REPLY_TOKENS,
 } as SamplingPrefs);
 
