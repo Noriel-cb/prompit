@@ -1420,7 +1420,7 @@ brighter green than the teal accent, which would read as black. Only PROMPIT's o
 are coloured: a dot in a model's reply, in your message, in a file, in the terminal, or inside
 a name, a subject or a reason that the page puts into a line stays plain, and a CUT OFF note,
 which quotes your request, keeps its dots plain. One exception: a line that arrives from
-PROMPIT's server already written (a LOOP METRICS or ENGINE note, a HANDOFF NOTE's summary) is drawn as
+PROMPIT's server already written (a LOOP METRICS or ENGINE note) is drawn as
 one line, so a name inside it that itself holds " · " shows that dot green too. It is still
 plain text. Copied and saved text is unchanged (the
 dot is still one character). Hover text, dropdown options, PROMPIT's own lines drawn like a
@@ -2668,10 +2668,9 @@ twice (`video-failed`), and if the text model did not come back after a video
 ### Recording a page as a video or a picture (next version)
 
 A model can make a video or a picture without any video or image model: it writes a page in
-the project, and PROMPIT records it. Under **VDO** in the engine settings, tick **Pump and Prop
-may record pages**. It is off on every install, needs no video model, no GPU and no download,
-and works wherever the render works (a Chrome, Edge or Chromium is found). Each change is in
-the audit log (`video-settings`), and turning it on raises an alert (`record-tool`).
+the project, and PROMPIT records it. It is built into Pump and Props: there is nothing to tick.
+It needs no video model, no GPU and no download, and works wherever the render works (a Chrome,
+Edge or Chromium is found) and the browser can encode.
 
 **What the model writes.**
 
@@ -2690,8 +2689,9 @@ to 20 seconds (5 when left out) at 24 frames a second, or 12 with `fps: 12`. `pa
 read under the same rules and cut where the video ends; the video has no other sound, and
 nothing the page plays is recorded. A picture shows the page at its 4th second, or at `at: 2s`
 (0 to 20). One recording a step; 4 videos and 12 pictures a run. A model that takes native
-tool calls gets the same as `record_page`. A model is told of it in the task's opening, only
-while it is offered.
+tool calls gets the same as `record_page`. A model is told of it in the task's opening in a
+short note, only while it is offered; a record block that leaves out its `page:` line, or is
+wrong in another way, is answered with the full form (sizes, lengths, sound, fps, at).
 
 **How it is made.** PROMPIT loads the page once for each frame, behind the same walls as a
 render (no network, the project's read rules, the memory limit), at that frame's page time,
@@ -2710,10 +2710,10 @@ things by `performance.now()` or by timers records smoothly. Animation-frame loo
 few times per load, and CSS animations recorded unevenly on some systems (see the GIF of a
 page under 9f), so a page that counts frames instead of reading the clock hardly moves.
 
-**When it is not offered.** Once a PROMPIT start, on the first run with the tick on, PROMPIT
-asks the browser to encode two small frames of its own. If it cannot, no run is offered the
-verb, the reason is one line in the Shell pane and one audit line (`record-selftest`), and
-a record block is refused with the tick's name.
+**When it is not offered.** Once a PROMPIT start, on the first Pump or Prop run, PROMPIT asks
+the browser to encode two small frames of its own. If it cannot, no run is offered the verb,
+the reason is one line in the Shell pane and one audit line (`record-selftest`), and a record
+block is refused, saying this machine's browser cannot render or encode.
 
 **Sending one.** A recorded `.webm` is a video and a recorded `.png` a picture: a Prop sends
 them as any video or picture, under each connector's switches, and a video always waits for
@@ -5349,12 +5349,14 @@ before something else in the reply, an action line for one, folds into a card th
 the reply, not reasoning, and the fold is for reading only: what the model wrote, what PROMPIT acts on, stores and copies
 are unchanged. A Pep answer is drawn in full, as before.
 
-**A handoff note folds into a HANDOFF NOTE card** (next version). The note a cycle ends with (`## DONE`, `## NEXT`,
-`## LEARNED`, `## BLOCKED`) is drawn as one folded card, `▾ HANDOFF NOTE 4 done · 5 next · 1 learned`; click it to read
-the note from its top. The `handoff from cycle N` line still follows it. It is known by its shape, so any reply with no
+**A handoff note folds into one card** (next version). The note a cycle ends with (`## DONE`, `## NEXT`,
+`## LEARNED`, `## BLOCKED`) is drawn as one folded card titled as the **Compacted** card is, `▾ Handoff note: 4 done,
+5 next, 1 learned` (only `Handoff note` while it is still arriving, or when it counts nothing); click it to read the note
+from its top. A reply that is the note and nothing else is drawn as the Compacted card's turn is, under PROMPIT's label; a
+reply that holds the note beside anything else keeps it where it is. The `handoff from cycle N` line still follows it. It is known by its shape, so any reply with no
 code block whose first line is one of those four headings folds the same way, a Pep answer included; nothing in it is
-lost. When PROMPIT writes the note itself, its card stands in PROMPIT's turn, PROMPIT in red, in place of that line, with the
-line's words beside the label and PROMPIT's lists inside. Like the line, that card is not saved, so a reloaded chat shows
+lost. When PROMPIT writes the note itself, its card stands in PROMPIT's turn, PROMPIT in red, in place of that line, titled the
+same way from PROMPIT's lists, which are inside. Like the line, that card is not saved, so a reloaded chat shows
 neither. Drawing only: what the model wrote, what PROMPIT keeps and what it sends are unchanged.
 
 **PROMPIT's own notes fold into one slim line** (next version). PROMPIT's notices, and the summary and notes it adds when a

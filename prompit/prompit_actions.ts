@@ -908,7 +908,7 @@ export interface ActionPlan {
   badVideos: string[];
   /** `record:<path.webm|path.png> [WxH] [Ns]` (next version, "Pump: Record a page as a video"): pages for PROMPIT to
    *  record, with `page:`, `sound:`, `fps:` and `at:` lines in the body. Parsed in every mode so the count is honest;
-   *  recorded only where the operator lets models record pages. Every part is as written, judged by judgeRecordAsk. */
+   *  recorded only where the browser can render and encode. Every part is as written, judged by judgeRecordAsk. */
   records: RecordRequest[];
   /** Record blocks with no path on the fence line, kept so the model can be told. */
   badRecords: string[];
@@ -979,8 +979,13 @@ export interface RecordRequest {
   stray?: string;
 }
 
-/** The form a refused record block is shown (next version). */
-export const RECORD_FORM = "```record:clips/chart.webm 1280x720 8s, a line page: charts/sales.html below it, then close the fence";
+/** The full form a refused or malformed record block is answered with (next version): everything the short PAGE
+ *  RECORDINGS note leaves out. Its numbers are prompit_pagevideo.ts's (RECORD_SIZES, the seconds, RECORD_FPS, the counts
+ *  per run), held equal to them by a test: this module sits below that one and imports nothing from it. */
+export const RECORD_FORM = "```record:clips/chart.webm 1280x720 8s, a line page: charts/sales.html below it, then close the fence. " +
+  ".webm is a video, .png a picture. Sizes: 1280x720 (the default), 640x360, 720x1280, 360x640. Length: 1 to 20 seconds " +
+  "(default 5). Optional lines: sound: clips/voice.wav (a .wav in the project, for a video), fps: 12 or 24 (default 24), " +
+  "and for a picture at: 2s (a page time from 0 to 20 seconds). At most 4 videos and 12 pictures a run";
 
 /** Next version: the lists of an ActionPlan that hold items, each with its block lines (ActionPlan.at). */
 export type PlanAtKind = "files" | "continues" | "labelledFiles" | "patches" | "badPatches" | "searches" | "meanings" | "runs" |

@@ -514,8 +514,9 @@ function patchNotes(box, spec) {
 
 /* ----------------------------- handoff note ----------------------------- */
 /** Next version: a reply that is a handoff note (renderBody, handoffNoteOf), folded. The THINKING card's structure,
- *  classes and fold, labelled HANDOFF NOTE, its counts as the summary and the note as plain text; `handoff` is the one
- *  class that differs. Opened, it reads from its first line (no jump to the end, unlike THINKING). */
+ *  classes and fold, and the note as plain text; `handoff` is the one class that differs. Opened, it reads from its first
+ *  line (no jump to the end, unlike THINKING). Pump: Handoff note drawn like the Compacted card: titled as the Compacted
+ *  card is, one line in the title's own style ("Handoff note: 2 done, 1 next"), with no separate summary (spec.label). */
 function buildHandoff(spec) {
   const box = document.createElement("div");
   box.className = "think handoff";
@@ -526,7 +527,8 @@ function buildHandoff(spec) {
   mark.textContent = "▾";
   tag.appendChild(mark);
   // Next version, PEP COMPACT AT: a compaction note's card is this card under its own title (spec.label).
-  tag.appendChild(document.createTextNode(spec.label || "HANDOFF NOTE"));
+  const label = document.createTextNode(spec.label || "Handoff note");
+  tag.appendChild(label);
   const sum = document.createElement("span");
   sum.className = "blocksum";
   tag.appendChild(sum);
@@ -534,7 +536,7 @@ function buildHandoff(spec) {
   const body = document.createElement("div");
   box.appendChild(body);
   bindFold(tag, box, spec.key);
-  box.__tag = tag; box.__sum = sum; box.__body = body;
+  box.__tag = tag; box.__sum = sum; box.__body = body; box.__label = label;
   patchHandoff(box, spec);
   return box;
 }
@@ -542,6 +544,10 @@ function patchHandoff(box, spec) {
   box.classList.toggle("live", !!spec.streaming);
   box.classList.toggle("mech", !!spec.mech);
   applyFoldDefault(box, spec.key, spec.streaming);
+  // Pump: Handoff note drawn like the Compacted card: a note still arriving is titled "Handoff note", and its counts join
+  // the title once it is complete, on the same card.
+  const label = spec.label || "Handoff note";
+  if (box.__label.textContent !== label) box.__label.textContent = label;
   if (box.__sumText !== spec.sum) { sepText(box.__sum, spec.sum); box.__sumText = spec.sum; }
   if (box.__text !== spec.text) { box.__body.textContent = spec.text; box.__text = spec.text; }
   box.__tag.title = "Click to " + (box.classList.contains("fold") ? "expand" : "collapse");
@@ -553,6 +559,17 @@ function handoffListText(h) {
   return [["DONE", h.done], ["NEXT", h.next], ["LEARNED", h.learned], ["BLOCKED", h.blocked]]
     .filter(([, l]) => Array.isArray(l) && l.length)
     .map(([name, l]) => name + "\n" + l.map((x) => "- " + x).join("\n")).join("\n\n");
+}
+
+/** Pump: Handoff note drawn like the Compacted card: the title of a note PROMPIT wrote itself (sysLine's `handoff`), its
+ *  lists' counts that are not zero in the note's order, DONE's as the run's (its carried first item, DONE_EARLIER_RE's
+ *  words, stands for the items it no longer lists). */
+function handoffTitleOf(h) {
+  const n = (l) => (Array.isArray(l) ? l.length : 0);
+  const more = Array.isArray(h.done) ? /^\(and (\d+) earlier item\(s\) done, not listed\)$/.exec(String(h.done[0] || "")) : null;
+  const c = { done: more ? n(h.done) - 1 + Number(more[1]) : n(h.done), next: n(h.next), learned: n(h.learned), blocked: n(h.blocked) };
+  const counts = ["done", "next", "learned", "blocked"].filter((k) => c[k] > 0).map((k) => c[k] + " " + k).join(", ");
+  return "Handoff note" + (counts ? ": " + counts : "");
 }
 
 /** lineLabel's count, from a running count of line breaks instead of a split
@@ -1395,10 +1412,11 @@ function renderBody(container, content, streaming, think, parts, liveTool, work,
     // reply is inside it; a reply in any other shape is drawn as before.
     const note = handoffNoteOf(pieces[pi], segs, live);
     if (note) {
-      // The summary: the counts that are not zero, in the note's order ("4 done · 5 next · 1 learned").
-      const sum = ["done", "next", "learned", "blocked"].filter((k) => note[k] > 0).map((k) => note[k] + " " + k).join(" · ");
-      specs.push({ kind: "handoff", id: "h" + pi, key: fk ? fk + ":h" + pi : "",
-                   text: pieces[pi].replace(/^\n+|\n+$/g, ""), sum, streaming: live });
+      // Pump: Handoff note drawn like the Compacted card: one title, "Handoff note: " and the counts that are not zero, in
+      // the note's order ("Handoff note: 4 done, 5 next, 1 learned"); while it arrives, and with no counts, "Handoff note".
+      const counts = ["done", "next", "learned", "blocked"].filter((k) => note[k] > 0).map((k) => note[k] + " " + k).join(", ");
+      specs.push({ kind: "handoff", id: "h" + pi, key: fk ? fk + ":h" + pi : "", label: "Handoff note" + (!live && counts ? ": " + counts : ""),
+                   text: pieces[pi].replace(/^\n+|\n+$/g, ""), sum: "", streaming: live });
       continue;
     }
     const pa = acts ? actsForPiece(acts, pi, pieces.length) : [];
@@ -1506,6 +1524,9 @@ function renderBody(container, content, streaming, think, parts, liveTool, work,
   // line while there was one, so the answer got a plain bar instead; with no
   // work line there is only ever one place for it, and no way to draw two.
   ensureCaret(container.__ans, streaming, true);
+  // Pump: Handoff note drawn like the Compacted card: what was drawn, so turnEl can tell a reply that is a handoff note and
+  // nothing else.
+  return shaped;
 }
 
 /* A loop run streams every step into ONE message, so by the fourth step
@@ -2184,7 +2205,16 @@ function turnEl(t, i, fresh) {
     // reader opened stays open as tokens continue to arrive, and as older
     // turns leave the top.
     body.dataset.foldkey = activeId + "#" + seq;
-    renderBody(body, msg.content, !!msg.streaming, msg.role === "assistant" ? msg.think : "", msg.role === "assistant" ? msg.parts : undefined, msg.role === "assistant" ? msg.liveTool : null, msg.role === "assistant" && workView(), msg.role === "assistant" ? msg.acts : undefined);
+    const shaped = renderBody(body, msg.content, !!msg.streaming, msg.role === "assistant" ? msg.think : "", msg.role === "assistant" ? msg.parts : undefined, msg.role === "assistant" ? msg.liveTool : null, msg.role === "assistant" && workView(), msg.role === "assistant" ? msg.acts : undefined);
+    // Pump: Handoff note drawn like the Compacted card: a finished reply that is a handoff note and nothing else (one card
+    // drawn, so no reasoning either, and no chips) is drawn as the Compacted card's turn is, by the same code (sysTurnEl),
+    // under PROMPIT's label; its card keeps the key it has here. A reply that holds a note beside anything else stays here.
+    if (msg.role === "assistant" && !msg.streaming && !msg.chips && shaped.length === 1 && shaped[0].kind === "handoff") {
+      turn = sysTurnEl(t, msg, i, fresh ? i : Number.MAX_SAFE_INTEGER, shaped[0]).turn;
+      turn.__msg = msg;
+      turn.__live = false;
+      return { turn };
+    }
     holder.appendChild(body);
     if (msg.chips) {
       for (const c of msg.chips) {
@@ -2206,7 +2236,7 @@ function turnEl(t, i, fresh) {
 /** One PROMPIT turn (v12.69: shared by renderChat and appendSysTurn, P6). Next version: a line is a turn of one of
  *  PROMPIT's cards (pgClass, pgSync), whole inside it: its notes' green card, or its alerts' red one for an error. A
  *  HANDOFF NOTE card PROMPIT wrote is drawn whole, outside any card, as before. */
-function sysTurnEl(t, msg, i, freshFrom) {
+function sysTurnEl(t, msg, i, freshFrom, note) {
   // PROMPIT's own voice, in the conversation rather than beside it.
   //
   // These used to be an 11.5px grey hairline that read as chrome, so the
@@ -2246,8 +2276,14 @@ function sysTurnEl(t, msg, i, freshFrom) {
   // Next version: a handoff note PROMPIT wrote itself is a folded HANDOFF NOTE card in place of the line, in this same
   // turn; its summary is the line's words. Every other line is drawn as before.
   const compact = msg.role === "note" && msg.compact ? msg.compact : null;
+  // Pump: Handoff note drawn like the Compacted card: titled as the Compacted card is, with the counts of its lists that
+  // are not zero ("Handoff note: 2 done, 3 next, 1 blocked"); DONE's count is the run's, as the line says it (a first item
+  // "(and N earlier item(s) done, not listed)" stands for N). No separate summary.
   if (msg.handoff) body.appendChild(buildHandoff({ kind: "handoff", id: "h", key: body.dataset.foldkey + ":h",
-    text: handoffListText(msg.handoff), sum: String(msg.handoff.sum || msg.content), streaming: false, mech: true }));
+    label: handoffTitleOf(msg.handoff), text: handoffListText(msg.handoff), sum: "", streaming: false, mech: true }));
+  // Pump: Handoff note drawn like the Compacted card: a model's reply that is a handoff note and nothing else (turnEl),
+  // its card as renderBody shaped it, here in place of the model's turn.
+  else if (note) body.appendChild(buildHandoff({ ...note, mech: true }));
   // Next version, PEP COMPACT AT: the note of a compaction, one folded card titled by its count, opening to the summary
   // as plain text (textContent, in patchHandoff).
   else if (compact) body.appendChild(buildHandoff({ kind: "handoff", id: "h", key: body.dataset.foldkey + ":h",

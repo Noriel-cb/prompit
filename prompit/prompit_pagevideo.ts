@@ -1,7 +1,7 @@
 // prompit_pagevideo.ts
 // A page as a video or a picture (next version, "Pump: Record a page as a video"). A model names a page in the project
 // with ```record:<path.webm|path.png>; PROMPIT records it and writes the .webm (VP9, with Opus sound when a .wav is given)
-// or one .png into the project. Pump and Props both, only where the operator ticked "Pump and Prop may record pages", the
+// or one .png into the project. Pump and Props both, built in ("Pump: Recording a page is built in"): wherever the
 // render's self-test passed and the browser's encoder answered its own self-test (encoderSelfTest).
 //
 // How a video is made, and what holds:
@@ -285,7 +285,7 @@ type EncodeRun = (project: string, job: Pick<EncodeJob, "page" | "csp" | "frames
 const selfTests = new Map<string, Promise<{ ok: true } | { ok: false; error: string }>>();
 
 /** Whether this machine's render browser can encode a recording: asked once a PROMPIT start per browser found, on the
- *  first run that has the tick on. An encode run in probe mode encodes two frames and one silent sound piece of its own
+ *  first Pump or Prop run. An encode run in probe mode encodes two frames and one silent sound piece of its own
  *  and posts them by the same route; the answer must pass parseEncodeResult. A probe the run's stop cut short is not
  *  kept, so the next run asks again. */
 export function encoderSelfTest(project: string, signal?: AbortSignal, run: EncodeRun = runEncodeBrowser): Promise<{ ok: true } | { ok: false; error: string }> {
@@ -448,15 +448,18 @@ export async function recordForRun(c: RecordRunContext, ask: RecordAsk): Promise
   return await (c.record ?? recordPage)(c.project, c.root, c.enforce, spec, c.deps);
 }
 
-/** The room of the PAGE RECORDINGS note, with every optional sentence on (held by a test). */
-export const RECORD_NOTE_ROOM = 1_000;
+/** The room of the PAGE RECORDINGS note, with every optional sentence on (held by a test; 500 for the note alone). */
+export const RECORD_NOTE_ROOM = 750;
 /** What the task's opening tells a model about the record verb (prompit_run.ts, directly after VIDEOS), only where it is
  *  offered. One sentence more when the video model (`video`) or the image model (`image`) is offered in the same run, so
  *  a model knows which verb is for what. */
 export function recordNote(video: boolean, image: boolean): string {
   return [
-    "Record ONE page per step as a video or a picture: open a fence with the path, the size and the length, as ```record:clips/chart.webm 1280x720 8s (your own path; .webm for a video, .png for a picture; the size and the length may be left out), put a line `page: charts/sales.html` below it (a page in the project), then close the fence. PROMPIT plays the page with no network and records it; a video takes minutes.",
-    `Sizes: ${RECORD_SIZES.join(", ")}. Length: ${RECORD_SECONDS_MIN} to ${RECORD_SECONDS_MAX} seconds (default ${RECORD_SECONDS_DEFAULT}). Optional lines: \`sound: clips/voice.wav\` (a .wav in the project), \`fps: ${RECORD_FPS[0]}\` (default ${RECORD_FPS_DEFAULT}), and for a picture \`at: 2s\`. Move things by the clock (performance.now()), never by counting frames. At most ${RECORD_VIDEOS_PER_RUN} videos and ${RECORD_PICTURES_PER_RUN} pictures this run.`,
+    "Record a page as a video or a picture, ONE per step:",
+    "```record:clips/chart.webm",
+    "page: charts/sales.html",
+    "```",
+    "(your own path; .webm is a video, .png a picture. A size and a length may follow the path, such as 1280x720 8s: write the ones asked for, or leave them out). PROMPIT plays the page with no network; a video takes minutes. Move things by the clock (performance.now()), never by counting frames. A record: block with no page: line is answered with the full form (sizes, lengths, sound, fps, at).",
     ...(video ? ["Use record: for charts, slides, text, captions and diagrams you can draw in a page; use video: for footage described in words."] : []),
     ...(image ? ["Use record: with a .png for a picture you can draw in a page; use image: for a picture described in words."] : []),
   ].join("\n");

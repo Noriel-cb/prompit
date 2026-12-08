@@ -1772,12 +1772,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       emit({ event: "SHELL_OUTPUT", payload: renderStartLine(renderState), is_error: false });
       loopAudit(project, "render-selftest", renderState.ok ? `on: ${renderState.note}` : `off: ${renderState.error}`);
       withRenderTool(offeredTools, renderState.ok);
-      // PAGE RECORDINGS (next version, "Pump: Record a page as a video"): offered only when the operator ticked "Pump and
-      // Prop may record pages" (read here, at the run's start), the render's self-test passed, and the browser's encoder
-      // answered its own self-test (once a PROMPIT start per browser). A failed encoder test is one line where the render's
-      // line is shown, and one audit line.
-      const recordTick = mode === "loop" && state().pages_record === true;
-      const encoderState = recordTick && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;
+      // PAGE RECORDINGS (next version, "Pump: Recording a page is built in"): offered to every Pump and Prop run where the
+      // render's self-test passed and the browser's encoder answered its own self-test (once a PROMPIT start per browser).
+      // Nothing else decides it. A failed encoder test is one line where the render's line is shown, and one audit line.
+      const encoderState = mode === "loop" && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;
       if (encoderState) {
         if (!encoderState.ok) emit({ event: "SHELL_OUTPUT", payload: redactSecrets(encoderStartLine(encoderState)), is_error: false });
         loopAudit(project, "record-selftest", encoderState.ok ? "on: the browser's encoder answered" : `off: ${encoderState.error}`);
@@ -2405,7 +2403,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // v12.85: likewise, only where models may make videos.
             ...(videoNote ? [`--- VIDEOS (made by PROMPIT and written into the project through the same refusals as a write) ---`, videoNote, ``] : []),
             // Next version ("Pump: Record a page as a video"): here and nowhere else, only where the record verb is offered.
-            ...(recordOffered ? [`--- PAGE RECORDINGS (made by PROMPIT and written into the project through the same refusals as a write) ---`, recordNote(!!vidProfile, !!imgProfile), ``] : []),
+            ...(recordOffered ? [`--- PAGE RECORDINGS ---`, recordNote(!!vidProfile, !!imgProfile), ``] : []),
             // AUD: likewise, only where models may transcribe.
             ...(audioSetup ? [`--- AUDIO (transcribed by PROMPIT and written into the project through the same refusals as a write) ---`,
               "Transcribe ONE audio file per step: ```transcribe / <path of a .wav, .mp3 or .flac in the project> ```. PROMPIT's audio model writes the transcript beside it as <name>.transcript.txt and shows it to you; " +
