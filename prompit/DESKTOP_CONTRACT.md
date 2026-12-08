@@ -5537,3 +5537,18 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
     writes a `restart` marker and closes.
   - **For the shell:** everything under "Self-install (`--shell-update`)" (§5), then pass the argument. Until then
     nothing changes.
+- **Next version: "Connectors: Every file goes where its reply goes". No new route, port, network destination, file or
+  permission. The courier's code changes (`courier/images.ts`, `discord.ts`, `telegram.ts`, `email.ts`), so every courier
+  needs UPDATE CODE.**
+  - A reply's picture (or GIF), video, file (text, zip, speech, Word or PowerPoint) and page now goes the way the reply
+    goes: where that connector's replies go without approval (no link in the words, within the daily count) and its
+    Images, Videos or Files tick is on, it goes unseen; everything else waits in OUTBOX as before. Approval stays ticked
+    and the three ticks stay off by default.
+  - `images_auto` (v12.54's second box under Images) is gone: dropped from `prompit_state.json` when it is read and no
+    longer written to the courier's `connectors.json`. The DEPLOY windows lose that box.
+  - A video by the rule is read whole through the reader (in pieces), frozen in `<courier>/outbox-videos/` and ticketed
+    in `<courier>/outbox-videos/by-rule/`: one more folder of the courier's own, nothing secret in it, cleared an hour
+    after its request has gone.
+  - A courier on older code: a picture, video or page that would go by the rule waits in OUTBOX instead, and PROMPIT says
+    to press update code.
+  - **For the shell:** nothing to change.

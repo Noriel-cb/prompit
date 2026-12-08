@@ -14,8 +14,8 @@
 // copy and never opens a project to find an image: a model can change a file after the approval, and cannot reach the
 // frozen one.
 //
-// OUT BY THE OPERATOR'S RULE (v12.54). Where they switched `images_auto` on for a connector, a reply's image goes out
-// the way its text goes, with nobody looking first. The bytes still never come from the project at sending time: PROMPIT
+// OUT BY THE OPERATOR'S RULE (v12.54). Where a connector's images are on, a reply's image goes out the way its text goes,
+// with nobody looking first (since 8 December 2026 there is no second switch: VOLKS, "all outbound files"). The bytes still never come from the project at sending time: PROMPIT
 // reads the file under the run's own read rules when the request is ready to go, freezes those bytes as an approval
 // does, and leaves a TICKET beside them in the courier's folder, which names the request by the hash of its own bytes.
 // The courier sends a pending request's image only with such a ticket, and only while its own copy of the switch says
@@ -23,8 +23,8 @@
 //
 // ONE VIDEO OUT (v12.85). A request may name one WebM video in its project instead of an image. It is read through the
 // same wall and the same read rules, checked by its own first bytes, and frozen at the operator's approval exactly as an
-// image is (outbox-videos/<sha256>.webm). It NEVER goes by a rule: there is no ticket for a video and no switch that
-// would make one. The section at the end says why.
+// image is (outbox-videos/<sha256>.webm). Since 8 December 2026 it also goes the way its reply goes where the connector's
+// videos are on, frozen and ticketed as an image is (writeVideoTicket). The section at the end says how.
 //
 // Nothing here may import from prompit_server.ts: the layering only points DOWN. No network, no model.
 
@@ -373,9 +373,10 @@ export function sweepFrozenImages(courierDir: string, named: Set<string>, now = 
 /* ---- v12.54: an image that goes by the operator's rule ---------------------------------------------------------------
  *
  * The operator, 12 October 2026, after the first image came back through Telegram: "the image-attached messages can be
- * sent without approval too". So, per connector and off until they tick it (`images_auto`), a reply's image goes out the
- * way its text already does: only where that connector's messages go without approval, to the same recipients, within the
- * same daily cap, never with a link.
+ * sent without approval too". So a reply's image goes out the way its text already does: only where that connector's
+ * messages go without approval, to the same recipients, within the same daily cap, never with a link. Until 8 December
+ * 2026 that took a second switch per connector (`images_auto`); VOLKS then asked for every outbound file to go where its
+ * reply goes once approval is unticked, so the Images switch alone decides.
  *
  * What does not change is where the bytes come from. The courier may read a project's outbox and nothing else of a
  * project, and a model can rewrite a picture between any two moments, so the courier never fetches one by its path. When
@@ -438,10 +439,11 @@ export function hasRuleTicket(courierDir: string, project: string, name: string,
 /** The hashes of the images that tickets still waiting name, clearing the tickets that are done on the way: a ticket is
  *  live while `waiting(project, name)` says its request is still in that project's outbox (pending, or being sent), and
  *  goes once it is not and is older than FROZEN_KEEP_MS (a request written a moment ago is never raced). What it returns
- *  joins frozenStillNamed's answer, so sweepFrozenImages keeps a picture until its request has gone. */
-export function liveRuleTickets(courierDir: string, waiting: (project: string, name: string) => boolean, now = Date.now()): Set<string> {
+ *  joins frozenStillNamed's answer, so sweepFrozenImages keeps a picture until its request has gone. A video's tickets
+ *  (8 December 2026) are swept the same way: `base` OUTBOX_VIDEOS_DIR, `field` "video_sha256". */
+export function liveRuleTickets(courierDir: string, waiting: (project: string, name: string) => boolean, now = Date.now(), base = OUTBOX_IMAGES_DIR, field: "image_sha256" | "video_sha256" = "image_sha256"): Set<string> {
   const named = new Set<string>();
-  const dir = joinPath(joinPath(courierDir, OUTBOX_IMAGES_DIR), RULE_TICKETS_DIR);
+  const dir = joinPath(joinPath(courierDir, base), RULE_TICKETS_DIR);
   let entries: Deno.DirEntry[] = [];
   try { entries = [...Deno.readDirSync(dir)]; } catch { return named; }
   for (const e of entries) {
@@ -454,9 +456,10 @@ export function liveRuleTickets(courierDir: string, waiting: (project: string, n
       if (/^[0-9a-f]{64}\.json$/.test(e.name) && st.size <= 4000) {
         let o: Record<string, unknown> | null = null;
         try { const x = JSON.parse(Deno.readTextFileSync(p)); if (x && typeof x === "object" && !Array.isArray(x)) o = x; } catch { /* not a ticket: goes after the wait */ }
-        if (o && typeof o.image_sha256 === "string" && IMAGE_SHA_RE.test(o.image_sha256)) {
+        const sha = o?.[field];
+        if (o && typeof sha === "string" && IMAGE_SHA_RE.test(sha)) {
           live = young || waiting(String(o.project ?? ""), String(o.name ?? ""));
-          if (live) named.add(o.image_sha256);
+          if (live) named.add(sha);
         }
       }
       // A ticket whose request has gone, a stray temp file, or anything that is not a ticket: after the same wait.
@@ -486,8 +489,11 @@ export function sweepCourierImages(courierDir: string, projects: Record<string, 
     return false;
   };
   for (const sha of liveRuleTickets(courierDir, waiting, now)) named.add(sha);
-  // v12.85: and the frozen videos, by the same rule: kept while an approved request names one, cleared an hour after.
-  return sweepFrozenImages(courierDir, named, now) + sweepFrozenVideos(courierDir, frozenVideosStillNamed(outboxes), now);
+  // v12.85: and the frozen videos, by the same rule: kept while an approved request names one, or (8 December 2026) a
+  // ticket whose request still waits, cleared an hour after.
+  const videos = frozenVideosStillNamed(outboxes);
+  for (const sha of liveRuleTickets(courierDir, waiting, now, OUTBOX_VIDEOS_DIR, "video_sha256")) videos.add(sha);
+  return sweepFrozenImages(courierDir, named, now) + sweepFrozenVideos(courierDir, videos, now);
 }
 
 /** Whether the courier installed in `courierDir` knows a ticket (v12.54): its images.ts has the reader. One installed
@@ -505,14 +511,14 @@ export function courierKnowsTickets(courierDir: string): boolean {
 /* ---- v12.85: one video out -------------------------------------------------------------------------------------------
  *
  * PROMPIT makes short videos now (WebM files in a project), and the operator asked for them to go out through Discord,
- * Telegram and email, safety, sandboxing and monitoring first. So a video goes out the way an image went in v12.53, and
- * never the way v12.54 lets an image go:
+ * Telegram and email, safety, sandboxing and monitoring first. So a video goes out the way an image does:
  *
  *   - A request may name ONE video (`video`, a .webm path in its project) instead of an image; never both.
  *   - Only through a connector the operator ticked Videos for (DEPLOY), which every install starts with off.
- *   - It ALWAYS waits for a person in OUTBOX. There is no `videos_auto` and no ticket for a video: a video is many
- *     pictures and a sound track, and no rule may send that unseen (prompit_outbox.ts outboxAutoSends; the courier
- *     leaves one alone on every path that sends without approval, too).
+ *   - It waits for a person in OUTBOX unless its reply goes without approval. Until 8 December 2026 it always waited;
+ *     VOLKS then asked for every outbound file to go where its reply goes. Where it does, PROMPIT reads the whole file
+ *     through the reader (in pieces), freezes those bytes and writes a ticket for exactly that request, as for an image
+ *     (writeVideoTicket); the courier sends it only with that ticket (courier/images.ts ruledVideo).
  *   - What the operator approves is the file OUTBOX listed, by the hash of its bytes; THOSE bytes are frozen in the
  *     courier's own folder (outbox-videos/<sha256>.webm), and the courier sends that copy after checking it all again.
  *     It never opens a project for a video.
@@ -780,6 +786,61 @@ export function courierKnowsVideos(courierDir: string): boolean {
     const p = joinPath(courierDir, "images.ts");
     const st = Deno.statSync(p);
     return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export async function approvedVideo(");
+  } catch { return false; }
+}
+
+/** Where the tickets for videos that go by the operator's rule are kept, under OUTBOX_VIDEOS_DIR (courier/images.ts
+ *  VIDEO_TICKETS_DIR; pinned by a test). */
+export const VIDEO_TICKETS_DIR = RULE_TICKETS_DIR;
+
+/** The file name of the ticket for one request's video (courier/images.ts videoTicketName; the two are held equal by a
+ *  test): an image ticket's name made from "video" and the same three parts, so neither can stand for the other. */
+export function videoTicketName(project: string, name: string, requestSha: string): string {
+  return sha256HexBytes(new TextEncoder().encode(`video\n${project.slice(0, RULE_PROJECT_MAX)}\n${name}\n${requestSha}`)) + ".json";
+}
+
+/** Let the request `name` of `project`, whose bytes are `request`, go out with `video` by the operator's rule (8 December
+ *  2026), as writeRuleTicket does for an image: freeze the video's bytes where the courier sends them from, then write the
+ *  ticket. The video first, so a ticket never names bytes that are not there. */
+export function writeVideoTicket(courierDir: string, t: { project: string; name: string; request: Uint8Array; video: OutVideo }, now = Date.now()): { ok: true } | { ok: false; error: string } {
+  const kept = freezeVideo(courierDir, t.video);
+  if (!kept.ok) return kept;
+  const requestSha = sha256HexBytes(t.request);
+  const dir = joinPath(joinPath(courierDir, OUTBOX_VIDEOS_DIR), VIDEO_TICKETS_DIR);
+  const dst = joinPath(dir, videoTicketName(t.project, t.name, requestSha));
+  const body = JSON.stringify({
+    v: 1, project: t.project.slice(0, RULE_PROJECT_MAX), name: t.name, request_sha256: requestSha,
+    video_sha256: t.video.sha256, video_bytes: t.video.bytes.length, at: new Date(now).toISOString(),
+  }, null, 2) + "\n";
+  try {
+    Deno.mkdirSync(dir, { recursive: true });
+    const tmp = `${dst}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+    try { Deno.writeTextFileSync(tmp, body); Deno.renameSync(tmp, dst); }
+    catch (e) { try { Deno.removeSync(tmp); } catch { /* not made */ } throw e; }
+    return { ok: true };
+  } catch (e) { return { ok: false, error: `the video's ticket could not be kept for the courier (${(e as Error).name})` }; }
+}
+
+/** Whether PROMPIT's ticket for exactly this request's video is in the courier's folder, as hasRuleTicket asks for an
+ *  image: what OUTBOX asks before it says a request with a video "goes out by itself". */
+export function hasVideoTicket(courierDir: string, project: string, name: string, request: Uint8Array): boolean {
+  try {
+    const p = joinPath(joinPath(joinPath(courierDir, OUTBOX_VIDEOS_DIR), VIDEO_TICKETS_DIR), videoTicketName(project, name, sha256HexBytes(request)));
+    const st = Deno.lstatSync(p);
+    return st.isFile && !st.isSymlink;
+  } catch { return false; }
+}
+
+/** Whether the courier installed in `courierDir` sends every kind of file where its reply goes (8 December 2026): its
+ *  images.ts has ruledVideo. One installed before still asks for `images_auto` before it sends a picture by the rule,
+ *  never sends a video by one, and refuses a page by one, so for those PROMPIT writes no ticket and the request waits in
+ *  OUTBOX: a model is never told "it goes out shortly" for a request that would sit there. The file is the courier's
+ *  CODE, never its settings or its secrets. */
+export function courierFollowsReplies(courierDir: string): boolean {
+  try {
+    const p = joinPath(courierDir, "images.ts");
+    const st = Deno.statSync(p);
+    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export async function ruledVideo(");
   } catch { return false; }
 }
 

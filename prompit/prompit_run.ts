@@ -8,8 +8,8 @@
 import { SCRIPT_DIR, SANDBOX_JOB_MEMORY_BYTES, SANDBOX_MEM_MB, SCRIPT_SCOPE_TASKS, SANDBOX_SCRATCH_DIR, SANDBOX_MAX_FILE_BYTES, SANDBOX_RUN_TIMEOUT_MS, EngineError, userProfileDir, PLACED_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
-import { type ConnectorGrants, type ReminderItem, type ScheduleItem, connectorGrantsFor, outboxRequestCheck, requestWriteRefusal, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords } from "./prompit_outbox.ts";
-import { readOutImageWith, listOutVideoWith, listOutMediaWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
+import { type ConnectorGrants, type ReminderItem, type ScheduleItem, connectorGrantsFor, outboxRequestCheck, requestWriteRefusal, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords, type ListedVideo } from "./prompit_outbox.ts";
+import { readOutImageWith, listOutVideoWith, listOutMediaWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, writeVideoTicket, sweepCourierImages, courierFollowsReplies, type OutImage, type OutVideo } from "./prompit_images.ts";
 import { readOutFileWith, readPlainWith, docSource, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, isSoundRel, WAV_MEDIA, preparedSound, assemblePieces, outSize, outWhole, capped, type PreparedOut } from "./prompit_outfiles.ts";
 import { recordForRequest, gifRecordingFor, carryGifRecording, gifWriteRefusal, type GifImage } from "./prompit_gif.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
@@ -2083,6 +2083,22 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // its charges and the five look verbs, built by runLookDeps, which a Pep message builds too.
       const looks = runLookDeps({ project, root, enforce, scriptFence, controller, boundary, at: () => `cycle ${thinkCycle} step ${thinkStep}`, runTimeoutMs, tests: pump });
       const { readerDirty, readerFigure, readerOpts, realRelOf, wallRefused, refusedPath } = looks;
+      // 8 December 2026 (VOLKS: every outbound file goes where its reply goes): the video a request names, already listed by
+      // checkOutbox through the reader's digest, is read whole through the reader in pieces, as a speech file is, when its
+      // reply goes now by the operator's rule (not held), so its bytes can be frozen and ticketed (videoTicketFor; vidTicket
+      // hands that to the check). One that cannot be read in full is still the one listed: it waits, and the model is told why.
+      const runWholeVideo = async (listed: ListedVideo | OutVideo | { error: string }, real: string, vid: string, content: string, grants: ConnectorGrants, held: boolean) => {
+        const p = parseOutboxItem(content);
+        if ("error" in listed || "bytes" in listed || held || !("item" in p) || !outboxAutoSends(p.item, grants)) return listed;
+        const whole = await assemblePieces(listed.size, listed.sha256, READER_PIECE_MAX_BYTES, async (at, n) => {
+          const r = await sandboxPiece(root, real, at, n, await readerOpts(true));
+          if (r.ok) return r;
+          if (r.refused) return { error: wallRefused("outbox-video", vid, real, r.refused, "all") };
+          return { error: readerFileWords(r) };
+        });
+        return "error" in whole ? listed : { rel: listed.rel, bytes: whole.bytes, sha256: listed.sha256 };
+      };
+      const vidTicket = (v: OutVideo | ListedVideo, name: string, raw: string) => "bytes" in v ? videoTicketFor(project, root, name, raw, v) : "its video could not be read in full here";
       // Files: the file a request names, as checkOutbox reads it: fenced and counted once, as before any reader, then read
       // through the reader (with the deny list) and prepared (a text file as it is, a page in its lock). A refusal is the
       // run's, as a picture's is. Nothing is read in this process.
@@ -2636,19 +2652,21 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           // Next version (the outbox's pictures and videos, item 12): the video the check would read, the same way: fenced and
           // counted once, as before any reader, then checked through the reader's `digest`, which answers its size, hash and
           // first bytes and never its content. A refusal is the run's, as a picture's is.
-          let vgot: { rel: string; size: number; sha256: string } | { error: string } = { error: "it could not be read" };
+          let vgot: { rel: string; size: number; sha256: string } | OutVideo | { error: string } = { error: "it could not be read" };
           if (wants.vid !== null) {
             const vid = wants.vid;
             const fenced = readFenceVerdict(enforce, vid, false, root);
             if (fenced) { boundary("outbox-video", `${vid}: ${fenced.why}`, fenced.immediate); vgot = { error: fenced.why }; }
             else {
+              let real = vid;
               vgot = await listOutVideoWith(root, vid, async (abs) => {
-                const real = realRelOf(vid, abs);
+                real = realRelOf(vid, abs);
                 const r = await sandboxDigest(root, real, VIDEO_OUT_MAX_BYTES, await readerOpts(true));
                 if (r.ok) return r;
                 if (r.refused) return { error: wallRefused("outbox-video", vid, real, r.refused, "all") };
                 return { error: readerVideoWords(r) };
               });
+              vgot = await runWholeVideo(vgot, real, vid, content, grants, held);
             }
           }
           const dgot: PreparedOut | { error: string } = wants.doc !== null ? await runOutboxFile(wants.doc, content, grants, held) : { error: "it could not be read" };
@@ -2657,12 +2675,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           // v12.54: an image the operator's rule lets go with a request written straight into outbox/ (a held one is
           // done when its task ends, finishHeldOutbox): the bytes just read are frozen and ticketed for the courier.
           (img, name, raw) => imageTicketFor(project, root, name, raw, img),
-          // v12.85: the video a request names, under the same read rules and counted the same way: a file the model may not
-          // read is not one it may send. The request waits for the operator whatever this finds (a video always does). Its
-          // hash is kept while the file is unchanged, as OUTBOX's list keeps it. Next version (the outbox's pictures and
-          // videos): checked above, through the reader, never read in this process.
+          // v12.85: the video a request names, read above through the reader under the same rules (runWholeVideo, vidTicket).
           (vid) => vid === wants.vid ? vgot : { error: "it could not be read" },
-          (page) => page === wants.gif ? gifGot : { error: "it could not be recorded" }, fileAnswer(wants, dgot), remTake(remTask, rel), schTake(remTask, rel));
+          (page) => page === wants.gif ? gifGot : { error: "it could not be recorded" }, fileAnswer(wants, dgot), remTake(remTask, rel), schTake(remTask, rel), vidTicket);
         },
         ...(toolSet.tools.length ? {
           runTool: async (name: string, args: string) => {
@@ -4039,14 +4054,17 @@ export async function propEngineReady(
 }
 
 /** v12.54: let the request `name`, now in the project's outbox/ with the text `raw`, go out with `img` by the operator's
- *  rule (`images_auto` for its connector; prompit_images.ts says what a ticket is and why the courier needs one). The
+ *  rule (its reply goes without approval and Images is on for its connector; prompit_images.ts says what a ticket is and
+ *  why the courier needs one). The
  *  request is read BACK from the disk and must be the text that was judged, so the ticket names exactly the bytes the
  *  courier will find. Answers why it could not, or null. Without a ticket nothing is lost: the request waits in OUTBOX
  *  for a person, with its picture shown, which is where every image waited before this version. */
 export function imageTicketFor(project: string, root: string, name: string, raw: string, img: OutImage): string | null {
   const courier = deployDirs().courier;
   if (!courier || !isDir(courier)) return "the courier is not installed (DEPLOY, Courier)";
-  if (!courierKnowsTickets(courier)) return "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier";
+  // 8 December 2026: only through a courier that sends a picture by the Images switch alone (one from before still asks
+  // for the second switch it no longer gets, and would leave the request waiting).
+  if (!courierFollowsReplies(courier)) return "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier";
   // Next version: a GIF request goes by a ticket only through a courier that knows one (prompit_gif.ts).
   const oldGif = gifWriteRefusal(raw, courier);
   if (oldGif) return oldGif;
@@ -4065,14 +4083,14 @@ export function imageTicketFor(project: string, root: string, name: string, raw:
  *  picture: the request is read BACK and must be the text that was judged; a file whose sent text holds an outside address
  *  never goes this way. Answers why it could not, or null. */
 export function fileTicketFor(project: string, root: string, name: string, raw: string, f: PreparedOut): string | null {
-  // Ruling R2: no ticket is ever written for a page, whatever called this; it waits for the operator.
-  if (f.kind === "page") return "a page always waits for the operator's approval";
   // Part D: a speech file goes only with its bytes, read in full through the reader for this (assemblePieces).
   if (!outWhole(f)) return f.unread ?? "its sound file could not be read in full";
   if (f.link) return `its ${f.kind === "folder" ? "folder" : "file"} holds an outside address (http://, https:// or www.)`;
   const courier = deployDirs().courier;
   if (!courier || !isDir(courier)) return "the courier is not installed (DEPLOY, Courier)";
   if (!courierKnowsFiles(courier)) return "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier";
+  // 8 December 2026: a page goes by the rule only through a courier that no longer refuses one (ruling R2 is replaced).
+  if (f.kind === "page" && !courierFollowsReplies(courier)) return "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier";
   const src = safeTarget(root, `${OUTBOX_DIR}/${name}`);
   if (!src) return "the request is not in this project's outbox";
   let request: Uint8Array;
@@ -4080,6 +4098,24 @@ export function fileTicketFor(project: string, root: string, name: string, raw: 
   if (sha256HexBytes(request) !== sha256HexBytes(new TextEncoder().encode(raw))) return "the request in outbox/ is not the one that was just checked";
   try { sweepFilesFor(courier, state().projects); } catch { /* a sweep that fails keeps files, never loses one */ }
   const r = writeFileTicket(courier, { project, name, request, f });
+  return r.ok ? null : r.error;
+}
+
+/** 8 December 2026: let the request `name`, now in the project's outbox/ with the text `raw`, go out with the video `v` by
+ *  the operator's rule (its reply goes without approval, and Videos is on for its connector), as imageTicketFor does for a
+ *  picture: the request is read BACK and must be the text that was judged, and `v` is the whole file as the reader read it
+ *  and hashed it. Answers why it could not, or null. Without a ticket the request waits in OUTBOX for a person. */
+export function videoTicketFor(project: string, root: string, name: string, raw: string, v: OutVideo): string | null {
+  const courier = deployDirs().courier;
+  if (!courier || !isDir(courier)) return "the courier is not installed (DEPLOY, Courier)";
+  if (!courierFollowsReplies(courier)) return "the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier";
+  const src = safeTarget(root, `${OUTBOX_DIR}/${name}`);
+  if (!src) return "the request is not in this project's outbox";
+  let request: Uint8Array;
+  try { request = Deno.readFileSync(src); } catch { return "the request could not be read back from outbox/"; }
+  if (sha256HexBytes(request) !== sha256HexBytes(new TextEncoder().encode(raw))) return "the request in outbox/ is not the one that was just checked";
+  try { sweepCourierImages(courier, state().projects); } catch { /* a sweep that fails keeps files, never loses one */ }
+  const r = writeVideoTicket(courier, { project, name, request, video: v });
   return r.ok ? null : r.error;
 }
 
@@ -4139,17 +4175,27 @@ export function outboxReads(project: string, root: string, at: string) {
         return { error: `it could not be read (${r.error})` };
       });
     },
-    /** A request's video: the read rules, then listOutVideoWith with the reader's `digest`. */
-    video: async (vid: string): Promise<{ rel: string; size: number; sha256: string } | { error: string }> => {
+    /** A request's video: the read rules, then listOutVideoWith with the reader's `digest`. 8 December 2026: and (`whole`,
+     *  when it goes by the operator's rule) its bytes in pieces, through the reader, as a speech file's. */
+    video: async (vid: string, whole = false): Promise<{ rel: string; size: number; sha256: string } | OutVideo | { error: string }> => {
       const why = fencedByName(vid);
       if (why) return { error: why };
-      return await listOutVideoWith(root, vid, async (abs) => {
-        const real = realRelIn(root, vid, abs);
+      let real = vid;
+      const listed = await listOutVideoWith(root, vid, async (abs) => {
+        real = realRelIn(root, vid, abs);
         const r = await sandboxDigest(root, real, VIDEO_OUT_MAX_BYTES, await opts());
         if (r.ok) return r;
         if (r.refused) return { error: refused("outbox-video", vid, real, r.refused) };
         return { error: readerVideoWords(r) };
       });
+      if ("error" in listed || !whole) return listed;
+      const got = await assemblePieces(listed.size, listed.sha256, READER_PIECE_MAX_BYTES, async (at, n) => {
+        const r = await sandboxPiece(root, real, at, n, await opts());
+        if (r.ok) return r;
+        if (r.refused) return { error: refused("outbox-video", vid, real, r.refused) };
+        return { error: readerFileWords(r) };
+      });
+      return "error" in got ? got : { rel: listed.rel, bytes: got.bytes, sha256: listed.sha256 };
     },
     /** Files: a request's file: the read rules, then readOutFileWith with the reader's bytes. Part D: a speech file's
      *  digest, and (`whole`, when it goes by the operator's rule) its bytes in pieces, both through the reader. */
@@ -4275,6 +4321,42 @@ export async function releaseFiles(project: string, root: string, steps: { name:
   return { sent, waiting };
 }
 
+/** 8 December 2026: the replies a task's clean end just put into outbox/ that name a video, as releaseFiles does for files.
+ *  Where the reply goes by the operator's rule, the video is read NOW in full through the reader, under the project's read
+ *  rules, and the rule is asked again with the grants read at that moment; then its bytes are frozen and ticketed for the
+ *  courier (videoTicketFor). One that cannot go that way stays in outbox/ and waits for the operator. Each is said in the
+ *  audit by name, size and hash, never by content. */
+export async function releaseVideos(project: string, root: string, steps: { name: string; text: string }[], reads: OutboxReads): Promise<{ sent: string[]; waiting: string[] }> {
+  const sent: string[] = [], waiting: string[] = [];
+  const noRule = "its reply does not go by your rule any more";
+  for (const p of steps) {
+    const parsed = parseOutboxItem(p.text);
+    if ("error" in parsed || parsed.item.kind === "notify" || !parsed.item.video) continue;
+    const clip = parsed.item.video;
+    let why: string;
+    if (!outboxAutoSends(parsed.item, connectorGrantsFor(state().connectors, chatKey(project)))) why = noRule;
+    else {
+      const got = await reads.video(clip, true);
+      if ("error" in got) why = got.error;
+      else if (!("bytes" in got)) why = "it could not be read in full";
+      else if (videoOverCap(parsed.item, got.bytes.length)) why = videoOverCap(parsed.item, got.bytes.length)!;
+      else if (!outboxAutoSends(parsed.item, connectorGrantsFor(state().connectors, chatKey(project)))) why = noRule;
+      else {
+        const refused = videoTicketFor(project, root, p.name, p.text, got);
+        if (!refused) {
+          sent.push(p.name);
+          loopAudit(project, "outbox-video-rule", `${p.name}: its video ${clip}, ${got.bytes.length} bytes, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
+          continue;
+        }
+        why = refused;
+      }
+    }
+    waiting.push(p.name);
+    loopAudit(project, "outbox-video-waits", `${p.name}: its video ${clip} waits in OUTBOX for approval: ${redactSecrets(why).slice(0, 200)}`);
+  }
+  return { sent, waiting };
+}
+
 /** The Prop task `taskId` ended with `stop` (v12.37): what it held (prompit_outbox.ts) goes out now if it ended with
  *  an accepted TASK_COMPLETE (the latest version of each is put into outbox/, where the courier takes it as it always
  *  did), and stays held otherwise (the operator decides each in OUTBOX; nothing is sent unseen). A halt, which the
@@ -4323,13 +4405,15 @@ export async function finishHeldOutbox(project: string, taskId: number, stop: st
     const pictures = await releaseImages(project, root, plan.filter((p) => released.includes(p.name)), reads);
     // Files: and those that name a file (releaseFiles), the same way.
     const docs = await releaseFiles(project, root, plan.filter((p) => released.includes(p.name)), reads);
+    // 8 December 2026: and those that name a video (releaseVideos), the same way.
+    const clips = await releaseVideos(project, root, plan.filter((p) => released.includes(p.name)), reads);
     reads.done();
     if (tally) {
       const grants = connectorGrantsFor(state().connectors, chatKey(project));
       for (const p of plan) {
         if (!released.includes(p.name)) continue;
         const parsed = parseOutboxItem(p.text);
-        const goes = !("error" in parsed) && (parsed.item.kind === "notify" || outboxAutoSends(parsed.item, grants)) && !pictures.waiting.includes(p.name) && !docs.waiting.includes(p.name);
+        const goes = !("error" in parsed) && (parsed.item.kind === "notify" || outboxAutoSends(parsed.item, grants)) && !pictures.waiting.includes(p.name) && !docs.waiting.includes(p.name) && !clips.waiting.includes(p.name);
         if (goes) tally.auto++; else tally.waiting++;
       }
     }
@@ -4342,6 +4426,7 @@ export async function finishHeldOutbox(project: string, taskId: number, stop: st
     if (superseded.length) appendAlert("outbox-held", project, `task #${taskId}: it answered one message ${superseded.length + 1} times; the newest went, ${superseded.length} earlier one(s) stay held in OUTBOX, not sent`, "warn");
     if (pictures.waiting.length) appendAlert("outbox-held", project, `task #${taskId}: ${pictures.waiting.length} reply(ies) with an image wait in OUTBOX for your approval, not sent`, "warn");
     if (docs.waiting.length) appendAlert("outbox-held", project, `task #${taskId}: ${docs.waiting.length} reply(ies) with a file wait in OUTBOX for your approval, not sent`, "warn");
+    if (clips.waiting.length) appendAlert("outbox-held", project, `task #${taskId}: ${clips.waiting.length} reply(ies) with a video wait in OUTBOX for your approval, not sent`, "warn");
     broadcast({ event: "OUTBOX_CHANGED", project });
     return { held: mine.length, released: released.length, kept: failed.length + stale + superseded.length };
   }
@@ -5870,11 +5955,11 @@ export async function imageTaskReply(project: string, root: string, taskId: numb
 
 /** v12.85: a /video task's answer, in PROMPIT's own fixed words, as an /image task's (imageTaskReply): a request in the
  *  Prop's outbox/ for the chat the command came from, naming the video, or saying there is none. Written through this
- *  task's write refusals and the sandboxed worker and judged by the OUTBOX's own grant check, and it ALWAYS waits for the
- *  operator's approval: no rule sends a video (outboxAutoSends). A video larger than that chat takes is not attached:
- *  the answer says where it is in the project instead, so the words can still go once approved. Nothing here sends
- *  anything itself. */
-export async function videoTaskReply(project: string, root: string, taskId: number, to: TaskReply, made: string | null, guards: { writeRefusal: (rel: string, bytes: number) => string | null }, emit: (o: Record<string, unknown>) => void, say: (line: string) => void): Promise<"approval" | null> {
+ *  task's write refusals and the sandboxed worker and judged by the OUTBOX's own grant check; then, as an /image answer,
+ *  it waits for the operator's approval or (8 December 2026) goes by their rule for that connector with its video
+ *  (releaseVideos, the same ticket a model's reply gets). A video larger than that chat takes is not attached: the answer
+ *  says where it is in the project instead, so the words can still go. Nothing here sends anything itself. */
+export async function videoTaskReply(project: string, root: string, taskId: number, to: TaskReply, made: string | null, guards: { writeRefusal: (rel: string, bytes: number) => string | null }, emit: (o: Record<string, unknown>) => void, say: (line: string) => void): Promise<"sent" | "approval" | null> {
   const chat = to.via === "telegram" ? "Telegram" : "Discord";
   const itemOf = (text: string, video: string | null) => to.via === "telegram"
     ? { kind: "telegram", text, reply_to: to.id, ...(video ? { video } : {}) }
@@ -5900,19 +5985,25 @@ export async function videoTaskReply(project: string, root: string, taskId: numb
   if (blocked) return no(blocked);
   const written = await writeTaskAnswer(root, "video", taskId, raw, guards, emit);
   if ("error" in written) return no(written.error);
-  const { rel } = written;
+  const { rel, name } = written;
+  // 8 December 2026: its video goes without approval only by the operator's rule for that connector, with a ticket.
+  const reads = outboxReads(project, root, `task #${taskId}'s reply`);
+  const released = video && outboxAutoSends(parsed.item, g) ? await releaseVideos(project, root, [{ name, text: raw }], reads) : null;
+  const byRule = released ? released.sent.length > 0 : false;
   // The request's record line, judged as OUTBOX judges it: its video checked as the approval checks one (the project's
   // read fences, then the file). Next version (the outbox's pictures and videos, item 19): through the reader's `digest`,
-  // once, before the check (which stays synchronous) is asked.
-  const reads = outboxReads(project, root, `task #${taskId}'s reply`);
+  // once, before the check (which stays synchronous) is asked; and the rule's outcome as releaseVideos found it, never a
+  // second ticket.
   const clip = video ? await reads.video(video) : null;
   reads.done();
   loopAudit(project, "outbox-request", outboxRequestCheck(rel, raw, g, state().connectors?.discord.mine_daily_cap ?? CONNECTOR_MINE_CAP_DEFAULT, false, undefined, undefined,
-    (v) => v === video && clip ? clip : { error: "it could not be read" }).audit);
+    (v) => v === video && clip ? clip : { error: "it could not be read" }, undefined, undefined, undefined, undefined,
+    () => byRule ? null : "its video was not handed to the courier (outbox-video-waits says why)").audit);
   broadcast({ event: "OUTBOX_CHANGED", project });
-  say(`● the answer is in ${rel}; it waits for your approval in OUTBOX`);
-  loopAudit(project, "video-reply", `task #${taskId}: ${made ? (video ? `its video ${made}` : `its video ${made}, not attached (over what ${chat} takes)`) : "no video"}, to ${to.via === "telegram" ? "Telegram" : `the hall ${to.to}`}, in ${rel}: waits for approval`);
-  return "approval";
+  const goes = video ? byRule : goesOutByItself(parsed.item, g);
+  say(`● the answer is in ${rel}; ${goes ? "it goes by your rule, without approval" : "it waits for your approval in OUTBOX"}`);
+  loopAudit(project, "video-reply", `task #${taskId}: ${made ? (video ? `its video ${made}` : `its video ${made}, not attached (over what ${chat} takes)`) : "no video"}, to ${to.via === "telegram" ? "Telegram" : `the hall ${to.to}`}, in ${rel}: ${goes ? "goes by the operator's rule" : "waits for approval"}`);
+  return goes ? "sent" : "approval";
 }
 
 /* ---- a video Prop's turn, and a routed Pump video (v12.85) ----

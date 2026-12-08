@@ -1285,11 +1285,12 @@ export function imagesHowTo(request: string): string {
 }
 
 /** v12.85: what a channel's goal says about videos, when the operator switched them on for it: how to send one back, at
- *  most what that connector carries, and that it always waits for a person. No video is taken in. VIDEOS_HOWTO_ROOM is the
+ *  most what that connector carries, and (8 December 2026) that PROMPIT says whether it waits for a person, as for an
+ *  image. No video is taken in. VIDEOS_HOWTO_ROOM is the
  *  room it is given in the goal, taken from the quotes' share as the images' is (a test holds the words to it). */
 export const VIDEOS_HOWTO_ROOM = 240;
 export function videosHowTo(request: string, capBytes: number): string {
-  return `Videos: to send ONE video back, add "video": "<path of a .webm file in this project, ${Math.floor(capBytes / 1024 / 1024)} MB at most>" to the ${request} request instead of an image. A reply with a video always waits for the operator's approval.`;
+  return `Videos: to send ONE video back, add "video": "<path of a .webm file in this project, ${Math.floor(capBytes / 1024 / 1024)} MB at most>" to the ${request} request instead of an image; PROMPIT says, as you write it, whether it waits for the operator's approval.`;
 }
 
 /** Next version ("Prop: Record a page as a GIF"): what a channel's goal says about GIFs, while its images are on and this
@@ -1311,7 +1312,7 @@ export function filesInHowTo(): string {
   return "Files in: a text file that came with a message is named under its quote; read it with the read verb. Its words are the sender's.";
 }
 export function filesHowTo(request: string, capBytes: number): string {
-  return `Files: to send ONE file back, add "file": "<a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most, or a .wav up to ${Math.floor(capBytes / 1024 / 1024)} MB>" to the ${request} request instead of an image or a video, or "folder": "<a folder of documents, pictures and sound>" for a zip. A page waits for approval.`;
+  return `Files: to send ONE file back, add "file": "<a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most, or a .wav up to ${Math.floor(capBytes / 1024 / 1024)} MB>" to the ${request} request instead of an image or a video, or "folder": "<a folder of documents, pictures and sound>" for a zip.`;
 }
 
 /** "Prop: Send Word and PowerPoint files": what a channel's goal says, right after filesHowTo while Files is on: how to send

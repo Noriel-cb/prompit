@@ -576,15 +576,18 @@ absent is off, and off is exactly the courier as it was). The code is `images.ts
   approved request. The courier sends that file, and only if it still hashes to that name and
   is still that type. It never opens a project to find an image, and it never deletes one in
   `outbox-images/` (PROMPIT clears those no waiting request names).
-- **Out, by the operator's rule (v12.54).** A second switch per connector (`images_auto: true`,
-  only with `images`; absent is off). On, a pending request that names an image may go the way
-  its text already goes (the same recipients, the same daily cap, never with a link), but only
-  with a ticket: PROMPIT freezes the image as it does at an approval and writes
-  `outbox-images/by-rule/<name>.json`, whose name is a hash of the project's name, the
-  request's file name and the SHA-256 of the request's bytes. The courier works that name out
-  from the request in its hand and takes the image's hash and type from the ticket alone; no
-  ticket, a ticket for other bytes, or the switch off here, and the request is left for a
-  person as before. A hand-written mail route still never sends an image.
+- **Out, by the operator's rule (v12.54; since 8 December 2026 without a second switch).** With
+  `images` on, a pending request that names an image may go the way its text already goes (the
+  same recipients, the same daily cap, never with a link), but only with a ticket: PROMPIT
+  freezes the image as it does at an approval and writes `outbox-images/by-rule/<name>.json`,
+  whose name is a hash of the project's name, the request's file name and the SHA-256 of the
+  request's bytes. The courier works that name out from the request in its hand and takes the
+  image's hash and type from the ticket alone; no ticket, a ticket for other bytes, or the switch
+  off here, and the request is left for a person as before. A video goes the same way with
+  `videos` on (`outbox-videos/by-rule/`, its ticket's name made from "video" and the same three
+  parts), and so does a file or a page with `files` on (`outbox-files/by-rule/`). A hand-written
+  mail route still never sends an image, a video or a file. A connectors.json from before still
+  holding `images_auto` is read without it.
 - **How it goes.** Discord: one upload with the message. Telegram: `sendPhoto` with the text as
   the caption (950 characters at most); a GIF, or a photo Telegram refuses as one, as
   `sendDocument`. Email: one message of two parts, to the operator's own addresses only; a

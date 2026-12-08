@@ -824,10 +824,8 @@ function depConnectorsRow(d, ctx) {
     const autoDest = dests.find((x) => x.mine && x.auto_send);
     sub = "On · " + dests.length + " destination(s) · " + granted + " project(s) granted" +
       (autoDest ? " · messages to " + autoDest.name + " go out without approval" : "") +
-      // v12.54: said in the row when an image may go unseen too.
-      (d.connectors.discord.images && d.connectors.discord.images_auto ? " · images go where messages do, unseen" : "") +
-      // v12.85: and when a message may carry a video (always approved).
-      (d.connectors.discord.videos ? " · videos out, each approved" : "") +
+      // v12.85: and when a message may carry a video (8 December 2026: it goes the way the message goes).
+      (d.connectors.discord.videos ? " · videos on" : "") +
       // v12.70: and when receipts and status lines go.
       (d.connectors.discord.progress ? " · progress shown" : "") +
       (st && st.today ? " · today " + st.today.sent + " sent, " + st.today.failed + " not sent" : "") +
@@ -1575,9 +1573,8 @@ function depConnChanges(d, draft) {
   if (Number(draft.cap) !== Number(saved.mine_daily_cap)) n++;
   // 26 November 2026: and the Application ID.
   if (String(draft.app_id || "").trim() !== String(saved.app_id || "")) n++;
-  // v12.53: the images switch is a change too. v12.54: and the one that lets an image go without approval.
+  // v12.53: the images switch is a change too.
   if (!!draft.images !== !!saved.images) n++;
-  if ((!!draft.images && !!draft.images_auto) !== !!saved.images_auto) n++;
   // v12.70: and the progress switch.
   if (!!draft.progress !== !!saved.progress) n++;
   // v12.85: and the videos switch.
@@ -2233,11 +2230,9 @@ function depConnEditor(d, mk, act) {
       app_id: d.connectors.discord.app_id || "",
       // v12.53: images in and out, off until ticked.
       images: !!d.connectors.discord.images,
-      // v12.54: an image goes without approval where its message does; off until ticked, only with images.
-      images_auto: !!d.connectors.discord.images && !!d.connectors.discord.images_auto,
       // v12.70: receipts and status lines, off until ticked.
       progress: !!d.connectors.discord.progress,
-      // v12.85: one video out with a message, each approved; off until ticked.
+      // v12.85: one video out with a message, which goes the way the message goes; off until ticked.
       videos: !!d.connectors.discord.videos,
       // Files out: one text file or locked page with a message; off until ticked.
       files: !!d.connectors.discord.files,
@@ -2571,7 +2566,7 @@ function depConnEditor(d, mk, act) {
 
     // v12.53: images, off until ticked. In only where the bot reads a channel into a Prop (a Prop channel or a hall).
     right.appendChild(depImagesField(field, mk, draft, "Discord", "images", refresh, " In Discord, incoming images work only in Prop channels and halls (never support channels). Enabling this allows the courier to fetch attachments from cdn.discordapp.com and requires a courier restart."));
-    // v12.85: one video out with a message, off until ticked; each waits for approval.
+    // v12.85: one video out with a message, off until ticked; each goes the way its reply goes (8 December 2026).
     right.appendChild(depVideosField(field, mk, draft, "Discord", "videos", refresh, " In Discord: up to 20 MB per video (Discord's file size limit). It is sent to the chosen destination alongside the message text."));
     // Files out: one text file or locked page, off until ticked. Label only, no sentence under it.
     right.appendChild(depFilesField(field, mk, draft, "Discord", "files", refresh));
@@ -2721,7 +2716,7 @@ async function depConnSave(draft, NAME) {
   let res;
   try {
     res = await post("/api/deploy/connectors", {
-      discord: { ...(appId ? { app_id: appId } : {}), enabled: draft.enabled, destinations: dests, mine_daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files },
+      discord: { ...(appId ? { app_id: appId } : {}), enabled: draft.enabled, destinations: dests, mine_daily_cap: draft.cap, images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files },
       grants: depConnGrantNames(draft),
     });
   } catch (e) {
@@ -2831,11 +2826,9 @@ function depTgSaved(d) {
     cap: Number(t.daily_cap) || 20,
     // v12.53: images in and out, off until ticked.
     images: !!t.images,
-    // v12.54: an image goes without approval where its reply does; off until ticked, only with images.
-    images_auto: !!t.images && !!t.images_auto,
     // v12.70: receipts and status lines, off until ticked.
     progress: !!t.progress,
-    // v12.85: one video out with a reply, each approved; off until ticked.
+    // v12.85: one video out with a reply, which goes the way the reply goes; off until ticked.
     videos: !!t.videos,
     // Files out: one text file or locked page with a reply; off until ticked.
     files: !!t.files,
@@ -2847,7 +2840,7 @@ function depTgSaved(d) {
 /** Settings as a string to compare: what Save & apply would send. A Prop row left empty is not a setting. Pure. */
 function depTgSig(x) {
   return JSON.stringify({
-    e: !!x.enabled, p: x.project || "", a: !!x.auto, c: Number(x.cap) || 20, g: !!x.images, ga: !!x.images && !!x.images_auto,
+    e: !!x.enabled, p: x.project || "", a: !!x.auto, c: Number(x.cap) || 20, g: !!x.images,
     m: x.members.filter((m) => m.project || m.address).map((m) => [m.project, String(m.address || "").trim().toLowerCase()]),
     i: depConnIds(x.ids.join(" ")).sort(),
     y: depTgMay(x),
@@ -2939,8 +2932,8 @@ function depTelegramRow(d, ctx) {
     state = problems.length ? "warn" : "ok";
     sub = "On · " + t.members.length + " Prop(s) · " + (t.allow_ids || []).length + " person(s) may write, " + (t.may_command || []).length + " may command" +
       (t.auto_send ? " · replies go out without approval" : "") +
-      (t.images ? (t.images_auto ? " · images on, out where replies go, unseen" : " · images on") : "") +
-      (t.videos ? " · videos out, each approved" : "") +
+      (t.images ? " · images on" : "") +
+      (t.videos ? " · videos on" : "") +
       (t.progress ? " · progress shown" : "") +
       (st && st.today ? " · today " + st.today.sent + " sent, " + st.today.failed + " not sent" : "") +
       (problems.length ? " · " + problems.join("; ") : "");
@@ -3271,7 +3264,7 @@ function depTgEditor(d, mk, act) {
 
     // v12.53: images, off until ticked.
     right.appendChild(depImagesField(field, mk, draft, "Telegram", "tg-images", refresh, ""));
-    // v12.85: one video out with a reply, off until ticked; each waits for approval.
+    // v12.85: one video out with a reply, off until ticked; each goes the way its reply goes (8 December 2026).
     right.appendChild(depVideosField(field, mk, draft, "Telegram", "tg-videos", refresh, " In Telegram: up to 50 MB per video, and the message text is sent as its caption (950 characters maximum)."));
     // Files out: one text file or locked page, off until ticked. Label only, no sentence under it.
     right.appendChild(depFilesField(field, mk, draft, "Telegram", "tg-files", refresh));
@@ -3359,7 +3352,7 @@ async function depTgSave(draft) {
   depTgRedraw();
   let res;
   try {
-    res = await post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } });
+    res = await post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } });
   } catch (e) {
     depTgSaving = false;
     fail("Not saved: " + (e && e.message ? e.message : "PROMPIT did not answer."));
@@ -4003,9 +3996,7 @@ function depEmSaved(d) {
     cap: Number(e.daily_cap) || 20,
     // v12.53: images in and out, off until ticked.
     images: !!e.images,
-    // v12.54: an image goes without approval where the email does; off until ticked, only with images.
-    images_auto: !!e.images && !!e.images_auto,
-    // v12.85: one video out with an email to you, each approved; off until ticked.
+    // v12.85: one video out with an email to you, which goes the way the email goes; off until ticked.
     videos: !!e.videos,
     // Files out: one text file or locked page with an email to you; off until ticked.
     files: !!e.files,
@@ -4023,7 +4014,7 @@ function depEmSaved(d) {
 /** Settings as a string to compare: what Save & apply would send. A Prop row left empty is not a setting. Pure. */
 function depEmSig(x) {
   return JSON.stringify({
-    e: !!x.enabled, ad: String(x.address || "").trim().toLowerCase(), p: x.project || "", a: !!x.auto, c: Number(x.cap) || 20, g: !!x.images, ga: !!x.images && !!x.images_auto,
+    e: !!x.enabled, ad: String(x.address || "").trim().toLowerCase(), p: x.project || "", a: !!x.auto, c: Number(x.cap) || 20, g: !!x.images,
     mi: depConnIds(x.mine.join(" ").toLowerCase()).sort(),
     m: x.members.filter((m) => m.project || m.address).map((m) => [m.project, String(m.address || "").trim().toLowerCase()]),
     s: x.support || "", di: x.support ? Number(x.daily_in) || 30 : 0, rc: x.support ? Number(x.reply_cap) || 20 : 0,
@@ -4104,8 +4095,8 @@ function depEmailRow(d, ctx) {
     const t = st && st.today;
     sub = "On · " + e.members.length + " Prop(s)" + (e.support ? " · support by " + e.support.project : "") +
       (e.auto_send ? " · email to you goes out without approval" : "") +
-      (e.images ? (e.images_auto ? " · images on, out where email to you goes, unseen" : " · images on") : "") +
-      (e.videos ? " · videos out, each approved" : "") +
+      (e.images ? " · images on" : "") +
+      (e.videos ? " · videos on" : "") +
       (t ? " · today " + t.instructions + " instruction(s), " + t.support + " question(s), " + t.sent + " sent, " + t.failed + " not sent" : "") +
       (problems.length ? " · " + problems.join("; ") : "");
   }
@@ -4398,7 +4389,7 @@ function depEmEditor(d, mk, act) {
 
     // v12.53: images, off until ticked. Only your own mail's, and only to your own addresses.
     right.appendChild(depImagesField(field, mk, draft, "Email", "em-images", refresh, " For email, only images in your own verified emails are accepted (never support emails), and Props can only send images back to your own addresses. Emails with total images over about 3.5 MB are skipped."));
-    // v12.85: one video out with an email to you, off until ticked; each waits for approval.
+    // v12.85: one video out with an email to you, off until ticked; each goes the way its reply goes (8 December 2026).
     right.appendChild(depVideosField(field, mk, draft, "Email", "em-videos", refresh, " For email: up to 18 MB per video so the full email stays under the 25 MB limit used by most providers, and only sent to your own addresses."));
     // Files out: one text file or locked page, off until ticked. Label only, no sentence under it.
     right.appendChild(depFilesField(field, mk, draft, "Email", "em-files", refresh));
@@ -4486,7 +4477,7 @@ async function depEmSave(draft) {
   let res;
   try {
     res = await post("/api/deploy/email", { email: {
-      enabled: !!draft.enabled, address, mine, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, videos: !!draft.videos, files: !!draft.files,
+      enabled: !!draft.enabled, address, mine, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, videos: !!draft.videos, files: !!draft.files,
       support: draft.support ? { project: draft.support, daily_in: draft.daily_in, reply_daily_cap: draft.reply_cap, per_author_hour: draft.per_author_hour, queue_max: draft.queue_max, answer_max: draft.answer_max } : null,
     } });
   } catch (e) {
@@ -4531,18 +4522,13 @@ async function depEmSave(draft) {
 // --- images through a connector (v12.53) ---
 /** The Images switch of a connector's window: off until ticked. `field` and `mk` are the window's own; `refresh` repaints
  *  its steps and its foot. What it means is on the ? beside the label; the line under the switch says how it stands.
- *  `extra` is what only this connector adds.
- *
- *  v12.54: a second switch under it, the operator's own ("the image-attached messages can be sent without approval too").
- *  Off until ticked, and only with Images on: unticking Images unticks it, and ticking Images again leaves it off, so
- *  a picture never starts going out unseen as a side effect. What it does is the server's and the courier's to decide;
- *  this is only the draft. */
+ *  `extra` is what only this connector adds. A reply's image goes the way the reply goes (8 December 2026: the second
+ *  box of v12.54 is gone). What it does is the server's and the courier's to decide; this is only the draft. */
 function depImagesField(field, mk, draft, label, key, refresh, extra) {
   const f = field("Images", [
     "Allows PNG, JPEG, GIF, and WebP images up to 4 MB each (verified by actual file contents, never just the file extension).",
     "Incoming: saves up to 4 attached images per message (maximum 40 per day) from approved users so your Prop can view them if a vision model is loaded. Images from strangers are never accepted.",
-    "Outgoing: lets a Prop attach one image to a reply. Replies with images always wait in OUTBOX so you can inspect the picture first, unless you also check the second box below." + (extra || ""),
-    "Second box (send without approval): allows an attached image to send automatically only when its reply would already send without approval (approval off in this window, no web links, within the daily limit). PROMPIT checks read rules and locks the exact file bytes before sending. Off until you check it.",
+    "Outgoing: lets a Prop attach one image to a reply. It goes the way the reply goes: where the reply waits in OUTBOX, you see the picture first; where approval is off (no web links, within the daily limit), it goes without you seeing it. PROMPIT checks read rules and locks the exact file bytes before sending." + (extra || ""),
   ]);
   const r = mk("label", "cw-rl");
   const cb = mk("input");
@@ -4550,46 +4536,28 @@ function depImagesField(field, mk, draft, label, key, refresh, extra) {
   cb.checked = !!draft.images;
   cb.setAttribute("aria-label", "Images through " + label);
   cb.setAttribute("data-cw", key);
-  const r2 = mk("label", "cw-rl");
-  const cb2 = mk("input");
-  cb2.type = "checkbox";
-  cb2.checked = !!draft.images && !!draft.images_auto;
-  cb2.disabled = !draft.images;
-  cb2.setAttribute("aria-label", "An image through " + label + " goes without approval where its reply does");
-  cb2.setAttribute("data-cw", key + "-auto");
   const text = () => !draft.images
     ? "Off: a picture sent to a Prop is not taken in, and a Prop cannot send one."
-    : draft.images_auto
-      ? "Images are ON for " + label + ". Where a reply goes out without your approval, its image now goes with it and nobody sees the picture first. Where a reply waits for you, so does its image."
-      : "Images are ON for " + label + ". A reply that carries one waits for your approval.";
+    : "Images are ON for " + label + ". Where a reply goes out without your approval, its image goes with it and nobody sees the picture first. Where a reply waits for you, so does its image.";
   const sub = mk("div", "cw-sub", text());
-  cb.onchange = () => {
-    draft.images = cb.checked;
-    if (!cb.checked) { draft.images_auto = false; cb2.checked = false; }
-    cb2.disabled = !cb.checked;
-    sub.textContent = text(); refresh();
-  };
-  cb2.onchange = () => { draft.images_auto = !!draft.images && cb2.checked; cb2.checked = draft.images_auto; sub.textContent = text(); refresh(); };
+  cb.onchange = () => { draft.images = cb.checked; sub.textContent = text(); refresh(); };
   r.appendChild(cb);
   r.appendChild(mk("span", "cw-aplab", "Images in, and one image out with a reply"));
   f.appendChild(r);
-  r2.appendChild(cb2);
-  r2.appendChild(mk("span", "cw-aplab", "An image goes without approval where its reply does"));
-  f.appendChild(r2);
   f.appendChild(sub);
   return f;
 }
 
 // --- one video out through a connector (v12.85) ---
-/** The Videos switch of a connector's window: off until ticked. On, a Prop's reply may carry ONE WebM video, and that
- *  reply always waits in OUTBOX for the operator: there is no second box, because nothing may send a video unseen. What
- *  it means is on the ? beside the label; the line under the switch says how it stands. `extra` is what only this
+/** The Videos switch of a connector's window: off until ticked. On, a Prop's reply may carry ONE WebM video, which goes
+ *  the way the reply goes (8 December 2026; until then it always waited in OUTBOX). What it means is on the ? beside the
+ *  label; the line under the switch says how it stands. `extra` is what only this
  *  connector adds (its size). What it does is the server's and the courier's to decide; this is only the draft. */
 function depVideosField(field, mk, draft, label, key, refresh, extra) {
   const f = field("Videos", [
     "Allows sending WebM (.webm) videos up to 50 MB at most (or less where this connector sets a lower limit), verified by actual file contents and never by its name.",
     "Out only: lets a Prop attach one video to a reply instead of an image. Incoming videos sent to a Prop are never taken in.",
-    "Every reply carrying a video always waits in OUTBOX for your approval, even if auto-send is on: there is no setting that sends a video without you. OUTBOX shows the file and size, locks its exact bytes when you approve, and the courier sends those exact bytes or nothing." + (extra || ""),
+    "It goes the way the reply goes: where the reply waits in OUTBOX, you see the file and size first; where approval is off (no web links, within the daily limit), it goes without you seeing it. PROMPIT locks its exact bytes, and the courier sends those exact bytes or nothing." + (extra || ""),
     "At most 10 videos a day through this connector; any beyond that are blocked and reported to you. Off until you tick it.",
   ]);
   const r = mk("label", "cw-rl");
@@ -4599,12 +4567,12 @@ function depVideosField(field, mk, draft, label, key, refresh, extra) {
   cb.setAttribute("aria-label", "Videos through " + label);
   cb.setAttribute("data-cw", key);
   const text = () => draft.videos
-    ? "Videos are ON for " + label + ". A reply that carries one always waits for your approval."
+    ? "Videos are ON for " + label + ". Where a reply goes out without your approval, its video goes with it and nobody sees it first. Where a reply waits for you, so does its video."
     : "Off: a Prop cannot send a video through " + label + ".";
   const sub = mk("div", "cw-sub", text());
   cb.onchange = () => { draft.videos = cb.checked; sub.textContent = text(); refresh(); };
   r.appendChild(cb);
-  r.appendChild(mk("span", "cw-aplab", "One video out with a reply (always with your approval)"));
+  r.appendChild(mk("span", "cw-aplab", "One video out with a reply"));
   f.appendChild(r);
   f.appendChild(sub);
   return f;
@@ -4779,8 +4747,8 @@ async function loadOutbox(t) {
     // Next version: one that carries a GIF of a page names the page (its picture is PROMPIT's recording of it).
     if (it && p.image && it.gif) line.push("with a GIF of " + it.gif + " (" + Math.max(1, Math.round(p.image.bytes / 1024)) + " KB)");
     else if (it && p.image) line.push("with an image (" + Math.max(1, Math.round(p.image.bytes / 1024)) + " KB)");
-    // v12.85: one that carries a video says which file and how large, and that it waits for you (no player here).
-    if (it && p.video) line.push("with the video " + p.video.rel + " (" + (p.video.bytes / 1048576).toFixed(1) + " MB), which always waits for your approval");
+    // v12.85: one that carries a video says which file and how large (no player here).
+    if (it && p.video) line.push("with the video " + p.video.rel + " (" + (p.video.bytes / 1048576).toFixed(1) + " MB)");
     // Files: one that carries a text file or a page says so; its whole text is in the approve window.
     // Part B: a packed page says how many files it holds and how large it goes.
     if (it && p.file) line.push(fileRowWords(p.file));
@@ -4823,7 +4791,7 @@ async function loadOutbox(t) {
     if (it && h.image && it.gif) line.push("with a GIF of " + it.gif + " (" + Math.max(1, Math.round(h.image.bytes / 1024)) + " KB)");
     else if (it && h.image) line.push("with an image (" + Math.max(1, Math.round(h.image.bytes / 1024)) + " KB)");
     // v12.85: and one that carries a video, as for a waiting one.
-    if (it && h.video) line.push("with the video " + h.video.rel + " (" + (h.video.bytes / 1048576).toFixed(1) + " MB), which always waits for your approval");
+    if (it && h.video) line.push("with the video " + h.video.rel + " (" + (h.video.bytes / 1048576).toFixed(1) + " MB)");
     // Files: and one that carries a file, as for a waiting one.
     // Part B: a packed page says how many files it holds and how large it goes.
     if (it && h.file) line.push(fileRowWords(h.file));

@@ -18,7 +18,7 @@
 import { NOTIFY_LINK_RE, reminderPass, receiptPath, stampClaim, scrubAddresses, keepsDay, RETRY_AFTER_MAX_MS, DISCORD_CLAIM_STALE_MS, FORMAT_CHARS_RE,
   RECEIPT_EMOJI, RECEIPT_RETRY_MS, rateLimitHolds, statusPass, newEpoch, type StatusBook } from "./discord.ts";
 import { takeImages, takeFiles, fetchCapped, telegramFileRef, fileInCap, IMAGE_MAX_BYTES, telegramImageRef, approvedImage, ruledImage, namesImage, imageForm, TELEGRAM_FILE_PATH_RE, type ImageFetch, type FrozenImage,
-  approvedVideo, namesVideo, TELEGRAM_VIDEO_MAX_BYTES, type FrozenVideo, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, type FrozenDoc } from "./images.ts";
+  approvedVideo, namesVideo, ruledVideo, TELEGRAM_VIDEO_MAX_BYTES, type FrozenVideo, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, type FrozenDoc } from "./images.ts";
 
 export const TELEGRAM_API = "https://api.telegram.org";
 /** The longest text sent WITH an image (v12.53): Telegram allows a caption 1,024 characters, and the courier puts a Prop's
@@ -76,12 +76,10 @@ export interface TelegramSettings {
   pair_code: string;
   /** v12.53: the operator switched images on for Telegram. Off, a photo is ignored as before, and no image is sent. */
   images: boolean;
-  /** v12.54: a reply's image goes by the rule its text goes by (`auto_send`), with PROMPIT's ticket. Only with `images`. */
-  images_auto: boolean;
   /** v12.70: receipts and status lines go without approval (discord.ts, "progress"). Absent = off. */
   progress?: boolean;
-  /** v12.85: the operator switched videos on for Telegram: a Prop's APPROVED reply may carry one (images.ts, approvedVideo).
-   *  Absent = off. There is no rule that sends one without approval. */
+  /** v12.85: the operator switched videos on for Telegram: a Prop's reply may carry one, which goes the way the reply goes
+   *  (images.ts, approvedVideo and ruledVideo). Absent = off. */
   videos?: boolean;
   /** Files: the operator switched Files on for Telegram: a Prop's reply may carry one file, which goes the way the reply
    *  goes (images.ts, approvedFile and ruledFile). Absent = off. */
@@ -106,7 +104,7 @@ export function parseTelegramSettings(raw: unknown): TelegramSettings | null {
   const cap = Math.floor(Number(t.daily_cap));
   const pair = typeof t.pair_code === "string" ? t.pair_code : "";
   return { allow_ids, members, default: String(t.default ?? members[0].project), daily_cap: Number.isFinite(cap) && cap >= 1 ? Math.min(200, cap) : 20, auto_send: t.auto_send === true,
-    pair_code: /^\d{6}$/.test(pair) ? pair : "", images: t.images === true, images_auto: t.images === true && t.images_auto === true, progress: t.progress === true, videos: t.videos === true, files: t.files === true };
+    pair_code: /^\d{6}$/.test(pair) ? pair : "", images: t.images === true, progress: t.progress === true, videos: t.videos === true, files: t.files === true };
 }
 
 /** Telegram's section of connectors.json, read again every pass, so switching it off applies at once. */
@@ -590,7 +588,7 @@ export async function telegramPass(
         } catch { /* still there next pass */ }
       }
     } catch { /* approved/ absent: normal */ }
-    const work: { name: string; src: string; claimed: string; o: Record<string, unknown>; auto: boolean; ruled?: { img: FrozenImage; sha256: string }; ruledDoc?: { file: FrozenDoc; sha256: string } }[] = [];
+    const work: { name: string; src: string; claimed: string; o: Record<string, unknown>; auto: boolean; ruled?: { img: FrozenImage; sha256: string }; ruledDoc?: { file: FrozenDoc; sha256: string }; ruledVid?: { video: FrozenVideo; sha256: string } }[] = [];
     try {
       for (const e of [...Deno.readDirSync(approved)].sort((x, y) => x.name < y.name ? -1 : x.name > y.name ? 1 : 0)) {
         if (!e.isFile || !nameOk(e.name)) continue;
@@ -612,23 +610,31 @@ export async function telegramPass(
           if (!o || typeof o !== "object" || "decided" in o || o.kind !== "telegram") continue;
           const t = telegramText(o.text);
           if ("error" in t || NOTIFY_LINK_RE.test(t.text)) continue;   // for a person, in OUTBOX
-          // v12.85: a video always waits for a person: no rule sends one, so it is never taken here.
-          if (namesVideo(o)) continue;
-          // v12.53: an image waits for a person. v12.54: unless the operator's rule covers Telegram's images and PROMPIT
-          // left a ticket for exactly this request (images.ts, ruledImage): then it goes with the picture PROMPIT froze.
+          // v12.85: a video waits for a person. 8 December 2026: unless Videos is on in this courier's own copy and PROMPIT
+          // left a ticket for exactly this request (images.ts, ruledVideo): then it goes with the video PROMPIT froze.
+          let ruledVid: { video: FrozenVideo; sha256: string } | null = null;
+          if (namesVideo(o)) {
+            // Every request this pass that names one counts toward today's limit, approved ones too (they go first).
+            const going = work.filter((w) => namesVideo(w.o)).length;
+            ruledVid = await ruledVideo(dir, settings.videos === true, project, e.name, bytes, o, TELEGRAM_VIDEO_MAX_BYTES, "Telegram", (st.videos ?? 0) + going);
+            if (!ruledVid) continue;
+          }
+          // v12.53: an image waits for a person, unless Telegram's images are on and PROMPIT left a ticket for exactly this
+          // request (images.ts, ruledImage): then it goes with the picture PROMPIT froze.
           let ruled: { img: FrozenImage; sha256: string } | null = null;
-          if (namesImage(o)) { ruled = await ruledImage(dir, settings.images, settings.images_auto, project, e.name, bytes, o); if (!ruled) continue; }
+          if (namesImage(o)) { ruled = await ruledImage(dir, settings.images, project, e.name, bytes, o); if (!ruled) continue; }
           // Files: a file waits for a person unless Files is on in this courier's own copy and PROMPIT left a ticket for
           // exactly this request (images.ts, ruledFile). Never the words alone.
           let ruledDoc: { file: FrozenDoc; sha256: string } | null = null;
           if (namesFile(o)) {
-            const going = work.filter((w) => w.auto && w.ruledDoc).length;
+            // Every request this pass that names one counts toward today's limit, approved ones too (they go first).
+            const going = work.filter((w) => namesFile(w.o)).length;
             ruledDoc = await ruledFile(dir, settings.files === true, project, e.name, bytes, o, FILE_CAP_BYTES.telegram, "Telegram", (st.files ?? 0) + going);
             if (!ruledDoc) continue;
           }
           if (st.auto + work.filter((w) => w.auto).length >= settings.daily_cap) break;
           try { Deno.mkdirSync(approved, { recursive: true }); } catch { /* exists */ }
-          work.push({ name: e.name, src, claimed: `${approved}/${e.name}.sending`, o, auto: true, ...(ruled ? { ruled } : {}), ...(ruledDoc ? { ruledDoc } : {}) });
+          work.push({ name: e.name, src, claimed: `${approved}/${e.name}.sending`, o, auto: true, ...(ruled ? { ruled } : {}), ...(ruledDoc ? { ruledDoc } : {}), ...(ruledVid ? { ruledVid } : {}) });
         }
       } catch { /* absent */ }
     }
@@ -643,9 +649,10 @@ export async function telegramPass(
       const pic: null | { img: FrozenImage } | { error: string } = w.auto ? (w.ruled ? { img: w.ruled.img } : namesImage(w.o) ? { error: "an image never goes without the operator's approval" } : null)
         : kind === "telegram" && ok ? await approvedImage(dir, w.o, settings.images, "Telegram") : namesImage(w.o) ? { error: "an image goes only with a Prop's message the operator approved" } : null;
       // v12.85: the video an approved request of a Prop's carries, from this courier's own folder, checked again against
-      // what Telegram takes and today's count. Never from the auto path, and never with one of PROMPIT's own answers.
+      // what Telegram takes and today's count; by the auto path only the bytes a ticket named when the request was taken
+      // (ruledVid). Never with one of PROMPIT's own answers.
       const clip: null | { video: FrozenVideo } | { error: string } = !namesVideo(w.o) ? null
-        : w.auto ? { error: "a video never goes without the operator's approval" }
+        : w.auto ? (w.ruledVid ? { video: w.ruledVid.video } : { error: "a video goes without the operator's approval only with PROMPIT's ticket" })
         : kind === "telegram" && ok ? await approvedVideo(dir, w.o, settings.videos === true, "Telegram", TELEGRAM_VIDEO_MAX_BYTES, st.videos ?? 0)
         : { error: "a video goes only with a Prop's message the operator approved" };
       // Files: the file a Prop's request carries: by approval the bytes PROMPIT froze then, by the auto path only those a
@@ -679,7 +686,7 @@ export async function telegramPass(
       const stamp = { at: now.toISOString(), ...(st.epoch ? { epoch: st.epoch } : {}) };
       try {
         if (out.ok) {
-          file("sent", w.name, w.o, { courier: { ...stamp, outcome: "sent", detail: `Telegram message ${out.ref}`, ...(w.auto ? { auto: true } : {}), ...(w.ruled ? { image_sha256: w.ruled.sha256, image_by: "rule" } : {}), ...(w.ruledDoc ? { file_sha256: w.ruledDoc.sha256, file_by: "rule" } : {}) } });
+          file("sent", w.name, w.o, { courier: { ...stamp, outcome: "sent", detail: `Telegram message ${out.ref}`, ...(w.auto ? { auto: true } : {}), ...(w.ruled ? { image_sha256: w.ruled.sha256, image_by: "rule" } : {}), ...(w.ruledDoc ? { file_sha256: w.ruledDoc.sha256, file_by: "rule" } : {}), ...(w.ruledVid ? { video_sha256: w.ruledVid.sha256, video_by: "rule" } : {}) } });
           st.sent++; if (w.auto) st.auto++;
           if (video) st.videos = (st.videos ?? 0) + 1;   // v12.85: today's count of videos
           if (sentDoc) st.files = (st.files ?? 0) + 1;   // Files: today's count of files
@@ -768,7 +775,6 @@ export async function telegramPass(
   status.today = { sent: st.sent, failed: st.failed, ...(settings.images ? { images: st.images } : {}), ...(settings.videos ? { videos: st.videos ?? 0 } : {}), ...(settings.files ? { files: st.files ?? 0 } : {}) };
   // v12.53: what THIS courier does with images, so DEPLOY shows the running courier's answer and not what it was asked.
   if (settings.images) status.images = true;
-  if (settings.images_auto) status.images_auto = true;   // v12.54
   if (settings.videos) status.videos = true;   // v12.85, and its count today above
   if (settings.files) status.files = true;   // Files, and its count today above
   status.seen = st.seen;

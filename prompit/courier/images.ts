@@ -13,15 +13,16 @@
 // folder (outbox-images/<sha256>.<ext>) when they approved it; the courier sends exactly that file, after checking the
 // hash and the type again. It never reads an image out of a project: a model could have changed one since.
 //
-// OUT BY THE OPERATOR'S RULE (v12.54): where they switched it on for a connector (`images_auto`, with `images`), a
-// PENDING request's image goes the way its text already goes. The picture is still never read from the project. PROMPIT
+// OUT BY THE OPERATOR'S RULE (v12.54): where the connector's images are on (`images`), a PENDING request's image goes
+// the way its text already goes (VOLKS, 8 December 2026: every file goes where its reply goes; no second switch). The picture is still never read from the project. PROMPIT
 // froze the bytes and left a TICKET in this courier's folder (outbox-images/by-rule/) that names the request by the hash
 // of its own bytes; the courier sends the frozen file only with such a ticket (ruleImage). A model can write a request;
 // it cannot write here.
 //
-// ONE VIDEO OUT (v12.85): an approved request may name one WebM video instead of an image. It goes only with the
-// operator's approval, never by a rule, and only the bytes PROMPIT froze then (outbox-videos/<sha256>.webm), checked again
-// before each send against what that connector takes. Nothing takes a video in. The section at the end says it all.
+// ONE VIDEO OUT (v12.85): a request may name one WebM video instead of an image. It goes with the operator's approval, or
+// (8 December 2026) the way its text goes where the connector's videos are on, with PROMPIT's ticket (ruledVideo); either
+// way only the bytes PROMPIT froze (outbox-videos/<sha256>.webm), checked again before each send against what that
+// connector takes. Nothing takes a video in. The section at the end says it all.
 //
 // Pure where it can be; the network and the disk come in as arguments, so the tests run offline.
 
@@ -485,12 +486,12 @@ export async function ruleImage(dir: string, project: string, name: string, requ
 }
 
 /** Whether the auto path may take a PENDING request that names an image, and with which picture (v12.54). Only when this
- *  connector's images are on (`on`), the operator's rule covers them (`byRule`: this courier's own copy of `images_auto`),
- *  the request names its image by a path and carries none of the fields PROMPIT adds at an approval, and PROMPIT left a
- *  ticket for exactly these bytes whose picture is still what it froze. Null means what it always meant for an image:
- *  leave it in the outbox for a person. */
-export async function ruledImage(dir: string, on: boolean, byRule: boolean, project: string, name: string, request: Uint8Array, o: Record<string, unknown>): Promise<{ img: FrozenImage; sha256: string } | null> {
-  if (!on || !byRule) return null;
+ *  connector's images are on (`on`, this courier's own copy; since 8 December 2026 an image goes where its reply goes,
+ *  with no second switch), the request names its image by a path and carries none of the fields PROMPIT adds at an
+ *  approval, and PROMPIT left a ticket for exactly these bytes whose picture is still what it froze. Null means what it
+ *  always meant for an image: leave it in the outbox for a person. */
+export async function ruledImage(dir: string, on: boolean, project: string, name: string, request: Uint8Array, o: Record<string, unknown>): Promise<{ img: FrozenImage; sha256: string } | null> {
+  if (!on) return null;
   // Its image by a path, or (next version) the page of its GIF; one of the two, never both.
   const byPath = typeof o.image === "string" && !!o.image, byPage = typeof o.gif === "string" && !!o.gif;
   if (byPath === byPage) return null;
@@ -505,10 +506,11 @@ export async function ruledImage(dir: string, on: boolean, byRule: boolean, proj
  * connectors, safety first. Out only: nothing here takes a video IN, from anyone. PROMPIT's half is prompit_images.ts
  * (readOutVideo, freezeVideo), which says why; the walls are the image's, with two more:
  *
- *   - A video NEVER goes by a rule. There is no `videos_auto`, and no ticket for a video: a pending request that names one
- *     is always left in the outbox for a person (every auto path below asks namesVideo first), and only a request the
- *     operator approved in PROMPIT's OUTBOX carries the fields PROMPIT adds then (`video_sha256`, `video_bytes`).
- *   - The bytes are the ones PROMPIT froze at that approval, in this courier's own folder (outbox-videos/<sha256>.webm).
+ *   - A video goes with the operator's approval (PROMPIT adds `video_sha256`, `video_bytes` then), or, since 8 December
+ *     2026 (VOLKS: every file goes where its reply goes), by the rule its text goes by where this connector's videos are
+ *     on, and only with PROMPIT's ticket for exactly that request (outbox-videos/by-rule/, ruledVideo). Without one, a
+ *     pending request that names a video is left in the outbox for a person.
+ *   - The bytes are the ones PROMPIT froze, in this courier's own folder (outbox-videos/<sha256>.webm).
  *     The courier reads that file again before every send and checks it all over: a plain file, within what THIS connector
  *     takes, its SHA-256 the one its name says, and a WebM by its first bytes. It never opens a project for a video.
  *
@@ -552,7 +554,7 @@ export function fileMime(f: FrozenFile): string {
 }
 
 /** Whether a request, pending or approved, names a video: the path a model wrote (`video`), or what PROMPIT put beside it
- *  at the approval (`video_sha256`, `video_bytes`). A request that names one never goes without the operator's approval. */
+ *  at the approval (`video_sha256`, `video_bytes`). A pending one goes without the operator only by ruledVideo. */
 export function namesVideo(o: Record<string, unknown>): boolean {
   return (o.video !== undefined && o.video !== null && o.video !== "") || "video_sha256" in o || "video_bytes" in o;
 }
@@ -590,6 +592,38 @@ export async function approvedVideo(dir: string, o: Record<string, unknown>, on:
   if (sentToday >= VIDEOS_PER_DAY) return { error: `today's limit of ${VIDEOS_PER_DAY} videos through ${label} is reached, so it was not sent` };
   const f = await frozenVideo(dir, o.video_sha256, cap, label);
   return "error" in f ? f : { video: f };
+}
+
+/** Where PROMPIT keeps the tickets for videos that go by the operator's rule, under OUTBOX_VIDEOS_DIR (PROMPIT's; pinned). */
+export const VIDEO_TICKETS_DIR = "by-rule";
+
+/** The file name of the ticket for one request's video (PROMPIT's videoTicketName; the two are held equal by a test). */
+export async function videoTicketName(project: string, name: string, requestSha: string): Promise<string> {
+  return await sha256Hex(new TextEncoder().encode(`video\n${project.slice(0, RULE_PROJECT_MAX)}\n${name}\n${requestSha}`)) + ".json";
+}
+
+/** Whether the auto path may take a PENDING request that names a video, and with which bytes (8 December 2026: a video goes
+ *  where its reply goes). Only when this connector's Videos switch is on (`on`, this courier's own copy), the request names
+ *  its video by a path, carries no image and none of the fields PROMPIT adds at an approval, today's count has room, and
+ *  PROMPIT left a ticket for exactly these request bytes whose video is still what it froze, within what this connector
+ *  takes (`cap`). Null means: leave it in the outbox for a person. PROMPIT asks for this function by name before it writes
+ *  any ticket a courier from before it would not honour (courierFollowsReplies). */
+export async function ruledVideo(dir: string, on: boolean, project: string, name: string, request: Uint8Array, o: Record<string, unknown>, cap: number, label: string, sentToday: number): Promise<{ video: FrozenVideo; sha256: string } | null> {
+  if (!on || sentToday >= VIDEOS_PER_DAY) return null;
+  if (typeof o.video !== "string" || !o.video || "video_sha256" in o || "video_bytes" in o || namesImage(o) || namesFile(o)) return null;
+  const requestSha = await sha256Hex(request);
+  const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_VIDEOS_DIR}/${VIDEO_TICKETS_DIR}/${await videoTicketName(project, name, requestSha)}`;
+  let t: Record<string, unknown>;
+  try {
+    const st = Deno.lstatSync(path);
+    if (!st.isFile || st.isSymlink || st.size > 4000) return null;
+    const x = JSON.parse(Deno.readTextFileSync(path));
+    if (!x || typeof x !== "object" || Array.isArray(x)) return null;
+    t = x;
+  } catch { return null; }
+  if (t.v !== 1 || t.project !== project.slice(0, RULE_PROJECT_MAX) || t.name !== name || t.request_sha256 !== requestSha) return null;
+  const f = await frozenVideo(dir, t.video_sha256, cap, label);
+  return "error" in f ? null : { video: f, sha256: String(t.video_sha256) };
 }
 
 /* ---- Files: one file out ---------------------------------------------------------------------------------------------
@@ -745,6 +779,8 @@ export async function frozenFile(dir: string, sha: unknown, ext: unknown, rel: u
   if (typeof sha !== "string" || !IMAGE_SHA_RE.test(sha) || !isDocExt(ext)) return { error: "the request's file is not named the way PROMPIT names one" };
   // A zip is a folder's, and only a folder's (a `file` never ends in .zip: PROMPIT refuses one).
   if ((ext === "zip") !== /\.zip$/i.test(String(rel ?? ""))) return { error: "the request's file is not named the way PROMPIT names one" };
+  // A page's bytes (the lock PROMPIT wrote) go only under a page's name, and a page's name only with a page's bytes.
+  if ((ext === "html") !== /\.html?$/i.test(String(rel ?? ""))) return { error: "the request's file is not named the way PROMPIT names one" };
   // A Word or PowerPoint file is one PROMPIT wrote from a Markdown file, named by `as` (docRefOf), and only that.
   if ((ext === "docx" || ext === "pptx") !== /\.(docx|pptx)$/i.test(String(rel ?? "")) || ((ext === "docx" || ext === "pptx") && !String(rel).toLowerCase().endsWith(`.${ext}`))) return { error: "the request's file is not named the way PROMPIT names one" };
   const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_FILES_DIR}/${sha}.${ext}`;
@@ -789,9 +825,8 @@ export async function fileTicketName(project: string, name: string, requestSha: 
 export async function ruledFile(dir: string, on: boolean, project: string, name: string, request: Uint8Array, o: Record<string, unknown>, cap: number, label: string, sentToday: number): Promise<{ file: FrozenDoc; sha256: string } | null> {
   if (!on || sentToday >= FILES_PER_DAY) return null;
   if (!docRefOf(o) || "file_sha256" in o || "file_ext" in o || "file_bytes" in o || namesImage(o) || namesVideo(o)) return null;
-  // Ruling R2 (7 December 2026): a page never goes without a person, whatever PROMPIT left: Chrome and Edge ignore the
-  // page's `webrtc 'block'`, so a script in it can still reach a server once it is opened.
-  if (typeof o.file === "string" && /\.html?$/i.test(o.file)) return null;
+  // A page goes by the rule too (VOLKS, 8 December 2026, replacing ruling R2 of 7 December): its lock still holds, but
+  // Chrome and Edge ignore its `webrtc 'block'`, so a script in it can reach a server once someone opens it.
   const requestSha = await sha256Hex(request);
   const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_FILES_DIR}/${FILE_TICKETS_DIR}/${await fileTicketName(project, name, requestSha)}`;
   let t: Record<string, unknown>;
@@ -802,7 +837,7 @@ export async function ruledFile(dir: string, on: boolean, project: string, name:
     if (!x || typeof x !== "object" || Array.isArray(x)) return null;
     t = x;
   } catch { return null; }
-  if (t.v !== 1 || t.project !== project.slice(0, RULE_PROJECT_MAX) || t.name !== name || t.request_sha256 !== requestSha || t.file_ext === "html") return null;
+  if (t.v !== 1 || t.project !== project.slice(0, RULE_PROJECT_MAX) || t.name !== name || t.request_sha256 !== requestSha) return null;
   const f = await frozenFile(dir, t.file_sha256, t.file_ext, docRefOf(o), cap, label);
   return "error" in f ? null : { file: f, sha256: String(t.file_sha256) };
 }

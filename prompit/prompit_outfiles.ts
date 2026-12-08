@@ -65,9 +65,10 @@ export function fileExtOf(rel: string): typeof FILE_EXTS[number] | null {
   return (FILE_EXTS as readonly string[]).includes(ext) ? ext as typeof FILE_EXTS[number] : null;
 }
 
-/** Ruling R2 (VOLKS, 7 December 2026): whether a file's name says it is a page (.html or .htm, packed or not). A page always
- *  waits for the operator's approval: Chrome and Edge ignore the policy's `webrtc 'block'`, so a script in a locked page
- *  can still reach a server once it is opened. */
+/** Whether a file's name says it is a page (.html or .htm, packed or not). Ruling R2 (7 December 2026) kept every page
+ *  waiting for the operator; since 8 December 2026 (VOLKS, "I said all files") a page goes the way its reply goes, though
+ *  Chrome and Edge ignore the policy's `webrtc 'block'`, so a script in a locked page can still reach a server once it is
+ *  opened. */
 export function isPageRel(rel: string): boolean {
   const e = fileExtOf(rel);
   return e === "html" || e === "htm";

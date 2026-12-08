@@ -39,7 +39,7 @@ function mail(o: { from?: string; subject?: string; body?: string; dmarc?: strin
 }
 
 function settings(dir: string, o: Partial<EmailSettings> = {}): EmailSettings {
-  return { address: BOT, mine: [ME], members: [{ address: "pip", project: "pip", outbox: dir + "pip/outbox" }], default: "pip", daily_cap: 20, auto_send: false, support: { daily_in: 100, reply_daily_cap: 50 }, images: false, images_auto: false, ...o };
+  return { address: BOT, mine: [ME], members: [{ address: "pip", project: "pip", outbox: dir + "pip/outbox" }], default: "pip", daily_cap: 20, auto_send: false, support: { daily_in: 100, reply_daily_cap: 50 }, images: false, ...o };
 }
 
 /** A stand-in mailbox: each fetch hands over the queued messages once, after a first call that only places the reader. */
