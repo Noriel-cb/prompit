@@ -44,20 +44,25 @@ let lastResult: Record<string, unknown> | null = null;
 let closeHook: (() => void) | null = null;
 
 /** The server hands in how it closes (its own shutdown, then exit), so this module never imports the server. */
-export function setUpdateCloseHook(f: () => void): void { closeHook = f; }
+export function setUpdateCloseHook(f: (() => void) | null): void { closeHook = f; }
 
 /** `ok`: Update from a file, Go back and the update package's download may run. `installer` (the desktop app only, where
- *  `ok` is always false): Check for updates may run, and its download is the desktop installer (prompit_updaterepo.ts). */
-type Availability = { ok: boolean; why: string | null; desktop: boolean; installer?: boolean };
+ *  `ok` is always false): Check for updates may run, and its download is the desktop installer (prompit_updaterepo.ts).
+ *  `shell` (only with `installer`, and only when the shell passed --shell-update): the checked installer is kept in this
+ *  install's update folder and installed on the operator's press (prompit_updaterepo.ts updateRepoInstallEndpoint). */
+type Availability = { ok: boolean; why: string | null; desktop: boolean; installer?: boolean; shell?: boolean };
 let availabilityForTest: (() => Availability) | null = null;
 /** The suite stands in for a release install (the suite runs in a source copy, which is never one). Nothing else calls it. */
 export function setUpdateAvailabilityForTest(f: (() => Availability) | null): void { availabilityForTest = f; }
 
 /** The desktop app's top line where its updates may run. */
 export const DESKTOP_INSTALLER_WHY = "PROMPIT was started by the desktop app. Updates come as a new installer that PROMPIT downloads and checks, and that you run.";
+/** The same, where the shell passed --shell-update: PROMPIT installs the checked installer on the operator's press. */
+export const DESKTOP_SELF_INSTALL_WHY = "PROMPIT was started by the desktop app. Updates come as a new installer that PROMPIT downloads, checks and installs on your press.";
 
-/** What updateAvailability reads, as plain values. */
-export interface AvailabilityInputs { desktop: boolean; unsigned: boolean; integrity: string; key: boolean; sourceCopy: boolean; os: string }
+/** What updateAvailability reads, as plain values. `shellUpdate`: the shell passed --shell-update (read only in the
+ *  desktop app; left out, it is off). */
+export interface AvailabilityInputs { desktop: boolean; unsigned: boolean; integrity: string; key: boolean; sourceCopy: boolean; os: string; shellUpdate?: boolean }
 
 /** The rule itself, pure. Outside the desktop app it is exactly as before. In the desktop app (the launch token handed in)
  *  the shell owns the program files, so Update from a file, Go back and the package download stay refused; the desktop
@@ -71,6 +76,9 @@ export function availabilityFrom(i: AvailabilityInputs): Availability {
     if (i.integrity !== "ok") return why("This install's own signature check did not pass (or it is not signed), so it takes no update.");
     if (!i.key) return why("This install has no pinned signing key, so no update can be checked against it.");
     if (i.os !== "windows" && i.os !== "linux") return why("Updates come with a new installer.");
+    // --shell-update: only a shell that starts the kept installer (Windows) or opens PROMPIT again (Linux) passes it.
+    // The refusals above stand first. Without it, exactly as before.
+    if (i.shellUpdate === true) return { ok: false, desktop: true, installer: true, shell: true, why: DESKTOP_SELF_INSTALL_WHY };
     return { ok: false, desktop: true, installer: true, why: DESKTOP_INSTALLER_WHY };
   }
   if (i.unsigned) return { ok: false, desktop: false, why: "PROMPIT was started with --unsigned, so nothing it says about itself can be trusted, and it takes no update." };
@@ -87,6 +95,8 @@ export function updateAvailability(): Availability {
   return availabilityFrom({
     desktop: TOKEN_HANDED_IN, unsigned: Deno.args.includes("--unsigned"), integrity: installIntegrity.status !== "ok" ? "failed" : "ok",
     key: !!state().signing_fingerprint, sourceCopy: !!lstatSafe(joinPath(SCRIPT_DIR, "prompit_server.ts")), os: Deno.build.os,
+    // Read as --no-open is read. Outside the desktop app availabilityFrom never looks at it.
+    shellUpdate: Deno.args.includes("--shell-update"),
   });
 }
 
@@ -320,9 +330,26 @@ export function closeEnds(): string[] {
 
 /** What closing must wait for: a run or a task going. */
 export function closeBlockers(): string[] {
+  if (blockersForTest) return blockersForTest();
   const b = [...runningProjects().map((p) => `a run in ${p}`), ...propRunsNow().map((r) => `a Prop task in ${r.project}`)];
   if (imageBusy()) b.push("an image being made");
   return b;
+}
+let blockersForTest: (() => string[]) | null = null;
+/** The suite stands in for a run or a task going. Nothing else calls it. */
+export function setCloseBlockersForTest(f: (() => string[]) | null): void { blockersForTest = f; }
+
+/** The one sentence a close refused for `blockers` says (Close PROMPIT now, and the desktop app's own update). */
+export function closeBlockedWhy(blockers: string[]): string {
+  return `Not closed: ${blockers.join(", ")} is going. Let it finish or stop it first.`;
+}
+
+/** Close PROMPIT the way Close PROMPIT now does: through the server's own hook, after the answer has left. False when
+ *  the server handed in none. */
+export function closeSoon(): boolean {
+  if (!closeHook) return false;
+  setTimeout(closeHook, 400);
+  return true;
 }
 
 /** POST /api/update/close { yes }: close PROMPIT now, so the next start applies the waiting update. Without yes it
@@ -332,7 +359,7 @@ export async function updateCloseEndpoint(req: Request): Promise<Response> {
   const { pending } = await paths();
   if (!lstatSafe(pending)) return json({ error: "no update is waiting, so PROMPIT is not closed from here" }, 409);
   const blockers = closeBlockers();
-  if (blockers.length) return json({ error: `Not closed: ${blockers.join(", ")} is going. Let it finish or stop it first.`, blockers }, 409);
+  if (blockers.length) return json({ error: closeBlockedWhy(blockers), blockers }, 409);
   if (body.yes !== true) return json({ needs_yes: true, ends: closeEnds() });
   if (!closeHook) return json({ error: "PROMPIT cannot close itself from here; close its window instead" }, 500);
   const hook = closeHook;

@@ -12,6 +12,13 @@
 // newer; only then is it saved in the operator's Downloads folder, never over another file. PROMPIT never starts it and
 // never runs sudo: the operator closes PROMPIT and runs it.
 //
+// The desktop app's own update (--shell-update, a shell that says it can act on it): the checked installer is kept in
+// <install>/.prompit_update/installer/ instead, and one confirm installs it. Windows: PROMPIT writes the marker
+// shell_update.json and closes; the SHELL starts the installer (outside the job that ends the server), never PROMPIT.
+// Linux: PROMPIT asks through the system's own password box (/usr/bin/pkexec) to run ROOT_INSTALL_SCRIPT, which checks the
+// file's SHA-256 again as root on a root-only copy and installs that copy; then it writes the marker and closes, and the
+// shell opens it again. Whenever that cannot finish, the installer goes to Downloads with today's line.
+//
 // This server's own --allow-net stays loopback only. The two outside hosts, github.com:443 and
 // release-assets.githubusercontent.com:443 (the engine Download's two, already approved), are the fetch child's alone
 // (prompit_enginefetch.ts, in its second mode), and the child is started only:
@@ -26,7 +33,8 @@ import { SCRIPT_DIR, PROMPIT_VERSION, userProfileDir } from "./prompit_config.ts
 import { state, mutateState, sanitizeUpdateRepo, isReportTime, type UpdateRepoState } from "./prompit_state.ts";
 import { loopAudit } from "./prompit_record.ts";
 import { json, broadcast } from "./prompit_wire.ts";
-import { updateAvailability, updateCheckEndpoint } from "./prompit_update.ts";
+import { updateAvailability, updateCheckEndpoint, closeBlockers, closeBlockedWhy, closeEnds, closeSoon } from "./prompit_update.ts";
+import { redactSecrets } from "./prompit_secrets.ts";
 import { ENGINE_FETCH_HOST, ENGINE_ASSET_HOST } from "./prompit_enginecatalog.ts";
 import { ENGINE_ENV_BLANKS } from "./prompit_engine.ts";
 import { fileSha256 } from "./prompit_engines.ts";
@@ -113,7 +121,7 @@ async function foundNow(u: UpdateRepoState): Promise<string | null> {
   return u.found && await newerThanRunning(u.found) ? u.found : null;
 }
 
-function audit(kind: "update-check" | "update-download" | "update-refused" | "update-sums" | "update-saved", text: string): void {
+function audit(kind: "update-check" | "update-download" | "update-refused" | "update-sums" | "update-saved" | "update-install", text: string): void {
   loopAudit("_install", kind, text);
 }
 
@@ -159,6 +167,12 @@ export async function updateRepoStatusEndpoint(): Promise<Response> {
     consent: u.consent, daily: u.daily, at: u.at, checked: u.checked || null, found, busy,
     // The desktop installer saved to Downloads in this run, while it is the one found.
     saved: av.installer && saved && found === saved.version ? saved : null,
+    // --shell-update only (each said only when there is something to say, so the answer is as before without it): the
+    // switch; what the last self-install came to, read from the marker at this start; and, where the installer could
+    // not be put in Downloads, where it is.
+    ...(av.installer && av.shell ? { shell: true } : {}),
+    ...(av.installer && selfResult ? { self: selfResult } : {}),
+    ...(av.installer && manual ? { manual } : {}),
   });
 }
 
@@ -213,7 +227,15 @@ export async function updateRepoDownloadEndpoint(req: Request): Promise<Response
   let dir = "";
   try {
     // The desktop app: its installer, never the package (Update from a file stays refused there).
-    if (!av.ok) return await installerDownload(tag, refuse);
+    if (!av.ok) {
+      // Its own update (--shell-update) closes PROMPIT at the end, so it is refused outright while anything is going:
+      // at the press, here, and again at the yes (updateRepoInstallEndpoint).
+      if (av.shell) {
+        const b = closeBlockers();
+        if (b.length) return refuse(closeBlockedWhy(b), 409);
+      }
+      return await installerDownload(tag, refuse, !!av.shell);
+    }
     const a = await import("./prompit_apply.ts");
     const upd = joinPath(SCRIPT_DIR, a.UPDATE_DIR);
     // First of all, as Update from a file: nothing is fetched over an update that waits for the next start.
@@ -251,6 +273,15 @@ let saved: { version: string; name: string; folder: string; os: string } | null 
 let downloadsForTest: string | null = null;
 /** The suite's own Downloads folder. Nothing else calls it. */
 export function setDownloadsDirForTest(d: string | null): void { downloadsForTest = d; }
+let osForTest: string | null = null;
+/** The suite runs the Windows path on Linux, and the other way round. Nothing else calls it. */
+export function setInstallerOsForTest(os: string | null): void { osForTest = os; }
+const installerOs = () => (osForTest ?? Deno.build.os) === "windows" ? "windows" : "linux";
+
+/** The operator's Downloads folder, or null. */
+async function downloadsDir(): Promise<string | null> {
+  return downloadsForTest ?? await userProfileDir().then((p) => p ? joinPath(p, "Downloads") : null);
+}
 
 /** SHA256SUMS read strictly: every line `<64 lowercase hex>  <name>` (sha256sum's format), the file ending in a newline,
  *  and `name` listed exactly once. Its SHA-256, or why not. Pure. */
@@ -306,16 +337,28 @@ async function copyNew(from: string, to: string): Promise<void> {
 /** The desktop app's Download: SHA256SUMS and its signature under this install's pinned RELEASE key (not the seal key),
  *  the installer's SHA-256 against its one signed line, newer than this version; then saved in Downloads, never over
  *  another file. Its work folder goes, pass or fail. PROMPIT never starts the installer. Called while `busy` is held. */
-async function installerDownload(tag: string, refuse: (why: string, status: number) => Response): Promise<Response> {
+async function installerDownload(tag: string, refuse: (why: string, status: number) => Response, shell = false): Promise<Response> {
   const pin = state().signing_fingerprint ?? null;
   if (!pin) return refuse("this install has no pinned signing key, so no installer can be checked against it", 409);
-  const os = Deno.build.os === "windows" ? "windows" : "linux";
+  const os = installerOs();
   const name = desktopInstallerName(tag, os);
-  const folder = downloadsForTest ?? await userProfileDir().then((p) => p ? joinPath(p, "Downloads") : null);
-  if (!folder) return refuse("this computer's Downloads folder could not be found", 409);
-  if (!statSafe(folder)?.isDirectory) return refuse(`there is no Downloads folder at ${folder}`, 409);
   const a = await import("./prompit_apply.ts");
   const upd = joinPath(SCRIPT_DIR, a.UPDATE_DIR);
+  if (shell) {
+    // Pressed again after a No: the kept file is used once it hashes to its signed value again; otherwise it goes and
+    // the release is fetched anew.
+    const k = kept;
+    if (k && k.version === tag && k.os === os && await keptIntact(k)) {
+      audit("update-download", `${tag} installer: the checked ${name} kept by an earlier press hashes to its signed value again; used as it is`);
+      return json({ ok: true, installer: { version: tag, name, os, kept: true } });
+    }
+    dropKept();
+  }
+  const folder = shell ? null : await downloadsDir();
+  if (!shell) {
+    if (!folder) return refuse("this computer's Downloads folder could not be found", 409);
+    if (!statSafe(folder)?.isDirectory) return refuse(`there is no Downloads folder at ${folder}`, 409);
+  }
   const dir = joinPath(upd, `installer-${crypto.randomUUID().slice(0, 8)}`);
   if (dir.includes(",")) return refuse("this install's path holds a comma, which a permission line cannot carry", 409);
   Deno.mkdirSync(upd, { recursive: true });
@@ -351,7 +394,18 @@ async function installerDownload(tag: string, refuse: (why: string, status: numb
     if (await fileSha256(file) !== line.sha256) return refuse(`${tag}: ${name} does not match its line in the signed SHA256SUMS`, 502);
     if (!await newerThanRunning(tag)) return refuse(`${tag} is not newer than ${PROMPIT_VERSION}`, 409);
     audit("update-download", `${tag} installer: ${name}, ${got} bytes from ${hosts}; it matches the signed SHA256SUMS`);
-    const target = joinPath(folder, name);
+    if (shell) {
+      // Kept in <install>/.prompit_update/installer/, a folder made new for this press (an older file there goes first).
+      const keepDir = joinPath(upd, KEPT_DIR);
+      clear(keepDir);
+      Deno.mkdirSync(keepDir);
+      const path = joinPath(keepDir, name);
+      Deno.renameSync(file, path);
+      kept = { version: tag, name, os, sha256: line.sha256, path };
+      audit("update-saved", `${tag}: kept ${path} for the desktop app's own update`);
+      return json({ ok: true, installer: { version: tag, name, os, kept: true } });
+    }
+    const target = joinPath(folder!, name);
     const there = lstatSafe(target);
     if (there) {
       // Never written over. One that is already this installer (an earlier press) is used as it is.
@@ -366,7 +420,7 @@ async function installerDownload(tag: string, refuse: (why: string, status: numb
       }
       audit("update-saved", `${tag}: saved ${target}`);
     }
-    saved = { version: tag, name, folder, os };
+    saved = { version: tag, name, folder: folder!, os };
     return json({ ok: true, installer: saved });
   } finally {
     clear(dir);
@@ -379,6 +433,238 @@ function clear(p: string): void {
   if (!st) return;
   try { Deno.removeSync(p, { recursive: st.isDirectory && !st.isSymlink }); } catch { /* said by the next attempt */ }
 }
+
+/* ---- the desktop app installs its own update (--shell-update) ------------------------------------------------------ */
+
+/** Inside .prompit_update: the folder the checked installer is kept in, and the marker the shell reads when PROMPIT ends
+ *  (DESKTOP_CONTRACT.md, "Self-install (`--shell-update`)"). */
+export const KEPT_DIR = "installer";
+export const SHELL_MARKER_NAME = "shell_update.json";
+/** The marker's fields, in the order they are written (the suite holds them equal to the contract's). */
+export const SHELL_MARKER_FIELDS = { installer: ["v", "kind", "file", "sha256", "version", "from", "at"], restart: ["v", "kind", "version", "from", "at"] } as const;
+/** A marker older than this is not acted on at a start. */
+const MARKER_MAX_AGE_MS = 7 * DAY_MS;
+/** The system's own password box. Only this path; nothing on PATH. */
+export const PKEXEC = "/usr/bin/pkexec";
+/** The Linux install's limit; then it is ended and counted as failed. */
+export const INSTALL_TIMEOUT_MS = 10 * 60_000;
+/** Run as root by pkexec, with exactly two arguments: the kept .deb ($1) and its signed SHA-256 ($2). It refuses a $2 that
+ *  is not 64 lowercase hexadecimal characters, copies the file into a new folder only root can enter, checks the COPY's
+ *  SHA-256 against $2 (so a file swapped after PROMPIT's own check is refused here), installs that copy, and removes the
+ *  folder. Absolute program paths; every failing step ends it non-zero (never 126 or 127, pkexec's own two). It holds no
+ *  text from a request, a release or a file. */
+export const ROOT_INSTALL_SCRIPT = [
+  `[ "$#" -eq 2 ] || exit 2`,
+  `case "$2" in *[!0-9a-f]*) exit 2;; esac`,
+  `[ "\${#2}" -eq 64 ] || exit 2`,
+  `d=$(/usr/bin/mktemp -d) || exit 3`,
+  `trap '/usr/bin/rm -rf -- "$d"' EXIT`,
+  `/usr/bin/cp -- "$1" "$d/update.deb" || exit 4`,
+  `printf '%s  %s\\n' "$2" "$d/update.deb" | /usr/bin/sha256sum -c --status - || exit 5`,
+  `/usr/bin/apt-get install -y "$d/update.deb" || exit 6`,
+].join("\n");
+/** pkexec's arguments: the script and its two values, each its own argument, never pasted into the script's text. */
+export function rootInstallArgs(deb: string, sha256: string): string[] {
+  return ["/bin/sh", "-c", ROOT_INSTALL_SCRIPT, "prompit-update", deb, sha256];
+}
+/** The closed list of reasons a Linux install did not finish. */
+export const INSTALL_REASONS = {
+  password: "the password box was closed or the password was refused",
+  time: "the install took too long",
+  refused: "the system's installer refused it",
+} as const;
+/** The reason for an exit that was not 0. Pure. */
+export function installReason(code: number, timedOut: boolean): string {
+  if (timedOut) return INSTALL_REASONS.time;
+  if (code === 126 || code === 127) return INSTALL_REASONS.password;
+  return INSTALL_REASONS.refused;
+}
+
+export type InstallRunner = (cmd: string, args: string[], timeoutMs: number) => Promise<{ code: number; out: string; err: string; timedOut: boolean }>;
+/** pkexec, with no shell of PROMPIT's own in between: no stdin, output capped, a time limit. */
+const runInstall: InstallRunner = async (cmd, args, timeoutMs) => {
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const r = await new Deno.Command(cmd, { args, stdin: "null", stdout: "piped", stderr: "piped", signal }).output();
+    const dec = new TextDecoder();
+    return { code: r.code, out: dec.decode(r.stdout.subarray(0, 65536)), err: dec.decode(r.stderr.subarray(0, 8192)), timedOut: signal.aborted };
+  } catch (e) {
+    return { code: -1, out: "", err: `${(e as Error).name}: ${(e as Error).message}`, timedOut: signal.aborted };
+  }
+};
+let installRunner: InstallRunner = runInstall;
+let pkexecForTest: string | null = null;
+/** The suite's stand-in for pkexec (and the path looked for). Nothing else calls it. */
+export function setInstallRunnerForTest(r: InstallRunner | null, pkexecPath: string | null = null): void { installRunner = r ?? runInstall; pkexecForTest = pkexecPath; }
+
+/** The checked installer kept for the next confirm, in this run only (after a restart it is fetched and checked anew). */
+let kept: { version: string; name: string; os: string; sha256: string; path: string } | null = null;
+/** What the last self-install came to, from the marker read at this start. */
+let selfResult: { outcome: "updated" | "not-installed"; from: string; to: string } | null = null;
+/** Where the installer is when it could not be put in Downloads. */
+let manual: { version: string; name: string; folder: string; os: string; moved: false } | null = null;
+
+/** The kept file is still a plain file at its signed SHA-256. */
+async function keptIntact(k: NonNullable<typeof kept>): Promise<boolean> {
+  const st = lstatSafe(k.path);
+  try { return !!st && st.isFile && !st.isSymlink && await fileSha256(k.path) === k.sha256; } catch { return false; }
+}
+/** Forget the kept installer and remove its folder. */
+function dropKept(): void {
+  kept = null;
+  clear(joinPath(joinPath(SCRIPT_DIR, ".prompit_update"), KEPT_DIR));
+}
+
+/** The marker's exact text. Pure. */
+export function shellMarkerText(m: { kind: "installer"; file: string; sha256: string; version: string; from: string; at: number } | { kind: "restart"; version: string; from: string; at: number }): string {
+  return m.kind === "installer"
+    ? JSON.stringify({ v: 1, kind: "installer", file: m.file, sha256: m.sha256, version: m.version, from: m.from, at: m.at })
+    : JSON.stringify({ v: 1, kind: "restart", version: m.version, from: m.from, at: m.at });
+}
+/** Written in one step: a new temporary file, then a rename over the marker's name. */
+function writeMarker(text: string): void {
+  const upd = joinPath(SCRIPT_DIR, ".prompit_update");
+  Deno.mkdirSync(upd, { recursive: true });
+  const tmp = joinPath(upd, `${SHELL_MARKER_NAME}.${crypto.randomUUID().slice(0, 8)}.tmp`);
+  try {
+    Deno.writeTextFileSync(tmp, text, { createNew: true });
+    Deno.renameSync(tmp, joinPath(upd, SHELL_MARKER_NAME));
+  } catch (e) { try { Deno.removeSync(tmp); } catch { /* not made */ } throw e; }
+}
+
+/** A marker read strictly: exactly its fields, of its kind, not older than seven days. Pure. */
+export function readShellMarker(text: string, now: number): { ok: true; kind: "installer" | "restart"; file: string | null; version: string; from: string } | { ok: false; why: string } {
+  let m: unknown;
+  try { m = JSON.parse(text); } catch { return { ok: false, why: "it is not JSON" }; }
+  if (!m || typeof m !== "object" || Array.isArray(m)) return { ok: false, why: "it is not an object" };
+  const o = m as Record<string, unknown>;
+  const kind = o.kind === "installer" || o.kind === "restart" ? o.kind : null;
+  if (o.v !== 1 || !kind) return { ok: false, why: "its v or kind is not one PROMPIT writes" };
+  const keys = Object.keys(o);
+  const want: readonly string[] = SHELL_MARKER_FIELDS[kind];
+  if (keys.length !== want.length || !want.every((k) => keys.includes(k))) return { ok: false, why: "its fields are not the marker's" };
+  if (typeof o.version !== "string" || !TAG_RE.test(o.version) || typeof o.from !== "string" || !TAG_RE.test(o.from)) return { ok: false, why: "a version in it is not one" };
+  if (typeof o.at !== "number" || !Number.isSafeInteger(o.at) || o.at <= 0) return { ok: false, why: "its time is not one" };
+  if (now - o.at > MARKER_MAX_AGE_MS) return { ok: false, why: "it is older than 7 days" };
+  if (kind === "installer") {
+    if (o.file !== desktopInstallerName(o.version, "windows")) return { ok: false, why: "its file is not this version's installer" };
+    if (typeof o.sha256 !== "string" || !/^[0-9a-f]{64}$/.test(o.sha256)) return { ok: false, why: "its sha256 is not one" };
+  }
+  return { ok: true, kind, file: kind === "installer" ? String(o.file) : null, version: o.version, from: o.from };
+}
+
+/** Move the kept installer to Downloads, never over another file (one there already at the same hash is used). Says
+ *  where it is now; sets what the window's manual line reads. */
+async function toDownloads(version: string, name: string, os: string, path: string, sha256: string | null): Promise<void> {
+  const keptFolder = path.slice(0, path.length - name.length - 1);
+  manual = null;
+  const st = lstatSafe(path);
+  if (!st || !st.isFile || st.isSymlink) return;
+  const folder = await downloadsDir().catch(() => null);
+  try {
+    if (!folder || !statSafe(folder)?.isDirectory) throw new Error("there is no Downloads folder");
+    const target = joinPath(folder, name);
+    const there = lstatSafe(target);
+    if (there) {
+      const same = !!sha256 && there.isFile && !there.isSymlink && await fileSha256(target) === sha256;
+      if (!same) throw new Error(`${target} is already there and is not this installer`);
+    } else await copyNew(path, target);
+    clear(keptFolder);
+    saved = { version, name, folder, os };
+    audit("update-saved", `${version}: the installer was put in ${target}`);
+  } catch (e) {
+    manual = { version, name, folder: keptFolder, os, moved: false };
+    audit("update-saved", `${version}: the installer could not be put in Downloads (${(e as Error).message}); it is at ${path}`);
+  }
+}
+
+/** POST /api/update/repo/install { version, yes }: the desktop app's own update, on the operator's page only. Without yes
+ *  it answers what would end; refused while a run or task goes (at the press and again at the yes). On yes the kept
+ *  installer is hashed again; Windows: the marker, then PROMPIT closes and the shell starts it; Linux: pkexec runs
+ *  ROOT_INSTALL_SCRIPT, then the marker and the close. */
+export async function updateRepoInstallEndpoint(req: Request): Promise<Response> {
+  const body = await req.json().catch(() => ({} as Record<string, unknown>)) as Record<string, unknown>;
+  const av = updateAvailability();
+  const refuse = (why: string, status: number, more: Record<string, unknown> = {}) => { audit("update-refused", `install: ${why}`); return json({ error: why, ...more }, status); };
+  if (!av.installer || !av.shell) return refuse(av.installer ? "this desktop app installs no update itself; run the installer from Downloads" : av.why ?? "updates are not available here", 409);
+  const tag = await foundNow(repo());
+  const k = kept;
+  if (!k || !tag || k.version !== tag || body.version !== tag) return refuse("no checked installer for that version is waiting; press Update again", 409);
+  if (busy) return refuse("a check, a download or an install is already running; wait for it to finish", 409);
+  const blockers = closeBlockers();
+  if (blockers.length) return refuse(closeBlockedWhy(blockers), 409, { blockers });
+  // closeEnds' last line says to start PROMPIT again; here it opens again by itself.
+  if (body.yes !== true) return json({ needs_yes: true, ends: closeEnds().slice(0, -1), os: k.os });
+  busy = true;
+  try {
+    if (!await keptIntact(k)) {
+      dropKept();
+      return refuse("the installer changed after it was checked", 409);
+    }
+    if (k.os === "windows") {
+      writeMarker(shellMarkerText({ kind: "installer", file: k.name, sha256: k.sha256, version: k.version, from: PROMPIT_VERSION, at: Date.now() }));
+      audit("update-install", `${PROMPIT_VERSION} -> ${k.version}: ${k.name} (${k.sha256}) handed to the desktop app, which starts it once PROMPIT has closed`);
+      if (!closeSoon()) return refuse("PROMPIT cannot close itself from here; close its window instead", 500);
+      return json({ ok: true, closing: true });
+    }
+    const pkexec = pkexecForTest ?? PKEXEC;
+    const fallback = async (why: string) => {
+      const name = k.name, path = k.path;
+      kept = null;
+      await toDownloads(k.version, name, k.os, path, k.sha256);
+      return refuse(`PROMPIT ${k.version} was not installed: ${why}`, 409);
+    };
+    const pk = statSafe(pkexec);
+    if (!pk || !pk.isFile) return await fallback(`this system has no ${PKEXEC}, so PROMPIT cannot ask for the administrator password`);
+    audit("update-install", `${PROMPIT_VERSION} -> ${k.version}: asking the system's password box to install ${k.name} (${k.sha256})`);
+    const r = await installRunner(pkexec, rootInstallArgs(k.path, k.sha256), INSTALL_TIMEOUT_MS);
+    const said = redactSecrets(`${r.out}\n${r.err}`.trim()).slice(0, 600);
+    audit("update-install", `${k.version}: the system's installer ended with ${r.timedOut ? "the time limit" : `exit ${r.code}`}${said ? `: ${said}` : ""}`);
+    if (r.code !== 0 || r.timedOut) return await fallback(installReason(r.code, r.timedOut));
+    const now = closeBlockers();
+    if (now.length) {
+      // Installed, but something started meanwhile: nothing closes and no marker is written.
+      dropKept();
+      return json({ ok: true, closing: false, message: `PROMPIT ${k.version} is installed. It is used the next time PROMPIT starts.` });
+    }
+    writeMarker(shellMarkerText({ kind: "restart", version: k.version, from: PROMPIT_VERSION, at: Date.now() }));
+    if (!closeSoon()) return refuse("PROMPIT cannot close itself from here; close its window instead", 500);
+    return json({ ok: true, closing: true });
+  } catch (e) {
+    return refuse(`the update could not be started: ${(e as Error).message}`, 500);
+  } finally { busy = false; }
+}
+
+/** At the start, after the signature check (beside noteUpdateResult): the marker the last self-install left, read once
+ *  and removed. Said in the UPDATES window and the audit; a bad or old marker only in the audit. */
+export async function noteShellUpdate(now = Date.now()): Promise<void> {
+  const upd = joinPath(SCRIPT_DIR, ".prompit_update");
+  const p = joinPath(upd, SHELL_MARKER_NAME);
+  const st = lstatSafe(p);
+  if (!st) return;
+  let text = "";
+  try { if (st.isFile && !st.isSymlink && st.size <= 4096) text = Deno.readTextFileSync(p); } catch { /* read as bad */ }
+  clear(p);
+  const m = readShellMarker(text, now);
+  if (!m.ok) { audit("update-install", `at start: the desktop app's update marker was removed unread: ${m.why}`); return; }
+  const a = await import("./prompit_apply.ts");
+  const want = a.parseVersion(m.version), me = a.parseVersion(PROMPIT_VERSION);
+  const keepDir = joinPath(upd, KEPT_DIR);
+  if (want && me && a.compareVersions(want, me) === 0) {
+    selfResult = { outcome: "updated", from: m.from, to: m.version };
+    audit("update-install", `at start: updated from ${m.from} to ${m.version}`);
+    clear(keepDir);
+    return;
+  }
+  selfResult = { outcome: "not-installed", from: m.from, to: m.version };
+  audit("update-install", `at start: the update to ${m.version} was not installed; ${PROMPIT_VERSION} is running`);
+  const os = m.kind === "installer" ? "windows" : "linux";
+  const name = m.file ?? desktopInstallerName(m.version, os);
+  await toDownloads(m.version, name, os, joinPath(keepDir, name), null);
+}
+
+/** The suite forgets what a press kept and what a start read. Nothing else calls it. */
+export function resetSelfInstallForTest(): void { kept = null; selfResult = null; manual = null; saved = null; }
 
 /* ---- the daily check --------------------------------------------------------------------------------------------- */
 

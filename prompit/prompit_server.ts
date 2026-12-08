@@ -58,7 +58,7 @@ import {
   OBS_TRUNCATE, SANDBOX_RUN_OUTPUT_CAP, SANDBOX_JOB_MEMORY_BYTES, userProfileDir,
 } from "./prompit_config.ts";
 import { noteUpdateResult, setUpdateCloseHook } from "./prompit_update.ts";
-import { startUpdateDaily } from "./prompit_updaterepo.ts";
+import { startUpdateDaily, noteShellUpdate } from "./prompit_updaterepo.ts";
 import {
   rememberSecret, redactSecrets, windowsTool, WINDOWS_PROGRAMS,
 } from "./prompit_secrets.ts";
@@ -617,6 +617,9 @@ if (import.meta.main) {
     // the console and to each page that connects when an update was refused or put back (no alert kind: ruling T2).
     // After the integrity line, so the record reads in the order things happened.
     await noteUpdateResult().catch(() => {});
+    // The desktop app's own update (--shell-update): the marker its last install left, read once and removed, so the
+    // UPDATES window says whether it took (prompit_updaterepo.ts noteShellUpdate).
+    await noteShellUpdate().catch(() => {});
   }
   const appUrl = `http://${HOST}:${PORT}/?t=${AUTH_TOKEN}`;
   const old = denoTooOld();

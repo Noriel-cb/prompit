@@ -7467,6 +7467,31 @@ notice and the same two hosts. They need what step 1 needs (signed, its own chec
   hosts), `update-saved` (each save to Downloads) and `update-refused`.
 - A desktop app older than the version that brings this has to be updated by hand once.
 
+**The desktop app that installs its own update.** A desktop app whose shell says it can (it starts PROMPIT with
+`--shell-update`) does the last step itself. Its top line says updates come as a new installer that PROMPIT downloads,
+checks and installs on your press.
+- **When a newer version is found** the button reads **Update to v…**. The press fetches and checks exactly as above,
+  but keeps the checked installer in `.prompit_update/installer/` beside the program instead of Downloads. Nothing
+  starts while a run, a Prop task or an image is going: the window says which, as **Close PROMPIT now** does.
+- **One question, UPDATE TO v…:** "PROMPIT closes, installs v… and opens again.", and what closing ends (the engine,
+  terminals). On Linux also "Your system asks for the administrator password." **No** changes nothing; the checked file
+  stays and is hashed again at the next press.
+- **On UPDATE NOW** the kept file is hashed again; one that changed after its check is refused and removed.
+  - **Windows:** PROMPIT notes the installer for the desktop app, writes one `update-install` audit line and closes. The
+    desktop app starts the installer, which replaces the program files and opens PROMPIT again. PROMPIT itself starts no
+    program.
+  - **Linux:** the system's own password box asks for the administrator password (`pkexec`; PROMPIT never sees it and
+    never runs sudo). Root copies the `.deb` into a folder only root can enter, checks that copy's SHA-256 against the
+    signed value again, installs it with `apt-get`, and removes the folder. The button reads **Installing…** (at most 10
+    minutes). Then PROMPIT closes and the desktop app opens it again. If a run started in the meantime, nothing closes:
+    "PROMPIT v… is installed. It is used the next time PROMPIT starts."
+- **At the next start** the window says once "Updated from v… to v…", or, in red, "The update to v… was not installed."
+  with the way by hand below it; the installer is then moved to Downloads (never over another file; if it cannot be,
+  the line names where it is).
+- **Whenever it cannot finish** (no `pkexec`, the password box closed or the password refused, the install took too
+  long, the system's installer refused it), the installer is put in Downloads and the window gives today's line. The
+  installer's own output goes to the audit only (`update-install`), cut to 600 characters.
+
 **Making a release's sums.** Put every file the release attaches in one folder (only plain files with names of letters,
 digits, `.`, `_` and `-`; no subfolders, links or `.key` files), then run
 `deno run --allow-read --allow-write prompit_package.ts sums <that folder> [key-path]`. It writes `SHA256SUMS` (in
@@ -7483,6 +7508,10 @@ both files to the release. Without `SHA256SUMS.sig` the desktop app refuses that
   signed on the operator's PC, or the desktop app.
 - **The desktop app's installer updates are not verified in the desktop app** (Windows or Linux), nor running either
   installer after the download, Windows SmartScreen, or the Linux apt step.
+- **The desktop app installing its own update is not verified end to end.** The Windows install cannot be run from the
+  cloud; the first real proof is the first update from a version that carries it. The Linux root step was run for real
+  as root in a cloud Ubuntu 24.04 container (a good file installs; a swapped file, a wrong hash and a malformed hash are
+  refused), but not through a real password box on a Linux desktop.
 
 ## 9e3. Downloading llama.cpp (next version)
 

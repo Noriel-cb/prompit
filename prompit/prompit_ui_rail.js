@@ -876,6 +876,12 @@ function updPaint(err) {
   const st = $("upd-state");
   const lines = [];
   let bad = false;
+  // The desktop app's own update: what it came to, read at this start.
+  const self = updRepo && updRepo.self;
+  if (self) {
+    if (self.outcome === "updated") lines.push("Updated from " + self.from + " to " + self.to + ".");
+    else { bad = true; lines.push("The update to " + self.to + " was not installed."); }
+  }
   const last = s.last;
   if (last) {
     if (last.outcome === "applied") lines.push("Updated from " + last.from + " to " + last.to + " at the last start.");
@@ -884,9 +890,10 @@ function updPaint(err) {
   }
   if (s.pending) lines.push((s.pending.kind === "back" ? "Going back to PROMPIT " : "PROMPIT ") + s.pending.version
     + " is ready. It is applied the next time PROMPIT starts: close PROMPIT, then start it again.");
-  // The desktop app: the checked installer is in Downloads, and the operator runs it (PROMPIT never does).
-  const sv = updRepo && updRepo.saved;
-  if (sv) lines.push(sv.os === "windows" ? "Close PROMPIT, then run " + sv.name + " from Downloads."
+  // The desktop app: the checked installer is in Downloads, and the operator runs it (PROMPIT never does). Where its own
+  // update could not put it there, the line names where it is.
+  const sv = updRepo && (updRepo.saved || updRepo.manual);
+  if (sv) lines.push(sv.os === "windows" ? (sv.moved === false ? "Close PROMPIT, then run " + sv.name + " from " + sv.folder + "." : "Close PROMPIT, then run " + sv.name + " from Downloads.")
     : "Close PROMPIT, then run in " + sv.folder + ": sudo apt install ./" + sv.name);
   st.textContent = lines.join("\n");
   st.classList.toggle("err", bad);
@@ -932,7 +939,9 @@ function updRepoPaint(failed) {
   const can = !!g && !!g.available && !(updState && updState.pending) && !updRepoBusy && !g.busy;
   btn.disabled = !can;
   btn.title = g && !g.available ? (g.why || "") : (updState && updState.pending) ? "An update is already waiting for the next start." : "";
-  btn.textContent = updRepoBusy === "download" ? "Downloading…" : updRepoBusy === "check" ? "Checking…"
+  btn.textContent = updRepoBusy === "install" ? "Installing…" : updRepoBusy === "download" ? "Downloading…" : updRepoBusy === "check" ? "Checking…"
+    // The desktop app's own update (--shell-update): one press and one confirm, until a fallback put it in Downloads.
+    : g && g.found && g.installer && g.shell && !g.saved ? "Update to " + g.found
     : g && g.found && g.installer ? (g.saved ? "Show the installer" : "Download installer " + g.found)
     : g && g.found ? "Download " + g.found : "Check for updates";
   // The daily row sits left of the buttons; it steps aside while a check or download runs, for the hint's words.
@@ -983,6 +992,7 @@ async function updRepoPress() {
   if (found) {
     if (!r.ok) { await updRefresh(); await prompitAlert("Not taken: " + (r.data.error || "the download was refused") + "\n\nNothing was changed.", "NOT AN UPDATE"); return; }
     await updRefresh();
+    if (r.data.installer && r.data.installer.kept) { await updInstallAsk(found); return; }
     if (r.data.installer) return;
     await updAsk(r.data.staged);
     return;
@@ -1101,6 +1111,30 @@ async function updAsk(st) {
   const r = yes ? await post("/api/update/confirm", { id: st.id }) : await post("/api/update/cancel", {});
   await updRefresh();
   if (yes && !r.ok) await prompitAlert("Not taken: " + (r.data.error || "it could not be made ready") + "\n\nNothing was changed.", "NOT AN UPDATE");
+}
+
+/** The desktop app's own update: one question, drawn as Close PROMPIT now asks its own. Refused while a run or a task is
+ *  going (the server says which). On yes PROMPIT closes, the installer runs, and PROMPIT opens again. */
+async function updInstallAsk(version) {
+  const r = await post("/api/update/repo/install", { version });
+  if (!r.ok) { await updRefresh(); await prompitAlert(r.data.error || "PROMPIT was not updated", "NOT CLOSED"); return; }
+  if (!r.data.needs_yes) return;
+  const ends = (r.data.ends || []).map((x) => "• " + x).join("\n");
+  const yes = await prompitConfirm("UPDATE TO " + version, "PROMPIT closes, installs " + version + " and opens again."
+    + (r.data.os === "linux" ? " Your system asks for the administrator password." : "")
+    + (ends ? "\n\nThis ends:\n" + ends : ""), "UPDATE NOW", true);
+  if (!yes) return;
+  updRepoBusy = "install";
+  updPaint();
+  let done;
+  try { done = await post("/api/update/repo/install", { version, yes: true }); }
+  catch (e) { updRepoBusy = ""; updPaint(); throw e; }
+  // Closing: the button keeps saying so until the page's connection ends.
+  if (done.ok && done.data.closing) return;
+  updRepoBusy = "";
+  await updRefresh();
+  if (!done.ok) { await prompitAlert(done.data.error || "PROMPIT was not updated", "NOT INSTALLED"); return; }
+  if (done.data.message) await prompitAlert(done.data.message, "UPDATES");
 }
 
 async function updCancel() {

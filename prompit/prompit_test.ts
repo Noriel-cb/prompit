@@ -41973,6 +41973,8 @@ Deno.test("page v12.53: a confirm that harms nothing is green, and every one tha
     // Next version (UPDATES; Planning's ruling T3): going back installs the kept older version in place of this one;
     // closing PROMPIT ends the engine, terminals and the page.
     '"GO BACK"', '"CLOSE PROMPIT"',
+    // The desktop app's own update: UPDATE NOW closes PROMPIT, as CLOSE PROMPIT does, and installs the new version.
+    '"UPDATE NOW"',
     // Stop buttons: the second question of Stop everything stops the engine, so it is drawn as Stop everything is.
     '"Stop the engine too"']);
   for (const c of red) assert(RED.has(c.label), `a confirm that is not green must be one known to destroy, stop or send: ${c.label} (${c.title})`);
@@ -78453,7 +78455,494 @@ Deno.test("desktop updates: the UPDATES window's desktop path: Download installe
   const deploy = Deno.readTextFileSync(new URL("./prompit_deploy.ts", import.meta.url));
   assert(deploy.includes('downloads: await userProfileDir().then((p) => p ? joinPath(p, "Downloads") : null),'), "DEPLOY's open has the Downloads folder the server saves to");
   const srv = Deno.readTextFileSync(new URL("./prompit_updaterepo.ts", import.meta.url));
-  assert(!/Deno\.Command|\.spawn\(|sudo"|"apt|xdg-open|rundll32|explorer/.test(srv.replace(/new Deno\.Command\(Deno\.execPath\(\)/, "")), "the server's module starts nothing but the fetch child: never the installer, never sudo");
+  // Re-aimed for the desktop app's own update: besides the fetch child, the one other start is the system's password box,
+  // pkexec at its fixed path (prompit_updaterepo.ts runInstall); never the installer itself, never sudo.
+  assertEquals(srv.split("new Deno.Command(").length - 1, 2, "two starts in the module");
+  assert(srv.includes("new Deno.Command(Deno.execPath(), { args, cwd: SCRIPT_DIR,") && srv.includes("new Deno.Command(cmd, { args, stdin: \"null\""), "the fetch child, and the install runner");
+  assert(srv.includes('export const PKEXEC = "/usr/bin/pkexec";') && srv.includes("const pkexec = pkexecForTest ?? PKEXEC;"), "the install runner starts only pkexec");
+  assert(!/\.spawn\(|sudo"|"apt|xdg-open|rundll32|explorer/.test(srv), "never the installer, never sudo");
+});
+
+/* ---------- The desktop app installs its own update (--shell-update) ----------
+ * Run as a desktop-started PROMPIT whose shell passed --shell-update, with the release signed by a suite key, the fetch
+ * child, pkexec, the Downloads folder, the close hook and the run/task blockers stood in; all put back after. */
+Deno.test("self-install: --shell-update is read only in the desktop app, behind every refusal; without it the installer path is today's, word for word", () => {
+  const A = URU.availabilityFrom;
+  const base = { desktop: false, unsigned: false, integrity: "ok", key: true, sourceCopy: false, os: "linux" };
+  // Not the desktop app: the argument is ignored.
+  assertEquals(A({ ...base, shellUpdate: true }), { ok: true, desktop: false, why: null });
+  assertEquals(A({ ...base, shellUpdate: true, sourceCopy: true }), A({ ...base, sourceCopy: true }));
+  for (const os of ["windows", "linux"]) {
+    const d = { ...base, desktop: true, os };
+    assertEquals(A({ ...d, shellUpdate: true }), { ok: false, desktop: true, installer: true, shell: true, why: "PROMPIT was started by the desktop app. Updates come as a new installer that PROMPIT downloads, checks and installs on your press." }, os + ": on");
+    assertEquals(URU.DESKTOP_SELF_INSTALL_WHY, A({ ...d, shellUpdate: true }).why);
+    // Without it: byte for byte the old answer (no shell field at all).
+    assertEquals(JSON.stringify(A({ ...d, shellUpdate: false })), JSON.stringify(A(d)), os + ": off is today's");
+    assertEquals(JSON.stringify(A(d)), JSON.stringify({ ok: false, desktop: true, installer: true, why: URU.DESKTOP_INSTALLER_WHY }), os + ": today's");
+    // The refusals stand first.
+    for (const x of [{ unsigned: true }, { integrity: "bad" }, { key: false }]) {
+      const r = A({ ...d, ...x, shellUpdate: true });
+      assert(!r.installer && !r.shell, os + ": refused before the switch: " + JSON.stringify(r));
+    }
+  }
+  assert(!A({ ...base, desktop: true, os: "darwin", shellUpdate: true }).shell, "no installer for that system");
+  const src = Deno.readTextFileSync(new URL("./prompit_update.ts", import.meta.url));
+  assert(src.includes('shellUpdate: Deno.args.includes("--shell-update"),'), "read as --no-open is read");
+  assertEquals(URU.updateAvailability().shell, undefined, "the suite's own copy: off");
+});
+
+/** A release with both installers, its SHA256SUMS signed by a suite key; a stand-in child that serves it. */
+async function siRelease(root: string, linuxBytes?: Uint8Array) {
+  const { PROMPIT_VERSION: V } = await import("./prompit_config.ts");
+  const parts = V.slice(1).split(".").map(Number);
+  const newer = `v${parts[0]}.${parts[1]}.${(parts[2] ?? 0) + 1}`;
+  for (const d of ["k", "rel", "dl"]) Deno.mkdirSync(`${root}/${d}`);
+  const k = await UPD_SIGN.keygen(`${root}/k`);
+  const bytes: Record<string, Uint8Array> = {};
+  for (const os of ["windows", "linux"]) {
+    const n = UR.desktopInstallerName(newer, os);
+    bytes[os] = os === "linux" && linuxBytes ? linuxBytes : new TextEncoder().encode(`the ${os} installer, for the suite only\n`.repeat(40));
+    Deno.writeFileSync(`${root}/rel/${n}`, bytes[os]);
+  }
+  await UPD_PKG.writeSums(`${root}/rel`, `${root}/k/prompit_signing.key`);
+  const files = new Map<string, Uint8Array>();
+  for (const e of Deno.readDirSync(`${root}/rel`)) files.set(e.name, Deno.readFileSync(`${root}/rel/${e.name}`));
+  const sha = (os: string) => new TextDecoder().decode(files.get("SHA256SUMS")!).split("\n").find((l) => l.endsWith("  " + UR.desktopInstallerName(newer, os)))!.slice(0, 64);
+  return { V, newer, k, files, bytes, sha, dl: `${root}/dl` };
+}
+/** The stand-in child: writes the named release file to the .part its line names. */
+function siChild(files: Map<string, Uint8Array>, asked: string[]) {
+  return (args: string[]) => {
+    if (args.includes("update-check")) return { code: 0, out: JSON.stringify({ ok: true, tag: "v99.0.0" }), err: "" };
+    const part = args[args.length - 1].replaceAll("\\", "/");
+    const f = part.slice(part.lastIndexOf("/") + 1, -".part".length);
+    asked.push(f);
+    const b = files.get(f);
+    if (!b) return { code: 1, out: JSON.stringify({ ok: false, error: `no ${f}` }), err: "" };
+    Deno.writeFileSync(args[args.length - 1], b, { createNew: true });
+    return { code: 0, out: JSON.stringify({ ok: true, bytes: b.length }), err: "" };
+  };
+}
+/** Run `fn` as the desktop app with --shell-update (or without, `shell: false`) on `os`. */
+async function siWith(o: { os: string; shell?: boolean; pin: string; found: string; dl: string; files: Map<string, Uint8Array>; blockers?: () => string[] }, fn: (t: { asked: string[]; starts: string[][]; closes: () => number; upd: string }) => Promise<void>): Promise<void> {
+  const { SCRIPT_DIR } = await import("./prompit_config.ts");
+  const upd = joinPath(SCRIPT_DIR, ".prompit_update");
+  const st = UR_STATE.state();
+  const before = { repo: st.update_repo, pin: st.signing_fingerprint };
+  const asked: string[] = [], starts: string[][] = [];
+  let closes = 0;
+  const shell = o.shell !== false;
+  URU.setUpdateAvailabilityForTest(() => shell ? { ok: false, desktop: true, installer: true, shell: true, why: URU.DESKTOP_SELF_INSTALL_WHY } : { ok: false, desktop: true, installer: true, why: URU.DESKTOP_INSTALLER_WHY });
+  const child = siChild(o.files, asked);
+  UR.setUpdateRunnerForTest((args) => { starts.push(args); return Promise.resolve(child(args)); });
+  UR.setDownloadsDirForTest(o.dl);
+  UR.setInstallerOsForTest(o.os);
+  URU.setUpdateCloseHook(() => { closes++; });
+  URU.setCloseBlockersForTest(o.blockers ?? (() => []));
+  st.update_repo = UR_STATE.sanitizeUpdateRepo({ consent: true, found: o.found, checked: 1 });
+  st.signing_fingerprint = o.pin;
+  try { await fn({ asked, starts, closes: () => closes, upd }); }
+  finally {
+    // closeSoon's timer is let fire, so no timer outlives the test.
+    await new Promise((r) => setTimeout(r, 450));
+    URU.setUpdateAvailabilityForTest(null);
+    UR.setUpdateRunnerForTest(null);
+    UR.setDownloadsDirForTest(null);
+    UR.setInstallerOsForTest(null);
+    UR.setInstallRunnerForTest(null);
+    URU.setUpdateCloseHook(null);
+    URU.setCloseBlockersForTest(null);
+    UR.resetSelfInstallForTest();
+    if (before.repo === undefined) delete st.update_repo; else st.update_repo = before.repo;
+    st.signing_fingerprint = before.pin;
+    UR_STATE.persistState(st);
+  }
+}
+const siNoUpd = async () => {
+  const { SCRIPT_DIR } = await import("./prompit_config.ts");
+  try { Deno.lstatSync(joinPath(SCRIPT_DIR, ".prompit_update")); return false; } catch { return true; }
+};
+const siClearUpd = async () => {
+  const { SCRIPT_DIR } = await import("./prompit_config.ts");
+  try { Deno.removeSync(joinPath(SCRIPT_DIR, ".prompit_update"), { recursive: true }); } catch { /* not made */ }
+};
+const siNames = (p: string) => { try { return [...Deno.readDirSync(p)].map((e) => e.name).sort(); } catch { return null; } };
+
+Deno.test("self-install, Windows: the checked installer is kept in .prompit_update/installer, never Downloads; one confirm; blockers at the press and the yes; a swapped file refused; the marker's exact bytes; the close hook once", async () => {
+  assert(await siNoUpd(), "VALIDITY: no .prompit_update in this folder already (never written over)");
+  const root = Deno.makeTempDirSync({ prefix: "prompit_siwin_" }).replaceAll("\\", "/");
+  try {
+    const R = await siRelease(root);
+    const name = UR.desktopInstallerName(R.newer, "windows");
+    const base = { os: "windows", pin: R.k.fingerprint, found: R.newer, dl: R.dl, files: R.files };
+    const install = (b: Record<string, unknown>) => UR.updateRepoInstallEndpoint(urPost("/api/update/repo/install", b));
+    const press = () => UR.updateRepoDownloadEndpoint(urPost("/api/update/repo/download", { version: R.newer }));
+    // A run going: refused at the press, before anything is fetched.
+    await siWith({ ...base, blockers: () => ["a run in demo"] }, async (t) => {
+      const r = await press();
+      assertEquals([r.status, (await r.json()).error], [409, "Not closed: a run in demo is going. Let it finish or stop it first."], "today's sentence");
+      assertEquals(t.starts.length, 0, "nothing fetched");
+    });
+    let blocked: string[] = [];
+    await siWith({ ...base, blockers: () => blocked }, async (t) => {
+      // An older file in the folder goes first.
+      Deno.mkdirSync(joinPath(t.upd, "installer"), { recursive: true });
+      Deno.writeTextFileSync(joinPath(joinPath(t.upd, "installer"), "PROMPIT-0.0.1-setup.exe"), "an older one");
+      const r = await press();
+      const b = await r.json();
+      assertEquals([r.status, b.installer], [200, { version: R.newer, name, os: "windows", kept: true }], "kept: " + JSON.stringify(b));
+      assertEquals(t.asked, ["SHA256SUMS", "SHA256SUMS.sig", name]);
+      assertEquals(siNames(joinPath(t.upd, "installer")), [name], "the folder made new, the older file gone");
+      assertEquals(Deno.readFileSync(joinPath(joinPath(t.upd, "installer"), name)), R.bytes.windows);
+      assertEquals(siNames(R.dl), [], "nothing in Downloads");
+      const g = await (await UR.updateRepoStatusEndpoint()).json();
+      assertEquals([g.shell, g.saved, g.self, g.manual], [true, null, undefined, undefined], "the window: the switch, nothing in Downloads");
+      // The ask: what ends, without the line about starting again; no marker yet.
+      const ask = await install({ version: R.newer });
+      const a = await ask.json();
+      assertEquals([ask.status, a.needs_yes, a.os], [200, true, "windows"]);
+      assertEquals(a.ends, URU.closeEnds().slice(0, -1), "closeEnds without its last line");
+      assert(!a.ends.some((x: string) => /start PROMPIT again/.test(x)), "no line about starting again");
+      assertEquals(siNames(t.upd)!.includes("shell_update.json"), false, "no marker at the ask");
+      // A request that names another version, a path, or nothing: refused, no marker.
+      for (const v of ["v99.9.9", joinPath(joinPath(t.upd, "installer"), name), undefined]) {
+        const x = await install({ version: v, yes: true });
+        assertEquals(x.status, 409, "refused: " + v);
+      }
+      // A run starts before the yes: refused at the yes.
+      blocked = ["a Prop task in demo"];
+      const y1 = await install({ version: R.newer });
+      assertEquals([y1.status, (await y1.json()).error], [409, "Not closed: a Prop task in demo is going. Let it finish or stop it first."], "at the ask");
+      const y2 = await install({ version: R.newer, yes: true });
+      assertEquals(y2.status, 409, "at the yes");
+      blocked = [];
+      assertEquals([siNames(t.upd)!.includes("shell_update.json"), t.closes()], [false, 0], "no marker, no close on any refusal");
+      // No, then pressed again: the kept file is hashed again and used; nothing fetched.
+      const before = t.starts.length;
+      const again = await press();
+      assertEquals([again.status, (await again.json()).installer.kept, t.starts.length], [200, true, before], "used as it is");
+      // The yes.
+      const yes = await install({ version: R.newer, yes: true });
+      assertEquals([yes.status, await yes.json()], [200, { ok: true, closing: true }]);
+      const text = Deno.readTextFileSync(joinPath(t.upd, "shell_update.json"));
+      const m = /^\{"v":1,"kind":"installer","file":"([^"]+)","sha256":"([0-9a-f]{64})","version":"([^"]+)","from":"([^"]+)","at":(\d+)\}$/.exec(text);
+      assert(m, "the marker's exact bytes: " + text);
+      assertEquals([m![1], m![2], m![3], m![4]], [name, R.sha("windows"), R.newer, R.V]);
+      assert(Math.abs(Number(m![5]) - Date.now()) < 60_000, "at: now");
+      assertEquals(siNames(t.upd)!.filter((x) => x.endsWith(".tmp")), [], "no temporary file left");
+      await new Promise((r) => setTimeout(r, 450));
+      assertEquals(t.closes(), 1, "the close hook, once");
+      const audit = auditLines1270("_install").map((l) => l.kind + "\t" + l.detail).join("\n");
+      assert(new RegExp(`update-install\t${R.V.replaceAll(".", "\\.")} -> ${R.newer.replaceAll(".", "\\.")}: ${name.replaceAll(".", "\\.")} \\(${R.sha("windows")}\\) handed to the desktop app`).test(audit), "one audit line");
+    });
+    await siClearUpd();
+    // A file swapped after the check: refused at the yes, removed, no marker, no close.
+    await siWith(base, async (t) => {
+      assertEquals((await press()).status, 200);
+      Deno.writeTextFileSync(joinPath(joinPath(t.upd, "installer"), name), "swapped");
+      const y = await install({ version: R.newer, yes: true });
+      assertEquals([y.status, (await y.json()).error], [409, "the installer changed after it was checked"]);
+      assertEquals([siNames(joinPath(t.upd, "installer")), siNames(t.upd)!.includes("shell_update.json")], [null, false], "removed; no marker");
+      await new Promise((r) => setTimeout(r, 450));
+      assertEquals(t.closes(), 0);
+    });
+    await siClearUpd();
+    // Without --shell-update: Downloads as today, and the install route refused.
+    await siWith({ ...base, shell: false }, async (t) => {
+      const r = await press();
+      assertEquals([r.status, (await r.json()).installer], [200, { version: R.newer, name, folder: R.dl, os: "windows" }], "today's answer");
+      assertEquals(siNames(R.dl), [name]);
+      assertEquals(siNames(joinPath(t.upd, "installer")), null, "nothing kept");
+      const g = await (await UR.updateRepoStatusEndpoint()).json();
+      assert(!("shell" in g) && !("self" in g) && !("manual" in g), "the window's answer as before: " + JSON.stringify(Object.keys(g)));
+      assertEquals((await install({ version: R.newer, yes: true })).status, 409, "no install route without the switch");
+    });
+  } finally {
+    await siClearUpd();
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+Deno.test("self-install, Linux: pkexec runs the one fixed script with exactly two arguments; each exit gives its fixed reason and puts the .deb in Downloads; exit 0 writes the restart marker and closes, unless something started", async () => {
+  assert(await siNoUpd(), "VALIDITY: no .prompit_update in this folder already");
+  const root = Deno.makeTempDirSync({ prefix: "prompit_silin_" }).replaceAll("\\", "/");
+  try {
+    const R = await siRelease(root);
+    const name = UR.desktopInstallerName(R.newer, "linux");
+    const fakePk = `${root}/pkexec`;
+    Deno.writeTextFileSync(fakePk, "not run\n");
+    const base = { os: "linux", pin: R.k.fingerprint, found: R.newer, dl: R.dl, files: R.files };
+    const install = (b: Record<string, unknown>) => UR.updateRepoInstallEndpoint(urPost("/api/update/repo/install", b));
+    const press = () => UR.updateRepoDownloadEndpoint(urPost("/api/update/repo/download", { version: R.newer }));
+    const SECRET = "sk-ant-api03-" + "x".repeat(40);
+    const cases: [string, { code: number; timedOut: boolean } | "none", string][] = [
+      ["126", { code: 126, timedOut: false }, "the password box was closed or the password was refused"],
+      ["127", { code: 127, timedOut: false }, "the password box was closed or the password was refused"],
+      ["the time limit", { code: 143, timedOut: true }, "the install took too long"],
+      ["apt refused", { code: 6, timedOut: false }, "the system's installer refused it"],
+      ["no pkexec", "none", `this system has no /usr/bin/pkexec, so PROMPIT cannot ask for the administrator password`],
+    ];
+    for (const [what, exit, reason] of cases) {
+      await siWith(base, async (t) => {
+        const calls: [string, string[], number][] = [];
+        UR.setInstallRunnerForTest((cmd, args, ms) => { calls.push([cmd, args, ms]); return Promise.resolve({ code: (exit as { code: number }).code, out: "x".repeat(900), err: SECRET, timedOut: (exit as { timedOut: boolean }).timedOut }); }, exit === "none" ? `${root}/no-pkexec-here` : fakePk);
+        assertEquals((await press()).status, 200);
+        const ask = await (await install({ version: R.newer })).json();
+        assertEquals([ask.needs_yes, ask.os], [true, "linux"]);
+        const y = await install({ version: R.newer, yes: true });
+        const b = await y.json();
+        assertEquals([y.status, b.error], [409, `PROMPIT ${R.newer} was not installed: ${reason}`], what);
+        assert(!JSON.stringify(b).includes("xxxx") && !JSON.stringify(b).includes(SECRET), what + ": the installer's output never reaches the page");
+        if (exit === "none") assertEquals(calls.length, 0, "nothing run without pkexec");
+        else {
+          assertEquals(calls, [[fakePk, ["/bin/sh", "-c", UR.ROOT_INSTALL_SCRIPT, "prompit-update", joinPath(joinPath(t.upd, "installer"), name), R.sha("linux")], 600_000]], what + ": the exact line and limit");
+          const audit = auditLines1270("_install").filter((l) => l.kind === "update-install").map((l) => l.detail);
+          const said = audit[audit.length - 1];
+          assert(!said.includes(SECRET) && said.length < 700, what + ": redacted and cut in the audit: " + said.length);
+        }
+        // Today's way: the .deb in Downloads, and the window's line.
+        assertEquals(siNames(R.dl), [name], what + ": in Downloads");
+        assertEquals(Deno.readFileSync(`${R.dl}/${name}`), R.bytes.linux);
+        assertEquals(siNames(joinPath(t.upd, "installer")), null, what + ": the kept folder gone");
+        const g = await (await UR.updateRepoStatusEndpoint()).json();
+        assertEquals(g.saved, { version: R.newer, name, folder: R.dl, os: "linux" }, what + ": today's line");
+        assertEquals([siNames(t.upd)!.includes("shell_update.json"), t.closes()], [false, 0], what + ": no marker, no close");
+        Deno.removeSync(`${R.dl}/${name}`);
+      });
+      await siClearUpd();
+    }
+    // Exit 0, nothing going: the restart marker, then the close, once.
+    await siWith(base, async (t) => {
+      UR.setInstallRunnerForTest(() => Promise.resolve({ code: 0, out: "", err: "", timedOut: false }), fakePk);
+      assertEquals((await press()).status, 200);
+      const y = await install({ version: R.newer, yes: true });
+      assertEquals(await y.json(), { ok: true, closing: true });
+      const text = Deno.readTextFileSync(joinPath(t.upd, "shell_update.json"));
+      assert(new RegExp(`^\\{"v":1,"kind":"restart","version":"${R.newer.replaceAll(".", "\\.")}","from":"${R.V.replaceAll(".", "\\.")}","at":\\d+\\}$`).test(text), "the restart marker's exact bytes: " + text);
+      await new Promise((r) => setTimeout(r, 450));
+      assertEquals(t.closes(), 1);
+    });
+    await siClearUpd();
+    // Exit 0, but a run started meanwhile: no marker, no close, the sentence.
+    let blocked: string[] = [];
+    await siWith({ ...base, blockers: () => blocked }, async (t) => {
+      UR.setInstallRunnerForTest(() => { blocked = ["a run in demo"]; return Promise.resolve({ code: 0, out: "", err: "", timedOut: false }); }, fakePk);
+      assertEquals((await press()).status, 200);
+      const y = await install({ version: R.newer, yes: true });
+      assertEquals(await y.json(), { ok: true, closing: false, message: `PROMPIT ${R.newer} is installed. It is used the next time PROMPIT starts.` });
+      await new Promise((r) => setTimeout(r, 450));
+      assertEquals([siNames(t.upd)!.includes("shell_update.json"), t.closes()], [false, 0]);
+    });
+    assertEquals(UR.INSTALL_TIMEOUT_MS, 10 * 60_000);
+    assertEquals([UR.installReason(126, false), UR.installReason(127, false), UR.installReason(1, true), UR.installReason(1, false), UR.installReason(-1, false)],
+      [UR.INSTALL_REASONS.password, UR.INSTALL_REASONS.password, UR.INSTALL_REASONS.time, UR.INSTALL_REASONS.refused, UR.INSTALL_REASONS.refused]);
+    assertEquals(Object.values(UR.INSTALL_REASONS), ["the password box was closed or the password was refused", "the install took too long", "the system's installer refused it"], "the closed list");
+  } finally {
+    await siClearUpd();
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+Deno.test("self-install: the root script is one constant, absolute paths, two arguments; it holds no request, release or file text", () => {
+  assertEquals(UR.ROOT_INSTALL_SCRIPT, [
+    `[ "$#" -eq 2 ] || exit 2`,
+    `case "$2" in *[!0-9a-f]*) exit 2;; esac`,
+    `[ "\${#2}" -eq 64 ] || exit 2`,
+    `d=$(/usr/bin/mktemp -d) || exit 3`,
+    `trap '/usr/bin/rm -rf -- "$d"' EXIT`,
+    `/usr/bin/cp -- "$1" "$d/update.deb" || exit 4`,
+    `printf '%s  %s\\n' "$2" "$d/update.deb" | /usr/bin/sha256sum -c --status - || exit 5`,
+    `/usr/bin/apt-get install -y "$d/update.deb" || exit 6`,
+  ].join("\n"));
+  assertEquals(UR.PKEXEC, "/usr/bin/pkexec");
+  assertEquals(UR.rootInstallArgs("/i/a b.deb", "f".repeat(64)), ["/bin/sh", "-c", UR.ROOT_INSTALL_SCRIPT, "prompit-update", "/i/a b.deb", "f".repeat(64)]);
+  const src = Deno.readTextFileSync(new URL("./prompit_updaterepo.ts", import.meta.url));
+  assert(src.includes("installRunner(pkexec, rootInstallArgs(k.path, k.sha256), INSTALL_TIMEOUT_MS)"), "only the kept file and its signed hash go in");
+  assert(!/sudo"|\bsudo |"sh"|Command\("\/bin\/sh"/.test(src.replace(/never runs sudo|never run sudo|runs sudo|PROMPIT never sees the password and never runs sudo/g, "")), "no sudo, no shell of PROMPIT's own");
+});
+
+Deno.test({
+  name: "self-install, REAL (root on Linux with apt-get, PROMPIT_TEST_ROOT_DEB=1 only: it installs and removes a suite package): the root script installs a good .deb and refuses a swapped file and a wrong hash; its folder is gone",
+  ignore: Deno.build.os !== "linux" || Deno.env.get("PROMPIT_TEST_ROOT_DEB") !== "1",
+  fn: async () => {
+    const uid = new TextDecoder().decode(new Deno.Command("/usr/bin/id", { args: ["-u"], stdin: "null", stdout: "piped" }).outputSync().stdout).trim();
+    assertEquals(uid, "0", "PROMPIT_TEST_ROOT_DEB=1 is for a root shell in a throwaway container");
+    const root = Deno.makeTempDirSync({ prefix: "prompit_sideb_" });
+    const PKG = "prompit-suite-test";
+    const run = (cmd: string, args: string[]) => new Deno.Command(cmd, { args, stdin: "null", stdout: "piped", stderr: "piped" }).outputSync();
+    const installed = () => run("/usr/bin/dpkg", ["-s", PKG]).success;
+    const temps = () => [...Deno.readDirSync("/tmp")].filter((e) => e.name.startsWith("tmp.")).length;
+    try {
+      Deno.mkdirSync(`${root}/pkg/DEBIAN`, { recursive: true });
+      Deno.writeTextFileSync(`${root}/pkg/DEBIAN/control`, `Package: ${PKG}\nVersion: 1.0\nArchitecture: all\nMaintainer: suite <suite@localhost>\nDescription: suite only\n`);
+      assert(run("/usr/bin/dpkg-deb", ["--build", "--root-owner-group", `${root}/pkg`, `${root}/good.deb`]).success, "VALIDITY: built");
+      run("/usr/bin/dpkg", ["-r", PKG]);
+      assert(!installed(), "VALIDITY: not installed before");
+      const good = Deno.readFileSync(`${root}/good.deb`);
+      const sha = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", good)), (b) => b.toString(16).padStart(2, "0")).join("");
+      Deno.writeFileSync(`${root}/swapped.deb`, new Uint8Array([...good, 120]));
+      const t0 = temps();
+      const sh = (deb: string, h: string) => run("/bin/sh", ["-c", UR.ROOT_INSTALL_SCRIPT, "prompit-update", deb, h]).code;
+      assertEquals(sh(`${root}/swapped.deb`, sha), 5, "a file swapped after the hash: refused by root's own check");
+      assertEquals(sh(`${root}/good.deb`, "0".repeat(64)), 5, "a wrong hash: refused");
+      assertEquals(sh(`${root}/good.deb`, sha.toUpperCase()), 2, "not lowercase hex: refused");
+      assertEquals(sh(`${root}/good.deb`, "$(touch " + root + "/pwned)"), 2, "shell text: refused");
+      assert(!installed(), "nothing installed");
+      assertEquals(sh(`${root}/good.deb`, sha), 0, "the good file installs");
+      assert(installed(), "installed");
+      assertEquals([temps(), (() => { try { Deno.lstatSync(`${root}/pwned`); return true; } catch { return false; } })()], [t0, false], "the root-only folder is gone; nothing ran from a value");
+      // Through the route, with the real runner (Deno.Command, no stdin, a time limit) and a stand-in for pkexec that
+      // runs its arguments as they are (this container is already root and has no password box).
+      run("/usr/bin/dpkg", ["-r", PKG]);
+      assert(await siNoUpd(), "VALIDITY: no .prompit_update in this folder already");
+      Deno.mkdirSync(`${root}/r`);
+      const R = await siRelease(`${root}/r`, good);
+      Deno.writeTextFileSync(`${root}/pk`, '#!/bin/sh\nexec "$@"\n');
+      Deno.chmodSync(`${root}/pk`, 0o755);
+      await siWith({ os: "linux", pin: R.k.fingerprint, found: R.newer, dl: R.dl, files: R.files }, async (t) => {
+        UR.setInstallRunnerForTest(null, `${root}/pk`);
+        assertEquals((await UR.updateRepoDownloadEndpoint(urPost("/api/update/repo/download", { version: R.newer }))).status, 200);
+        const y = await UR.updateRepoInstallEndpoint(urPost("/api/update/repo/install", { version: R.newer, yes: true }));
+        assertEquals(await y.json(), { ok: true, closing: true }, "installed through the route");
+        assert(installed(), "the package is installed");
+        assert(/^\{"v":1,"kind":"restart",/.test(Deno.readTextFileSync(joinPath(t.upd, "shell_update.json"))), "the restart marker");
+      });
+      await siClearUpd();
+    } finally {
+      run("/usr/bin/dpkg", ["-r", PKG]);
+      await siClearUpd();
+      Deno.removeSync(root, { recursive: true });
+    }
+  },
+});
+
+Deno.test("self-install, next start: the marker is read once and removed; updated, not installed (to Downloads, never over another file), a bad or old marker removed with an audit line and nothing said", async () => {
+  assert(await siNoUpd(), "VALIDITY: no .prompit_update in this folder already");
+  const { SCRIPT_DIR, PROMPIT_VERSION: V } = await import("./prompit_config.ts");
+  const upd = joinPath(SCRIPT_DIR, ".prompit_update"), keep = joinPath(upd, "installer"), marker = joinPath(upd, "shell_update.json");
+  const root = Deno.makeTempDirSync({ prefix: "prompit_sinext_" }).replaceAll("\\", "/");
+  const dl = `${root}/dl`;
+  Deno.mkdirSync(dl);
+  const now = Date.now();
+  const write = (text: string, file?: string) => { Deno.mkdirSync(keep, { recursive: true }); Deno.writeTextFileSync(marker, text); if (file) Deno.writeTextFileSync(joinPath(keep, file), "the installer\n"); };
+  const status = async () => {
+    URU.setUpdateAvailabilityForTest(() => ({ ok: false, desktop: true, installer: true, shell: true, why: URU.DESKTOP_SELF_INSTALL_WHY }));
+    try { return await (await UR.updateRepoStatusEndpoint()).json(); } finally { URU.setUpdateAvailabilityForTest(null); }
+  };
+  UR.setDownloadsDirForTest(dl);
+  try {
+    const older = "v0.0.1", win = UR.desktopInstallerName("v99.1.0", "windows");
+    // Updated: the running version is the marker's.
+    write(UR.shellMarkerText({ kind: "installer", file: UR.desktopInstallerName(V, "windows"), sha256: "a".repeat(64), version: V, from: older, at: now }), UR.desktopInstallerName(V, "windows"));
+    await UR.noteShellUpdate(now);
+    assertEquals([siNames(upd), (await status()).self], [[], { outcome: "updated", from: older, to: V }], "updated; marker and kept installer gone");
+    UR.resetSelfInstallForTest();
+    // Not installed: moved to Downloads.
+    write(UR.shellMarkerText({ kind: "installer", file: win, sha256: "b".repeat(64), version: "v99.1.0", from: V, at: now }), win);
+    await UR.noteShellUpdate(now);
+    const g = await status();
+    assertEquals(g.self, { outcome: "not-installed", from: V, to: "v99.1.0" });
+    assertEquals([siNames(dl), siNames(upd)], [[win], []], "moved to Downloads");
+    UR.resetSelfInstallForTest();
+    // Not installed, and a file of that name already in Downloads: never written over; the line names where it is.
+    Deno.writeTextFileSync(`${dl}/${win}`, "the operator's own file\n");
+    write(UR.shellMarkerText({ kind: "installer", file: win, sha256: "b".repeat(64), version: "v99.1.0", from: V, at: now }), win);
+    await UR.noteShellUpdate(now);
+    const g2 = await status();
+    assertEquals(Deno.readTextFileSync(`${dl}/${win}`), "the operator's own file\n", "never over another file");
+    assertEquals(g2.manual, { version: "v99.1.0", name: win, folder: keep, os: "windows", moved: false }, "where it is");
+    assertEquals(siNames(keep), [win]);
+    UR.resetSelfInstallForTest();
+    await siClearUpd();
+    // Linux: a restart marker that did not take: the .deb moved.
+    const deb = UR.desktopInstallerName("v99.1.0", "linux");
+    write(UR.shellMarkerText({ kind: "restart", version: "v99.1.0", from: V, at: now }), deb);
+    await UR.noteShellUpdate(now);
+    assertEquals([(await status()).self?.outcome, siNames(dl)!.includes(deb)], ["not-installed", true]);
+    UR.resetSelfInstallForTest();
+    await siClearUpd();
+    // Bad or old: removed, one audit line, nothing said, the kept installer left.
+    const bad: [string, string][] = [
+      ["not JSON", "{"],
+      ["v 2", JSON.stringify({ v: 2, kind: "restart", version: "v99.1.0", from: V, at: now })],
+      ["another kind", JSON.stringify({ v: 1, kind: "run", version: "v99.1.0", from: V, at: now })],
+      ["an extra field", JSON.stringify({ v: 1, kind: "restart", version: "v99.1.0", from: V, at: now, cmd: "x" })],
+      ["a path as the file", JSON.stringify({ v: 1, kind: "installer", file: "../" + win, sha256: "b".repeat(64), version: "v99.1.0", from: V, at: now })],
+      ["a bad hash", JSON.stringify({ v: 1, kind: "installer", file: win, sha256: "B".repeat(64), version: "v99.1.0", from: V, at: now })],
+      ["older than 7 days", UR.shellMarkerText({ kind: "restart", version: "v99.1.0", from: V, at: now - 7 * 86_400_000 - 1 })],
+    ];
+    for (const [what, text] of bad) {
+      write(text, win);
+      const n = auditLines1270("_install").length;
+      await UR.noteShellUpdate(now);
+      const g3 = await status();
+      assertEquals([g3.self, g3.manual, siNames(upd)], [undefined, undefined, ["installer"]], what + ": removed, nothing said");
+      const a = auditLines1270("_install").slice(n);
+      assert(a.length === 1 && a[0].kind === "update-install" && a[0].detail.includes("removed unread"), what + ": one audit line " + JSON.stringify(a));
+      UR.resetSelfInstallForTest();
+      await siClearUpd();
+    }
+    assert(UR.readShellMarker(UR.shellMarkerText({ kind: "restart", version: "v99.1.0", from: V, at: now - 7 * 86_400_000 + 1000 }), now).ok, "VALIDITY: just inside 7 days is read");
+    // No marker: nothing.
+    await UR.noteShellUpdate(now);
+    assertEquals((await status()).self, undefined);
+    const server = Deno.readTextFileSync(new URL("./prompit_server.ts", import.meta.url));
+    updInOrder(server, "read after the signature check, where noteUpdateResult runs", "integrityDurableNote(integ", "await noteUpdateResult()", "await noteShellUpdate()");
+  } finally {
+    UR.setDownloadsDirForTest(null);
+    UR.resetSelfInstallForTest();
+    await siClearUpd();
+    Deno.removeSync(root, { recursive: true });
+  }
+});
+
+Deno.test("self-install: the operator's page only; the marker written only by the install route after the yes; never from the daily check; the contract's marker fields equal the code's (SOURCE PIN)", () => {
+  const http = Deno.readTextFileSync(new URL("./prompit_http.ts", import.meta.url));
+  assert(http.includes('if (pathname === "/api/update/repo/install" && method === "POST") return updateRepoInstallEndpoint(req);'), "routed, POST");
+  updInOrder(http, "beside Close PROMPIT now, behind the same checks", 'pathname === "/api/update/close"', 'pathname === "/api/update/repo/install"');
+  for (const f of ["prompit_actions.ts", "prompit_loop.ts", "prompit_looptools.ts", "prompit_tools.ts", "prompit_protocol.ts", "prompit_propdesk.ts", "prompit_sandbox.ts", "prompit_preview.ts", "prompit_pages.ts"]) {
+    const s = Deno.readTextFileSync(new URL("./" + f, import.meta.url));
+    assert(!s.includes("update/repo/install") && !s.includes("updateRepoInstallEndpoint") && !s.includes("shell_update"), f + ": no model verb, script or preview reaches it");
+  }
+  const src = Deno.readTextFileSync(new URL("./prompit_updaterepo.ts", import.meta.url));
+  const fnOf = (n: string) => src.slice(src.indexOf(n), src.indexOf("\n}\n", src.indexOf(n)));
+  const inst = fnOf("export async function updateRepoInstallEndpoint(");
+  assertEquals(src.split("writeMarker(").length - 1, 3, "the definition and the route's two writes only");
+  assertEquals(inst.split("writeMarker(").length - 1, 2, "both inside the install route");
+  updInOrder(inst, "the yes, the hash again, then the marker", "closeBlockers()", "body.yes !== true", "keptIntact(k)", "writeMarker(");
+  assert(inst.includes("if (!av.installer || !av.shell) return refuse("), "refused without the switch (and so with --unsigned, a failed check or no key)");
+  for (const f of ["export function updateDailyTick(", "export function updateAtStart(", "export async function runRepoCheck("]) assert(!/install|writeMarker|closeSoon/i.test(fnOf(f).replace(/installer/g, "")), f + ": the daily check stays a check");
+  // The contract: its two shapes hold the code's fields, in order.
+  const contract = Deno.readTextFileSync(new URL("./DESKTOP_CONTRACT.md", import.meta.url));
+  const sec = contract.slice(contract.indexOf("### Self-install (`--shell-update`)"));
+  assert(sec.length > 100, "the section is there");
+  const shapes = [...sec.matchAll(/^ {2}\{ "v": 1, "kind": "(installer|restart)",[^\n]*\}$/gm)].map((m) => [m[1], [...m[0].matchAll(/"([a-z0-9]+)":/g)].map((x) => x[1])] as const);
+  assertEquals(shapes, [["installer", [...UR.SHELL_MARKER_FIELDS.installer]], ["restart", [...UR.SHELL_MARKER_FIELDS.restart]]], "the contract's fields are the code's");
+  for (const kind of ["installer", "restart"] as const) {
+    const t = kind === "installer" ? UR.shellMarkerText({ kind, file: "f", sha256: "s", version: "v1.0", from: "v0.9", at: 1 }) : UR.shellMarkerText({ kind, version: "v1.0", from: "v0.9", at: 1 });
+    assertEquals(Object.keys(JSON.parse(t)), [...UR.SHELL_MARKER_FIELDS[kind]], kind + ": written in that order");
+  }
+  assert(sec.includes("`at` is no more than 120 seconds old.") && sec.includes("/P /UPDATE /R") && sec.includes("**outside the job**"), "the shell's part, word for word");
+  assert(!contract.includes("**One exception (v0.1.1):**") && !contract.includes("**One exception, decided by the operator on 2 December 2026 (v0.1.1):**"), "the two old exceptions are replaced");
+});
+
+Deno.test("self-install: the UPDATES window: Update to v…, Installing…, the one confirm drawn as Close PROMPIT now, the two result lines and the line that names where it is; text only (SOURCE PIN)", () => {
+  const ui = pageSource();
+  const fn = (name: string) => ui.slice(ui.indexOf(name), ui.indexOf("\n}\n", ui.indexOf(name)));
+  const paint = fn("function updRepoPaint(");
+  assert(paint.includes('updRepoBusy === "install" ? "Installing…"') && paint.includes(': g && g.found && g.installer && g.shell && !g.saved ? "Update to " + g.found'), "the button's words");
+  const press = fn("async function updRepoPress(");
+  updInOrder(press, "a kept installer goes to the one question", "if (r.data.installer && r.data.installer.kept) { await updInstallAsk(found); return; }", "if (r.data.installer) return;");
+  const ask = fn("async function updInstallAsk(");
+  updInOrder(ask, "asked, then installed", 'post("/api/update/repo/install", { version })', "if (!r.data.needs_yes) return;",
+    'prompitConfirm("UPDATE TO " + version, "PROMPIT closes, installs " + version + " and opens again."', '" Your system asks for the administrator password."', '"UPDATE NOW", true);',
+    "if (!yes) return;", 'updRepoBusy = "install";', 'post("/api/update/repo/install", { version, yes: true })');
+  const close = fn("async function updCloseNow(");
+  assert(close.includes('"CLOSE PROMPIT", true);'), "VALIDITY: Close PROMPIT now asks in red");
+  const up = fn("function updPaint(");
+  assert(up.includes('lines.push("Updated from " + self.from + " to " + self.to + ".");') && up.includes('bad = true; lines.push("The update to " + self.to + " was not installed.");'), "the two result lines, the failed one red");
+  assert(up.includes('const sv = updRepo && (updRepo.saved || updRepo.manual);') && up.includes('"Close PROMPIT, then run " + sv.name + " from " + sv.folder + "."'), "the manual line names where it is");
+  assert(!/innerHTML/.test(paint + press + ask + up), "text only");
 });
 
 Deno.test({
