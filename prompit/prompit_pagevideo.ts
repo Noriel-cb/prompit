@@ -308,6 +308,25 @@ export function encoderSelfTest(project: string, signal?: AbortSignal, run: Enco
 /** For the suite: forget every answer. */
 export function forgetEncoderSelfTests(): void { selfTests.clear(); }
 
+/** Whether page recording is offered, one decision for Pump, Prop and Pep ("Pep: Record a page"): asked only where the
+ *  render's self-test passed (null otherwise), then the browser's encoder answers (encoderSelfTest, once a PROMPIT start). */
+export function pageRecordingOffered(render: { ok: boolean }, project: string, signal?: AbortSignal): Promise<{ ok: true } | { ok: false; error: string }> | null {
+  return render.ok ? encoderSelfTest(project, signal) : null;
+}
+
+/** Whether recording might be offered, known at no cost (Planning's R8): false where this machine has no browser (the path
+ *  check) or this PROMPIT start already kept a failed encoder answer for it. Starts nothing, keeps nothing: an answer still
+ *  being asked, or none yet, is "might". */
+export async function recordMayBeOffered(): Promise<boolean> {
+  const browser = renderBrowserPath();
+  if (!browser) return false;
+  const had = selfTests.get(browser);
+  if (!had) return true;
+  const open = Symbol("open");
+  const got = await Promise.race([had, Promise.resolve(open)]).catch(() => open);
+  return typeof got === "symbol" || got.ok;
+}
+
 /** The line the operator sees where the render's self-test line is shown, and the audit's. */
 export function encoderStartLine(r: { ok: true } | { ok: false; error: string }): string {
   return r.ok ? "● recording pages: the browser's encoder answered" : `● recording pages is off for this run: the browser's encoder did not answer (${say(r.error)})`;

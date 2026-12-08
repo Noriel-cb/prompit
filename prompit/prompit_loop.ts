@@ -1314,7 +1314,7 @@ export interface LookStep {
   obs: string[];
   acts: ReturnType<typeof actRecorder>;
   say: (kind: PlanAtKind, i: number, o: ActOutcomeKind, line: string) => void;
-  deps: Pick<LoopDeps, "readFile" | "listDir" | "search" | "runSandbox" | "renderPage" | "audit" | "emitStep" | "now" | "signal" | "unrunTests">;
+  deps: Pick<LoopDeps, "readFile" | "listDir" | "search" | "runSandbox" | "renderPage" | "recordPage" | "viewImage" | "audit" | "emitStep" | "now" | "signal" | "unrunTests">;
   obsChars: number;
 }
 /** Where a step stands, for the lines that name it, and the dedupe of one cycle (a Pep message is one). */
@@ -1572,6 +1572,42 @@ export async function lookSandboxes(x: LookStep, h: {
     obs.push(`[${h.sandboxes.length - LOOP_MAX_SANDBOX_PER_STEP} further sandbox block(s) were NOT run: at most ${LOOP_MAX_SANDBOX_PER_STEP} per step.]`);
     acts.rest("sandboxes", LOOP_MAX_SANDBOX_PER_STEP, "not run", obs[obs.length - 1]);
   }
+}
+
+/** `record:` (next version, "Pump: Record a page as a video", moved here by "Pep: Record a page"): ONE per step, recorded by
+ *  PROMPIT from a page in the project through deps.recordPage. A malformed block is refused with the form; absent deps,
+ *  refused in the loop's words. `landed` is the caller's bookkeeping for a recording that was written. */
+export async function lookRecord(x: LookStep, h: {
+  records: ActionPlan["records"]; badRecords: ActionPlan["badRecords"];
+  landed?: (r: Extract<Awaited<ReturnType<NonNullable<LoopDeps["recordPage"]>>>, { ok: true }>) => void;
+}): Promise<void> {
+  const { obs, acts, say, deps } = x;
+    for (const [bi, b] of h.badRecords.entries()) say("badRecords", bi, "refused", `[record REFUSED: ${b}. The form: ${RECORD_FORM}.]`);
+    if (h.records.length) {
+      if (!deps.recordPage) {
+        obs.push("[record REFUSED: PROMPIT records no pages in this run (this machine's browser cannot render or encode).]");
+        acts.rest("records", 0, "refused", obs[obs.length - 1]);
+      } else {
+        const ask = h.records[0];
+        if (h.records.length > 1) { obs.push(`[record: one per step; not recorded this step: ${h.records.slice(1).map((x) => x.rel).join(", ")}.]`); acts.rest("records", 1, "not run", obs[obs.length - 1]); }
+        let r: Awaited<ReturnType<NonNullable<LoopDeps["recordPage"]>>>;
+        try { r = await deps.recordPage(ask); } catch (e) { r = { ok: false, rel: ask.rel, error: (e as Error).message }; }
+        if (r.ok) {
+          h.landed?.(r);
+          acts.done("records", 0);
+          if (r.kind === "png") {
+            deps.audit("record", `${r.rel}: ${r.page}, picture, ${r.size}, page time ${r.atMs} ms, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
+            obs.push(`[picture recorded: ${r.rel} (${r.size}, page time ${r.atMs / 1000} s of ${r.page}, ${kb(r.bytes)}${ask.seconds !== null ? `; a picture has no length, so the ${ask.seconds} s given was not used` : ""}). It is a picture: do not read it as text${deps.viewImage ? "; view it to look at it" : ""}.]`);
+          } else {
+            deps.audit("record", `${r.rel}: ${r.page}, video, ${r.size}, ${r.seconds} s, ${r.frames} frames at ${r.fps} fps, ${r.sound ? "with sound" : "silent"}, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
+            obs.push(`[video recorded: ${r.rel} (${r.size}, ${r.seconds} s, ${r.fps} frames a second, ${r.sound ? "with sound" : "silent"}, ${kb(r.bytes)}, from ${r.page}). It is a video: do not read it, view it or render it.]`);
+          }
+        } else {
+          deps.audit("record-refused", `${r.rel}: ${r.error}`);
+          say("records", 0, "refused", `[record NOT made: ${r.rel}: ${redactSecrets(r.error)}${r.form ? `. The form: ${RECORD_FORM}` : ""}]`);
+        }
+      }
+    }
 }
 
 /** `render`: the one page asked for, then the pages `queue` holds (a Pump step's written pages), at most
@@ -2986,35 +3022,16 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       // the project (deps.recordPage: judged, held to the run's counts, recorded through the render's walls, encoded by the
       // browser's own encoder, placed through this run's write refusals). A recording that lands is a file written and
       // counts as one. Absent: refused, naming the tick.
-      for (const [bi, b] of plan.badRecords.entries()) say("badRecords", bi, "refused", `[record REFUSED: ${b}. The form: ${RECORD_FORM}.]`);
-      if (plan.records.length) {
-        if (!deps.recordPage) {
-          obs.push("[record REFUSED: PROMPIT records no pages in this run (this machine's browser cannot render or encode).]");
-          acts.rest("records", 0, "refused", obs[obs.length - 1]);
-        } else {
-          const ask = plan.records[0];
-          if (plan.records.length > 1) { obs.push(`[record: one per step; not recorded this step: ${plan.records.slice(1).map((x) => x.rel).join(", ")}.]`); acts.rest("records", 1, "not run", obs[obs.length - 1]); }
-          let r: Awaited<ReturnType<NonNullable<LoopDeps["recordPage"]>>>;
-          try { r = await deps.recordPage(ask); } catch (e) { r = { ok: false, rel: ask.rel, error: (e as Error).message }; }
-          if (r.ok) {
-            recordedThisStep.push(r.rel);
-            filesWritten++; wroteThisStep++; noteWritten(r.rel); deps.onFileWritten(r.rel);
-            ledger.delete(r.rel);
-            placedThisRun.add(fileOpKey(r.rel));
-            acts.done("records", 0);
-            if (r.kind === "png") {
-              deps.audit("record", `${r.rel}: ${r.page}, picture, ${r.size}, page time ${r.atMs} ms, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
-              obs.push(`[picture recorded: ${r.rel} (${r.size}, page time ${r.atMs / 1000} s of ${r.page}, ${kb(r.bytes)}${ask.seconds !== null ? `; a picture has no length, so the ${ask.seconds} s given was not used` : ""}). It is a picture: do not read it as text${deps.viewImage ? "; view it to look at it" : ""}.]`);
-            } else {
-              deps.audit("record", `${r.rel}: ${r.page}, video, ${r.size}, ${r.seconds} s, ${r.frames} frames at ${r.fps} fps, ${r.sound ? "with sound" : "silent"}, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
-              obs.push(`[video recorded: ${r.rel} (${r.size}, ${r.seconds} s, ${r.fps} frames a second, ${r.sound ? "with sound" : "silent"}, ${kb(r.bytes)}, from ${r.page}). It is a video: do not read it, view it or render it.]`);
-            }
-          } else {
-            deps.audit("record-refused", `${r.rel}: ${r.error}`);
-            say("records", 0, "refused", `[record NOT made: ${r.rel}: ${redactSecrets(r.error)}${r.form ? `. The form: ${RECORD_FORM}` : ""}]`);
-          }
-        }
-      }
+      // Before the reads (this step's `look` is made there): a record uses no excerpt room.
+      await lookRecord({ obs, acts, say, deps, obsChars: 0 }, {
+        records: plan.records, badRecords: plan.badRecords,
+        landed: (r) => {
+          recordedThisStep.push(r.rel);
+          filesWritten++; wroteThisStep++; noteWritten(r.rel); deps.onFileWritten(r.rel);
+          ledger.delete(r.rel);
+          placedThisRun.add(fileOpKey(r.rel));
+        },
+      });
 
       // TRANSCRIPTS (AUD): ONE per step, made by PROMPIT with the audio model the operator set up, through this run's read
       // and write guards and the sandboxed worker (deps.transcribe). The transcript is another model's words: shown as the

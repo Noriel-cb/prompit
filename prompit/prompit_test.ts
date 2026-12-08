@@ -71309,7 +71309,9 @@ Deno.test("record: the PAGE RECORDINGS note is short (500 alone, 750 with both s
   assertEquals(PV.RECORD_SIZES[0], "1280x720", "VALIDITY: the default the form names");
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
   const head = "--- PAGE RECORDINGS ---";
-  assertEquals(run.split(head).length - 1, 1, "one place");
+  // Re-aimed next version ("Pep: Record a page"): one place for a Pump or Prop task, and Pep's piece (pepRecordPiece), the same note.
+  assertEquals(run.split(head).length - 1, 2, "one place each");
+  assert(run.includes("  return `\\n\\n" + head + "\\n${recordNote(false, false)}`;"), "Pep's: the note with neither sentence, under the same heading");
   const vids = run.indexOf("...(videoNote ? [`--- VIDEOS (made by PROMPIT");
   const mine = run.indexOf("...(recordOffered ? [`" + head + "`, recordNote(!!vidProfile, !!imgProfile), ``] : []),");
   assert(vids > 0 && mine > vids && !run.slice(run.indexOf("\n", vids) + 1, mine).includes("..."), "directly after the VIDEOS block");
@@ -71324,7 +71326,10 @@ Deno.test("record: the PAGE RECORDINGS note is short (500 alone, 750 with both s
   assert(audio.length > 100 && !/record/i.test(audio), "AUDIO");
   assertEquals(run.split("composeLoopProtocol(protoPieces)").length - 1, 1, "VALIDITY: the protocol is composed once");
   assert(run.indexOf("composeLoopProtocol(protoPieces)") < run.indexOf("const encoderState = "), "and before the encoder is even asked");
-  assert(run.includes('const encoderState = mode === "loop" && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;') && run.includes("const recordOffered = encoderState?.ok === true;"), "offered to every Pump and Prop run where the render's self-test and the encoder's pass, and nothing else");
+  // Re-aimed next version ("Pep: Record a page"): the decision is one function, which Pep calls too (pageRecordingOffered).
+  assert(run.includes('const encoderState = mode === "loop" ? await pageRecordingOffered(renderState, project, controller.signal) : null;') && run.includes("const recordOffered = encoderState?.ok === true;"), "offered to every Pump and Prop run where the render's self-test and the encoder's pass, and nothing else");
+  const pv = Deno.readTextFileSync(new URL("./prompit_pagevideo.ts", import.meta.url));
+  assert(pv.includes("  return render.ok ? encoderSelfTest(project, signal) : null;"), "the render's self-test first, then the encoder's");
   assert(!/pages_record|recordTick/.test(run), "no tick is read");
   // Review: a recording goes through this run's own walls: its write refusals (asked before and with the size), the sound
   // under its read fences, one count for the whole run, its stop and its boundary (SOURCE PIN, as the GIF's context is).
@@ -87984,12 +87989,13 @@ Deno.test({
     const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
     assert(run.includes("    systemContent += (mode === \"loop\" ? composeLoopProtocol(protoPieces) : PROTOCOL_PEP);\n") &&
       // Re-aimed next version ("Pep: Read, search, render and run tests"): the looks piece follows the shelf, local engines only.
-      run.includes("    if (mode !== \"loop\") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf()) + (isLocal ? PROTOCOL_PEP_LOOKS : \"\");"), "right after PROTOCOL_PEP, Pep only");
+      run.includes("    if (mode !== \"loop\") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf()) + (isLocal ? PROTOCOL_PEP_LOOKS + (await recordMayBeOffered() ? pepRecordPiece() : \"\") : \"\");"), "right after PROTOCOL_PEP, Pep only");
     assertEquals(run.split("PROTOCOL_PEP_EDITS").length - 1, 2, "imported and added there, nowhere else");
     await withPep4Project(async (project) => {
       const r = await peRun(project, "hello", "Hi.");
       const sys = String((r.bodies[0].messages as { content: string }[])[0].content);
-      const tail = PROTOCOL_PEP + PE_PROTO.PROTOCOL_PEP_EDITS + PE_PROTO.protocolPepShelf(await PE_SHELF.refreshShelf()) + PE_PROTO.PROTOCOL_PEP_LOOKS;
+      const tail = PROTOCOL_PEP + PE_PROTO.PROTOCOL_PEP_EDITS + PE_PROTO.protocolPepShelf(await PE_SHELF.refreshShelf()) + PE_PROTO.PROTOCOL_PEP_LOOKS +
+        (await PV.recordMayBeOffered() ? RUN4.pepRecordPiece() : "");
       assert(sys.endsWith(tail), "the system content ends with PROTOCOL_PEP, then the edits, then the shelf's sentence when there is one, then the looks (a local engine)");
     });
   },
@@ -89355,6 +89361,133 @@ Deno.test({
       assertEquals((audit.match(/render self-test (passed|failed)[^\n]* in \d+ ms/g) ?? []).length, 1, "once a message, timed: " + audit.slice(-1500));
       assertEquals((audit.match(/sandbox self-test passed in \d+ ms/g) ?? []).length, 1, "and the sandbox's, once");
     });
+  },
+});
+
+/* --- Pep: Record a page -------------------------------------------------------------------------------------------------
+ *
+ * A `record:` block in a local Pep reply is a step like a look (lookRecord, the loop's own code), recorded by a Pump run's
+ * recordForRun with the message's counts, judged first by Pep's own write checks. Offered by the run's own decision
+ * (pageRecordingOffered), proven once a message at its first record block; the note is taught to local Pep unless PROMPIT
+ * already knows at no cost that it cannot be offered (Planning's R8). The browser's parts are the suite's stand-ins
+ * (recordStubs1300, PEP_RECORD_SEAM): this container's browser does not render. */
+/** One Pep message with the suite's answer to the self-tests and its stand-in browser parts; both put back after. */
+async function plRec(project: string, root: string, prompt: string, script: (n: number) => Pep4Reply, offered: boolean, stubs = recordStubs1300(root)) {
+  RUN4.PEP_RECORD_SEAM.offered = offered;
+  RUN4.PEP_RECORD_SEAM.parts = { render: stubs.render, encode: stubs.encode, place: stubs.place };
+  try { return { r: await pep4Run(project, prompt, (n) => script(n)), stubs }; } finally { RUN4.PEP_RECORD_SEAM.offered = null; RUN4.PEP_RECORD_SEAM.parts = null; }
+}
+const plRecBlock = (rel: string, page: string, opts = "") => `${PL_F}record:${rel}${opts ? " " + opts : ""}\npage: ${page}\n${PL_F}\n`;
+
+Deno.test({
+  name: "Pep record (step): a record block is a step: a video and a picture land through recordForRun as a Pump run's do, each with its card, its line in the results in the loop's words, FILE_WRITTEN and the record of the next turn; one a step, the second in the loop's words",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "chart.html"), "<!doctype html><canvas></canvas>");
+      const { r, stubs } = await plRec(project, root, "record it", (n) => n === 0
+        ? { text: "Recording.\n" + plRecBlock("clips/chart.webm", "chart.html", "640x360 1s") + plRecBlock("clips/two.webm", "chart.html") }
+        : n === 1 ? { text: plRecBlock("shots/a.png", "chart.html") } : { text: "Done." }, true);
+      assertEquals(r.bodies.length, 3, r.notices.join(" | "));
+      const t1 = plTurn(r, 1), t2 = plTurn(r, 2);
+      assert(t1.startsWith(PL_PEP.PEP_LOOKS_HEAD) && t1.includes("[video recorded: clips/chart.webm (640x360, 1 s, ") && t1.includes("It is a video: do not read it, view it or render it.]"), t1);
+      assert(t1.includes("[record: one per step; not recorded this step: clips/two.webm.]"), "one a step, in the loop's words: " + t1);
+      assert(t2.includes("[picture recorded: shots/a.png (") && t2.includes("It is a picture: do not read it as text.]"), "no view line: Pep has no view: " + t2);
+      assert(Deno.statSync(joinPath(root, "clips/chart.webm")).size > 0 && Deno.statSync(joinPath(root, "shots/a.png")).size > 0, "both placed");
+      assertEquals(stubs.placed.map((p) => p.rel), ["clips/chart.webm", "shots/a.png"]);
+      assertEquals(plCards(r, 0).map((c) => [c[0], c[1]]), [[PL_F + "record:clips/chart.webm 640x360 1s", "done"], [PL_F + "record:clips/two.webm", "not run"]], JSON.stringify(r.outcomes));
+      const written = r.events.filter((e) => e.event === "FILE_WRITTEN").map((e) => e.rel);
+      assertEquals(written, ["clips/chart.webm", "shots/a.png"]);
+      const s = pep4Saved(project);
+      assertEquals((s.a as { looked?: string }).looked, `${PL_PEP.PEP_LOOKED_HEAD}record clips/chart.webm (video); record shots/a.png (picture)${PL_PEP.PEP_LOOKED_TAIL}`);
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep record (not offered, refused, counted): where the self-tests fail the block is refused in the loop's words and no frame is made; Pep's write checks refuse before any frame and are never charged; the counts are a message's; a malformed block gets the form",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "chart.html"), "<!doctype html><p>x</p>");
+      const off = await plRec(project, root, "record", (n) => n === 0 ? { text: plRecBlock("a.webm", "chart.html") } : { text: "ok" }, false);
+      assertEquals(plCards(off.r, 0), [[PL_F + "record:a.webm", "refused", "[record REFUSED: PROMPIT records no pages in this run (this machine's browser cannot render or encode).]"]]);
+      assertEquals(off.stubs.renders.length, 0, "no frame, no browser");
+      peRules(root, "canary: bait/**\ndeny-write: locked/**");
+      const ref = await plRec(project, root, "record", (n) => n === 0 ? { text: plRecBlock("locked/a.webm", "chart.html") } : n === 1 ? { text: plRecBlock("bait/b.webm", "chart.html") } : n === 2 ? { text: plRecBlock("../c.webm", "chart.html") } : { text: "ok" }, true);
+      assertEquals([0, 1, 2].map((k) => plCards(ref.r, k)[0][1]), ["refused", "refused", "refused"], JSON.stringify(ref.r.outcomes));
+      assertEquals(ref.stubs.renders.length, 0, "refused before any frame is made");
+      assert(!ref.r.notices.some((x) => x.startsWith("CONTAINMENT")) && peGone(joinPath(root, PL_HALT)), "a write is never charged: " + ref.r.notices.join(" | "));
+      const bad = await plRec(project, root, "record", (n) => n === 0 ? { text: `${PL_F}record:x.webm\n${PL_F}\n` } : { text: "ok" }, true);
+      assert(plCards(bad.r, 0)[0][2].includes("The form: "), "the full form: " + JSON.stringify(bad.r.outcomes));
+      // The counts are one message's, as a run's: the fifth video of a message is refused, the next message records again.
+      const many = await plRec(project, root, "five", (n) => n < 5 ? { text: plRecBlock(`v${n}.webm`, "chart.html", "1s") } : { text: "ok" }, true);
+      assertEquals([0, 1, 2, 3, 4].map((k) => plCards(many.r, k)[0][1]), ["done", "done", "done", "done", "refused"], JSON.stringify(many.r.outcomes.map((l) => l[0])));
+      const again = await plRec(project, root, "one more", (n) => n === 0 ? { text: plRecBlock("v9.webm", "chart.html", "1s") } : { text: "ok" }, true);
+      assertEquals(plCards(again.r, 0)[0][1], "done");
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep record (PROMPIT Chats): every frame is rendered against the home under the chat's scope (Planning's R2) and the file lands in the chat's folder",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      const saved = state().chats_home;
+      mutateState((st) => { st.chats_home = project; });
+      try {
+        const scope = PE_CHATS.chatWriteScope(project, "rec here");
+        const mine = joinPath(root, scope);
+        Deno.mkdirSync(mine, { recursive: true });
+        Deno.writeTextFileSync(joinPath(mine, "chart.html"), "<p>x</p>");
+        const seen: { root: string; scope?: string; page: string }[] = [];
+        const stubs = recordStubs1300(mine);
+        const render = ((p: string, r: string, e: unknown, page: string, sg?: AbortSignal, b?: unknown, o?: { scope?: string }) => {
+          seen.push({ root: r, scope: o?.scope, page });
+          return (stubs.render as unknown as (...a: unknown[]) => Promise<unknown>)(p, r, e, page, sg, b, o);
+        }) as unknown as typeof PL_PREV.renderPageAt;
+        const { r } = await plRec(project, root, "rec here", (n) => n === 0 ? { text: plRecBlock("clip.webm", "chart.html", "1s") } : { text: "ok" }, true, { ...stubs, render });
+        assertEquals(plCards(r, 0)[0][1], "done", JSON.stringify(r.outcomes));
+        assert(seen.length > 0 && seen.every((x) => x.root === root && x.scope === scope && x.page === "chart.html"), JSON.stringify(seen.slice(0, 2)));
+        assert(Deno.statSync(joinPath(mine, "clip.webm")).size > 0, "in the chat's folder");
+        assertEquals(r.events.filter((e) => e.event === "FILE_WRITTEN").map((e) => e.rel), [`${scope}/clip.webm`]);
+      } finally { mutateState((st) => { st.chats_home = saved; }); }
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep record (the note, Planning's R8): taught to a local Pep message with a browser and nothing known; left out after a failed encoder answer kept for this PROMPIT start, and with no browser; a message that records nothing proves nothing and starts no browser",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const piece = RUN4.pepRecordPiece();
+    assertEquals(piece, "\n\n--- PAGE RECORDINGS ---\n" + PV.recordNote(false, false), "the note a Pump task is given, with neither sentence");
+    await withPep4Project(async (project, root) => {
+      PV.forgetEncoderSelfTests();
+      try {
+        const browser = PVPREV.renderBrowserPath() !== null;
+        const asked = RUN4.PEP_RECORD_SEAM.asked;
+        Deno.writeTextFileSync(joinPath(root, "a.txt"), "a\n");
+        const r = await pep4Run(project, "hello", (n) => n === 0 ? { text: `${PL_F}read\na.txt\n${PL_F}\n` } : { text: "Hi." });
+        assertEquals(r.bodies.length, 2, "VALIDITY: a message with a look, and no record");
+        const sys = String((r.bodies[0].messages as { content: string }[])[0].content);
+        assertEquals(sys.endsWith(PE_PROTO.PROTOCOL_PEP_LOOKS + piece), browser, "sent where a browser is found and nothing is known");
+        assertEquals(RUN4.PEP_RECORD_SEAM.asked, asked, "nothing proven for a message that records nothing");
+        const audit = (() => { try { return Deno.readTextFileSync(joinPath(loopDirFor(project), "audit.log")); } catch { return ""; } })();
+        assert(!/render self-test|record self-test/.test(audit), "and no browser started for it");
+        // A failed answer kept for this PROMPIT start: left out, and nothing asked again to know it.
+        const kept = await PV.encoderSelfTest(project, undefined, () => Promise.resolve({ ok: false as const, error: "no encoder" }));
+        assertEquals(kept.ok, false, "VALIDITY");
+        assertEquals(await PV.recordMayBeOffered(), false);
+        const r2 = await pep4Run(project, "again", () => ({ text: "Hi." }));
+        const sys2 = String((r2.bodies[0].messages as { content: string }[])[0].content);
+        assert(sys2.endsWith(PE_PROTO.PROTOCOL_PEP_LOOKS) && !sys2.includes("PAGE RECORDINGS"), "not sent after a kept failure");
+      } finally { PV.forgetEncoderSelfTests(); }
+    });
+    // No browser: the path check alone answers (source; this container has the browser).
+    const pv = Deno.readTextFileSync(new URL("./prompit_pagevideo.ts", import.meta.url));
+    assert(pv.includes("  const browser = renderBrowserPath();\n  if (!browser) return false;\n  const had = selfTests.get(browser);\n  if (!had) return true;"), "no browser, no note; nothing known, the note");
   },
 });
 

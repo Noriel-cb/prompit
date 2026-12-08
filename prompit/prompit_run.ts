@@ -23,7 +23,7 @@ import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
 import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest } from "./prompit_actions.ts";
-import { encoderSelfTest, encoderStartLine, recordForRun, recordNote } from "./prompit_pagevideo.ts";
+import { encoderStartLine, recordForRun, recordNote, pageRecordingOffered, recordMayBeOffered, type RecordDeps } from "./prompit_pagevideo.ts";
 // Next version ("Pep: Patch, move, copy and delete"): on a line of its own, so an import added beside the one above does not meet it.
 import { applyHunkPatch, keepLineEndings, actDiff, type ActDiff, type PlanAtKind, type ActReason, ACT_REASONS } from "./prompit_actions.ts";
 import { unsandboxableReason, hardLinkWriteRefusal, credentialChangeRefusal } from "./prompit_paths.ts";
@@ -49,7 +49,7 @@ import { fromBase64 } from "./prompit_terminals.ts";
 import { THINK_BUF_FLUSH_BYTES, appendThinking, THINK_LOG_FILE } from "./prompit_thinking.ts";
 import { pepWritePlan, pepUnappliedLine, pepTranscript, pepTurnFigures, type PepVerdict, pepCompactPlan, pepCompactPoint, pepSummaryCap, pepAcceptSummary, pepCompactNote, PEP_SUMMARY_REFUSALS } from "./prompit_pep.ts";
 import { PEP_MAX_STEPS, PEP_LOOK_KINDS, pepLookCount, PEP_LOOKS_HEAD, PEP_LOOKS_LIMIT, PEP_LOOKS_LIMIT_NOTICE, PEP_LOOKS_LOCAL, PEP_LOOKS_PROVIDER_NOTICE, PEP_LOOKS_ROOM_NOTICE, PEP_LOOKS_NO_FOLDER, pepLooksOff, pepLookedItem, pepLookedLine, PEP_SLIP_HEAD, PEP_SLIP_NOTICE, pepLookSlips } from "./prompit_pep.ts";
-import { lookReads, lookReadsOver, lookOutlines, lookLists, lookSearches, lookSandboxes, lookRender, type LookStep } from "./prompit_loop.ts";
+import { lookReads, lookReadsOver, lookOutlines, lookLists, lookSearches, lookSandboxes, lookRender, lookRecord, type LookStep } from "./prompit_loop.ts";
 import { redactSecrets, secretHoldBack } from "./prompit_secrets.ts";
 import { engineMatches, ProfileRefused, taskNeedsSwitch, pickWithProfiles, engineProfiles, effectiveProfileName, profileByName, profileRunFields, imageProfileForModels, videoProfileForModels } from "./prompit_profiles.ts";
 import { loadProp, schedInFlight, type PropState, type PropTask, type TaskReply, avatarById, sanitizeInk, ceilingWords } from "./prompit_propstate.ts";
@@ -548,6 +548,9 @@ export function pepLookRecorder(answer: string, plan: ActionPlan, log: PepLookCa
 export type PepEditSet = { kind: PlanAtKind; i: number; o: ActOutcomeKind; why?: string; r?: ActReason; d?: ActDiff };
 /** Next version: counts what a Pep message asked of the confined writer and file mover (tests count them). */
 export const PEP_WRITER_SEAM = { writes: 0, ops: 0 };
+/** For the suite only ("Pep: Record a page"): the self-tests' answer and the browser's parts of a recording, where this
+ *  container has no browser that renders. Null in every real run, and then nothing here is read. */
+export const PEP_RECORD_SEAM: { offered: boolean | null; parts: Pick<RecordDeps, "render" | "encode" | "place"> | null; asked: number } = { offered: null, parts: null, asked: 0 };
 /** What applyPepEdits needs of the message it runs in. */
 export interface PepEditEnv {
   root: string;
@@ -954,6 +957,13 @@ export function runWriteGuards(project: string, root: string, enforce: EnforceRu
     return fenced.why;
   };
   return { boundary, fencedMoves, fencedKey, fencedChangeRefusal, linked, linkedChangeRefusal, writeRefusal, pictureReadRefusal, contained: () => contained };
+}
+
+/** Next version ("Pep: Record a page"): what a local Pep message is told about recording: the note a Pump task is given
+ *  (recordNote; Pep has no picture or video model, so neither of its "use record: for" sentences), under the opening's own
+ *  heading, as one more piece after the looks piece. Left out where recordMayBeOffered knows it cannot be offered (R8). */
+export function pepRecordPiece(): string {
+  return `\n\n--- PAGE RECORDINGS ---\n${recordNote(false, false)}`;
 }
 
 /**
@@ -1370,7 +1380,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
     // message, as the loop asks once a run).
     // Next version ("Pep: Read, search, render and run tests"): and what it may look at, only with a local engine (the
     // operator's pick: "Local engines only"). The one check is isLocal, as every look of the message asks it (pepLooksOn).
-    if (mode !== "loop") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf()) + (isLocal ? PROTOCOL_PEP_LOOKS : "");
+    if (mode !== "loop") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf()) + (isLocal ? PROTOCOL_PEP_LOOKS + (await recordMayBeOffered() ? pepRecordPiece() : "") : "");
     // v12.72: the image profile models may use, read once a run; null makes no image. v12.73: Pump and Prop only (the
     // operator, 26 October 2026: "a default tool call for pump and prop if it's set up"), offered whenever IMAGE is set
     // up in the engine settings and ticked; Pep is told nothing and makes none. Pump's words go in the opening (imageNote).
@@ -1783,7 +1793,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // PAGE RECORDINGS (next version, "Pump: Recording a page is built in"): offered to every Pump and Prop run where the
       // render's self-test passed and the browser's encoder answered its own self-test (once a PROMPIT start per browser).
       // Nothing else decides it. A failed encoder test is one line where the render's line is shown, and one audit line.
-      const encoderState = mode === "loop" && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;
+      const encoderState = mode === "loop" ? await pageRecordingOffered(renderState, project, controller.signal) : null;
       if (encoderState) {
         if (!encoderState.ok) emit({ event: "SHELL_OUTPUT", payload: redactSecrets(encoderStartLine(encoderState)), is_error: false });
         loopAudit(project, "record-selftest", encoderState.ok ? "on: the browser's encoder answered" : `off: ${encoderState.error}`);
@@ -3403,6 +3413,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       type PepLookEnv = { off: string } | {
         deps: LookStep["deps"]; looks: ReturnType<typeof runLookDeps>; renderTried: boolean;
         hits: Map<string, string>; exits: Map<string, number>; renders: Map<string, RenderResult>;
+        // Next version ("Pep: Record a page"): what a recording needs, and whether the render's self-test passed.
+        lookRoot: string; scope: string; enforce: EnforceRules; guards: ReturnType<typeof runWriteGuards>; renderOk: boolean; recordTried: boolean;
       };
       let pepEnv: Promise<PepLookEnv> | null = null;
       const pepLookEnv = (): Promise<PepLookEnv> => pepEnv ??= (async (): Promise<PepLookEnv> => {
@@ -3431,7 +3443,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         });
         const hits = new Map<string, string>(), exits = new Map<string, number>(), renders = new Map<string, RenderResult>();
         const env: PepLookEnv = {
-          looks, hits, exits, renders, renderTried: false,
+          looks, hits, exits, renders, renderTried: false, lookRoot, scope, enforce, guards, renderOk: false, recordTried: false,
           deps: {
             readFile: !scope ? looks.readFile : (rel, opts) => {
               const home = readFenceVerdict(enforce, `${scope}/${rel}`, opts?.probe === true, root);
@@ -3461,6 +3473,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         const t0 = Date.now();
         const st = await renderSelfTest(project, root, controller.signal);
         loopAudit(project, "pep-looks", `render self-test ${st.ok ? "passed" : `failed (${st.error})`} in ${Date.now() - t0} ms`);
+        env.renderOk = st.ok;
         // Next version: in a chat of PROMPIT Chats the probe runs at the home (the registered folder a preview serves), and it
         // left its two folders there, empty. They go when empty; a chat's own renders are in that chat's folder.
         if (pepInChatsHome) {
@@ -3470,6 +3483,50 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           }
         }
         if (st.ok) env.deps.renderPage = async (rel) => { const r = await env.looks.renderPage(rel); env.renders.set(rel, r); return r; };
+      };
+      /** Next version ("Pep: Record a page"): this message's recordings, as a run's (RECORD_VIDEOS_PER_RUN, RECORD_PICTURES_PER_RUN). */
+      const pepRecordCounts = { videos: 0, pictures: 0 };
+      /** Recording, offered by a Pump run's own decision (pageRecordingOffered: the render's self-test, then the encoder's), proven
+       *  once a message at its first record block (Planning's R8). A recording is judged by Pep's own write checks (never
+       *  charged, R6), its sound read under this message's read fences (charged, as a look's read is), and in PROMPIT Chats
+       *  every frame is rendered under the chat's scope (R2), the file placed in the chat's folder. */
+      const pepRecordReady = async (env: Exclude<PepLookEnv, { off: string }>): Promise<void> => {
+        if (env.recordTried || !project || !root) return;
+        env.recordTried = true;
+        await pepRenderReady(env);
+        const t0 = Date.now();
+        PEP_RECORD_SEAM.asked++;
+        const asked = PEP_RECORD_SEAM.offered !== null ? Promise.resolve(PEP_RECORD_SEAM.offered ? { ok: true as const } : { ok: false as const, error: "the suite's answer" })
+          : pageRecordingOffered({ ok: env.renderOk }, project, controller.signal);
+        const enc = asked ? await asked : null;
+        if (enc) loopAudit(project, "pep-looks", `record self-test ${enc.ok ? "passed" : `failed (${enc.error})`} in ${Date.now() - t0} ms`);
+        if (!enc?.ok) return;
+        const { lookRoot, scope, enforce, guards } = env;
+        const wall = (rel: string) => supportWallRefusal(project, root, enforce, rel) ?? issuesWallRefusal(project, enforce, rel);
+        const refuse = (frel: string, bytes: number): string | null => {
+          const rel = scope ? `${scope}/${frel}` : frel;
+          const why = pepWriteRefusal(lookRoot, rel, frel, enforce, wall, bytes);
+          if (why) return why;
+          const abs = safeTarget(lookRoot, frel);
+          if (!abs) return pathRefusalReason(lookRoot, frel);
+          return hardLinkWriteRefusal(abs, rel) ?? pepLinkedRefusal(lookRoot, rel, frel, enforce, root, wall);
+        };
+        env.deps.recordPage = async (ask) => {
+          const r = await recordForRun({
+            project, root: lookRoot, enforce, counts: pepRecordCounts,
+            deps: {
+              refuse, readRefuse: guards.pictureReadRefusal("record"), signal: controller.signal, boundary: guards.boundary,
+              say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
+              ...(PEP_RECORD_SEAM.parts ?? {}),
+              // In PROMPIT Chats every frame is rendered against the home, under the chat's scope (R2).
+              ...(scope ? { render: (p: string, _r: string, e: EnforceRules, page: string, sg?: AbortSignal, b?: (kind: string, what: string, immediate?: boolean) => void, o: Parameters<typeof renderPageAt>[6] = {}) => (PEP_RECORD_SEAM.parts?.render ?? renderPageAt)(p, root, e, page, sg, b, { ...o, scope }) } : {}),
+            },
+          }, ask);
+          // A sound file the read rules or the credentials list refuse is a look's reach, charged as one; a write is never.
+          if (!r.ok && r.boundary && r.error.startsWith("sound: ")) guards.boundary("read", `${r.rel}: ${r.error}`);
+          if (r.ok) emit({ event: "FILE_WRITTEN", rel: scope ? `${scope}/${r.rel}` : r.rel });
+          return r;
+        };
       };
       /** One step's looks, in the loop's order, on `acts` (a reply's card recorder): the PROMPIT turn with their results. */
       const pepLooks = async (answer: string, plan: ActionPlan, acts: ReturnType<typeof actRecorder>): Promise<string> => {
@@ -3482,7 +3539,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           for (const k of PEP_LOOK_KINDS) acts.rest(k, 0, "refused", line);
         } else {
           if (plan.renders.length) await pepRenderReady(env);
+          if (plan.records.length) await pepRecordReady(env);
           const look: LookStep = { obs, acts, say, deps: env.deps, obsChars: observationBudget(modelContextTokens()) };
+          // The loop's order: a recording before the reads (runLoopCore).
+          await lookRecord(look, { records: plan.records, badRecords: plan.badRecords });
           const where = (k: "reads" | "outlines" | "lists") => ({ cycle: 1, step: pepSteps, seen: pepSeen[k], at: pepAt[k], memoryFile: null });
           // The room is the message's (R4): what the last request sent and this reply, against the chat's room.
           await lookReads(look, {
@@ -3513,6 +3573,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           pepLooked.push(pepLookedItem("search", `"${x.slice(0, 60)}"`, `${m ? m[1] : 0} hits`));
         });
         plan.sandboxes.forEach((x, i) => { if (done("sandboxes", i)) pepLooked.push(pepLookedItem("sandbox", x, `exit ${got?.exits.get(x) ?? "?"}`)); });
+        // Next version ("Pep: Record a page"): a recording that landed, by its kind.
+        plan.records.slice(0, 1).forEach((x, i) => { if (done("records", i)) pepLooked.push(pepLookedItem("record", x.rel, /\.png$/i.test(x.rel) ? "picture" : "video")); });
         plan.renders.slice(0, 1).forEach((x, i) => {
           if (!done("renders", i)) return;
           const rep = got?.renders.get(x)?.main?.report;

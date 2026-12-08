@@ -5774,6 +5774,15 @@ that is not a look (a write, a delete) is never run from those tokens, and a loo
 opens in the middle of a line is not read either: the model is told why and gets one more
 turn, and where no step is left you are told with a NOTICE.
 
+**Next version: Pep records a page (local engines only).** A `record:` block in a Pep reply is
+a step too, recorded exactly as in a Pump run (a `.webm` video or a `.png` picture of a page in
+the project, one a step, at most 4 videos and 12 pictures a message), and judged first by the
+same checks as any Pep write. The model is told how, in the same short note a Pump task gets,
+unless PROMPIT already knows recording cannot work here (no Chrome found, or this start's
+encoder check failed). The render's and the encoder's self-tests run at the message's first
+`record:` block; if either fails, the block is refused and says so. In the PROMPIT Chats
+folder every frame is rendered from the chat's own subfolder, and the file lands there.
+
 **In the PROMPIT Chats folder, paths are relative to that chat's own subfolder** (§5), and
 a path that tries to climb out of it is refused with the same message an escape from a
 project root gets. The transcript names the full path either way, so what it says is where
