@@ -55,6 +55,10 @@ function prompitConfirm(title, body, okLabel, danger, alertOnly, withInput) {
     } else bodyEl.textContent = body;
     yes.textContent = okLabel || "OK";
     yes.className = "btn " + (danger === false ? "primary" : "danger");
+    // "cancel" (the desktop app's own update; VOLKS, 8 December 2026): the red question's two buttons with their colours
+    // swapped. The yes is plain and starts focused (the green ring); CANCEL takes the stop colour.
+    if (danger === "cancel") yes.className = "btn";
+    no.className = danger === "cancel" ? "btn danger" : "btn";
     // An alert has nothing to decline, so it gets one button.
     no.classList.toggle("hidden", !!alertOnly);
     if (withInput) {
@@ -92,7 +96,7 @@ function prompitConfirm(title, body, okLabel, danger, alertOnly, withInput) {
     // v12.69 (B5): a harmless (green) question starts on its OK, so Enter still accepts it; a red one starts on CANCEL,
     // so Enter declines it unless the operator moves to the red button first.
     if (withInput) { inp.focus(); inp.select(); }
-    else (alertOnly || danger === false ? yes : no).focus();
+    else (alertOnly || danger === false || danger === "cancel" ? yes : no).focus();
   }));
   askQueue = shown.catch(() => {});
   return shown;
@@ -1113,8 +1117,8 @@ async function updAsk(st) {
   if (yes && !r.ok) await prompitAlert("Not taken: " + (r.data.error || "it could not be made ready") + "\n\nNothing was changed.", "NOT AN UPDATE");
 }
 
-/** The desktop app's own update: one question, in the window Close PROMPIT now asks in, with UPDATE NOW green (VOLKS,
- *  8 December 2026). Refused while a run or a task is going (the server says which). On yes PROMPIT closes, the installer runs, and PROMPIT opens again. */
+/** The desktop app's own update: one question, in the window Close PROMPIT now asks in, its two buttons' colours swapped
+ *  (VOLKS, 8 December 2026): UPDATE NOW plain with the green focus ring, CANCEL red. Refused while a run or a task is going (the server says which). On yes PROMPIT closes, the installer runs, and PROMPIT opens again. */
 async function updInstallAsk(version) {
   const r = await post("/api/update/repo/install", { version });
   if (!r.ok) { await updRefresh(); await prompitAlert(r.data.error || "PROMPIT was not updated", "NOT CLOSED"); return; }
@@ -1122,7 +1126,7 @@ async function updInstallAsk(version) {
   const ends = (r.data.ends || []).map((x) => "• " + x).join("\n");
   const yes = await prompitConfirm("UPDATE TO " + version, "PROMPIT closes, installs " + version + " and opens again."
     + (r.data.os === "linux" ? " Your system asks for the administrator password." : "")
-    + (ends ? "\n\nThis ends:\n" + ends : ""), "UPDATE NOW", false);
+    + (ends ? "\n\nThis ends:\n" + ends : ""), "UPDATE NOW", "cancel");
   if (!yes) return;
   updRepoBusy = "install";
   updPaint();

@@ -5531,7 +5531,7 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
   operator's page only, behind the token, Host and Origin checks like `/api/update/close`), one new argument
   (`--shell-update`), no new port, network destination, file or permission.**
   - With `--shell-update` the button reads "Update to v…"; the checked installer is kept in
-    `.prompit_update/installer/`; one confirm ("UPDATE TO v…", UPDATE NOW in green), refused while a run, a Prop
+    `.prompit_update/installer/`; one confirm ("UPDATE TO v…", drawn as "Close PROMPIT now" with its two colours swapped), refused while a run, a Prop
     task or an image is going. Windows: the marker `shell_update.json`, then PROMPIT closes and the shell starts the
     installer. Linux: `pkexec /bin/sh -c '<one fixed script>' prompit-update <.deb> <sha256>`, 10-minute limit; exit 0
     writes a `restart` marker and closes.
