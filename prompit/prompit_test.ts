@@ -80070,12 +80070,13 @@ Deno.test("engines: the PROVIDER menu's Download never picks the provider and is
   assertEquals(holders, ["prompit_enginecatalog.ts"], "one constant holds the words (G10)");
 });
 
-Deno.test("v12.96: the library catalog is sound: 19 libraries, one host, shelf-legal names, every pin well formed", async () => {
+Deno.test("v12.96: the library catalog is sound: 26 libraries, one host, shelf-legal names, every pin well formed", async () => {
   const c = await import("./prompit_libcatalog.ts");
   const signer = await import("./prompit_sign.ts");
   assertEquals(c.catalogProblems(signer.SHELF_NAME_RE, signer.SHELF_MAX_BYTES), []);
-  assertEquals(c.LIBRARY_CATALOG.length, 19);
+  assertEquals(c.LIBRARY_CATALOG.length, 26);
   const files = c.LIBRARY_CATALOG.flatMap((e) => e.files);
+  assertEquals(files.length, 31, "the manual says 31 files");
   assert(files.length <= signer.SHELF_MAX_FILES, "every recommended library fits on the shelf at once: " + files.length);
   assert(c.LIBRARY_CATALOG.every((e) => new URL(e.tarball).host === "registry.npmjs.org"), "one source only");
   // The check itself bites: a tarball on another host, a name the shelf refuses, a twice-used name.

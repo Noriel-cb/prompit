@@ -3985,7 +3985,7 @@ the model is told at the start of every run which libraries are there. The rules
   hash when there is one.
 
 **Recommended libraries, downloaded for you (v12.96).** Below the shelf's own files,
-**RECOMMENDED** lists 19 libraries PROMPIT knows, each with its name (in green), what it is
+**RECOMMENDED** lists 26 libraries PROMPIT knows, each with its name (in green), what it is
 for, its licence and a download arrow. In the windows it opens, the library, the address, the
 files and SEAL are in green too. The shelf's own files always come first: sealed, then changed,
 then waiting for a seal. A library leaves RECOMMENDED once all its files are in the folder.
@@ -4011,6 +4011,13 @@ then waiting for a seal. A library leaves RECOMMENDED once all its files are in 
 | Phaser | 4.2.1 | MIT | `phaser.min.js` |
 | Tone.js | 15.1.22 | MIT | `tone.js` |
 | howler.js | 2.2.4 | MIT | `howler.min.js` |
+| Tailwind CSS (browser build) | 4.3.5 | MIT | `tailwind.browser.js` |
+| Bootstrap | 5.3.9 | MIT | `bootstrap.min.css`, `bootstrap.bundle.min.js` |
+| anime.js | 4.5.0 | MIT | `anime.umd.min.js` |
+| Cytoscape.js | 3.35.0 | MIT | `cytoscape.min.js` |
+| Preact | 11.2.0 | MIT | `preact.mjs`, `preact-hooks.mjs` |
+| canvas-confetti | 1.9.4 | ISC | `confetti.browser.js` |
+| simple-statistics | 8.0.0 | ISC | `simple-statistics.min.js` |
 
 - **Nothing is fetched until you say so.** The download arrow opens a window that says what
   will be fetched, at which version, from where, which files are kept and where they go.
@@ -4049,7 +4056,7 @@ then waiting for a seal. A library leaves RECOMMENDED once all its files are in 
 - Licences: all are open source, and each can be used under a permissive licence, down to what
   its file bundles. Mermaid is left out for now: the layout code its file bundles (elkjs 0.9) is
   EPL-2.0 only, which cannot be combined with GPL code.
-- The shelf holds at most 32 files; all 19 libraries together are 22 files. A download that
+- The shelf holds at most 32 files; all 26 libraries together are 31 files. A download that
   would not fit is refused before anything is fetched.
 
 All of it is proven per run, like the sandbox: before a loop starts, PROMPIT renders a probe
