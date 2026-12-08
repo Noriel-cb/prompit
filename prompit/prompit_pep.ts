@@ -10,8 +10,8 @@ import { type EnforceRules, parseEnforce, canaryRefusal, enforceRefusal, denyRea
 import { linkedRel } from "./prompit_paths.ts";
 import { joinPath, ensureParentDir, fileEnding, withFinalNewline, isFile } from "./prompit_core.ts";
 import { writeRefusedReason, rulesFileRefusal, safeTarget, pathRefusalReason, hardLinkWriteRefusal, credentialChangeRefusal, canonicalRel } from "./prompit_paths.ts";
-import { extractFileFences, type ActOutcome } from "./prompit_actions.ts";
-import { normalizeTranscript, CHAT_MAX_MESSAGES, type ChatMsg, keptFiguresChars, cleanFigures, type ChatCompact, cleanCompact, CHAT_COMPACT_MAX_CHARS, CHAT_COMPACT_MAX_FILES, MIN_HISTORY_CHARS, CHARS_PER_TOKEN, stripImages } from "./prompit_chats.ts";
+import { extractFileFences, type ActOutcome, parseActions, type PlanAtKind, ACT_REASONS, ACT_HEAD_CHARS } from "./prompit_actions.ts";
+import { normalizeTranscript, CHAT_MAX_MESSAGES, type ChatMsg, keptFiguresChars, keptUnappliedChars, cleanFigures, cleanParts, cleanActs, UNAPPLIED_MAX, type ChatCompact, cleanCompact, CHAT_COMPACT_MAX_CHARS, CHAT_COMPACT_MAX_FILES, MIN_HISTORY_CHARS, CHARS_PER_TOKEN, stripImages } from "./prompit_chats.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 
 /**
@@ -49,8 +49,48 @@ export function writePepFiles(
    *  the project leads elsewhere (pepLinkedRefusal). None by default, so a caller that passes none is as before. */
   linkedWall: (rel: string) => string | null = () => null,
 ): { wrote: string[]; refused: string[]; verdicts: PepVerdict[] } {
+  // Next version ("Pep: Patch, move, copy and delete"): every check is pepWritePlan's, in its order; what passes is written
+  // here, in PROMPIT's own process, only where the confined writer cannot take the folder (unsandboxableReason).
+  return pepWriteInProcess(pepWritePlan(root, files, scope, enforce, wall, linkedWall));
+}
+
+/** Next version: what passed pepWritePlan, written in PROMPIT's own process, as Pep wrote before the confined writer: only
+ *  where that writer cannot take the folder (unsandboxableReason). */
+export function pepWriteInProcess(plan: ReturnType<typeof pepWritePlan>): { wrote: string[]; refused: string[]; verdicts: PepVerdict[] } {
   const wrote: string[] = [];
-  const refused: string[] = [];
+  for (const it of plan.items) {
+    try {
+      ensureParentDir(it.abs);
+      Deno.writeTextFileSync(it.abs, it.content);
+      wrote.push(it.rel);
+      plan.verdicts[it.i] = { ok: true };
+    } catch (e) {
+      plan.notes[it.i] = `${it.rel}: ${(e as Error).message}`;
+      plan.verdicts[it.i] = { ok: false, why: plan.notes[it.i]! };
+    }
+  }
+  return { wrote, refused: plan.notes.filter((n): n is string => n !== undefined), verdicts: plan.verdicts };
+}
+
+/** Next version: one Pep file block that passed every check, to be written: its index in the blocks, its path from the
+ *  project root, its file and the exact text that lands (its own last newline kept). */
+export interface PepWriteItem { i: number; rel: string; abs: string; content: string }
+
+/**
+ * Next version ("Pep: Patch, move, copy and delete"): writePepFiles' checks, in their order, with nothing written. Each
+ * block gets its verdict (one not written yet stays "not written" until its writer says), its refusal line in `notes` at
+ * its own index, and each one that passed is an item. PURE but for what it reads of the disk to judge (stat, links).
+ */
+export function pepWritePlan(
+  root: string,
+  files: { rel: string; content: string }[],
+  scope = "",
+  enforce: EnforceRules = parseEnforce(""),
+  wall: (rel: string) => string | null = () => null,
+  linkedWall: (rel: string) => string | null = () => null,
+): { items: PepWriteItem[]; notes: (string | undefined)[]; verdicts: PepVerdict[] } {
+  const items: PepWriteItem[] = [];
+  const notes: (string | undefined)[] = files.map(() => undefined);
   // Next version: what became of each block, item for item with `files`, for its card in the chat.
   const verdicts: PepVerdict[] = files.map(() => ({ ok: false, why: "not written" }));
   // Two blocks for one path in one reply is a model correcting itself: the
@@ -59,6 +99,7 @@ export function writePepFiles(
   const lastIdxFor = new Map<string, number>();
   files.forEach((f, i) => lastIdxFor.set(f.rel, i));
   const base = scope ? joinPath(root, scope) : root;
+  const refuse = (i: number, line: string) => { notes[i] = line; verdicts[i] = { ok: false, why: line }; };
   files.forEach((f, i) => {
     if (lastIdxFor.get(f.rel) !== i) { verdicts[i] = { ok: false, why: "superseded by a later block for the same path in this reply", superseded: true }; return; }
     // Judged on the path from the PROJECT root, which is the one that is
@@ -67,34 +108,22 @@ export function writePepFiles(
     const rel = scope ? scope + "/" + f.rel : f.rel;
     const why = pepWriteRefusal(base, rel, f.rel, enforce, wall, new TextEncoder().encode(f.content ?? "").length);
     const abs = why ? null : safeTarget(base, f.rel);
-    if (why || !abs) {
-      refused.push(`${rel}: ${why ?? pathRefusalReason(base, f.rel)}`);
-      verdicts[i] = { ok: false, why: refused[refused.length - 1] };
-      return;
-    }
+    if (why || !abs) { refuse(i, `${rel}: ${why ?? pathRefusalReason(base, f.rel)}`); return; }
     // v12.69 (S24): never through a hard link, which would change the same bytes under their other name too.
     const linked = hardLinkWriteRefusal(abs, rel);
-    if (linked) { refused.push(`${rel}: ${linked}`); verdicts[i] = { ok: false, why: refused[refused.length - 1] }; return; }
+    if (linked) { refuse(i, `${rel}: ${linked}`); return; }
     // Next version (the read wall, part 1): the project's fences of where the file really is, when a link inside the
     // project leads elsewhere, after every refusal of the spelled path.
     const through = pepLinkedRefusal(base, rel, f.rel, enforce, root, linkedWall);
-    if (through) { refused.push(`${rel}: ${through}`); verdicts[i] = { ok: false, why: refused[refused.length - 1] }; return; }
+    if (through) { refuse(i, `${rel}: ${through}`); return; }
     // v12.59: the file's own last newline is kept (withFinalNewline), and the size cap is asked again of the bytes
     // that will land, so the newline can never carry a file past it.
     const content = withFinalNewline(f.content ?? "", fileEnding(abs));
     const late = content === f.content ? null : enforceRefusal(enforce, rel, new TextEncoder().encode(content).length);
-    if (late) { refused.push(`${rel}: ${late}`); verdicts[i] = { ok: false, why: refused[refused.length - 1] }; return; }
-    try {
-      ensureParentDir(abs);
-      Deno.writeTextFileSync(abs, content);
-      wrote.push(rel);
-      verdicts[i] = { ok: true };
-    } catch (e) {
-      refused.push(`${rel}: ${(e as Error).message}`);
-      verdicts[i] = { ok: false, why: refused[refused.length - 1] };
-    }
+    if (late) { refuse(i, `${rel}: ${late}`); return; }
+    items.push({ i, rel, abs, content });
   });
-  return { wrote, refused, verdicts };
+  return { items, notes, verdicts };
 }
 
 /** Next version (the read wall, part 1): the project's fences of where `rel` (from the project `root`; `frel` the same file
@@ -257,6 +286,80 @@ export function pepTurnFigures(messages: ChatMsg[], figuresFor: (msgs: ChatMsg[]
   return { figures, messages: [...messages.slice(0, at), { ...bare, figures }] };
 }
 
+/* --- what the model is told did NOT land (next version, "Pep: Patch, move, copy and delete", brief 2 section 4) ---------
+ *
+ * Worked out once, when an operator message is first sent, from the saved outcomes of the reply before it, and kept on that
+ * operator turn (ChatMsg.unapplied), so every later request sends the same bytes. Names and a phrase of ACT_REASONS only:
+ * never a reason's own words (`why`, which may hold a rule or a file's text). An item that was not run is told only when it
+ * carries a code (a superseded block, a piece not joined because the file came whole, carry none); a refused one with no code
+ * is told as plain "refused", a held one as "held". Outcomes that are missing, cleaned away or do not line up with the
+ * reply as parsed again give no line: never a guess. */
+
+/** The opening of the line, as UNAPPLIED_SHAPE (prompit_chats.ts) holds it. */
+export const PEP_UNAPPLIED_HEAD = "[PROMPIT: from your last reply, NOT applied: ";
+
+/** A name cut as a card's head is (ACT_HEAD_CHARS), never splitting a surrogate pair. PURE. */
+function capName(s: string): string {
+  if (s.length <= ACT_HEAD_CHARS) return s;
+  let end = ACT_HEAD_CHARS - 1;
+  const last = s.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return s.slice(0, end) + "…";
+}
+
+/** The not-applied line for `reply` (the last turn before the operator's message, as saved), or "". PURE but for the
+ *  redaction of the names it holds. */
+export function pepUnappliedLine(reply: ChatMsg | undefined): string {
+  if (!reply || reply.role !== "assistant" || reply.acts === undefined) return "";
+  const parts = cleanParts(reply.parts, reply.content.length) ?? [0];
+  const acts = cleanActs(reply.acts, parts.length);
+  if (!acts) return "";
+  const told: string[] = [];
+  for (let k = 0; k < parts.length; k++) {
+    const text = reply.content.slice(parts[k], parts[k + 1] ?? reply.content.length);
+    const plan = parseActions(text);
+    const lines = text.split("\n");
+    for (const a of acts[k]) {
+      // Lined up with the reply as parsed again: the line at `at` still reads as the card's head (a cut head by its start).
+      const head = a.head.endsWith("…") ? a.head.slice(0, -1) : a.head;
+      if (a.at >= lines.length || !redactSecrets(lines[a.at].trim()).startsWith(head)) return "";
+      if (a.o === "done" || a.o === "unchanged") continue;
+      if (a.o === "not run" && !a.r) continue;
+      const name = pepItemName(plan, a.at, a.head);
+      if (name === null) return "";
+      const phrase = a.o === "held" ? "held" : a.r ? ACT_REASONS[a.r] : "refused";
+      told.push(`${capName(redactSecrets(name))} (${phrase})`);
+    }
+  }
+  if (!told.length) return "";
+  // At most UNAPPLIED_MAX characters; the ones that do not fit are counted.
+  for (let n = told.length; n >= 1; n--) {
+    const more = told.length - n;
+    const line = PEP_UNAPPLIED_HEAD + told.slice(0, n).join("; ") + (more ? `; and ${more} more` : "") + ".]";
+    if (line.length <= UNAPPLIED_MAX) return line;
+  }
+  return "";
+}
+
+/** What the item whose block opens on line `at` of `plan`'s reply is called in the line: its verb and its paths, or the
+ *  block's opener for a kind with no path, or null when no item of the plan opens there. PURE. */
+function pepItemName(plan: ReturnType<typeof parseActions>, at: number, head: string): string | null {
+  const find = (kind: PlanAtKind): number => (plan.at[kind] ?? []).indexOf(at);
+  let i: number;
+  if ((i = find("files")) >= 0) return `file ${plan.files[i].rel}`;
+  if ((i = find("labelledFiles")) >= 0) return `file ${plan.labelledFiles[i].rel}`;
+  if ((i = find("continues")) >= 0) return `continue ${plan.continues[i].rel}`;
+  if ((i = find("patches")) >= 0) return `patch ${plan.patches[i].rel}`;
+  if ((i = find("badPatches")) >= 0) return `patch ${plan.badPatches[i]}`;
+  if ((i = find("fileOps")) >= 0) {
+    const op = plan.fileOps[i];
+    return op.kind === "delete" ? `delete ${op.from}` : `${op.kind}${op.replace ? " replace" : ""} ${op.from} -> ${op.to}`;
+  }
+  if (plan.truncatedAt === at && plan.truncatedFile) return `file ${plan.truncatedFile}`;
+  for (const kind of Object.keys(plan.at) as PlanAtKind[]) if ((plan.at[kind] ?? []).includes(at)) return head.replace(/^`+/, "");
+  return plan.truncatedAt === at ? head.replace(/^`+/, "") : null;
+}
+
 /** The line the first turn sent opens with when `dropped` turns are not sent: how many, and the files PROMPIT's record
  *  says were written in them, newest first. PURE. */
 export function pepDroppedLine(dropped: number, files: string[]): string {
@@ -296,7 +399,7 @@ function pepReplayOf(msgs: ChatMsg[]) {
   /** A message's size as sent when message `upTo` was: notes are not sent, and count nothing. Next version: a turn's kept
    *  budget figures are sent with it, so they count (keptFiguresChars). */
   const size = (i: number, upTo: number): number => msgs[i].role === "note" ? 0
-    : msgs[i].content.length + keptFiguresChars(msgs[i]) - rows[i].replies.reduce((n, r) => n + r.blocks.reduce((s, b) => s + (b.by < upTo ? b.saving : 0), 0), 0);
+    : msgs[i].content.length + keptFiguresChars(msgs[i]) + keptUnappliedChars(msgs[i]) - rows[i].replies.reduce((n, r) => n + r.blocks.reduce((s, b) => s + (b.by < upTo ? b.saving : 0), 0), 0);
   const isTurn = (i: number) => msgs[i].role !== "note";
   /** The files written in messages from `a` up to (not including) `b`, newest first, each once. */
   const writtenIn = (a: number, b: number): string[] => {

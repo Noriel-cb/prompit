@@ -18,12 +18,17 @@ import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContex
 import { claimProjectRun, ownsProjectRun, releaseProjectRun, runningProjects, projectRunHeld, projectRuns, readyHeld } from "./prompit_runs.ts";
 import { chatGeneration, type ChatMsg, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures, chatForPage } from "./prompit_chats.ts";
 import { readPrompit, rulesBlockForModel, modelViewOf, scriptFenceFor, rulesCopyRefusal, parseEnforce, parseDoneChecks, parseTestScript, hasPrompitSection, canaryRefusal, denyWriteRefusal, persistenceRefusal, enforceRefusal, denyReadRefusal, denyReadChangeRefusal, FencedMoves, evaluateDone, projectRulesPath, type EnforceRules, unrunTestsIn, testsRunIn } from "./prompit_rules.ts";
-import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol } from "./prompit_protocol.ts";
+import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, protocolPepShelf } from "./prompit_protocol.ts";
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
 import { parseActions, loopToolsFor, withRenderTool, withRecordTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest } from "./prompit_actions.ts";
 import { encoderSelfTest, encoderStartLine, recordForRun, recordNote } from "./prompit_pagevideo.ts";
+// Next version ("Pep: Patch, move, copy and delete"): on a line of its own, so an import added beside the one above does not meet it.
+import { applyHunkPatch, keepLineEndings, actDiff, type ActDiff, type PlanAtKind, type ActReason, ACT_REASONS } from "./prompit_actions.ts";
+import { unsandboxableReason, hardLinkWriteRefusal, credentialChangeRefusal } from "./prompit_paths.ts";
+import { pepWriteRefusal, pepLinkedRefusal, pepWriteInProcess } from "./prompit_pep.ts";
+import { LOOP_MAX_FILEOPS_PER_STEP, LOOP_MAX_PATCHES_PER_STEP } from "./prompit_loop.ts";
 import { loopAudit, recordSelfTest, verifyAuditChainAndAlert } from "./prompit_record.ts";
 import { refreshShelf, shelfProblem } from "./prompit_shelf.ts";
 import { sandboxSelfTest, sandboxCeilings, scriptWrapState, type SandboxFacts, sandboxWallLabel, ceilingsOffAlertDetail, runtimeFactSheet, type SandboxWriteResult, sandboxWrite, sandboxRun, sandboxLowGranted, type SandboxRunResult, sandboxFileOp, sandboxLint, sandboxTypeCheck, CODECHECK_MAX_FINDINGS, sandboxReadFile, sandboxList, sandboxSearch, sandboxDigest, sandboxPiece, READER_PIECE_MAX_BYTES, type ReaderOpts, type ReaderLayer, type ReaderFailure } from "./prompit_sandbox.ts";
@@ -42,7 +47,7 @@ import { type ScriptReadFence, relInsideRoot, scriptDenyList, denySpellings } fr
 import { renderRepoMap, LOOP_MAP_CHARS } from "./prompit_outline.ts";
 import { fromBase64 } from "./prompit_terminals.ts";
 import { THINK_BUF_FLUSH_BYTES, appendThinking, THINK_LOG_FILE } from "./prompit_thinking.ts";
-import { writePepFiles, pepTranscript, pepTurnFigures, type PepVerdict, pepCompactPlan, pepCompactPoint, pepSummaryCap, pepAcceptSummary, pepCompactNote, PEP_SUMMARY_REFUSALS } from "./prompit_pep.ts";
+import { pepWritePlan, pepUnappliedLine, pepTranscript, pepTurnFigures, type PepVerdict, pepCompactPlan, pepCompactPoint, pepSummaryCap, pepAcceptSummary, pepCompactNote, PEP_SUMMARY_REFUSALS } from "./prompit_pep.ts";
 import { redactSecrets, secretHoldBack } from "./prompit_secrets.ts";
 import { engineMatches, ProfileRefused, taskNeedsSwitch, pickWithProfiles, engineProfiles, effectiveProfileName, profileByName, profileRunFields, imageProfileForModels, videoProfileForModels } from "./prompit_profiles.ts";
 import { loadProp, schedInFlight, type PropState, type PropTask, type TaskReply, avatarById, sanitizeInk, ceilingWords } from "./prompit_propstate.ts";
@@ -456,7 +461,7 @@ export function labelledHold(root: string, enforce: EnforceRules, rel: string, l
 }
 
 /** Next version: the reason a Pep reply's block that is not a file is not run, on its card. */
-export const PEP_NOT_RUN = "Pep writes file blocks and runs nothing else, so this block was not run.";
+export const PEP_NOT_RUN = "Pep writes, patches, moves, copies and deletes files and runs nothing else, so this block was not run.";
 /** Next version: what became of the pieces of a cut file in one Pep reply (pepOutcomes), set before anything else: its
  *  cut-off block (`cut`), and the `continue` blocks joined to it, by their index in the plan. */
 export interface PepPieces { cut?: [ActOutcomeKind, string?]; continues?: Map<number, [ActOutcomeKind, string?]> }
@@ -479,13 +484,19 @@ export const PEP_MAX_ASKS = 3;
  *  each file block, labelled ones first as they are written, with whether each was held (labelledHold); "stopped" when the
  *  reply was stopped before any was written; null when nothing was written. Every other block is a kind Pep does not run.
  *  PURE but for the redaction of what it keeps. */
-export function pepOutcomes(answer: string, plan: ActionPlan, files: { verdicts: PepVerdict[]; held: boolean[] } | "stopped" | null, pieces?: PepPieces): ActOutcome[] {
+export function pepOutcomes(answer: string, plan: ActionPlan, files: { verdicts: PepVerdict[]; held: boolean[] } | "stopped" | null, pieces?: PepPieces, edits: PepEditSet[] = []): ActOutcome[] {
   const acts = actRecorder(answer, plan, redactSecrets);
   if (pieces?.cut) acts.truncated(...pieces.cut);
   for (const [i, fate] of pieces?.continues ?? []) acts.set("continues", i, ...fate);
-  if (plan.truncatedFile) acts.truncated("not run", `The reply was cut off while writing ${plan.truncatedFile}, so that file was NOT written.`);
+  // Next version, Pep's edits: each item with the code of why it did not land (ACT_REASONS), for the line the model is told.
+  if (plan.truncatedFile) acts.truncated("not run", `The reply was cut off while writing ${plan.truncatedFile}, so that file was NOT written.`, "cut");
+  // Next version: what became of the patches, moves, copies and deletes (applyPepEdits), with their changes for the card.
+  for (const e of edits) {
+    if (e.o === "done") acts.done(e.kind, e.i, e.d);
+    else acts.set(e.kind, e.i, e.o, e.why, e.r);
+  }
   if (files === "stopped") {
-    for (const k of ["labelledFiles", "files"] as const) acts.rest(k, 0, "not run", "Stopped before writing it. A stopped run writes nothing.");
+    for (const k of ["labelledFiles", "files"] as const) acts.rest(k, 0, "not run", "Stopped before writing it. A stopped run writes nothing.", "stopped");
   } else if (files) {
     files.verdicts.forEach((v, k) => {
       const [kind, i] = k < plan.labelledFiles.length ? ["labelledFiles" as const, k] : ["files" as const, k - plan.labelledFiles.length];
@@ -494,8 +505,186 @@ export function pepOutcomes(answer: string, plan: ActionPlan, files: { verdicts:
       else acts.set(kind, i, files.held[k] ? "held" : "refused", `NOT written — ${v.why}`);
     });
   }
-  acts.fill("not run", PEP_NOT_RUN);
+  acts.fill("not run", PEP_NOT_RUN, "notrun");
   return acts.list();
+}
+
+/* --- Pep's patches, moves, copies and deletes (next version, "Pep: Patch, move, copy and delete") ----------------------
+ *
+ * After a reply's whole files, in the loop's own step order (prompit_loop.ts: files, then "move / copy / delete", then
+ * "patches"), each kind in the reply's order, and each patch to the file as the one before it left it. Every path is judged
+ * from the project root and resolved under the chat's folder (scope), as a file block is. A move, copy or delete goes through
+ * sandboxFileOp and a patched file through sandboxWrite, the confined writer Pump uses: a separate process held by Deno's
+ * permissions on every machine, with the operating system's own walls where the machine has them. A patch is the quoted form
+ * only (applyHunkPatch, unchanged): a line range needs a read, and Pep has none. The file it names is read through the
+ * reader, after the read fences, as the loop reads. Nothing is sent back to the model in the same message. */
+
+/** One item's outcome from applyPepEdits, for pepOutcomes. */
+export type PepEditSet = { kind: PlanAtKind; i: number; o: ActOutcomeKind; why?: string; r?: ActReason; d?: ActDiff };
+/** Next version: counts what a Pep message asked of the confined writer and file mover (tests count them). */
+export const PEP_WRITER_SEAM = { writes: 0, ops: 0 };
+/** What applyPepEdits needs of the message it runs in. */
+export interface PepEditEnv {
+  root: string;
+  /** The chat's folder inside `root`, or "" (chatWriteScope). */
+  scope: string;
+  enforce: EnforceRules;
+  signal: AbortSignal;
+  /** The walls a path from the project root meets (the support wall, the issue desk's). */
+  walls: (rel: string) => string | null;
+  /** The PROMPIT Chats folder: a delete is refused there (Planning's R2, the operator's pick of 8 December 2026). */
+  chatsHome: boolean;
+  /** Called before each change, awaited: the message's rollback point is taken at the first. */
+  beforeChange: () => Promise<void>;
+}
+
+/** A refusal of one path from the project root by the project's own rules, with its code, or null. */
+function pepRulesRefusal(enforce: EnforceRules, t: string, bytes: number): string | null {
+  return canaryRefusal(enforce, t) ?? denyWriteRefusal(enforce, t) ?? enforceRefusal(enforce, t, bytes);
+}
+
+/** The patches, moves, copies and deletes of one Pep reply (`plan`), applied in order. Returns each item's outcome and the
+ *  paths changed, from the project root. */
+export async function applyPepEdits(env: PepEditEnv, plan: ActionPlan): Promise<{ sets: PepEditSet[]; changed: string[] }> {
+  const { root, scope, enforce, signal } = env;
+  const sets: PepEditSet[] = [];
+  const changed: string[] = [];
+  const base = scope ? joinPath(root, scope) : root;
+  const full = (p: string) => scope ? scope + "/" + p : p;
+  const unconfined = unsandboxableReason(root);
+  const stopped = "Stopped before it was applied. A stopped message changes nothing.";
+  // --- move / copy / delete (the loop's "move / copy / delete" section) ---
+  plan.badFileOps.forEach((bad, i) => sets.push({ kind: "badFileOps", i, o: "refused", why: `NOT applied — ${bad}: a move or copy needs two lines (from, to); a delete one path per line.` }));
+  /** Destinations refused for already existing in this reply: deleting one of them is refused too, as in the loop. */
+  const refusedDest = new Set<string>();
+  for (const [i, op] of plan.fileOps.entries()) {
+    const what = op.kind === "delete" ? op.from : `${op.from} -> ${op.to}`;
+    const no = (why: string, r?: ActReason) => { sets.push({ kind: "fileOps", i, o: "refused", why: `NOT applied — ${op.kind} ${what}: ${why}`, ...(r ? { r } : {}) }); };
+    if (signal.aborted) { sets.push({ kind: "fileOps", i, o: "not run", why: stopped, r: "stopped" }); continue; }
+    if (i >= LOOP_MAX_FILEOPS_PER_STEP) { no(`${LOOP_MAX_FILEOPS_PER_STEP} move, copy and delete blocks are the most one reply applies.`, "limit"); continue; }
+    if (unconfined) { no(unconfined, "confined"); continue; }
+    if (op.kind === "delete" && env.chatsHome) { no(`${ACT_REASONS.home}.`, "home"); continue; }
+    const F = full(op.from), T = op.kind === "delete" ? "" : full(op.to);
+    if (op.kind === "delete" && refusedDest.has(canonicalRel(F).toLowerCase())) {
+      no("it was refused as a move or copy destination in this reply, and that is not permission to remove it.");
+      continue;
+    }
+    const outside = [op.from, ...(op.kind === "delete" ? [] : [op.to])].find((e) => !safeTarget(base, e));
+    if (outside !== undefined) { no(pathRefusalReason(base, outside)); continue; }
+    const src = safeTarget(base, op.from)!;
+    if (!isFile(src)) { no(ACT_REASONS.missing + ".", "missing"); continue; }
+    const bytes = statSafe(src)?.size ?? 0;
+    const targets = op.kind === "delete" ? [F] : [F, T];
+    /** A delete removes its file and a replace overwrites its destination: a fenced or credential file is not changed. */
+    const changes = (t: string) => (t === F && op.kind === "delete") || (t === T && !!op.replace);
+    let why: { w: string; r?: ActReason } | null = null;
+    for (const t of targets) {
+      const at = safeTarget(root, t);
+      const rules = pepRulesRefusal(enforce, t, t === T ? bytes : 0);
+      if (rules) { why = { w: rules, r: "rules" }; break; }
+      const fenced = changes(t) && at && isFile(at) ? denyReadChangeRefusal(enforce, t) ?? credentialChangeRefusal(t) : null;
+      if (fenced) { why = { w: fenced, r: "fenced" }; break; }
+      const wall = op.kind !== "copy" || t === T ? env.walls(t) : null;
+      if (wall) { why = { w: wall }; break; }
+    }
+    if (!why && op.kind === "copy") {
+      const fenced = denyReadRefusal(enforce, F);
+      if (fenced) why = { w: fenced, r: "fenced" };
+      else { const raw = rulesCopyRefusal(op.kind, F, enforce); if (raw) why = { w: raw }; }
+    }
+    // Where each path really is, when a link inside the project leads elsewhere, by the same fences.
+    if (!why) {
+      for (const t of targets) {
+        const real = linkedRel(root, t);
+        if (real === null) continue;
+        const rules = canaryRefusal(enforce, real, t) ?? denyWriteRefusal(enforce, real);
+        if (rules) { why = { w: rules, r: "rules" }; break; }
+        const fenced = changes(t) ? denyReadChangeRefusal(enforce, real) : null;
+        if (fenced) { why = { w: fenced, r: "fenced" }; break; }
+        const wall = op.kind !== "copy" || t === T ? env.walls(real) : null;
+        if (wall) { why = { w: wall }; break; }
+        if (op.kind === "copy" && t === F) { const fenced = denyReadRefusal(enforce, real); if (fenced) { why = { w: fenced, r: "fenced" }; break; } }
+      }
+    }
+    // A request moved or copied into the outbox is judged as a written one is (gifWriteRefusal, fileWriteRefusal).
+    if (!why && op.kind !== "delete" && isOutboxRequest(T) && bytes <= OUTBOX_MAX_BYTES) {
+      let text = "";
+      try { text = Deno.readTextFileSync(src); } catch { /* unreadable: not a request that goes out */ }
+      const old = gifWriteRefusal(text) ?? fileWriteRefusal(text, deployDirs().courier);
+      if (old) why = { w: old };
+    }
+    if (why) { no(why.w, why.r); continue; }
+    await env.beforeChange();
+    if (signal.aborted) { sets.push({ kind: "fileOps", i, o: "not run", why: stopped, r: "stopped" }); continue; }
+    PEP_WRITER_SEAM.ops++;
+    const r = await sandboxFileOp(root, op.kind, F, T, signal, !!op.replace, false);
+    if (!r.ok) {
+      const exists = op.kind !== "delete" && (r.error ?? "").startsWith("the destination already exists");
+      if (exists) refusedDest.add(canonicalRel(T).toLowerCase());
+      no(redactSecrets(r.error ?? "refused"), exists ? "exists" : undefined);
+      continue;
+    }
+    sets.push({ kind: "fileOps", i, o: "done" });
+    if (op.kind !== "copy") changed.push(F);
+    if (op.kind !== "delete") changed.push(T);
+  }
+  // --- patches (the loop's "patches" section): the quoted form only, each in the reply's order ---
+  plan.badPatches.forEach((bad, i) => sets.push({ kind: "badPatches", i, o: "refused", why: `NOT applied — patch ${bad}: its body is not a quoted hunk (<<<<, the lines as they are, ====, the new lines, >>>>).` }));
+  /** The reader's deny list, made once a message at the first patch that reads (null: the reader starts without it). */
+  let deny: string[] | null | undefined;
+  for (const [i, p] of plan.patches.entries()) {
+    const no = (why: string, r?: ActReason) => { sets.push({ kind: "patches", i, o: "refused", why: `NOT applied — patch ${p.rel}: ${why}`, ...(r ? { r } : {}) }); };
+    if (signal.aborted) { sets.push({ kind: "patches", i, o: "not run", why: stopped, r: "stopped" }); continue; }
+    if (i >= LOOP_MAX_PATCHES_PER_STEP) { no(`${LOOP_MAX_PATCHES_PER_STEP} patches are the most one reply applies.`, "limit"); continue; }
+    if (p.hunk === undefined || p.within) { no("a line range needs a read, and Pep has none. Quote the lines to replace instead (<<<<, the lines, ====, the new lines, >>>>).", "range"); continue; }
+    if (unconfined) { no(unconfined, "confined"); continue; }
+    const abs = safeTarget(base, p.rel);
+    if (!abs) { no(pathRefusalReason(base, p.rel)); continue; }
+    const F = full(p.rel);
+    const rules = pepRulesRefusal(enforce, F, 0);
+    if (rules) { no(rules, "rules"); continue; }
+    // A file the project's rules fence from reading cannot be patched: the refusal says only that, by its code.
+    const fencedNow = readFenceVerdict(enforce, F, false, root) ?? (isFile(abs) ? denyReadChangeRefusal(enforce, F) ?? credentialChangeRefusal(F) : null);
+    if (fencedNow) { no(`${ACT_REASONS.fenced}.`, "fenced"); continue; }
+    const write = pepWriteRefusal(base, F, p.rel, enforce, env.walls, 0) ?? hardLinkWriteRefusal(abs, F) ?? pepLinkedRefusal(base, F, p.rel, enforce, root, env.walls);
+    if (write) { no(write); continue; }
+    // Read as the loop reads: the read fences were asked above, by name; then the reader, from where the file really is.
+    if (binaryReadReason(F)) { no(`${ACT_REASONS.notext}.`, "notext"); continue; }
+    if (deny === undefined) {
+      const made = await readerDenyList(root, scriptFenceFor(enforce), signal);
+      deny = "refuse" in made ? null : made.deny;
+    }
+    const read = await sandboxReadFile(root, realRelIn(root, F, abs), "text", MAX_TEXT_READ_BYTES, { deny, signal });
+    if (!read.ok) {
+      if (read.refused) no(`${ACT_REASONS.fenced}.`, "fenced");
+      else if (read.missing || read.notFile) no(`${ACT_REASONS.missing}. A patch changes a file that is there; write a new one whole.`, "missing");
+      else no(`it could not be read (${redactSecrets(read.error)}).`);
+      continue;
+    }
+    const raw = fromBase64(read.b64);
+    if (!raw) { no("it could not be read (unreadable reply from the reader)."); continue; }
+    const body = new TextDecoder("utf-8", { ignoreBOM: true }).decode(raw);
+    if (body.includes("\uFFFD")) { no(`${ACT_REASONS.notext} (it is not valid UTF-8).`, "notext"); continue; }
+    const res = applyHunkPatch(body, p.hunk);
+    if (res.leaked) { no(`${ACT_REASONS.leak} (<<<<, ==== or >>>>) the quoted lines do not have. Send one hunk per patch block.`, "leak"); continue; }
+    if (res.at <= 0) { no(`the quoted lines were found ${res.count} time(s); they must be found exactly once, whole lines, as the file has them.`, "quote"); continue; }
+    // The file's own line endings back on the result, as in the loop (keepLineEndings).
+    const next = keepLineEndings(body, res.next);
+    const late = enforceRefusal(enforce, F, new TextEncoder().encode(next).length);
+    if (late) { no(late, "rules"); continue; }
+    // A request in the outbox is judged by the text that would land, as a written one is (gifWriteRefusal, fileWriteRefusal).
+    const old = isOutboxRequest(F) ? gifWriteRefusal(next) ?? fileWriteRefusal(next, deployDirs().courier) : null;
+    if (old) { no(old); continue; }
+    await env.beforeChange();
+    if (signal.aborted) { sets.push({ kind: "patches", i, o: "not run", why: stopped, r: "stopped" }); continue; }
+    PEP_WRITER_SEAM.writes++;
+    const [w] = await sandboxWrite(root, [{ rel: F, content: next }], enforce.maxFileBytes ?? SANDBOX_MAX_FILE_BYTES, signal);
+    if (!w || !w.ok) { no(redactSecrets(w?.error ?? "not written")); continue; }
+    if (w.unchanged) { sets.push({ kind: "patches", i, o: "unchanged", why: `${p.rel} already reads that way, so nothing was written.` }); continue; }
+    sets.push({ kind: "patches", i, o: "done", d: actDiff(body, next, true, redactSecrets) });
+    changed.push(F);
+  }
+  return { sets, changed };
 }
 
 /**
@@ -924,6 +1113,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       tests: tabId !== PROP_TAB,
     };
     systemContent += (mode === "loop" ? composeLoopProtocol(protoPieces) : PROTOCOL_PEP);
+    // Next version ("Pep: Patch, move, copy and delete"): Pep's two pieces after PROTOCOL_PEP, which stays byte for byte:
+    // what it may do beside whole files, always, and the shelf's sentence, only when the shelf holds something (asked once a
+    // message, as the loop asks once a run).
+    if (mode !== "loop") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf());
     // v12.72: the image profile models may use, read once a run; null makes no image. v12.73: Pump and Prop only (the
     // operator, 26 October 2026: "a default tool call for pump and prop if it's set up"), offered whenever IMAGE is set
     // up in the engine settings and ticked; Pep is told nothing and makes none. Pump's words go in the opening (imageNote).
@@ -1001,6 +1194,14 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
     const taskStamp = propTaskNow ? { id: propTaskNow.taskId, started: propTaskNow.started } : null;
     const userMsg: ChatMsg = { role: "user", content: userText, ts: Date.now(), ...(taskStamp ? { task: taskStamp } : {}) };
     if (sendImages.length) userMsg.images = sendImages;
+    // Next version, Pep's edits (brief 2, section 4): what of the reply before did NOT land, worked out once, here, and kept
+    // on this turn so every later request sends the same bytes. Pump and Props never get one.
+    if (mode !== "loop") {
+      let k = history.length - 1;
+      while (k >= 0 && history[k].role === "note") k--;
+      const line = pepUnappliedLine(k >= 0 ? history[k] : undefined);
+      if (line) userMsg.unapplied = line;
+    }
     // Normalised before it leaves: consecutive same-role turns merged (strict
     // alternation is mandatory for Anthropic and Gemini), empty turns dropped,
     // and the whole thing trimmed to what the model can actually hold. With
@@ -3023,12 +3224,12 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       /** PROMPIT's asks so far, each after the reply it follows. */
       const pepAsks: string[] = [];
       /** Each reply of this message with what its cards are made of, and where it stands in transcriptToSave. */
-      const pepRecs: { answer: string; plan: ActionPlan; files: Parameters<typeof pepOutcomes>[2]; pieces: PepPieces; saved: number; told: boolean }[] = [];
+      const pepRecs: { answer: string; plan: ActionPlan; files: Parameters<typeof pepOutcomes>[2]; pieces: PepPieces; saved: number; told: boolean; edits?: PepEditSet[] }[] = [];
       /** A told reply's saved cards made again from its record. */
       const pepResave = (k: number) => {
         const rec = pepRecs[k];
         if (!rec.told || !transcriptToSave || !transcriptToSave[rec.saved]) return;
-        const acts = pepOutcomes(rec.answer, rec.plan, rec.files, rec.pieces);
+        const acts = pepOutcomes(rec.answer, rec.plan, rec.files, rec.pieces, rec.edits);
         transcriptToSave = transcriptToSave.map((m, i) => i === rec.saved ? { ...m, acts: [acts] } : m);
       };
       /** A cut file's fate, on the cards of each of its pieces, saved. */
@@ -3040,9 +3241,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         for (const k of new Set(h.pieces.map((p) => p.reply))) pepResave(k);
       };
       /** A cut file that will not be written: its cards say why, and the page is told once, by name, here. */
-      const pepNotWritten = (h: PepHeld, why: string) => {
+      const pepNotWritten = (h: PepHeld, why: string, say?: (why: string) => void) => {
         pepSettle(h, ["not run", why]);
-        emit({ event: "NOTICE", payload: why });
+        // Next version: given a reply's `tell`, the NOTICE waits for that reply's cards (pepReply).
+        if (say) say(why); else emit({ event: "NOTICE", payload: why });
       };
       /** The request that asks for the rest of `h`: the chat sized as any Pep request is, then the replies of this message
        *  and PROMPIT's asks between them, which are never trimmed away. */
@@ -3056,7 +3258,34 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       };
       /** One reply of this message: its files written as before, the rest of a cut file joined when it answers PROMPIT's
        *  ask, its cards told and kept, and the request that asks for the rest of a file it leaves cut, or null. */
-      const pepReply = (answer: string): { msgs: ChatMsg[]; rel: string } | null => {
+      // Next version ("Pep: Patch, move, copy and delete", brief 2 section 3): the message's rollback point, taken once, before
+      // its first change and only then, as Pump's is (reuseIfSame, Pump's lines). Never in the PROMPIT Chats folder, where
+      // rollback is not offered (Planning's R1). A point that fails costs the safety net, not the work.
+      const pepInChatsHome = !!project && chatsHomeRefusal(project, "") !== null;
+      let pepPoint: Promise<void> | null = null;
+      const pepBeforeChange = (): Promise<void> => pepPoint ??= (async () => {
+        if (!project || !root || pepInChatsHome) return;
+        try {
+          const snap = await captureSnapshot(project, root, `before Pep message: ${truncateForContext(redactSecrets(prompt), 120)}`, { reuseIfSame: true });
+          if (snap.ok && !snap.note) {
+            emit({
+              event: "SHELL_OUTPUT",
+              payload: snap.reused
+                ? `● rollback point reused: nothing changed since the newest point (${snap.id}), so ROLLBACK in PROJECTS returns to it, which is the project as it is now (${snap.files} file(s))`
+                : `● rollback point taken: ROLLBACK in PROJECTS can put the project back as it is now (${snap.files} file(s))`,
+              is_error: false,
+            });
+          } else {
+            const why = snap.ok ? `INCOMPLETE (${snap.note}), so it cannot be restored` : `not taken (${snap.error ?? "unknown error"})`;
+            emit({ event: "SHELL_OUTPUT", payload: `● rollback point ${why}: this run is going ahead, and what it changes cannot be undone from ROLLBACK`, is_error: true });
+          }
+        } catch (e) {
+          emit({ event: "SHELL_OUTPUT", payload: `● rollback point not taken (${redactSecrets(String(e))}): this run is going ahead, and what it changes cannot be undone from ROLLBACK`, is_error: true });
+        }
+      })();
+      /** Said once a message: the folder the confined writer cannot take, so whole files are written as before. */
+      let pepUnconfinedSaid = false;
+      const pepReply = async (answer: string): Promise<{ msgs: ChatMsg[]; rel: string } | null> => {
         // The cut file this reply answers for, when it answers PROMPIT's ask. It is settled here, whatever the reply holds.
         const asked = held;
         held = null;
@@ -3066,156 +3295,198 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         const stillOwnsForWrite = !project || ownsProjectRun(project, runTicket);
         /** Next version: what became of each block of this reply, for its card (actRecorder), told and kept below. */
         let pepActs: ActOutcome[] = [];
-        if (root && answer.trim() && stillOwnsForWrite) {
-          const plan = parseActions(answer);
-          /** What the writer did with the file blocks, for their cards (pepOutcomes). */
-          let pepFileVerdicts: Parameters<typeof pepOutcomes>[2] = null;
-          const rec: (typeof pepRecs)[number] = { answer, plan, files: null, pieces: {}, saved: -1, told: false };
-          pepRecs.push(rec);
-          const pieces = rec.pieces;
-          // Next version: the cut-off block as the parser read it (with its label, and its body, which plan.truncatedBody
-          // leaves empty for a labelled one); its complete lines are all but the last, which is very likely half written.
-          const fx = extractFileFences(answer);
-          const keptOf = (body: string) => body.split("\n").slice(0, -1);
-          const cutContinue = !!asked && !!fx.truncated && fx.truncatedVerb === "continue" && fx.truncated.rel === asked.rel;
-          /** The cut file this reply leaves, to ask for. */
-          let next: PepHeld | null = null;
-          let joined: { rel: string; content: string; label?: string } | null = null;
-          let joinedFrom: PepHeld["pieces"] = [];
-          if (asked) {
-            // Joined only in the answer to PROMPIT's ask, and only for the path it asked for: a continue block anywhere else
-            // is not run, as before. A whole block for the path in this answer supersedes what is held, as in the loop.
-            const ci = plan.continues.findIndex((c) => c.rel === asked.rel);
-            plan.continues.forEach((_, i) => { if (i !== ci || halted) (pieces.continues ??= new Map()).set(i, ["not run", `Not joined: PROMPIT asked for the rest of ${asked.rel} only, in one continue block.`]); });
-            if (halted) {
-              pepNotWritten({ ...asked, pieces: [...asked.pieces, ...(ci >= 0 ? [{ reply, ci }] : []), ...(cutContinue ? [{ reply, ci: null }] : [])] },
-                `Stopped, so ${asked.rel} was NOT written: a stopped run writes nothing.`);
-            } else if (ci >= 0) {
-              joined = { rel: asked.rel, content: asked.body + "\n" + plan.continues[ci].content, ...(asked.label !== undefined ? { label: asked.label } : {}) };
-              joinedFrom = [...asked.pieces, { reply, ci }];
-            } else if (cutContinue) {
-              const kept = keptOf(fx.truncated!.body);
-              next = { ...asked, body: kept.length ? asked.body + "\n" + kept.join("\n") : asked.body, lines: asked.lines + kept.length, pieces: [...asked.pieces, { reply, ci: null }] };
-            } else if ([...plan.files, ...plan.labelledFiles].some((f) => f.rel === asked.rel) || (fx.truncated && fx.truncatedVerb === "file" && fx.truncated.rel === asked.rel)) {
-              pepSettle(asked, ["not run", `Not joined: a later reply sent ${asked.rel} again from its start, and that version is the one PROMPIT took.`]);
-            } else {
-              pepNotWritten(asked, `${asked.rel} was NOT written: PROMPIT asked for the rest of it, and the answer held no continue block for it.`);
+        /** Next version: PROMPIT's NOTICEs about this reply, said after its cards (ACTION_OUTCOMES). The page closes the reply's
+         *  turn at a NOTICE, so cards told after one were dropped and the live card read "written" or "deleted" where the
+         *  saved one, and the NOTICE, said refused (Local's check of 8 December 2026). */
+        const told: string[] = [];
+        const tell = (payload: string) => { told.push(payload); };
+        try {
+          if (root && answer.trim() && stillOwnsForWrite) {
+            const plan = parseActions(answer);
+            /** What the writer did with the file blocks, for their cards (pepOutcomes). */
+            let pepFileVerdicts: Parameters<typeof pepOutcomes>[2] = null;
+            /** Next version: what became of this reply's patches, moves, copies and deletes (applyPepEdits). */
+            let pepEditSets: PepEditSet[] = [];
+            const rec: (typeof pepRecs)[number] = { answer, plan, files: null, pieces: {}, saved: -1, told: false };
+            pepRecs.push(rec);
+            const pieces = rec.pieces;
+            // Next version: the cut-off block as the parser read it (with its label, and its body, which plan.truncatedBody
+            // leaves empty for a labelled one); its complete lines are all but the last, which is very likely half written.
+            const fx = extractFileFences(answer);
+            const keptOf = (body: string) => body.split("\n").slice(0, -1);
+            const cutContinue = !!asked && !!fx.truncated && fx.truncatedVerb === "continue" && fx.truncated.rel === asked.rel;
+            /** The cut file this reply leaves, to ask for. */
+            let next: PepHeld | null = null;
+            let joined: { rel: string; content: string; label?: string } | null = null;
+            let joinedFrom: PepHeld["pieces"] = [];
+            if (asked) {
+              // Joined only in the answer to PROMPIT's ask, and only for the path it asked for: a continue block anywhere else
+              // is not run, as before. A whole block for the path in this answer supersedes what is held, as in the loop.
+              const ci = plan.continues.findIndex((c) => c.rel === asked.rel);
+              plan.continues.forEach((_, i) => { if (i !== ci || halted) (pieces.continues ??= new Map()).set(i, ["not run", `Not joined: PROMPIT asked for the rest of ${asked.rel} only, in one continue block.`]); });
+              if (halted) {
+                pepNotWritten({ ...asked, pieces: [...asked.pieces, ...(ci >= 0 ? [{ reply, ci }] : []), ...(cutContinue ? [{ reply, ci: null }] : [])] },
+                  `Stopped, so ${asked.rel} was NOT written: a stopped run writes nothing.`, tell);
+              } else if (ci >= 0) {
+                joined = { rel: asked.rel, content: asked.body + "\n" + plan.continues[ci].content, ...(asked.label !== undefined ? { label: asked.label } : {}) };
+                joinedFrom = [...asked.pieces, { reply, ci }];
+              } else if (cutContinue) {
+                const kept = keptOf(fx.truncated!.body);
+                next = { ...asked, body: kept.length ? asked.body + "\n" + kept.join("\n") : asked.body, lines: asked.lines + kept.length, pieces: [...asked.pieces, { reply, ci: null }] };
+              } else if ([...plan.files, ...plan.labelledFiles].some((f) => f.rel === asked.rel) || (fx.truncated && fx.truncatedVerb === "file" && fx.truncated.rel === asked.rel)) {
+                pepSettle(asked, ["not run", `Not joined: a later reply sent ${asked.rel} again from its start, and that version is the one PROMPIT took.`]);
+              } else {
+                pepNotWritten(asked, `${asked.rel} was NOT written: PROMPIT asked for the rest of it, and the answer held no continue block for it.`, tell);
+              }
             }
-          }
-          // A reply cut part-way through a file block, of any path, leaves that file held (one at a time: the newest).
-          if (!halted && fx.truncated && fx.truncatedVerb === "file" && fx.truncated.rel !== "(unnamed file)" && fx.truncated.body.trim()) {
-            const kept = keptOf(fx.truncated.body);
-            if (kept.length) next = { rel: fx.truncated.rel, body: kept.join("\n"), lines: kept.length, ...(fx.truncated.label !== undefined ? { label: fx.truncated.label } : {}), pieces: [{ reply, ci: null }] };
-          }
-          // A cut-off reply leaves a block with no closing fence. parseActions
-          // reports that separately from plan.files, so a half-written file is
-          // never one of them — the property the review gate used to provide by
-          // hand, kept here by the parser.
-          if (plan.truncatedFile && !next) {
-            emit({
-              event: "NOTICE",
-              payload: `The reply was cut off while writing ${plan.truncatedFile}, so that file was NOT written — a half-file is worse than none. Ask again, or raise MAX REPLY.`,
-            });
-          }
-          // A file block whose path is PROMPIT's own notation (v11.99) is not in
-          // plan.files; say so rather than dropping it without a word.
-          for (const m of plan.malformed) if (/^(file|continue) /.test(m)) emit({ event: "NOTICE", payload: `NOT written — ${redactSecrets(m)}` });
-          // v12.73: a ```<language>:<path> block is a file block written only as a new file, as in the loop: first, so a
-          // `file:` block for the same path is the last version, and held (labelledHold) after the wall.
-          const pepFiles = [...plan.labelledFiles.map((l) => ({ rel: l.rel, content: l.content, label: l.label })), ...plan.files];
-          // Next version: the joined file before them all, so a whole block for the same path in this reply is the last
-          // version, as in the loop; with its label, so it is written only as its whole labelled block would be.
-          if (joined) pepFiles.unshift(joined.label !== undefined ? { rel: joined.rel, content: joined.content, label: joined.label } : { rel: joined.rel, content: joined.content });
-          if (halted && pepFiles.length) {
-            emit({
-              event: "NOTICE",
-              payload: `Stopped before writing ${pepFiles.length} file(s). A stopped run writes nothing, so nothing was changed on disk.`,
-            });
-            pepFileVerdicts = "stopped";
-          } else if (pepFiles.length) {
-            // v12.69: the support wall for Pep too (the operator's pick): support/ is walled from every model.
-            const pepRules = parseEnforce(projectRules);
-            const scope = chatWriteScope(project, prompt);
-            // writePepFiles judges only the LAST block for a path, so a path is held as labelled only when its last block is.
-            const lastFor = new Map<string, string | null>();
-            for (const f of pepFiles) lastFor.set(f.rel, "label" in f ? f.label : null);
-            const heldAs = new Map<string, string>();
-            for (const [rel, label] of lastFor) if (label !== null) heldAs.set(scope ? scope + "/" + rel : rel, label);
-            // Next version: the paths a labelled block was held for (labelledHold), for its card.
-            const heldRels = new Set<string>();
-            const heldBy = (rel: string) => { const why = labelledHold(root, pepRules, rel, heldAs.get(rel)!); if (why) heldRels.add(rel); return why; };
-            // Next version (links): the walls alone are asked of where a path really is; the hold is the spelled path's.
-            // Next version and review (A-F2): the text each path gets (the last block wins), so a request naming a GIF or a file
-            // is not written while a courier too old to know one is installed (gifWriteRefusal, fileWriteRefusal).
-            const pepText = new Map<string, string>();
-            for (const f of pepFiles) pepText.set(scope ? scope + "/" + f.rel : f.rel, f.content);
-            const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);
-            const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)
-            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);
-            for (const rel of wrote) emit({ event: "FILE_WRITTEN", rel });
-            if (wrote.length) emit({ event: "NOTICE", payload: `Written to disk: ${wrote.join(", ")}` });
-            for (const r of refused) emit({ event: "NOTICE", payload: `NOT written — ${redactSecrets(r)}` });
-            pepFileVerdicts = { verdicts, held: pepFiles.map((f) => heldRels.has(scope ? scope + "/" + f.rel : f.rel)) };
-            // Next version: the joined file's verdict belongs to its pieces (the cut block and its continue blocks), not to a
-            // file block of this reply. Its refusal was told just above, by name.
-            if (joined) {
-              const [v, wasHeld] = [pepFileVerdicts.verdicts[0], pepFileVerdicts.held[0]];
-              pepFileVerdicts = { verdicts: pepFileVerdicts.verdicts.slice(1), held: pepFileVerdicts.held.slice(1) };
-              const h: PepHeld = { rel: joined.rel, body: "", lines: 0, pieces: joinedFrom };
-              if (v.ok) { pepSettle(h, ["done"]); pepCutFate += ` PROMPIT asked for the rest of ${joined.rel} and wrote it whole.`; }
-              else if (v.superseded) pepSettle(h, ["not run", v.why]);
-              else pepSettle(h, [wasHeld ? "held" : "refused", `NOT written — ${v.why}`]);
+            // A reply cut part-way through a file block, of any path, leaves that file held (one at a time: the newest).
+            if (!halted && fx.truncated && fx.truncatedVerb === "file" && fx.truncated.rel !== "(unnamed file)" && fx.truncated.body.trim()) {
+              const kept = keptOf(fx.truncated.body);
+              if (kept.length) next = { rel: fx.truncated.rel, body: kept.join("\n"), lines: kept.length, ...(fx.truncated.label !== undefined ? { label: fx.truncated.label } : {}), pieces: [{ reply, ci: null }] };
             }
-          }
-          // IMAGES (v12.72): a Pep reply's ```image blocks. v12.73: Pep makes no pictures (the operator, 26 October 2026: the
-          // image tool is Pump's and Prop's), and is told nothing about them; a reply that asks anyway is SAID, never silent.
-          if ((plan.images.length || plan.badImages.length) && !halted) {
-            emit({ event: "NOTICE", payload: `This reply asks for ${plan.images.length + plan.badImages.length} image(s), and PROMPIT made none: Pep makes no pictures. Pump and Prop do, once IMAGE is set up in the engine settings.` });
-          }
-          // AUD: likewise for ```transcribe: Pep transcribes nothing; Pump and Prop do once AUD is set up.
-          if (plan.transcribes.length && !halted) {
-            emit({ event: "NOTICE", payload: `This reply asks for ${plan.transcribes.length} transcript(s), and PROMPIT made none: Pep transcribes nothing. Pump and Prop do, once AUD is set up in the engine settings; or open the audio file and press TRANSCRIBE.` });
-          }
-          // AUD: likewise for ```speech: / ```speak: Pep speaks nothing into files.
-          if ((plan.speaks.length || plan.speech.length || plan.badSpeech.length) && !halted) {
-            const n = plan.speaks.length + plan.speech.length + plan.badSpeech.length;
-            emit({ event: "NOTICE", payload: `This reply asks for ${n} speech file(s), and PROMPIT made none: Pep makes no speech files. Pump and Prop do, once a speaking audio model is set up under AUD in the engine settings; or open a text file and press SPEAK.` });
-          }
-          // EMB: likewise for ```meaning.
-          if (plan.meanings.length && !halted) {
-            emit({ event: "NOTICE", payload: `This reply asks for ${plan.meanings.length} search(es) by meaning, and PROMPIT ran none: Pep searches nothing by meaning. Pump and Prop do, once EMB is set up in the engine settings.` });
-          }
-          // Next version: ask for the rest of a file this reply left cut, when PROMPIT may. Not past the limit, and not when
-          // the chat leaves no room to answer in (replyBudget's "floor"): then the file is not written, and that is said.
-          if (next) {
-            const n: PepHeld = next;
-            const asking = asks < PEP_MAX_ASKS ? pepAskRequest(n) : null;
-            if (!asking) {
-              pepNotWritten(n, `${n.rel} was NOT written: the reply was cut off part-way through it, and PROMPIT had already asked ${PEP_MAX_ASKS} times for the rest of a file in this message, the most it asks.`);
-            } else if (requestBudget(systemContent, asking.msgs, isLocal, false, samp, "reduced").budget.limitedBy === "floor") {
-              pepNotWritten(n, `${n.rel} was NOT written: the reply was cut off part-way through it, and the ${modelContextTokens()}-token context leaves too little room to ask for the rest. Press + NEW, or raise CTX (and RESTART the engine).`);
-            } else {
-              held = n;
-              pepAsks.push(asking.ask);
-              askFor = { msgs: asking.msgs, rel: n.rel };
-              // Live only: the page draws these cards on this reply before the ask's own reply starts. Saved below as not written
-              // until the file's fate is known (pepSettle).
-              pieces.cut = ["held", `PROMPIT kept the first ${n.lines} complete line(s) and asked for the rest.`];
+            // A cut-off reply leaves a block with no closing fence. parseActions
+            // reports that separately from plan.files, so a half-written file is
+            // never one of them — the property the review gate used to provide by
+            // hand, kept here by the parser.
+            if (plan.truncatedFile && !next) {
+              tell(`The reply was cut off while writing ${plan.truncatedFile}, so that file was NOT written — a half-file is worse than none. Ask again, or raise MAX REPLY.`);
             }
+            // A file block whose path is PROMPIT's own notation (v11.99) is not in
+            // plan.files; say so rather than dropping it without a word.
+            for (const m of plan.malformed) if (/^(file|continue) /.test(m)) tell(`NOT written — ${redactSecrets(m)}`);
+            // v12.73: a ```<language>:<path> block is a file block written only as a new file, as in the loop: first, so a
+            // `file:` block for the same path is the last version, and held (labelledHold) after the wall.
+            const pepFiles = [...plan.labelledFiles.map((l) => ({ rel: l.rel, content: l.content, label: l.label })), ...plan.files];
+            // Next version: the joined file before them all, so a whole block for the same path in this reply is the last
+            // version, as in the loop; with its label, so it is written only as its whole labelled block would be.
+            if (joined) pepFiles.unshift(joined.label !== undefined ? { rel: joined.rel, content: joined.content, label: joined.label } : { rel: joined.rel, content: joined.content });
+            if (halted && pepFiles.length) {
+              tell(`Stopped before writing ${pepFiles.length} file(s). A stopped run writes nothing, so nothing was changed on disk.`);
+              pepFileVerdicts = "stopped";
+            } else if (pepFiles.length) {
+              // v12.69: the support wall for Pep too (the operator's pick): support/ is walled from every model.
+              const pepRules = parseEnforce(projectRules);
+              const scope = chatWriteScope(project, prompt);
+              // writePepFiles judges only the LAST block for a path, so a path is held as labelled only when its last block is.
+              const lastFor = new Map<string, string | null>();
+              for (const f of pepFiles) lastFor.set(f.rel, "label" in f ? f.label : null);
+              const heldAs = new Map<string, string>();
+              for (const [rel, label] of lastFor) if (label !== null) heldAs.set(scope ? scope + "/" + rel : rel, label);
+              // Next version: the paths a labelled block was held for (labelledHold), for its card.
+              const heldRels = new Set<string>();
+              const heldBy = (rel: string) => { const why = labelledHold(root, pepRules, rel, heldAs.get(rel)!); if (why) heldRels.add(rel); return why; };
+              // Next version (links): the walls alone are asked of where a path really is; the hold is the spelled path's.
+              // Next version and review (A-F2): the text each path gets (the last block wins), so a request naming a GIF or a file
+              // is not written while a courier too old to know one is installed (gifWriteRefusal, fileWriteRefusal).
+              const pepText = new Map<string, string>();
+              for (const f of pepFiles) pepText.set(scope ? scope + "/" + f.rel : f.rel, f.content);
+              // Next version (brief 2, section 2): every check writePepFiles makes, in its order (pepWritePlan), then the confined
+              // writer Pump uses (sandboxWrite), which checks again on its side. Where it cannot take the folder
+              // (unsandboxableReason), the files are written as before, in PROMPIT's own process, and that is said once.
+              const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);
+              const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)
+              ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);
+              if (filePlan.items.length) await pepBeforeChange();
+              const unconfined = unsandboxableReason(root);
+              let written: { wrote: string[]; refused: string[]; verdicts: PepVerdict[] };
+              if (unconfined) {
+                if (!pepUnconfinedSaid && filePlan.items.length) {
+                  pepUnconfinedSaid = true;
+                  tell(`The confined writer was not used for these files, because ${unconfined} PROMPIT wrote them itself, as before. Patches, moves, copies and deletes are refused in this folder.`);
+                }
+                written = pepWriteInProcess(filePlan);
+              } else {
+                const wrote: string[] = [];
+                if (filePlan.items.length) {
+                  PEP_WRITER_SEAM.writes++;
+                  const res = await sandboxWrite(root, filePlan.items.map((it) => ({ rel: it.rel, content: it.content })), pepRules.maxFileBytes ?? SANDBOX_MAX_FILE_BYTES, controller.signal);
+                  filePlan.items.forEach((it, k) => {
+                    const r = res[k];
+                    if (r && r.ok) { wrote.push(it.rel); filePlan.verdicts[it.i] = { ok: true }; }
+                    else { filePlan.notes[it.i] = `${it.rel}: ${r?.error ?? "not written"}`; filePlan.verdicts[it.i] = { ok: false, why: filePlan.notes[it.i]! }; }
+                  });
+                }
+                written = { wrote, refused: filePlan.notes.filter((n): n is string => n !== undefined), verdicts: filePlan.verdicts };
+              }
+              const { wrote, refused, verdicts } = written;
+              for (const rel of wrote) emit({ event: "FILE_WRITTEN", rel });
+              if (wrote.length) tell(`Written to disk: ${wrote.join(", ")}`);
+              for (const r of refused) tell(`NOT written — ${redactSecrets(r)}`);
+              pepFileVerdicts = { verdicts, held: pepFiles.map((f) => heldRels.has(scope ? scope + "/" + f.rel : f.rel)) };
+              // Next version: the joined file's verdict belongs to its pieces (the cut block and its continue blocks), not to a
+              // file block of this reply. Its refusal was told just above, by name.
+              if (joined) {
+                const [v, wasHeld] = [pepFileVerdicts.verdicts[0], pepFileVerdicts.held[0]];
+                pepFileVerdicts = { verdicts: pepFileVerdicts.verdicts.slice(1), held: pepFileVerdicts.held.slice(1) };
+                const h: PepHeld = { rel: joined.rel, body: "", lines: 0, pieces: joinedFrom };
+                if (v.ok) { pepSettle(h, ["done"]); pepCutFate += ` PROMPIT asked for the rest of ${joined.rel} and wrote it whole.`; }
+                else if (v.superseded) pepSettle(h, ["not run", v.why]);
+                else pepSettle(h, [wasHeld ? "held" : "refused", `NOT written — ${v.why}`]);
+              }
+            }
+            // Next version ("Pep: Patch, move, copy and delete"): after the whole files, the moves, copies and deletes, then the
+            // patches, as the loop orders them in one step (applyPepEdits). A stopped reply applies none of them.
+            if (plan.fileOps.length || plan.badFileOps.length || plan.patches.length || plan.badPatches.length) {
+              const pepRules = parseEnforce(projectRules);
+              const edits = await applyPepEdits({
+                root, scope: chatWriteScope(project, prompt), enforce: pepRules, signal: controller.signal,
+                walls: (rel) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel),
+                chatsHome: pepInChatsHome, beforeChange: pepBeforeChange,
+              }, plan);
+              pepEditSets = edits.sets;
+              for (const rel of edits.changed) emit({ event: "FILE_WRITTEN", rel });
+              for (const e of edits.sets) if (e.o === "refused" && e.why) tell(redactSecrets(e.why));
+            }
+            // IMAGES (v12.72): a Pep reply's ```image blocks. v12.73: Pep makes no pictures (the operator, 26 October 2026: the
+            // image tool is Pump's and Prop's), and is told nothing about them; a reply that asks anyway is SAID, never silent.
+            if ((plan.images.length || plan.badImages.length) && !halted) {
+              tell(`This reply asks for ${plan.images.length + plan.badImages.length} image(s), and PROMPIT made none: Pep makes no pictures. Pump and Prop do, once IMAGE is set up in the engine settings.`);
+            }
+            // AUD: likewise for ```transcribe: Pep transcribes nothing; Pump and Prop do once AUD is set up.
+            if (plan.transcribes.length && !halted) {
+              tell(`This reply asks for ${plan.transcribes.length} transcript(s), and PROMPIT made none: Pep transcribes nothing. Pump and Prop do, once AUD is set up in the engine settings; or open the audio file and press TRANSCRIBE.`);
+            }
+            // AUD: likewise for ```speech: / ```speak: Pep speaks nothing into files.
+            if ((plan.speaks.length || plan.speech.length || plan.badSpeech.length) && !halted) {
+              const n = plan.speaks.length + plan.speech.length + plan.badSpeech.length;
+              tell(`This reply asks for ${n} speech file(s), and PROMPIT made none: Pep makes no speech files. Pump and Prop do, once a speaking audio model is set up under AUD in the engine settings; or open a text file and press SPEAK.`);
+            }
+            // EMB: likewise for ```meaning.
+            if (plan.meanings.length && !halted) {
+              tell(`This reply asks for ${plan.meanings.length} search(es) by meaning, and PROMPIT ran none: Pep searches nothing by meaning. Pump and Prop do, once EMB is set up in the engine settings.`);
+            }
+            // Next version: ask for the rest of a file this reply left cut, when PROMPIT may. Not past the limit, and not when
+            // the chat leaves no room to answer in (replyBudget's "floor"): then the file is not written, and that is said.
+            if (next) {
+              const n: PepHeld = next;
+              const asking = asks < PEP_MAX_ASKS ? pepAskRequest(n) : null;
+              if (!asking) {
+                pepNotWritten(n, `${n.rel} was NOT written: the reply was cut off part-way through it, and PROMPIT had already asked ${PEP_MAX_ASKS} times for the rest of a file in this message, the most it asks.`, tell);
+              } else if (requestBudget(systemContent, asking.msgs, isLocal, false, samp, "reduced").budget.limitedBy === "floor") {
+                pepNotWritten(n, `${n.rel} was NOT written: the reply was cut off part-way through it, and the ${modelContextTokens()}-token context leaves too little room to ask for the rest. Press + NEW, or raise CTX (and RESTART the engine).`, tell);
+              } else {
+                held = n;
+                pepAsks.push(asking.ask);
+                askFor = { msgs: asking.msgs, rel: n.rel };
+                // Live only: the page draws these cards on this reply before the ask's own reply starts. Saved below as not written
+                // until the file's fate is known (pepSettle).
+                pieces.cut = ["held", `PROMPIT kept the first ${n.lines} complete line(s) and asked for the rest.`];
+              }
+            }
+            rec.files = pepFileVerdicts;
+            rec.edits = pepEditSets;
+            pepActs = pepOutcomes(answer, plan, pepFileVerdicts, pieces, pepEditSets);
+          } else if (!root && answer.includes("```file:")) {
+            tell("This reply contains files, but no project folder is open, so there is nowhere to write them. Open a project and ask again.");
           }
-          rec.files = pepFileVerdicts;
-          pepActs = pepOutcomes(answer, plan, pepFileVerdicts, pieces);
-        } else if (!root && answer.includes("```file:")) {
-          emit({
-            event: "NOTICE",
-            payload: "This reply contains files, but no project folder is open, so there is nowhere to write them. Open a project and ask again.",
-          });
-        }
-        // Next version: each block's outcome, told to the chat and kept with the reply, so a reload draws the same cards.
-        if (pepActs.length) {
-          emit({ event: "ACTION_OUTCOMES", payload: pepActs });
-          const last = transcriptToSave ? transcriptToSave[transcriptToSave.length - 1] : undefined;
-          if (transcriptToSave && last && last.role === "assistant" && last.content === answer) transcriptToSave = [...transcriptToSave.slice(0, -1), { ...last, acts: [pepActs] }];
+          // Next version: each block's outcome, told to the chat and kept with the reply, so a reload draws the same cards.
+          if (pepActs.length) {
+            emit({ event: "ACTION_OUTCOMES", payload: pepActs });
+            const last = transcriptToSave ? transcriptToSave[transcriptToSave.length - 1] : undefined;
+            if (transcriptToSave && last && last.role === "assistant" && last.content === answer) transcriptToSave = [...transcriptToSave.slice(0, -1), { ...last, acts: [pepActs] }];
+          }
+        } finally {
+          for (const payload of told) emit({ event: "NOTICE", payload });
         }
         // Next version: this reply's record, and its saved cards: a held file is saved as not written until its fate is known.
         const mine = pepRecs[reply] as (typeof pepRecs)[number] | undefined;
@@ -3234,7 +3505,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         return askFor;
       };
       try {
-        for (let ask = pepReply(answer); ask; ask = pepReply(answer)) {
+        for (let ask = await pepReply(answer); ask; ask = await pepReply(answer)) {
           asks++;
           emit({ event: "NOTICE", payload: `Asking for the rest of ${ask.rel}, ${asks} of ${PEP_MAX_ASKS}.` });
           answer = await pepRequest(ask.msgs, "reduced");

@@ -19412,7 +19412,11 @@ Deno.test("loop v11.99: a command in PROMPIT's own notation is answered as malfo
   assert(malformedSeen >= 8 && malformedSeen < cases.length, `VALIDITY: both kinds are in the cases (${malformedSeen} malformed)`);
   assertEquals(phrase("read", "notes.txt\n")?.target, "notes.txt", "a read with its path on the next line is labelled with it");
   // Chat mode says so for a file block, rather than dropping it.
-  assert(serverSource().includes("for (const m of plan.malformed) if (/^(file|continue) /.test(m)) emit({ event: \"NOTICE\", payload: `NOT written — ${redactSecrets(m)}` });"), "Chat mode reports a malformed file block");
+  // Re-aimed next version ("Pep: Patch, move, copy and delete", Local's check of 8 December 2026): said through the reply's
+  // `tell`, a NOTICE sent after the reply's cards.
+  const src1199 = serverSource();
+  assert(src1199.includes("for (const m of plan.malformed) if (/^(file|continue) /.test(m)) tell(`NOT written — ${redactSecrets(m)}`);") &&
+    src1199.includes("for (const payload of told) emit({ event: \"NOTICE\", payload });"), "Chat mode reports a malformed file block");
 });
 
 Deno.test("loop v11.99: the handoff asks with a work step's thinking, marks the last result as reference, and records a reply it could not parse", async () => {
@@ -36734,10 +36738,12 @@ Deno.test("support v12.47: the wall stands in every model's write path, as a bou
   // Re-aimed for the issue desk's wall (PR 3), asked right after this one.
   // Re-aimed next version (links): the two walls are one closure (pepWalls), asked before the hold and passed again,
   // alone, for where a path really is.
+  // Re-aimed next version ("Pep: Patch, move, copy and delete"): Pep's checks are pepWritePlan's (writePepFiles' own, in their
+  // order), and what passes goes to the confined writer.
   assert(src.includes("const scope = chatWriteScope(project, prompt);") &&
     // Re-aimed next version (GIF): and, after the hold, a request naming a GIF while the courier is too old to know one.
     // Re-aimed (files out, review A-F2, merged with GIF): and, after the hold, a request naming a file (or a GIF) while the courier is too old to know one.
-    src.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "and Pep's write");
+    src.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n              const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n              ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "and Pep's write");
 });
 
 Deno.test("pep v12.69: support knowledge is walled from a Pep write too; allow-write opens it; an ordinary support/ stays a folder", () => {
@@ -55919,9 +55925,11 @@ Deno.test("run v12.73: labelledHold holds only a file that is there and may be r
     // passed again for where a path really is.
     // Re-aimed next version (GIF): and, after the hold, a request naming a GIF while the courier is too old to know one.
     // Re-aimed (files out, review A-F2, merged with GIF): and, after the hold, a request naming a file (or a GIF) while the courier is too old to know one.
-    run.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const { wrote, refused, verdicts } = writePepFiles(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "Pep: the support wall, the issue desk's wall, then the hold (labelledHold, noting what it held)");
+    run.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n              const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n              ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "Pep: the support wall, the issue desk's wall, then the hold (labelledHold, noting what it held)");
+  // Re-aimed next version ("Pep: Patch, move, copy and delete"): through pepWritePlan, writePepFiles' checks in their order, and
+  // then the confined writer (or, in a folder it cannot take, writePepFiles' own in-process write).
   assert(run.includes("const pepFiles = [...plan.labelledFiles.map((l) => ({ rel: l.rel, content: l.content, label: l.label })), ...plan.files];") &&
-    run.includes("writePepFiles(root, pepFiles, scope, pepRules,"), "Pep writes them, first, through its one writer");
+    run.includes("const filePlan = pepWritePlan(root, pepFiles, scope, pepRules,"), "Pep writes them, first, through its one writer");
   assert(run.includes("if (label !== null) heldAs.set(scope ? scope + \"/\" + rel : rel, label);"), "held by the path from the project root, as the wall is asked");
   const pep = Deno.readTextFileSync(new URL("./prompit_pep.ts", import.meta.url));
   assert(pep.includes("return writeRefusedReason(rel) ?? rulesFileRefusal(rel)\n    ?? canaryRefusal(enforce, rel)\n    ?? wall(rel)"), "Pep asks its wall after the path, rules-file and canary refusals");
@@ -74728,7 +74736,9 @@ Deno.test("v12.92 (4): the Pump run's point asks to be reused when unchanged; a 
   assert(run.includes("const snap = await captureSnapshot(project, root, `before Pump run: ${truncateForContext(redactSecrets(prompt), 120)}`, { reuseIfSame: true });"), "the Pump call passes reuseIfSame");
   // Re-aimed for the issue desk's sorting turn (PR 3), which reuses an unchanged point as a support turn does.
   assert(run.includes("const snap = await captureSnapshot(project, snapRoot, `before task #${task.id}: ${task.goal}`, task.src === \"support\" || task.src === \"issues\" ? { reuseIfSame: true } : {});"), "a Prop's call is unchanged");
-  assertEquals(run.split("captureSnapshot(").length - 1, 2, "no other point is taken in a run");
+  // Re-aimed next version ("Pep: Patch, move, copy and delete"): a Pep message takes its own, once, before its first change.
+  assert(run.includes("const snap = await captureSnapshot(project, root, `before Pep message: ${truncateForContext(redactSecrets(prompt), 120)}`, { reuseIfSame: true });"), "the Pep call passes reuseIfSame");
+  assertEquals(run.split("captureSnapshot(").length - 1, 3, "no other point is taken in a run");
   assertEquals(SNAP1292.SNAPSHOT_KEEP, 40, "the cap is unchanged");
   assert(run.includes("if (snap.ok && !snap.note) {"), "an INCOMPLETE point is still never said as taken or reused");
   assert(run.includes("`● rollback point ${why}: this run is going ahead, and what it changes cannot be undone from ROLLBACK`") &&
@@ -82966,7 +82976,8 @@ Deno.test("Demo bugs (1): a read in Pep reads 'not run'; the file beside it was 
   const plan = parseActions(answer);
   const outs = RUNDB.pepOutcomes(answer, plan, { verdicts: [{ ok: true }, { ok: false, why: "c.md: outside the chat's folder" }], held: [false, false] });
   assertEquals(outs, [
-    { at: 1, head: "```read", o: "not run", why: RUNDB.PEP_NOT_RUN },
+    // Re-aimed next version ("Pep: Patch, move, copy and delete"): with the code the model is told it by (ACT_REASONS).
+    { at: 1, head: "```read", o: "not run", why: RUNDB.PEP_NOT_RUN, r: "notrun" },
     { at: 4, head: "```file:b.md", o: "done" },
     { at: 7, head: "```file:c.md", o: "refused", why: "NOT written — c.md: outside the chat's folder" },
   ]);
@@ -82976,7 +82987,8 @@ Deno.test("Demo bugs (1): a read in Pep reads 'not run'; the file beside it was 
   assertEquals(g.cards[0], "not run a.md | " + RUNDB.PEP_NOT_RUN + " || not run: " + RUNDB.PEP_NOT_RUN);
   // Stopped before writing: every block not run, the files for that reason.
   assertEquals(RUNDB.pepOutcomes(answer, plan, "stopped").map((o) => o.o), ["not run", "not run", "not run"]);
-  assert(Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url)).includes("pepActs = pepOutcomes(answer, plan, pepFileVerdicts, pieces);"), "Pep's reply gets them");
+  // Re-aimed next version ("Pep: Patch, move, copy and delete"): with the outcomes of its patches, moves, copies and deletes.
+  assert(Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url)).includes("pepActs = pepOutcomes(answer, plan, pepFileVerdicts, pieces, pepEditSets);"), "Pep's reply gets them");
 });
 
 Deno.test("Demo bugs (1): an old transcript, with no outcomes or with ones that do not fit, draws as today", async () => {
@@ -87161,6 +87173,691 @@ Deno.test({
       }
     }
   },
+});
+
+/* --- Pep edits (next version, "Pep: Patch, move, copy and delete", brief 2): quoted patches, moves, copies and deletes
+ * through the confined writer, a rollback point before a message's first change, what did not land told to the model on the
+ * next operator turn, and the two protocol pieces after PROTOCOL_PEP ------------------------------------------------------ */
+import * as PE_RUN from "./prompit_run.ts";
+import * as PE_PEP from "./prompit_pep.ts";
+import * as PE_ACT from "./prompit_actions.ts";
+import * as PE_CHATS from "./prompit_chats.ts";
+import * as PE_PROTO from "./prompit_protocol.ts";
+import * as PE_SNAP from "./prompit_snapshots.ts";
+import * as PE_SHELF from "./prompit_shelf.ts";
+
+const PE_F = "```";
+/** A quoted patch block. */
+const pePatch = (rel: string, find: string, put: string) => `${PE_F}patch:${rel}\n<<<<\n${find}\n====\n${put}\n>>>>\n${PE_F}\n`;
+/** One Pep message whose first reply is `reply`; later requests get "ok". */
+const peRun = (project: string, prompt: string, reply: string) => pep4Run(project, prompt, (n) => n === 0 ? { text: reply } : { text: "ok" });
+/** The cards of the message's first reply as [head, o, r]. */
+const peCards = (r: Awaited<ReturnType<typeof pep4Run>>) => (r.outcomes[0] ?? []).map((o) => [o.head, o.o, (o as { r?: string }).r ?? ""]);
+const peShell = (r: Awaited<ReturnType<typeof pep4Run>>) => r.events.filter((e) => e.event === "SHELL_OUTPUT").map((e) => String(e.payload));
+/** Whether `path` is gone. */
+const peGone = (path: string) => { try { Deno.statSync(path); return false; } catch { return true; } };
+/** The project's rollback points' labels. */
+const peLabels = (project: string) => PE_SNAP.snapshotIds(project).map((id) => PE_SNAP.readManifest(project, id)?.label ?? "");
+const peRules = (root: string, lines: string) => Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "# rules\n\n## PROMPIT-ENFORCE\n" + lines + "\n");
+
+Deno.test({
+  name: "Pep edits (protocol): PROTOCOL_PEP_EDITS within its room, every example parsing as its verb, no line range taught; the shelf's sentence only when the shelf holds something, within its room; a Pep request's system content ends with them, after PROTOCOL_PEP, and a Pump one never has them",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const t = PE_PROTO.PROTOCOL_PEP_EDITS;
+    assert(t.length <= PE_PROTO.PROTOCOL_PEP_EDITS_ROOM, `${t.length} of ${PE_PROTO.PROTOCOL_PEP_EDITS_ROOM}`);
+    assertEquals(PE_PROTO.PROTOCOL_PEP_EDITS_ROOM, 700);
+    const plan = PE_ACT.parseActions(t.split("\n").map((l) => l.replace(/^ {2}/, "")).join("\n"));
+    assertEquals(plan.patches.map((p) => [p.rel, p.hunk !== undefined, p.within]), [["src/app.js", true, undefined]], "the patch example is a quoted hunk");
+    assertEquals(plan.fileOps.map((o) => [o.kind, o.from, o.to]), [["move", "drafts/notes.md", "docs/notes.md"], ["delete", "old/unused.js", ""]]);
+    assertEquals([plan.badPatches, plan.badFileOps, plan.files.length], [[], [], 0], "nothing else");
+    assert(!/patch:[^\n]*:\d/.test(t), "no line range is taught: a range needs a read, and Pep has none");
+    assert(t.includes('"move replace" or "copy replace"'), "replace named");
+    assertEquals(PE_PROTO.protocolPepShelf([]), "", "nothing with an empty shelf");
+    const names = ["chart.min.js", "three.module.js"];
+    const shelf = PE_PROTO.protocolPepShelf(names);
+    assert(shelf.startsWith("\n- On the shelf, loadable by any page with an absolute path, e.g. <script src=\"/_shelf/chart.min.js\"></script>: chart.min.js, three.module.js."), shelf);
+    assert(shelf.endsWith("they work in the Preview, not from a page opened straight from disk.") && !/render/i.test(shelf), "without the render's clause");
+    assert(shelf.length - names.join(", ").length - names[0].length <= PE_PROTO.PROTOCOL_PEP_SHELF_ROOM, String(shelf.length));
+    assertEquals(PE_PROTO.PROTOCOL_PEP_SHELF_ROOM, 300);
+    const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+    assert(run.includes("    systemContent += (mode === \"loop\" ? composeLoopProtocol(protoPieces) : PROTOCOL_PEP);\n") &&
+      run.includes("    if (mode !== \"loop\") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf());"), "right after PROTOCOL_PEP, Pep only");
+    assertEquals(run.split("PROTOCOL_PEP_EDITS").length - 1, 2, "imported and added there, nowhere else");
+    await withPep4Project(async (project) => {
+      const r = await peRun(project, "hello", "Hi.");
+      const sys = String((r.bodies[0].messages as { content: string }[])[0].content);
+      const tail = PROTOCOL_PEP + PE_PROTO.PROTOCOL_PEP_EDITS + PE_PROTO.protocolPepShelf(await PE_SHELF.refreshShelf());
+      assert(sys.endsWith(tail), "the system content ends with PROTOCOL_PEP, then the edits, then the shelf's sentence when there is one");
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (patch): a quoted patch lands through the confined writer, its card done with its diff; a CRLF file stays CRLF; a quote that matches once only with its indentation corrected applies; several patches to one file apply in order, each to the result of the one before",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "a.js"), "one\ntwo\nthree\n");
+      Deno.writeTextFileSync(joinPath(root, "b.txt"), "alpha\r\nbeta\r\n");
+      Deno.writeTextFileSync(joinPath(root, "c.js"), "function f() {\n    x = 1;\n}\n");
+      Deno.writeTextFileSync(joinPath(root, "d.txt"), "a\nb\n");
+      const writes = PE_RUN.PEP_WRITER_SEAM.writes;
+      const r = await peRun(project, "patch them", "Patching.\n" + pePatch("a.js", "two", "TWO") + pePatch("b.txt", "beta", "BETA") +
+        pePatch("c.js", "x = 1;", "x = 2;") + pePatch("d.txt", "a", "A") + pePatch("d.txt", "A", "AA"));
+      assertEquals(Deno.readTextFileSync(joinPath(root, "a.js")), "one\nTWO\nthree\n");
+      assertEquals(Deno.readTextFileSync(joinPath(root, "b.txt")), "alpha\r\nBETA\r\n", "the file's own line endings");
+      assertEquals(Deno.readTextFileSync(joinPath(root, "c.js")), "function f() {\n    x = 2;\n}\n", "the indentation corrected, as the loop allows");
+      assertEquals(Deno.readTextFileSync(joinPath(root, "d.txt")), "AA\nb\n", "in order, each to the result of the one before");
+      assertEquals(PE_RUN.PEP_WRITER_SEAM.writes - writes, 5, "each patch through the confined writer");
+      assertEquals(peCards(r).map((c) => c[1]), ["done", "done", "done", "done", "done"], JSON.stringify(r.outcomes));
+      const d = (r.outcomes[0][0] as { d?: { add: number; del?: number } }).d;
+      assert(d && d.add === 1 && d.del === 1, "the card carries the change: " + JSON.stringify(d));
+      for (const rel of ["a.js", "b.txt", "c.js", "d.txt"]) assert(r.events.some((e) => e.event === "FILE_WRITTEN" && e.rel === rel), rel + " said written");
+      // Saved with the reply: a reload draws the same cards.
+      assertEquals(pep4Saved(project).acts[0].map((a) => a[1]), ["done", "done", "done", "done", "done"]);
+      // Six a reply at most, as in the loop; the rules file is refused before the writer is asked.
+      for (let k = 0; k < 7; k++) Deno.writeTextFileSync(joinPath(root, `p${k}.txt`), "p\n");
+      const w2 = PE_RUN.PEP_WRITER_SEAM.writes;
+      const r2 = await peRun(project, "seven", "Here.\n" + Array.from({ length: 7 }, (_, k) => pePatch(`p${k}.txt`, "p", "q")).join("") + pePatch("PROMPIT.md", "x", "y"));
+      assertEquals(peCards(r2).map((c) => [c[1], c[2]]), [...Array(6).fill(["done", ""]), ["refused", "limit"], ["refused", "limit"]], JSON.stringify(r2.outcomes));
+      assertEquals(Deno.readTextFileSync(joinPath(root, "p6.txt")), "p\n");
+      assertEquals(PE_RUN.PEP_WRITER_SEAM.writes - w2, 6);
+      const w3 = PE_RUN.PEP_WRITER_SEAM.writes;
+      Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "x\n");
+      const r3 = await peRun(project, "rules", "Here.\n" + pePatch("PROMPIT.md", "x", "y"));
+      assertEquals(peCards(r3).map((c) => c[1]), ["refused"]);
+      assertEquals([Deno.readTextFileSync(joinPath(root, "PROMPIT.md")), PE_RUN.PEP_WRITER_SEAM.writes - w3], ["x\n", 0], "refused before the writer");
+      Deno.removeSync(joinPath(root, "PROMPIT.md"));
+      // A reply's cards saved again when a cut file it left is settled keep its patch's card.
+      Deno.writeTextFileSync(joinPath(root, "e.txt"), "e\n");
+      const r4 = await pep4Run(project, "cut", (n) => n === 0 ? { text: "Here.\n" + pePatch("e.txt", "e", "E") + "```file:f.txt\nL1\nL2\nL3 half", cut: true } : { text: "```continue:f.txt\nL3\n```\n" });
+      assertEquals(r4.bodies.length, 2, r4.notices.join(" | "));
+      assertEquals(pep4Saved(project).acts[0].map((a) => [a[0], a[1]]), [["```patch:e.txt", "done"], ["```file:f.txt", "done"]]);
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (patch refusals): found twice, never, a line range with or without a quote, a leaking marker line, a fenced file, a canary, deny-write, a missing file, out of the chat's folder, a hard link and a link out of the project: each refused with its code, the file untouched, the writer never started, no rollback point",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      const files: Record<string, string> = { "twice.txt": "x\nx\n", "one.txt": "one\n", "leak.js": "function solidAt(x) {\n  return x > 0;\n}\n", "secret.txt": "s\n", "bait.txt": "b\n", "locked.txt": "l\n" };
+      for (const [k, v] of Object.entries(files)) Deno.writeTextFileSync(joinPath(root, k), v);
+      peRules(root, "deny-read: secret.txt\ncanary: bait.txt\ndeny-write: locked.txt");
+      const outside = await Deno.makeTempDir({ prefix: "prompit_pe_out_" });
+      Deno.writeTextFileSync(joinPath(outside, "far.txt"), "far\n");
+      let hard = false, soft = false;
+      try {
+        const writes = PE_RUN.PEP_WRITER_SEAM.writes;
+        const blocks = [
+          pePatch("twice.txt", "x", "y"),
+          pePatch("one.txt", "nope", "y"),
+          `${PE_F}patch:one.txt:1-1\nONE\n${PE_F}\n`,
+          `${PE_F}patch:one.txt:1-1\n<<<<\none\n====\nONE\n>>>>\n${PE_F}\n`,
+          `${PE_F}patch:leak.js\n<<<<\n  return x > 0;\n====\n  return isSolid(x);\n=======\n>>>>\n${PE_F}\n`,
+          pePatch("secret.txt", "s", "S"),
+          pePatch("bait.txt", "b", "B"),
+          pePatch("locked.txt", "l", "L"),
+          pePatch("gone.txt", "g", "G"),
+          pePatch("../escape.txt", "e", "E"),
+        ];
+        // Six a reply at most, as in the loop: two replies.
+        const r0 = await peRun(project, "patch", "Here.\n" + blocks.slice(0, 6).join(""));
+        const r1 = await peRun(project, "patch more", "Here.\n" + blocks.slice(6).join(""));
+        assertEquals([...peCards(r0), ...peCards(r1)].map((c) => [c[1], c[2]]), [
+          ["refused", "quote"], ["refused", "quote"], ["refused", "range"], ["refused", "range"], ["refused", "leak"],
+          ["refused", "fenced"], ["refused", "rules"], ["refused", "rules"], ["refused", "missing"], ["refused", ""],
+        ], JSON.stringify([r0.outcomes, r1.outcomes]));
+        for (const [k, v] of Object.entries(files)) assertEquals(Deno.readTextFileSync(joinPath(root, k)), v, k + " untouched");
+        assertEquals(PE_RUN.PEP_WRITER_SEAM.writes - writes, 0, "the writer never started");
+        assert(![...peShell(r0), ...peShell(r1)].some((l) => l.includes("rollback point")), "a reply that changes nothing takes no point");
+        assertEquals(peLabels(project), [], "and none is kept");
+        // A fenced file's refusal says only that (the card's words never hold the rule's).
+        const fenced = r0.outcomes[0][5] as { why?: string };
+        assert(fenced.why && fenced.why.includes("the project's rules fence it") && !fenced.why.includes("deny-read"), fenced.why);
+        try { Deno.linkSync(joinPath(root, "one.txt"), joinPath(root, "hard.txt")); hard = true; } catch { /* no hard links here */ }
+        try { Deno.symlinkSync(outside, joinPath(root, "out")); soft = true; } catch { /* no symlinks here (Windows without the privilege) */ }
+        if (hard || soft) {
+          const r2 = await peRun(project, "links", "Here.\n" + (hard ? pePatch("hard.txt", "one", "ONE") : "") + (soft ? pePatch("out/far.txt", "far", "FAR") : ""));
+          assert(peCards(r2).every((c) => c[1] === "refused"), JSON.stringify(r2.outcomes));
+          assertEquals(Deno.readTextFileSync(joinPath(root, "one.txt")), "one\n", "never through a hard link");
+          assertEquals(Deno.readTextFileSync(joinPath(outside, "far.txt")), "far\n", "never out of the project");
+        }
+      } finally { await Deno.remove(outside, { recursive: true }); }
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (move, copy, delete): each lands through sandboxFileOp; onto an existing file refused (exists) and that path's delete refused after it; replace overwrites; deny-write refuses a delete, deny-read a copy, an outbox and the walls as for a write; more than four in a reply are over the limit",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      for (const k of ["a.txt", "c.txt", "e.txt", "f.txt", "g.txt", "h.txt", "keep.txt"]) Deno.writeTextFileSync(joinPath(root, k), k + "\n");
+      peRules(root, "deny-write: f.txt\ndeny-read: g.txt");
+      const ops = PE_RUN.PEP_WRITER_SEAM.ops;
+      const r = await peRun(project, "file them", "Here.\n" +
+        `${PE_F}move\na.txt\nb.txt\n${PE_F}\n${PE_F}copy\nc.txt\nd.txt\n${PE_F}\n${PE_F}delete\ne.txt\n${PE_F}\n${PE_F}move\nh.txt\nkeep.txt\n${PE_F}\n`);
+      assertEquals(peCards(r).map((c) => [c[1], c[2]]), [["done", ""], ["done", ""], ["done", ""], ["refused", "exists"]], JSON.stringify(r.outcomes));
+      assert(!Deno.statSync(joinPath(root, "b.txt")).isDirectory && Deno.readTextFileSync(joinPath(root, "b.txt")) === "a.txt\n", "moved");
+      assert(peGone(joinPath(root, "a.txt")), "the source is gone");
+      assertEquals([Deno.readTextFileSync(joinPath(root, "c.txt")), Deno.readTextFileSync(joinPath(root, "d.txt"))], ["c.txt\n", "c.txt\n"], "copied");
+      assert(peGone(joinPath(root, "e.txt")), "deleted");
+      assertEquals(Deno.readTextFileSync(joinPath(root, "keep.txt")), "keep.txt\n", "never onto an existing file");
+      assertEquals(PE_RUN.PEP_WRITER_SEAM.ops - ops, 4, "each through sandboxFileOp");
+      for (const rel of ["a.txt", "b.txt", "d.txt", "e.txt"]) assert(r.events.some((e) => e.event === "FILE_WRITTEN" && e.rel === rel), rel);
+      // The parser lists moves, then copies, then deletes, each in reply order, and the loop applies them so: a delete of a
+      // destination a move was just refused for is refused after it.
+      const r2 = await peRun(project, "more", "Here.\n" +
+        `${PE_F}delete\nkeep.txt\n${PE_F}\n${PE_F}move\nh.txt\nkeep.txt\n${PE_F}\n${PE_F}move replace\nh.txt\nkeep.txt\n${PE_F}\n${PE_F}copy\ng.txt\ng2.txt\n${PE_F}\n`);
+      assertEquals(peCards(r2).map((c) => [c[0], c[1], c[2]]), [["```delete", "refused", ""], ["```move", "refused", "exists"], ["```move replace", "done", ""], ["```copy", "refused", "fenced"]], JSON.stringify(r2.outcomes));
+      assertEquals(Deno.readTextFileSync(joinPath(root, "keep.txt")), "h.txt\n", "replace overwrote, and the delete was refused");
+      assert(peGone(joinPath(root, "g2.txt")), "a deny-read file is not copied to a readable name");
+      Deno.mkdirSync(joinPath(root, "support"));
+      Deno.writeTextFileSync(joinPath(root, "support/faq.md"), "# faq\n");
+      const r5 = await peRun(project, "missing", "Here.\n" + `${PE_F}move\nnone.txt\nz.txt\n${PE_F}\n`);
+      assertEquals(peCards(r5).map((c) => [c[1], c[2]]), [["refused", "missing"]], JSON.stringify(r5.outcomes));
+      const r3 = await peRun(project, "copy", "Here.\n" + `${PE_F}copy\nc.txt\nsupport/c.txt\n${PE_F}\n${PE_F}delete\nf.txt\n${PE_F}\n${PE_F}delete\nc.txt\n${PE_F}\n${PE_F}delete\nd.txt\n${PE_F}\n${PE_F}delete\nb.txt\n${PE_F}\n`);
+      assertEquals(peCards(r3).map((c) => [c[1], c[2]]), [["refused", ""], ["refused", "rules"], ["done", ""], ["done", ""], ["refused", "limit"]], JSON.stringify(r3.outcomes));
+      assert(peGone(joinPath(root, "support/c.txt")), "the support wall");
+      assertEquals(Deno.readTextFileSync(joinPath(root, "f.txt")), "f.txt\n", "deny-write stops a delete");
+      assertEquals(Deno.readTextFileSync(joinPath(root, "b.txt")), "a.txt\n", "past the limit nothing is done");
+      // A deny-read file is not deleted; nor, through a link inside the project, a deny-write one.
+      peRules(root, "deny-write: f.txt, sub/x.txt\ndeny-read: g.txt");
+      Deno.mkdirSync(joinPath(root, "sub"));
+      Deno.writeTextFileSync(joinPath(root, "sub/x.txt"), "x\n");
+      let linked = false;
+      try { Deno.symlinkSync("sub", joinPath(root, "lnk")); linked = true; } catch { /* no symlinks here (Windows without the privilege) */ }
+      const r4 = await peRun(project, "delete", "Here.\n" + `${PE_F}delete\ng.txt\n${PE_F}\n` + (linked ? `${PE_F}delete\nlnk/x.txt\n${PE_F}\n` : ""));
+      assertEquals(peCards(r4).map((c) => [c[1], c[2]]), [["refused", "fenced"], ...(linked ? [["refused", "rules"]] : [])], JSON.stringify(r4.outcomes));
+      assertEquals([Deno.readTextFileSync(joinPath(root, "g.txt")), Deno.readTextFileSync(joinPath(root, "sub/x.txt"))], ["g.txt\n", "x\n"]);
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (order): in one reply, whole files first, then moves, copies and deletes, then patches, each in reply order, as the loop orders one step (prompit_loop.ts: files, \"move / copy / delete\", \"patches\")",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      // Written in the reply the other way round: only the loop's order makes all three land.
+      const r = await peRun(project, "make it", "Here.\n" + pePatch("m.txt", "alpha", "beta") + `${PE_F}move\nn.txt\nm.txt\n${PE_F}\n` + `${PE_F}file:n.txt\nalpha\n${PE_F}\n`);
+      assertEquals(Deno.readTextFileSync(joinPath(root, "m.txt")), "beta\n", JSON.stringify(r.outcomes));
+      assert(peGone(joinPath(root, "n.txt")), "moved");
+      assertEquals(peCards(r).map((c) => c[1]), ["done", "done", "done"]);
+      const loop = Deno.readTextFileSync(new URL("./prompit_loop.ts", import.meta.url));
+      const at = (s: string) => loop.indexOf(s);
+      assert(at("results = await deps.writeFiles(plan.files);") < at("// --- move / copy / delete ---") && at("// --- move / copy / delete ---") < at("// --- patches ---"), "the loop's order, which Pep follows");
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (stop and cut): a stopped message applies nothing (each item not run, stopped, the writer never asked); a patch block the reply cut off is never applied",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const root = await Deno.makeTempDir({ prefix: "prompit_pe_stop_" });
+    try {
+      Deno.writeTextFileSync(joinPath(root, "a.txt"), "a\n");
+      const ctl = new AbortController();
+      ctl.abort();
+      const writes = PE_RUN.PEP_WRITER_SEAM.writes, ops = PE_RUN.PEP_WRITER_SEAM.ops;
+      let points = 0;
+      const plan = PE_ACT.parseActions(pePatch("a.txt", "a", "b") + `${PE_F}delete\na.txt\n${PE_F}\n`);
+      const out = await PE_RUN.applyPepEdits({ root, scope: "", enforce: RULES_PC.parseEnforce(""), signal: ctl.signal, walls: () => null, chatsHome: false, beforeChange: () => { points++; return Promise.resolve(); } }, plan);
+      assertEquals(out.sets.map((s) => [s.kind, s.o, s.r]), [["fileOps", "not run", "stopped"], ["patches", "not run", "stopped"]]);
+      assertEquals([out.changed, points, PE_RUN.PEP_WRITER_SEAM.writes - writes, PE_RUN.PEP_WRITER_SEAM.ops - ops], [[], 0, 0, 0]);
+      assertEquals(Deno.readTextFileSync(joinPath(root, "a.txt")), "a\n");
+    } finally { await Deno.remove(root, { recursive: true }); }
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "a.txt"), "a\n");
+      const writes = PE_RUN.PEP_WRITER_SEAM.writes;
+      await pep4Run(project, "patch", (n) => n === 0 ? { text: `Here.\n${PE_F}patch:a.txt\n<<<<\na\n====\nb`, cut: true } : { text: "ok" });
+      assertEquals(Deno.readTextFileSync(joinPath(root, "a.txt")), "a\n", "a cut block is never applied");
+      assertEquals(PE_RUN.PEP_WRITER_SEAM.writes - writes, 0);
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (confined writer): whole files go through sandboxWrite after every check writePepFiles makes, byte for byte as before; a refused one never starts the writer; in a folder with a comma (unsandboxableReason) they are written as before, said once, and patches, moves, copies and deletes are refused with that reason",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "crlf.txt"), "old\r\n");
+      peRules(root, "canary: bait.txt\ndeny-write: locked.txt");
+      // What the in-process writer would land, from the same checks, for the comparison.
+      const want = PE_PEP.pepWritePlan(root, [{ rel: "crlf.txt", content: "x\ny" }, { rel: "new.md", content: "# n" }]).items.map((i) => i.content);
+      const writes = PE_RUN.PEP_WRITER_SEAM.writes;
+      const r = await peRun(project, "write", "Here.\n" + `${PE_F}file:crlf.txt\nx\ny\n${PE_F}\n${PE_F}file:new.md\n# n\n${PE_F}\n`);
+      assertEquals([Deno.readTextFileSync(joinPath(root, "crlf.txt")), Deno.readTextFileSync(joinPath(root, "new.md"))], want, "byte for byte as before");
+      assertEquals(PE_RUN.PEP_WRITER_SEAM.writes - writes, 1, "one writer for the reply's files");
+      assert(r.notices.some((n) => n.startsWith("Written to disk: crlf.txt, new.md")), r.notices.join(" | "));
+      const w2 = PE_RUN.PEP_WRITER_SEAM.writes;
+      const r2 = await peRun(project, "write more", "Here.\n" + `${PE_F}file:PROMPIT.md\nx\n${PE_F}\n${PE_F}file:bait.txt\nx\n${PE_F}\n${PE_F}file:locked.txt\nx\n${PE_F}\n${PE_F}file:.git/config\nx\n${PE_F}\n`);
+      assertEquals(peCards(r2).map((c) => c[1]), ["refused", "refused", "refused", "refused"], JSON.stringify(r2.outcomes));
+      assertEquals(PE_RUN.PEP_WRITER_SEAM.writes - w2, 0, "every refusal before the writer starts");
+      assert(!peShell(r2).some((l) => l.includes("rollback point")), "and no point");
+    });
+    // The comma folder.
+    const parent = await Deno.makeTempDir({ prefix: "prompit_pe_comma_" });
+    const root = joinPath(parent, "Books, Drafts");
+    Deno.mkdirSync(root);
+    const project = "pecomma_" + parent.slice(-6).replace(/[^A-Za-z0-9]/g, "");
+    state().projects[project] = root;
+    try {
+      Deno.writeTextFileSync(joinPath(root, "a.txt"), "a\n");
+      const writes = PE_RUN.PEP_WRITER_SEAM.writes, ops = PE_RUN.PEP_WRITER_SEAM.ops;
+      // Two replies in one message (the rest of a cut file asked for): said once.
+      const r = await pep4Run(project, "write", (n) => n === 0 ? { text: "Here.\n" + `${PE_F}file:b.txt\nb\n${PE_F}\n${PE_F}file:c.txt\nc\n${PE_F}\n` + pePatch("a.txt", "a", "A") + `${PE_F}delete\na.txt\n${PE_F}\n` + "```file:d.txt\nD1\nD2 half", cut: true } : { text: "```continue:d.txt\nD2\n```\n" });
+      assertEquals(r.bodies.length, 2, r.notices.join(" | "));
+      assertEquals([Deno.readTextFileSync(joinPath(root, "b.txt")), Deno.readTextFileSync(joinPath(root, "c.txt")), Deno.readTextFileSync(joinPath(root, "a.txt")), Deno.readTextFileSync(joinPath(root, "d.txt"))], ["b\n", "c\n", "a\n", "D1\nD2\n"]);
+      assertEquals(r.notices.filter((n) => n.startsWith("The confined writer was not used")).length, 1, "said once: " + r.notices.join(" | "));
+      assertEquals(peCards(r).map((c) => [c[1], c[2]]), [["done", ""], ["done", ""], ["refused", "confined"], ["refused", "confined"], ["held", ""]], JSON.stringify(r.outcomes));
+      assertEquals([PE_RUN.PEP_WRITER_SEAM.writes - writes, PE_RUN.PEP_WRITER_SEAM.ops - ops], [0, 0]);
+    } finally {
+      try { Deno.removeSync(chatFile(project)); } catch { /* none */ }
+      try { PE_SNAP.clearSnapshots(project); } catch { /* none */ }
+      delete state().projects[project];
+      await Deno.remove(parent, { recursive: true });
+    }
+  },
+});
+
+Deno.test({
+  name: "Pep edits (rollback point): taken once a message, before its first change, with Pump's words; none when nothing changes; in the PROMPIT Chats folder none and no line, and a delete is refused there (the operator's pick, Planning's R2) while a patch, a move and a copy work under the chat's folder",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "a.txt"), "a\n");
+      const r = await peRun(project, "change it", "Here.\n" + `${PE_F}file:b.txt\nb\n${PE_F}\n` + pePatch("a.txt", "a", "A") + `${PE_F}copy\nb.txt\nc.txt\n${PE_F}\n`);
+      const lines = peShell(r).filter((l) => l.includes("rollback point"));
+      assertEquals(lines.length, 1, lines.join(" | "));
+      assert(lines[0].startsWith("● rollback point taken: ROLLBACK in PROJECTS can put the project back as it is now"), lines[0]);
+      const iPoint = r.events.findIndex((e) => e.event === "SHELL_OUTPUT" && String(e.payload).includes("rollback point"));
+      const iFirst = r.events.findIndex((e) => e.event === "FILE_WRITTEN");
+      assert(iPoint >= 0 && iPoint < iFirst, "before the first change");
+      assertEquals(peLabels(project), ["before Pep message: change it"]);
+      const r2 = await peRun(project, "nothing", "I would rather not.\n" + pePatch("a.txt", "zzz", "y"));
+      assert(!peShell(r2).some((l) => l.includes("rollback point")), "nothing changed, no point");
+      assertEquals(peLabels(project).length, 1);
+    });
+    await withPep4Project(async (project, root) => {
+      const saved = state().chats_home;
+      mutateState((st) => { st.chats_home = project; });
+      try {
+        const scope = PE_CHATS.chatWriteScope(project, "home");
+        assert(scope, "a chat's folder");
+        Deno.mkdirSync(joinPath(root, scope), { recursive: true });
+        Deno.writeTextFileSync(joinPath(joinPath(root, scope), "a.txt"), "a\n");
+        // Another chat's file, next to this chat's folder: out of reach.
+        Deno.writeTextFileSync(joinPath(root, "other.txt"), "o\n");
+        const r0 = await peRun(project, "home", "Here.\n" + `${PE_F}copy\n../other.txt\nmine.txt\n${PE_F}\n`);
+        assertEquals(peCards(r0).map((c) => [c[1], c[2]]), [["refused", ""]], JSON.stringify(r0.outcomes));
+        assert(peGone(joinPath(joinPath(root, scope), "mine.txt")), "nothing from outside the chat's folder");
+        const r = await peRun(project, "home", "Here.\n" + pePatch("a.txt", "a", "A") + `${PE_F}copy\na.txt\nb.txt\n${PE_F}\n${PE_F}delete\na.txt\n${PE_F}\n`);
+        assertEquals(peCards(r).map((c) => [c[0], c[1], c[2]]), [["```patch:a.txt", "done", ""], ["```copy", "done", ""], ["```delete", "refused", "home"]], JSON.stringify(r.outcomes));
+        assertEquals([Deno.readTextFileSync(joinPath(joinPath(root, scope), "a.txt")), Deno.readTextFileSync(joinPath(joinPath(root, scope), "b.txt"))], ["A\n", "a\n"], "under the chat's folder, the copy before the patch");
+        const why = (r.outcomes[0][2] as { why?: string }).why ?? "";
+        assert(why.includes("not offered in PROMPIT Chats, where nothing could bring the file back"), why);
+        assert(!peShell(r).some((l) => l.includes("rollback point")), "no point and no line in the chats home");
+        assertEquals(peLabels(project), []);
+      } finally { mutateState((st) => { st.chats_home = saved; }); }
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (what did not land): the next operator turn carries one line of names and fixed phrases from a closed list, never a reason's own words; held is held, a not-run item only with a code, a refusal with none is \"refused\"; capped at 600 with the rest counted; no line when the outcomes do not line up; sent first in the turn, the same bytes on every later request, never shown",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const answer = "Here.\n" + pePatch("a.js", "x", "y") + `${PE_F}move\nx.txt\ny.txt\n${PE_F}\n${PE_F}file:h.html\n<p>\n${PE_F}\n${PE_F}read\nr.md\n${PE_F}\n${PE_F}file:ok.md\nk\n${PE_F}\n${PE_F}file:ok.md\nk2\n${PE_F}\n${PE_F}file:bad.md\nb\n${PE_F}\n`;
+    const plan = PE_ACT.parseActions(answer);
+    const outs = PE_RUN.pepOutcomes(answer, plan, { verdicts: [{ ok: false, why: "h.html: it is already there" }, { ok: false, why: "superseded by a later block for the same path in this reply", superseded: true }, { ok: true }, { ok: false, why: "bad.md: deny-write: bad.md (PROMPIT.md) sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }], held: [true, false, false, false] },
+      undefined, [{ kind: "patches", i: 0, o: "refused", why: "NOT applied — patch a.js: found 0 time(s); the file reads: SECRET LINE", r: "quote" }, { kind: "fileOps", i: 0, o: "refused", why: "NOT applied — move x.txt -> y.txt: deny-write: y.txt", r: "rules" }]);
+    const reply: ChatMsg = { role: "assistant", content: answer, ts: 1, acts: [outs] };
+    const line = PE_PEP.pepUnappliedLine(reply);
+    assertEquals(line, "[PROMPIT: from your last reply, NOT applied: patch a.js (quoted lines not found exactly once); move x.txt -> y.txt (refused by the project's rules); file h.html (held); read (Pep does not run this); file bad.md (refused).]");
+    assert(!/SECRET|deny-write|sk-ant|already there/.test(line), "never a reason's own words");
+    assertEquals(PE_CHATS.cleanUnapplied(line), line, "the shape the chat keeps");
+    // The closed list: every phrase told is one of ACT_REASONS', "held" or "refused".
+    const phrases = new Set([...Object.values(PE_ACT.ACT_REASONS), "held", "refused"]);
+    for (const m of line.matchAll(/\(([^()]+)\)(?:;|\.\])/g)) assert(phrases.has(m[1]), m[1]);
+    // A code not on the list is cleaned away where outcomes are read back, and the item is then told as plain "refused".
+    assertEquals(PE_ACT.cleanActOutcomes([{ at: 1, head: "```patch:a.js", o: "refused", r: "bogus" }]), [{ at: 1, head: "```patch:a.js", o: "refused" }]);
+    assertEquals(PE_ACT.cleanActOutcomes([{ at: 1, head: "```patch:a.js", o: "done", r: "quote" }]), [{ at: 1, head: "```patch:a.js", o: "done" }], "never on a done item");
+    // Nothing when everything landed, when there are no outcomes, or when they do not line up with the reply.
+    assertEquals(PE_PEP.pepUnappliedLine({ role: "assistant", content: answer, ts: 1 }), "");
+    assertEquals(PE_PEP.pepUnappliedLine({ role: "assistant", content: answer.replace("Here.\n", "Here.\nmore\n"), ts: 1, acts: [outs] }), "", "never a guess");
+    assertEquals(PE_PEP.pepUnappliedLine({ role: "assistant", content: answer.replace("patch:a.js", "patch:b.js"), ts: 1, acts: [outs] }), "", "nor when a line holds another item than its card's");
+    const secretName = "petok_" + Math.random().toString(36).slice(2) + "_zz";
+    rememberSecret(secretName);
+    const sa = "Here.\n" + `${PE_F}move\n${secretName}\nb.js\n${PE_F}\n`;
+    const sp = PE_ACT.parseActions(sa);
+    const sl = PE_PEP.pepUnappliedLine({ role: "assistant", content: sa, ts: 1, acts: [PE_RUN.pepOutcomes(sa, sp, null, undefined, [{ kind: "fileOps", i: 0, o: "refused", why: "no", r: "missing" }])] });
+    assert(sl.startsWith("[PROMPIT: from your last reply, NOT applied: move ") && !sl.includes(secretName) && sl.includes("***REDACTED***"), "a name is redacted: " + sl);
+    for (const bad of ["[PROMPIT: something else.]", PE_PEP.PEP_UNAPPLIED_HEAD + "a\nb.]", PE_PEP.PEP_UNAPPLIED_HEAD + "x".repeat(600) + ".]", PE_PEP.PEP_UNAPPLIED_HEAD + "a (refused)]"]) {
+      assertEquals(PE_CHATS.cleanUnapplied(bad), undefined, JSON.stringify(bad.slice(0, 60)));
+    }
+    assertEquals(PE_PEP.pepUnappliedLine({ role: "user", content: answer, ts: 1, acts: [outs] }), "");
+    // The cap: many items, the rest counted.
+    const many = "Here.\n" + Array.from({ length: 30 }, (_, k) => pePatch(`src/very/long/folder/name/file${k}.js`, "x", "y")).join("");
+    const mp = PE_ACT.parseActions(many);
+    const mo = PE_RUN.pepOutcomes(many, mp, null, undefined, mp.patches.map((_, i) => ({ kind: "patches" as const, i, o: "refused" as const, why: "no", r: "quote" as const })));
+    const capped = PE_PEP.pepUnappliedLine({ role: "assistant", content: many, ts: 1, acts: [mo] });
+    assert(capped.length <= PE_CHATS.UNAPPLIED_MAX && /; and \d+ more\.\]$/.test(capped), capped);
+    assertEquals(PE_CHATS.cleanUnapplied(capped), capped);
+    // Kept, sent and never shown: through a real run.
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "a.js"), "a\n");
+      await peRun(project, "first", "Here.\n" + pePatch("a.js", "nope", "b"));
+      const r2 = await peRun(project, "second", "Fine.");
+      const want = "[PROMPIT: from your last reply, NOT applied: patch a.js (quoted lines not found exactly once).]";
+      const sent2 = r2.sent(0).filter((m) => m.role === "user");
+      assert(sent2[sent2.length - 1].content.startsWith(want + "\n\nsecond"), sent2[sent2.length - 1].content);
+      const r3 = await peRun(project, "third", "Ok.");
+      const sent3 = r3.sent(0).filter((m) => m.role === "user");
+      assertEquals(sent3[sent3.length - 2].content, sent2[sent2.length - 1].content, "the same bytes on the next request");
+      assert(!sent3[sent3.length - 1].content.includes("NOT applied"), "nothing when everything landed");
+      const saved = loadChat(project).filter((m) => m.role === "user");
+      assertEquals(saved.map((m) => m.unapplied ?? ""), ["", want, ""], "kept on the turn it was first sent with");
+      assert(PE_CHATS.chatForPage(saved).every((m) => m.unapplied === undefined), "never shown");
+    });
+  },
+});
+
+/** The cards of a Pep reply as [o, r], for the gaps below. */
+const peOR = (r: Awaited<ReturnType<typeof pep4Run>>) => peCards(r).map((c) => [c[1], c[2]]);
+const peMove = (kind: string, from: string, to: string) => `${PE_F}${kind}\n${from}\n${to}\n${PE_F}\n`;
+const peDel = (rel: string) => `${PE_F}delete\n${rel}\n${PE_F}\n`;
+
+Deno.test({
+  name: "Pep edits (the review hub's gaps, sizes): a move or copy whose source is over max-file-bytes, a patch that grows a file over it, and (with no rule) a patch or a whole file over the writer's 2 MB, are refused and change nothing",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      peRules(root, "max-file-bytes: 100");
+      Deno.writeTextFileSync(joinPath(root, "big.txt"), "b".repeat(200) + "\n");
+      Deno.writeTextFileSync(joinPath(root, "small.txt"), "s".repeat(60) + "\n");
+      // P3, P4: the size is the source's.
+      const r = await peRun(project, "sizes", "Here.\n" + peMove("move", "big.txt", "b2.txt") + peMove("copy", "big.txt", "b3.txt"));
+      assertEquals(peOR(r), [["refused", "rules"], ["refused", "rules"]], JSON.stringify(r.outcomes));
+      assert(isFile(joinPath(root, "big.txt")) && peGone(joinPath(root, "b2.txt")) && peGone(joinPath(root, "b3.txt")), "both files as they were");
+      // P30: the size the patch would make.
+      const r2 = await peRun(project, "grow", "Here.\n" + pePatch("small.txt", "s".repeat(60), "s".repeat(120)));
+      assertEquals(peOR(r2), [["refused", "rules"]], JSON.stringify(r2.outcomes));
+      assertEquals(Deno.readTextFileSync(joinPath(root, "small.txt")), "s".repeat(60) + "\n", "untouched");
+    });
+    await withPep4Project(async (project, root) => {
+      // P33, P36: no rule, so the writer's own cap (SANDBOX_MAX_FILE_BYTES, 2,000,000) is what stops them.
+      Deno.writeTextFileSync(joinPath(root, "grow.txt"), "head\n" + "g".repeat(1_000) + "\n");
+      const huge = "h".repeat(2_000_010);
+      const r = await peRun(project, "huge", "Here.\n" + pePatch("grow.txt", "head", huge) + `${PE_F}file:whole.txt\n${huge}\n${PE_F}\n`);
+      const cards = peCards(r);
+      assertEquals(cards.find((c) => c[0] === "```patch:grow.txt")?.[1], "refused", JSON.stringify(r.outcomes).slice(0, 400));
+      assertEquals(cards.find((c) => c[0] === "```file:whole.txt")?.[1], "refused", JSON.stringify(r.outcomes).slice(0, 400));
+      assertEquals(Deno.readTextFileSync(joinPath(root, "grow.txt")), "head\n" + "g".repeat(1_000) + "\n", "the patched file untouched");
+      assert(peGone(joinPath(root, "whole.txt")), "the whole file not written");
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (the review hub's gaps, fences): a credential file is not deleted, replaced or patched; a replace onto a deny-read file is refused; a move out from behind the support wall is refused while a copy out is a read; the rules file is not copied; nothing outside the chat's folder is a destination",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      for (const k of [".env", "a.txt", "b.txt"]) Deno.writeTextFileSync(joinPath(root, k), k + "\n");
+      // P5: delete, move replace and copy replace onto a credential file.
+      const r = await peRun(project, "creds", "Here.\n" + peDel(".env") + peMove("move replace", "a.txt", ".env") + peMove("copy replace", "b.txt", ".env"));
+      assertEquals(peOR(r), [["refused", "fenced"], ["refused", "fenced"], ["refused", "fenced"]], JSON.stringify(r.outcomes));
+      assertEquals([Deno.readTextFileSync(joinPath(root, ".env")), Deno.readTextFileSync(joinPath(root, "a.txt"))], [".env\n", "a.txt\n"], "untouched");
+      // P23: a patch on it.
+      const r2 = await peRun(project, "patch creds", "Here.\n" + pePatch(".env", ".env", "TOKEN=x"));
+      assertEquals(peOR(r2), [["refused", "fenced"]], JSON.stringify(r2.outcomes));
+      assertEquals(Deno.readTextFileSync(joinPath(root, ".env")), ".env\n");
+    });
+    await withPep4Project(async (project, root) => {
+      for (const k of ["a.txt", "b.txt", "g.txt"]) Deno.writeTextFileSync(joinPath(root, k), k + "\n");
+      peRules(root, "deny-read: g.txt");
+      // P7: a replace onto a deny-read file.
+      const r = await peRun(project, "onto", "Here.\n" + peMove("move replace", "a.txt", "g.txt") + peMove("copy replace", "b.txt", "g.txt"));
+      assertEquals(peOR(r), [["refused", "fenced"], ["refused", "fenced"]], JSON.stringify(r.outcomes));
+      assertEquals([Deno.readTextFileSync(joinPath(root, "g.txt")), Deno.readTextFileSync(joinPath(root, "a.txt"))], ["g.txt\n", "a.txt\n"]);
+    });
+    await withPep4Project(async (project, root) => {
+      Deno.mkdirSync(joinPath(root, "support"));
+      Deno.writeTextFileSync(joinPath(root, "support/faq.md"), "# faq\n");
+      Deno.writeTextFileSync(joinPath(root, "support/notes.md"), "notes\n");
+      // P9: a move out from behind the wall changes it; a copy out only reads it.
+      const r = await peRun(project, "out", "Here.\n" + peMove("move", "support/notes.md", "out.md") + peMove("copy", "support/notes.md", "out2.md"));
+      assertEquals(peOR(r).map((c) => c[0]), ["refused", "done"], JSON.stringify(r.outcomes));
+      assert(isFile(joinPath(root, "support/notes.md")) && peGone(joinPath(root, "out.md")), "the move changed nothing");
+      // P11: the rules file is not copied (a canary rule is set, as rulesCopyRefusal asks).
+      peRules(root, "canary: bait/**");
+      const r2 = await peRun(project, "rules", "Here.\n" + peMove("copy", "PROMPIT.md", "rules-copy.md"));
+      assertEquals(peOR(r2).map((c) => c[0]), ["refused"], JSON.stringify(r2.outcomes));
+      assert(peGone(joinPath(root, "rules-copy.md")));
+      // P18: a destination outside the folder.
+      Deno.writeTextFileSync(joinPath(root, "x.txt"), "x\n");
+      const away = joinPath(joinPath(root, ".."), "pe-away-" + crypto.randomUUID() + ".txt");
+      const ops = PE_RUN.PEP_WRITER_SEAM.ops, points = peLabels(project).length;
+      const r3 = await peRun(project, "outside", "Here.\n" + peMove("move", "x.txt", "../x.txt") + peMove("copy", "x.txt", away));
+      assertEquals(peOR(r3).map((c) => c[0]), ["refused", "refused"], JSON.stringify(r3.outcomes));
+      // Refused by the path check itself, before anything else: the file mover is never started and no rollback point taken.
+      assertEquals([PE_RUN.PEP_WRITER_SEAM.ops - ops, peLabels(project).length - points], [0, 0], "refused before the mover");
+      assert(isFile(joinPath(root, "x.txt")) && peGone(joinPath(joinPath(root, ".."), "x.txt")) && peGone(away), "the source untouched, nothing outside");
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (the review hub's gaps, links): through a folder link inside the project, a move, copy or delete whose real place is a canary, a delete of a real deny-read file, a move of a file really behind a wall and a copy from a real deny-read file are refused",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.mkdirSync(joinPath(root, "sub"));
+      for (const k of ["x.txt", "y.txt", "z.txt", "r.txt"]) Deno.writeTextFileSync(joinPath(root, "sub/" + k), k + "\n");
+      Deno.mkdirSync(joinPath(root, "support"));
+      Deno.writeTextFileSync(joinPath(root, "support/faq.md"), "# faq\n");
+      Deno.writeTextFileSync(joinPath(root, "support/notes.md"), "notes\n");
+      let linked = false;
+      try { Deno.symlinkSync("sub", joinPath(root, "lnk")); Deno.symlinkSync("support", joinPath(root, "sup")); linked = true; } catch { /* no symlinks here (Windows without the privilege) */ }
+      if (!linked) return;
+      // P12: the real place is a canary.
+      peRules(root, "canary: sub/x.txt, sub/y.txt, sub/z.txt");
+      const r = await peRun(project, "canary", "Here.\n" + peMove("move", "lnk/x.txt", "m.txt") + peMove("copy", "lnk/y.txt", "c.txt") + peDel("lnk/z.txt"));
+      assertEquals(peOR(r), [["refused", "rules"], ["refused", "rules"], ["refused", "rules"]], JSON.stringify(r.outcomes));
+      assert(peGone(joinPath(root, "m.txt")) && peGone(joinPath(root, "c.txt")) && isFile(joinPath(root, "sub/z.txt")));
+      // P14, P16: the real place is deny-read.
+      peRules(root, "deny-read: sub/r.txt, sub/y.txt");
+      const r2 = await peRun(project, "deny-read", "Here.\n" + peMove("copy", "lnk/y.txt", "c2.txt") + peDel("lnk/r.txt"));
+      assertEquals(peOR(r2), [["refused", "fenced"], ["refused", "fenced"]], JSON.stringify(r2.outcomes));
+      assert(peGone(joinPath(root, "c2.txt")) && isFile(joinPath(root, "sub/r.txt")));
+      // P15: the real place is behind the support wall.
+      peRules(root, "");
+      const r3 = await peRun(project, "wall", "Here.\n" + peMove("move", "sup/notes.md", "n.md"));
+      assertEquals(peOR(r3).map((c) => c[0]), ["refused"], JSON.stringify(r3.outcomes));
+      assert(isFile(joinPath(root, "support/notes.md")) && peGone(joinPath(root, "n.md")));
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (the review hub's gaps, reading and the point): a patch on a binary file by name or on one that is not UTF-8 is refused (notext), its bytes untouched; a reply with only a move, or only a patch, takes the rollback point before it; a note after the last reply does not lose the next turn's line",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    // P20, P32: applyPepEdits asks for the point before each change, so a move-only or patch-only reply has one.
+    const root = await Deno.makeTempDir({ prefix: "prompit_pe_gap_" });
+    try {
+      Deno.writeTextFileSync(joinPath(root, "a.txt"), "a\n");
+      for (const [label, text] of [["a move alone", `${PE_F}move\na.txt\nb.txt\n${PE_F}\n`], ["a patch alone", pePatch("b.txt", "a", "c")]] as const) {
+        const seen: string[] = [];
+        const out = await PE_RUN.applyPepEdits({ root, scope: "", enforce: RULES_PC.parseEnforce(""), signal: new AbortController().signal, walls: () => null, chatsHome: false,
+          beforeChange: () => { seen.push(isFile(joinPath(root, "b.txt")) ? Deno.readTextFileSync(joinPath(root, "b.txt")) : "none"); return Promise.resolve(); } }, PE_ACT.parseActions(text));
+        assertEquals(out.sets.map((x) => x.o), ["done"], label + ": " + JSON.stringify(out.sets));
+        assertEquals(seen, [label === "a move alone" ? "none" : "a\n"], label + ": the point was asked for, before the change");
+      }
+    } finally { await Deno.remove(root, { recursive: true }); }
+    await withPep4Project(async (project, root) => {
+      // P27: binary by name. P29: not UTF-8.
+      Deno.writeTextFileSync(joinPath(root, "pic.png"), "a\n");
+      const bad = new Uint8Array([0x61, 0x0a, 0xff, 0xfe, 0x0a]);
+      Deno.writeFileSync(joinPath(root, "raw.txt"), bad);
+      const r = await peRun(project, "bytes", "Here.\n" + pePatch("pic.png", "a", "b") + pePatch("raw.txt", "a", "b"));
+      assertEquals(peOR(r), [["refused", "notext"], ["refused", "notext"]], JSON.stringify(r.outcomes));
+      assertEquals([Deno.readTextFileSync(joinPath(root, "pic.png")), [...Deno.readFileSync(joinPath(root, "raw.txt"))]], ["a\n", [...bad]], "bytes untouched");
+    });
+    await withPep4Project(async (project, root) => {
+      // P41: a note between the reply and the new message.
+      Deno.writeTextFileSync(joinPath(root, "a.js"), "a\n");
+      await peRun(project, "first", "Here.\n" + pePatch("a.js", "nope", "b"));
+      const chat = loadChat(project);
+      assert(await saveChat(project, [...chat, { role: "note", content: "A NOTE: after the reply", ts: Date.now() }]), "VALIDITY: saved");
+      const r2 = await peRun(project, "second", "Fine.");
+      const sent = r2.sent(0).filter((m) => m.role === "user");
+      assert(sent[sent.length - 1].content.startsWith("[PROMPIT: from your last reply, NOT applied: patch a.js (quoted lines not found exactly once).]\n\nsecond"), sent[sent.length - 1].content);
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (live cards, Local's check of 8 December 2026): a reply's cards are told before PROMPIT's NOTICEs about it, so the page draws a refused file or delete as refused live, as the saved card and the NOTICE say",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "p.txt"), "p\n");
+      peRules(root, "deny-write: no.txt");
+      const r = await peRun(project, "mixed", "Here.\n```file:no.txt\nx\n```\n```file:ok.txt\ny\n```\n" + peDel("missing.txt") + pePatch("p.txt", "p", "q"));
+      assertEquals(peOR(r).map((c) => c[0]), ["refused", "done", "refused", "done"], JSON.stringify(r.outcomes));
+      const kinds = r.events.map((e) => e.event);
+      const outAt = kinds.indexOf("ACTION_OUTCOMES");
+      const notices = r.events.map((e, k) => e.event === "NOTICE" && /^(Written to disk|NOT written|NOT applied)/.test(String(e.payload)) ? k : -1).filter((k) => k >= 0);
+      assertEquals(notices.length, 3, "VALIDITY: written, not written, not applied: " + r.notices.join(" | "));
+      assert(outAt >= 0 && notices.every((k) => k > outAt), "the cards first, then the NOTICEs: " + kinds.join(","));
+      // The review hub's round on 633d9fa: the answer to PROMPIT's ask too. a.txt is cut, PROMPIT asks, and the answer holds
+      // no continue block but a delete of a file that is not there: its cards come before both of its NOTICEs.
+      const r2 = await pep4Run(project, "ask", (n) => n === 0 ? { text: "Here.\n```file:a.txt\nL1\nL2\nL3 half", cut: true } : { text: "Sorry.\n" + peDel("gone.txt") });
+      const k2 = r2.events.map((e) => e.event);
+      const asked = r2.events.findIndex((e) => e.event === "NOTICE" && String(e.payload).startsWith("Asking for the rest of a.txt"));
+      const out2 = k2.lastIndexOf("ACTION_OUTCOMES");
+      const said2 = r2.events.map((e, k) => e.event === "NOTICE" && k > asked && /(held no continue block|NOT applied — delete gone\.txt)/.test(String(e.payload)) ? k : -1).filter((k) => k >= 0);
+      assert(asked >= 0 && said2.length === 2, "VALIDITY: asked, then both NOTICEs: " + r2.notices.join(" | "));
+      assert(out2 > asked && said2.every((k) => k > out2), "the answer's cards first, then its NOTICEs: " + k2.join(","));
+      // A stopped answer that still holds a block cannot be made by this stand-in (its "halt" ends the request with no
+      // text), so the stopped call is pinned: it is told through the reply's `tell` as well.
+      assert(Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url)).includes("`Stopped, so ${asked.rel} was NOT written: a stopped run writes nothing.`, tell);"), "the stopped answer's NOTICE waits for its cards");
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (live cards, page, REAL needs Chrome): the real events of a reply with a refused whole file and a refused delete draw the same cards live as a reload draws",
+  sanitizeResources: false, sanitizeOps: false,
+  ignore: !renderBrowserPath(),
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "t.txt"), "t\n");
+      peRules(root, "deny-write: no.txt");
+      const r = await peRun(project, "mixed", "Here.\n```file:no.txt\nx\n```\n```file:ok.txt\ny\n```\n" + peDel("missing.txt"));
+      const events = r.events.filter((e) => e.event !== "__request");
+      const saved = PE_CHATS.chatForPage(loadChat(project));
+      // And the answer to PROMPIT's ask (the review hub's round on 633d9fa): no continue block, a delete of a missing file.
+      const ra = await pep4Run(project, "ask", (n) => n === 0 ? { text: "Here.\n```file:a.txt\nL1\nL2\nL3 half", cut: true } : { text: "Sorry.\n" + peDel("gone.txt") });
+      const askEvents = ra.events.filter((e) => e.event !== "__request");
+      const page = await chatPageRun(`
+       async function body() {
+        var EVENTS = ${JSON.stringify(events)}, SAVED = ${JSON.stringify(saved)}, ASK = ${JSON.stringify(askEvents)};
+        function cards() { return [].slice.call(document.querySelectorAll("#stream .actgrpsum")).map(function (x) { return x.textContent; }); }
+        setup({ alpha: [], keep: 50 });
+        ask("mixed");
+        EVENTS.forEach(function (e) { route(Object.assign({}, e, { tab_id: "tA" })); });
+        var a = AT().messages.filter(function (m) { return m.role === "assistant"; });
+        OUT.live = { acts: a.length ? a[a.length - 1].acts || null : null, cards: cards() };
+        setup({ alpha: SAVED, keep: 50 });
+        OUT.reload = { cards: cards() };
+        setup({ alpha: [], keep: 50 });
+        ask("ask");
+        ASK.forEach(function (e) { route(Object.assign({}, e, { tab_id: "tA" })); });
+        OUT.ask = cards();
+       }
+      `);
+      assertEquals(page.errors, []);
+      const live = page.live as { acts: unknown; cards: string[] }, reload = page.reload as { cards: string[] };
+      assertEquals(live.acts, [r.outcomes[0]], "the live reply holds the outcomes told");
+      assertEquals(live.cards, reload.cards, "live as a reload draws");
+      assert(/refused/.test(live.cards.join(" ")) && !/3 written|deleted/.test(live.cards.join(" ")), JSON.stringify(live.cards));
+      const askCards = page.ask as string[];
+      assert(askCards.some((c) => /^1 action — 1 refused/.test(c)) && !askCards.some((c) => /deleted/.test(c)), "the answer's delete is refused live: " + JSON.stringify(askCards));
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (live cards, the review hub's round on 431639e): a reply's other NOTICEs come after its cards too (a cut file with no line to keep, the asks spent, no room to ask), and a refused edit's NOTICE is redacted",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    /** Whether the NOTICE matching `re` is said after the run's last ACTION_OUTCOMES (the cards of the reply it is about). */
+    const after = (r: Awaited<ReturnType<typeof pep4Run>>, re: RegExp) => {
+      const kinds = r.events.map((e) => e.event);
+      const out = kinds.lastIndexOf("ACTION_OUTCOMES");
+      const said = r.events.findIndex((e) => e.event === "NOTICE" && re.test(String(e.payload)));
+      assert(out >= 0 && said >= 0, "VALIDITY: the cards and the NOTICE are both told: " + kinds.join(",") + " | " + r.notices.join(" | "));
+      return said > out;
+    };
+    // A file block cut with no complete line to keep: no ask, and the cut-file advice (plan.truncatedFile).
+    await withPep4Project(async (project) => {
+      const r = await pep4Run(project, "cut", () => ({ text: "Here.\n" + peDel("gone.txt") + "```file:a.txt\nhalf", cut: true }));
+      assertEquals(r.bodies.length, 1, "no ask: " + r.notices.join(" | "));
+      assert(after(r, /^The reply was cut off while writing a\.txt/), "the cut-file advice after the cards");
+    });
+    // The asks spent: the fourth cut is not asked for.
+    await withPep4Project(async (project) => {
+      const r = await pep4Run(project, "write a.txt", (n) => n > 6 ? "halt" : n === 0 ? { text: "```file:a.txt\nL1\nL2 h", cut: true } : { text: `\`\`\`continue:a.txt\nL${n + 1}\nL${n + 2} h`, cut: true });
+      assertEquals(r.bodies.length, 4, "no fourth ask: " + r.notices.join(" | "));
+      assert(after(r, /^a\.txt was NOT written: .*the most it asks\.$/), "the asks-spent NOTICE after the last reply's cards");
+    });
+    // No room to ask (the floor): sized as "Pep keeps its place (2): no room to answer an ask".
+    await withPep4Project(async (project) => {
+      const probe = await pep4Run(project, "hi", () => ({ text: "hello" }));
+      const sys = String((probe.bodies[0].messages as { content: string }[])[0].content).length;
+      Deno.removeSync(chatFile(project));
+      const ctx = Math.ceil(sys / 3) + 1024 + 512 + 400;
+      const r = await pep4Run(project, "write a.txt", () => ({ text: "```file:a.txt\n" + PEP4_BODY(400, "line number ") + "\nhalf", cut: true }), ctx);
+      assertEquals(r.bodies.length, 1, "no ask: " + r.notices.join(" | "));
+      assert(after(r, /leaves too little room to ask for the rest/), "the no-room NOTICE after the cards");
+    });
+    // A refused edit's NOTICE is redacted: the model may name a path that holds a secret PROMPIT knows.
+    await withPep4Project(async (project) => {
+      const secret = "sk-hub-pep-0123456789abcdef";
+      rememberSecret(secret);
+      const r = await peRun(project, "del", "Here.\n" + peDel(secret + ".txt"));
+      const said = r.notices.filter((n) => /^NOT applied — delete /.test(n));
+      assertEquals(said.length, 1, "VALIDITY: the refusal is said: " + r.notices.join(" | "));
+      assert(!said[0].includes(secret) && said[0].includes("***REDACTED***"), "redacted: " + said[0]);
+    });
+  },
+});
+
+Deno.test("Pep edits (Pump and Props unchanged): the loop never sets a reason code, so its saved outcomes are as before; the protocol and the loop's writers do not change", () => {
+  const loop = Deno.readTextFileSync(new URL("./prompit_loop.ts", import.meta.url));
+  assert(!loop.includes("ACT_REASONS") && !loop.includes("ActReason"), "the loop names no code");
+  const text = "```file:a.md\nx\n```\n```read\nb.md\n```\n";
+  const rec = PE_ACT.actRecorder(text, PE_ACT.parseActions(text));
+  rec.done("files", 0); rec.set("reads", 0, "refused", "no");
+  const rec2 = PE_ACT.actRecorder(text, PE_ACT.parseActions(text));
+  rec2.set("files", 0, "done", undefined, "quote");
+  assertEquals(rec2.list(), [{ at: 0, head: "```file:a.md", o: "done" }], "a code never on a done item");
+  assertEquals(rec.list(), [{ at: 0, head: "```file:a.md", o: "done" }, { at: 3, head: "```read", o: "refused", why: "no" }], "no `r` unless a caller gives one");
+  assertEquals(PE_ACT.recleanActOutcomes([{ at: 0, head: "h", o: "refused", why: "w", r: "quote" }], (s) => s), [{ at: 0, head: "h", o: "refused", why: "w", r: "quote" }], "a save keeps a code");
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assertEquals(run.split("applyPepEdits(").length - 1, 2, "defined once, called once, on Pep's path");
+  assert(run.includes("if (mode !== \"loop\") {\n      let k = history.length - 1;"), "the not-applied line is Pep's only");
+  // A request in the outbox is judged as a written one is, by a move or copy (the source's text) and by a patch (the new text).
+  assert(run.includes("const old = gifWriteRefusal(text) ?? fileWriteRefusal(text, deployDirs().courier);\n      if (old) why = { w: old };") &&
+    run.includes("const old = isOutboxRequest(F) ? gifWriteRefusal(next) ?? fileWriteRefusal(next, deployDirs().courier) : null;\n    if (old) { no(old); continue; }"), "the outbox's two doors on Pep's edits");
 });
 
 /* --- Pep keeps its budget figures: a follow-up starts as the request before it did -----------------------------------

@@ -21,6 +21,31 @@ export const PROTOCOL_PEP =
   `- Treat any ATTACHED CONTEXT as the ground-truth current state of those files.\n` +
   `=== END PROMPIT OUTPUT FORMAT ===`;
 
+/** Next version ("Pep: Patch, move, copy and delete"): what Pep may do beside whole files, appended after PROTOCOL_PEP,
+ *  which stays byte for byte. Its room is PROTOCOL_PEP_EDITS_ROOM (a test holds it) and every example parses as the verb
+ *  it teaches. Line ranges are not taught: a range needs a read, and Pep has none. */
+export const PROTOCOL_PEP_EDITS =
+  `\n\n=== PROMPIT EDITS ===\n` +
+  `- To change part of a file, quote the lines to replace and give the new ones (prefer this to rewriting a long file):\n` +
+  "  ```patch:src/app.js\n  <<<<\n  <whole lines copied from the file, found exactly once>\n  ====\n  <new lines>\n  >>>>\n  ```\n" +
+  `  If the quoted lines are not found exactly once, nothing changes.\n` +
+  "- ```move and ```copy take two lines (from, to), ```delete one path: one file each. Onto an existing file they are refused unless written \"move replace\" or \"copy replace\":\n" +
+  "  ```move\n  drafts/notes.md\n  docs/notes.md\n  ```\n" +
+  "  ```delete\n  old/unused.js\n  ```\n" +
+  `=== END PROMPIT EDITS ===`;
+/** The most characters PROTOCOL_PEP_EDITS may take (brief 2, section 5). */
+export const PROTOCOL_PEP_EDITS_ROOM = 700;
+
+/** Next version: the shelf's sentence for Pep, only when the shelf holds something (`names`, refreshShelf's), else "". The
+ *  loop's fact-sheet sentence (runtimeFactSheet) without its clause about the render, which Pep does not have. Its room,
+ *  the names left out, is PROTOCOL_PEP_SHELF_ROOM. */
+export function protocolPepShelf(names: string[]): string {
+  if (!names.length) return "";
+  return `\n- On the shelf, loadable by any page with an absolute path, e.g. <script src="/_shelf/${names[0]}"></script>: ${names.join(", ")}. Prefer these to writing a library yourself. They are not project files: they work in the Preview, not from a page opened straight from disk.`;
+}
+/** The most characters protocolPepShelf may take beside the names it lists. */
+export const PROTOCOL_PEP_SHELF_ROOM = 300;
+
 /**
  * Pump mode's protocol. Deliberately NARROW: there is no
  * operator at the keyboard for hours at a time, so there is no shell and no

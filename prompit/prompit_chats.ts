@@ -61,6 +61,11 @@ export interface ChatMsg {
    *  stands for and the files PROMPIT's record says were written in them (prompit_pep.ts, pepCompactPlan). The note's
    *  place in the chat marks the cut. Never sent as a turn; Pep's copy opens its first turn after it with it. */
   compact?: ChatCompact;
+  /** Next version ("Pep: Patch, move, copy and delete"): on a user turn only, the line that tells the model what of its
+   *  reply before did NOT land (prompit_pep.ts, pepUnappliedLine). Worked out once, when the turn is first sent, and sent
+   *  at the start of its text on that request and every later one (withKeptFigures), as `figures` is. Names and fixed
+   *  reasons only, kept only in PEP_UNAPPLIED_SHAPE wherever it is read back, never shown (chatForPage). */
+  unapplied?: string;
 }
 
 /** Next version, PEP COMPACT AT: one compaction's record, kept on its note (ChatMsg.compact). */
@@ -121,12 +126,43 @@ function withCleanFigures(m: ChatMsg): ChatMsg {
   return figures ? { ...rest, figures } : rest;
 }
 
-/** A chat as it goes to the page (next version): the same turns, without the kept budget figures, which are for the
- *  model alone. Used wherever a chat's messages leave the server for the page. */
+/** Next version: exactly the line pepUnappliedLine (prompit_pep.ts) writes: one line, PROMPIT's own opening, at most
+ *  UNAPPLIED_MAX characters. Anchored at both ends, no g flag. */
+export const UNAPPLIED_SHAPE = /^\[PROMPIT: from your last reply, NOT applied: [^\r\n]+\.\]$/;
+/** The longest such line a turn may keep. */
+export const UNAPPLIED_MAX = 600;
+
+/** A stored `unapplied` value, or undefined when it is not one (next version). Data read back from disk. */
+export function cleanUnapplied(raw: unknown): string | undefined {
+  return typeof raw === "string" && raw.length <= UNAPPLIED_MAX && UNAPPLIED_SHAPE.test(raw) ? raw : undefined;
+}
+
+/** The not-applied line a message is sent with, or "" (next version): a user turn's, when it is sound. */
+export function keptUnapplied(m: ChatMsg): string {
+  return m.role === "user" && typeof m.content === "string" && m.unapplied !== undefined ? cleanUnapplied(m.unapplied) ?? "" : "";
+}
+
+/** The characters a message's kept not-applied line adds to what is sent (next version): its length and the two that
+ *  follow it ("\n\n"), or 0. Where a prompt's size is counted, beside keptFiguresChars. */
+export function keptUnappliedChars(m: ChatMsg): number {
+  const line = keptUnapplied(m);
+  return line ? line.length + 2 : 0;
+}
+
+/** A message with its `unapplied` kept only when sound, and only on a user turn (next version). */
+function withCleanUnapplied(m: ChatMsg): ChatMsg {
+  if (m.unapplied === undefined) return m;
+  const unapplied = m.role === "user" ? cleanUnapplied(m.unapplied) : undefined;
+  const { unapplied: _drop, ...rest } = m;
+  return unapplied ? { ...rest, unapplied } : rest;
+}
+
+/** A chat as it goes to the page (next version): the same turns, without the kept budget figures and not-applied lines,
+ *  which are for the model alone. Used wherever a chat's messages leave the server for the page. */
 export function chatForPage(msgs: ChatMsg[]): ChatMsg[] {
   return msgs.map((m) => {
-    if (m.figures === undefined) return m;
-    const { figures: _drop, ...rest } = m;
+    if (m.figures === undefined && m.unapplied === undefined) return m;
+    const { figures: _drop, unapplied: _line, ...rest } = m;
     return rest;
   });
 }
@@ -492,6 +528,8 @@ export function loadChat(project: string): ChatMsg[] {
       .map(withCleanActs)
       // And a turn's budget figures, only in the shape PROMPIT writes, only on a user turn (next version).
       .map(withCleanFigures)
+      // And a turn's not-applied line, likewise (next version, Pep's edits).
+      .map(withCleanUnapplied)
       // And a note's compaction record, only when sound (next version, PEP COMPACT AT).
       .map(withCleanCompact);
   } catch (e) { return unreadable(redactSecrets(String(e)).slice(0, 160)); }
@@ -503,7 +541,8 @@ export function normalizeTranscript(messages: ChatMsg[], budget = chatBudgetChar
   // An empty assistant turn is rejected outright by Anthropic and Gemini, and
   // once stored it would break every subsequent request in the project.
   // Next version: a turn's budget figures only in the shape PROMPIT writes, only on a user turn (withCleanFigures).
-  let msgs = messages.filter((m) => m && typeof m.content === "string" && m.content.trim().length > 0).map(withCleanFigures);
+  // Next version, Pep's edits: and its not-applied line likewise (withCleanUnapplied).
+  let msgs = messages.filter((m) => m && typeof m.content === "string" && m.content.trim().length > 0).map(withCleanFigures).map(withCleanUnapplied);
   // Two user turns in a row (an aborted run) break strict role alternation.
   const merged: ChatMsg[] = [];
   // v12.75 (review g1 S8): the turn to compare with is the last one the MODEL gets, which a note is not. buildRequest drops
@@ -539,6 +578,9 @@ export function normalizeTranscript(messages: ChatMsg[], budget = chatBudgetChar
       // the merged turn was last sent in, so they are the ones it is sent with again.
       if (m.role === "user") {
         if (m.figures !== undefined) prev.figures = m.figures; else delete prev.figures;
+        // Next version, Pep's edits: the not-applied line is about the reply before the FIRST of them, so the first one's
+        // stays; the later one's only when the first had none.
+        if (prev.unapplied === undefined && m.unapplied !== undefined) prev.unapplied = m.unapplied;
       }
       prev.content += "\n\n" + m.content;
     } else { merged.push({ ...m }); lastTurn = merged.length - 1; }
@@ -576,7 +618,9 @@ export function normalizeTranscript(messages: ChatMsg[], budget = chatBudgetChar
 export function redactedMessage(m: ChatMsg): ChatMsg {
   // v12.112 (review of PR #83): the outcomes kept are redacted again too, as the content is, on every save.
   const r = redactedContentOf(m);
-  const a = r.acts ? { ...r, acts: r.acts.map((l) => recleanActOutcomes(l, redactSecrets)) } : r;
+  const a0 = r.acts ? { ...r, acts: r.acts.map((l) => recleanActOutcomes(l, redactSecrets)) } : r;
+  // Next version, Pep's edits: a turn's not-applied line too (it holds only names, but a name can be a secret).
+  const a = a0.unapplied === undefined ? a0 : withCleanUnapplied({ ...a0, unapplied: redactSecrets(a0.unapplied) });
   // Next version, PEP COMPACT AT: a note's summary and file names are redacted again too, on every save.
   if (a.compact === undefined) return a;
   const c = withCleanCompact(a);
@@ -1034,7 +1078,9 @@ export function readSessionRaw(project: string, id: string): SessionFile | null 
       // Next version: the outcomes only when sound for the reply offsets beside them (the page checks the offsets).
       .map(withCleanActs)
       // And a turn's budget figures, as loadChat keeps them (next version).
-      .map(withCleanFigures);
+      .map(withCleanFigures)
+      // And its not-applied line (next version, Pep's edits).
+      .map(withCleanUnapplied);
     const row = rowFromFile({ ...data, messages }, id);
     if (!row) return null;
     const u = data.usage ?? {};

@@ -1907,7 +1907,31 @@ export const ACT_OUTCOME_KINDS: readonly ActOutcomeKind[] = ["done", "refused", 
 /** One item's outcome, kept with its reply so the chat draws it after a reload as it drew it live. `at` is the line its
  *  block opens on in that reply, `head` that line trimmed (the page draws an outcome only on the block whose opener
  *  still reads so), `why` PROMPIT's reason as the model was told it, capped. Data the page shows as text. */
-export interface ActOutcome { at: number; head: string; o: ActOutcomeKind; why?: string; d?: ActDiff }
+export interface ActOutcome { at: number; head: string; o: ActOutcomeKind; why?: string; d?: ActDiff; r?: ActReason }
+/** Next version ("Pep: Patch, move, copy and delete"; Planning's R4): why an item did not land, as a code of this closed
+ *  list, kept on its outcome (`r`) beside the operator's words. Only Pep sets one; the model is told the phrase, never
+ *  `why` (pepUnappliedLine). An item with no code is told as plain "refused", a held one as "held". */
+export const ACT_REASONS = {
+  quote: "quoted lines not found exactly once",
+  leak: "the new lines hold a marker line",
+  range: "line ranges are not taken in Pep",
+  missing: "the file is not there",
+  exists: "the destination already exists",
+  fenced: "the project's rules fence it",
+  rules: "refused by the project's rules",
+  notext: "not a text file",
+  home: "not offered in PROMPIT Chats, where nothing could bring the file back",
+  confined: "the confined writer cannot take this folder",
+  limit: "over the most one reply may do",
+  stopped: "stopped",
+  cut: "cut off",
+  notrun: "Pep does not run this",
+} as const;
+export type ActReason = keyof typeof ACT_REASONS;
+/** Whether `x` is a code of ACT_REASONS. */
+export function isActReason(x: unknown): x is ActReason {
+  return typeof x === "string" && Object.prototype.hasOwnProperty.call(ACT_REASONS, x);
+}
 export const ACT_HEAD_CHARS = 120;
 export const ACT_WHY_CHARS = 300;
 /** The most items one reply's outcomes keep; a reply with more keeps the first, and the rest draw as before. */
@@ -2098,30 +2122,31 @@ export function foldOutcomeLine(a: ActOutcome): string {
 export function actRecorder(text: string, plan: Pick<ActionPlan, "at" | "truncatedAt">, clean: (s: string) => string = (s) => s) {
   const lines = text.split("\n");
   const got = new Map<string, ActOutcome & { k: number }>();
-  const put = (key: string, line: number | undefined, k: number, o: ActOutcomeKind, why?: string, d?: ActDiff) => {
+  const put = (key: string, line: number | undefined, k: number, o: ActOutcomeKind, why?: string, d?: ActDiff, r?: ActReason) => {
     if (got.has(key) || line === undefined || line < 0 || line >= lines.length) return;
     const head = capText(clean(lines[line].trim()), ACT_HEAD_CHARS);
     const w = o === "done" || why === undefined ? "" : capText(clean(why).trim(), ACT_WHY_CHARS);
-    got.set(key, { at: line, head, o, ...(w ? { why: w } : {}), ...(o === "done" && d ? { d } : {}), k });
+    // Next version (Planning's R4): a reason code only on an item that did not land, and only when the caller gives one.
+    got.set(key, { at: line, head, o, ...(w ? { why: w } : {}), ...(o === "done" && d ? { d } : {}), ...(o !== "done" && r ? { r } : {}), k });
   };
   return {
-    set(kind: PlanAtKind, i: number, o: ActOutcomeKind, why?: string): void { put(kind + ":" + i, plan.at[kind]?.[i], i, o, why); },
+    set(kind: PlanAtKind, i: number, o: ActOutcomeKind, why?: string, r?: ActReason): void { put(kind + ":" + i, plan.at[kind]?.[i], i, o, why, undefined, r); },
     /** The item was carried out. (A method, so the loop names no "done" of its own beside its two ways a task ends.)
      *  Next version: with `d`, what its write changed (actDiff), for its card. */
     done(kind: PlanAtKind, i: number, d?: ActDiff): void { put(kind + ":" + i, plan.at[kind]?.[i], i, "done", undefined, d); },
     /** Every item of a list not set yet, from index `from` on. */
-    rest(kind: PlanAtKind, from: number, o: ActOutcomeKind, why?: string): void {
+    rest(kind: PlanAtKind, from: number, o: ActOutcomeKind, why?: string, r?: ActReason): void {
       const n = plan.at[kind]?.length ?? 0;
-      for (let i = from; i < n; i++) put(kind + ":" + i, plan.at[kind][i], i, o, why);
+      for (let i = from; i < n; i++) put(kind + ":" + i, plan.at[kind][i], i, o, why, undefined, r);
     },
     /** The cut-off block, which holds no item. */
-    truncated(o: ActOutcomeKind, why?: string): void { if (plan.truncatedAt !== null) put("truncated", plan.truncatedAt, 0, o, why); },
+    truncated(o: ActOutcomeKind, why?: string, r?: ActReason): void { if (plan.truncatedAt !== null) put("truncated", plan.truncatedAt, 0, o, why, undefined, r); },
     has(kind: PlanAtKind, i: number): boolean { return got.has(kind + ":" + i); },
     /** Every item of every list not set yet. */
-    fill(o: ActOutcomeKind, why?: string): void { for (const kind of Object.keys(plan.at) as PlanAtKind[]) this.rest(kind, 0, o, why); },
+    fill(o: ActOutcomeKind, why?: string, r?: ActReason): void { for (const kind of Object.keys(plan.at) as PlanAtKind[]) this.rest(kind, 0, o, why, r); },
     list(): ActOutcome[] {
       return [...got.values()].sort((a, b) => a.at - b.at || a.k - b.k).slice(0, ACT_MAX_ITEMS)
-        .map(({ at, head, o, why, d }) => ({ at, head, o, ...(why ? { why } : {}), ...(d ? { d } : {}) }));
+        .map(({ at, head, o, why, d, r }) => ({ at, head, o, ...(why ? { why } : {}), ...(d ? { d } : {}), ...(r ? { r } : {}) }));
     },
   };
 }
@@ -2143,7 +2168,7 @@ export function droppedOutcomes(full: string, kept: string, why: string, clean: 
 export function recleanActOutcomes(list: ActOutcome[], clean: (s: string) => string): ActOutcome[] {
   return list.map((a) => {
     const why = a.why === undefined ? "" : capText(clean(a.why), ACT_WHY_CHARS);
-    return { at: a.at, head: capText(clean(a.head), ACT_HEAD_CHARS), o: a.o, ...(why ? { why } : {}), ...(a.d ? { d: recleanActDiff(a.d, clean) } : {}) };
+    return { at: a.at, head: capText(clean(a.head), ACT_HEAD_CHARS), o: a.o, ...(why ? { why } : {}), ...(a.d ? { d: recleanActDiff(a.d, clean) } : {}), ...(a.r ? { r: a.r } : {}) };
   });
 }
 
@@ -2160,7 +2185,9 @@ export function cleanActOutcomes(raw: unknown): ActOutcome[] | undefined {
     // Next version: what a write changed, on a "done" item only, and only when sound.
     const d = r.d === undefined ? undefined : r.o === "done" ? cleanActDiff(r.d) : undefined;
     if (r.d !== undefined && !d) return undefined;
-    out.push({ at: r.at as number, head: r.head, o: r.o as ActOutcomeKind, ...(typeof r.why === "string" && r.why ? { why: r.why } : {}), ...(d ? { d } : {}) });
+    // Next version (Planning's R4): a reason code is kept only when it is one of the list, on an item that did not land.
+    const code = r.o !== "done" && isActReason(r.r) ? r.r : undefined;
+    out.push({ at: r.at as number, head: r.head, o: r.o as ActOutcomeKind, ...(typeof r.why === "string" && r.why ? { why: r.why } : {}), ...(d ? { d } : {}), ...(code ? { r: code } : {}) });
   }
   return out;
 }
