@@ -969,8 +969,6 @@ function vdoPaintSettings(d) {
   sd.textContent = d.sd ? d.sd : "not found: set its path under IMG";
   sd.title = d.sd ? d.sd : (d.sd_note || "");
   $("evdo-on").checked = d.on !== false;
-  // Next version: "Pump and Prop may record pages", opt in, with or without a video model.
-  $("evdo-rec").checked = d.record === true;
   vdoPaintNote();
   paintTypeDots();
 }
@@ -1067,12 +1065,6 @@ async function vdoToggleOn() {
     if (!ok) { box.checked = false; return; }
   }
   await vdoSave({ on: box.checked }, "whether Pump and Prop may make videos");
-}
-
-/** Next version ("Pump: Record a page as a video"): the tick "Pump and Prop may record pages". Saved as it changes; the
- *  server audits each change and raises an alert when it is turned on. */
-async function vdoToggleRecord() {
-  await vdoSave({ record: $("evdo-rec").checked }, "whether Pump and Prop may record pages");
 }
 
 /* ---- AUD, the engine settings' audio type ----

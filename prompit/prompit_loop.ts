@@ -2662,7 +2662,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       for (const [bi, b] of plan.badRecords.entries()) say("badRecords", bi, "refused", `[record REFUSED: ${b}. The form: ${RECORD_FORM}.]`);
       if (plan.records.length) {
         if (!deps.recordPage) {
-          obs.push("[record REFUSED: PROMPIT records no pages in this run (\"Pump and Prop may record pages\" is unticked under VDO in the engine settings, or this machine's browser cannot render or encode).]");
+          obs.push("[record REFUSED: PROMPIT records no pages in this run (this machine's browser cannot render or encode).]");
           acts.rest("records", 0, "refused", obs[obs.length - 1]);
         } else {
           const ask = plan.records[0];
@@ -2677,7 +2677,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
             acts.done("records", 0);
             if (r.kind === "png") {
               deps.audit("record", `${r.rel}: ${r.page}, picture, ${r.size}, page time ${r.atMs} ms, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
-              obs.push(`[picture recorded: ${r.rel} (${r.size}, page time ${r.atMs / 1000} s of ${r.page}, ${kb(r.bytes)}). It is a picture: do not read it as text${deps.viewImage ? "; view it to look at it" : ""}.]`);
+              obs.push(`[picture recorded: ${r.rel} (${r.size}, page time ${r.atMs / 1000} s of ${r.page}, ${kb(r.bytes)}${ask.seconds !== null ? `; a picture has no length, so the ${ask.seconds} s given was not used` : ""}). It is a picture: do not read it as text${deps.viewImage ? "; view it to look at it" : ""}.]`);
             } else {
               deps.audit("record", `${r.rel}: ${r.page}, video, ${r.size}, ${r.seconds} s, ${r.frames} frames at ${r.fps} fps, ${r.sound ? "with sound" : "silent"}, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
               obs.push(`[video recorded: ${r.rel} (${r.size}, ${r.seconds} s, ${r.fps} frames a second, ${r.sound ? "with sound" : "silent"}, ${kb(r.bytes)}, from ${r.page}). It is a video: do not read it, view it or render it.]`);
