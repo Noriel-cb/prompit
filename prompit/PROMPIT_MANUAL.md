@@ -7667,11 +7667,12 @@ Discord channel instead of a mailbox:
   in `inbox/telegram/`, or, without `reply_to`, writes to the first person on the bot's list. Only
   a project that is one of Telegram's Props may write it, and only once someone is on the list.
   It waits in OUTBOX for your approve unless you switch approval off for Telegram; never with a
-  link. A Prop never sees a Telegram address, a chat or the bot's token.
+  link. Its text may be 3,900 characters (950 beside a picture, a video or a file). A Prop never
+  sees a Telegram address, a chat or the bot's token.
 
 **Slack.** The same for the operator's private Slack chat (9h, Slack): `{"kind": "slack", "text": "...",
-"reply_to": "<the message's ID>"}`, text only (a request naming an `image` or `video` is refused). Only a
-project that is one of Slack's Props may write it.
+"reply_to": "<the message's ID>"}`, text only (a request naming an `image` or `video` is refused), up to
+3,900 characters. Only a project that is one of Slack's Props may write it.
 
 **Email (v12.50).** Under the Email connector (9h, Email) an `email` request gains two things: with no `to`
 it goes to the operator, and `"in_reply_to": "<message_id>"` puts it in the thread of the operator's email
@@ -9491,6 +9492,11 @@ bot of your own. It follows a Discord hall's rules (above):
   (one holding a link still waits). Then, as with Discord, a Prop's reply is held until
   its task ends, and of several replies to one message only the newest goes. Turning
   approval off is recorded and sent to your phone.
+- **A request PROMPIT would not send is never written.** While the courier is installed, a
+  Prop's (or Pep's) outbox request that PROMPIT's check refuses (too long, not JSON, a
+  missing field) is refused when it is written, moved or copied: it never reaches outbox/,
+  where the courier could send it by its own rules, and the model is told why. A reply the
+  task already holds under that name stays held and goes when the task ends.
 - **Where a reply goes.** To the chat of the message it answers, and only while that
   person is still on the list. A reply whose message the courier no longer remembers (it
   keeps the newest 500) is not sent to anyone else instead: it is filed as not sent, with

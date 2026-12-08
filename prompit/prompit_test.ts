@@ -7113,7 +7113,8 @@ Deno.test("the protocol text sent to the model is byte-identical across the dedu
     ["loop: Discord message piece, approval off for one destination (v12.36)", PROTOCOL_LOOP_MESSAGE_AUTO, 244, "642be06c55caa2ea4f909fa806b6be71a6433e0222b572874b9c77dfa28b63b7"],
     // v12.50: the Telegram piece, sent only to a Prop Telegram reaches once someone is on the bot's list; {WHEN} is filled in
     // with whether it waits for approval.
-    ["loop: Telegram message piece (a Telegram Prop only, v12.50)", PROTOCOL_LOOP_TELEGRAM, 148, "21dd11f29f2446f4a92dff1cc21d038b9eb3a673b120b5de535bd1966ad8420d"],
+    // Re-aimed ("Prop: A refused reply is never sent"): "up to 3,900 characters", the same length.
+    ["loop: Telegram message piece (a Telegram Prop only, v12.50)", PROTOCOL_LOOP_TELEGRAM, 148, "ffebbb8cebbc5f9597bdfcb4e9801508aff11a0cd83d7754c32fc8ee05fac926"],
     // v12.50: the Email piece, sent only to an Email Prop with an address of the operator's; {WHEN} filled in. Short on
     // purpose: with every other piece on, some 100 characters are left under the 6,000 cap.
     ["loop: Email piece (an Email Prop only, v12.50)", PROTOCOL_LOOP_EMAIL, 59, "50ab75f7401bc0ed46856312bb9c5e022f6aacef65cc2948ecb266a7e75977f0"],
@@ -36743,7 +36744,7 @@ Deno.test("support v12.47: the wall stands in every model's write path, as a bou
   assert(src.includes("const scope = chatWriteScope(project, prompt);") &&
     // Re-aimed next version (GIF): and, after the hold, a request naming a GIF while the courier is too old to know one.
     // Re-aimed (files out, review A-F2, merged with GIF): and, after the hold, a request naming a file (or a GIF) while the courier is too old to know one.
-    src.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n              const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n              ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "and Pep's write");
+    src.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n              const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n              ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier)\n                ?? (pepText.has(rel) ? requestWriteRefusal(pepText.get(rel), connectorGrantsFor(state().connectors, chatKey(project)), deployDirs().courier) : null) : null), pepWalls);"), "and Pep's write");
 });
 
 Deno.test("pep v12.69: support knowledge is walled from a Pep write too; allow-write opens it; an ordinary support/ stays a folder", () => {
@@ -37918,7 +37919,8 @@ Deno.test("outbox v12.50: a Telegram message may answer one message by its ID; i
   assertEquals(parseOutbox1230(JSON.stringify({ kind: "telegram", text: "hi" })), { item: { kind: "telegram", text: "hi" } });
   assert("error" in parseOutbox1230(JSON.stringify({ kind: "telegram", text: "hi", reply_to: "chat:42" })), "an ID is digits");
   assert("error" in parseOutbox1230(JSON.stringify({ kind: "telegram", text: "" })));
-  assert("error" in parseOutbox1230(JSON.stringify({ kind: "telegram", text: "x".repeat(1901) })), "1,900 characters, as the protocol says");
+  // Re-aimed ("Prop: A refused reply is never sent", VOLKS's pick of 8 December 2026): 3,900, as the protocol says.
+  assert("error" in parseOutbox1230(JSON.stringify({ kind: "telegram", text: "x".repeat(3901) })), "3,900 characters, as the protocol says");
   const conn = (over: Record<string, unknown>) => sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
     telegram: { enabled: true, allow_ids: [ME1250], members: [{ project: "K1", address: "pip" }], project: "K1", daily_cap: 3, ...over } })!;
   const item = { kind: "telegram" as const, text: "hi", reply_to: "42" };
@@ -55928,7 +55930,7 @@ Deno.test("run v12.73: labelledHold holds only a file that is there and may be r
     // passed again for where a path really is.
     // Re-aimed next version (GIF): and, after the hold, a request naming a GIF while the courier is too old to know one.
     // Re-aimed (files out, review A-F2, merged with GIF): and, after the hold, a request naming a file (or a GIF) while the courier is too old to know one.
-    run.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n              const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n              ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "Pep: the support wall, the issue desk's wall, then the hold (labelledHold, noting what it held)");
+    run.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n              const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n              ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier)\n                ?? (pepText.has(rel) ? requestWriteRefusal(pepText.get(rel), connectorGrantsFor(state().connectors, chatKey(project)), deployDirs().courier) : null) : null), pepWalls);"), "Pep: the support wall, the issue desk's wall, then the hold (labelledHold, noting what it held)");
   // Re-aimed next version ("Pep: Patch, move, copy and delete"): through pepWritePlan, writePepFiles' checks in their order, and
   // then the confined writer (or, in a folder it cannot take, writePepFiles' own in-process write).
   assert(run.includes("const pepFiles = [...plan.labelledFiles.map((l) => ({ rel: l.rel, content: l.content, label: l.label })), ...plan.files];") &&
@@ -68156,7 +68158,7 @@ Deno.test("files (review A-F2): while the installed courier does not know a file
     // Re-aimed (files out, merged with GIF): each door asks GIF's question, then the file's.
     for (const door of ["const old = why || !isOutboxRequest(f.rel) ? null : gifWriteRefusal(f.content) ?? fileWriteRefusal(f.content, deployDirs().courier);",
       "const old = gifWriteRefusal(text) ?? fileWriteRefusal(text, deployDirs().courier);\n            if (old) return Promise.resolve({ ok: false, error: old });",
-      "?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);",
+      "?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier)\n                ?? (pepText.has(rel) ? requestWriteRefusal(pepText.get(rel), connectorGrantsFor(state().connectors, chatKey(project)), deployDirs().courier) : null) : null), pepWalls);",
       "const old = gifWriteRefusal(p.text) ?? fileWriteRefusal(p.text, courierNow); if (old) failed.push("]) {
       assert(run.includes(door), "the run's door: " + door);
     }
@@ -68865,7 +68867,8 @@ Deno.test("office in: no new sentence anywhere: the protocol and every channel g
   const ids = ["1234567890123456789", "1234567890123456790"];
   const goals = [SUP.discordGoal("d", ids, true, "Q", true, true, true, true), SUP.telegramGoal("d", ids, false, "Q", true, true, true, true), SUP.emailGoal("d", ["e1"], true, "Q", true, true, true, true)];
   // SHA-256 of each, measured on the code this change started from (main a9398a5).
-  assertEquals(await Promise.all(protos.map(hex)), ["04e79215c2ba5ee7e07c14e1ea36e91b29622a794c40c51ab2307e55b98774ae", "ed756292adc60b37dee16b7f736c9aee6fdc6cacf72cb575e0b8a2c5ac109c78", "e4a3325e4398650c263db4513ddf37cb4ca5df8176d25dbdf6f45cb37392d4e6", "aa2152a48d1ed9991a134df0cc2be3be7c8857ac52c58afe6bef41fffe4c6e45"], "the protocol");
+  // Re-measured (Prop: A refused reply is never sent): the Telegram line says 3,900 characters, so the two with Telegram change.
+  assertEquals(await Promise.all(protos.map(hex)), ["04e79215c2ba5ee7e07c14e1ea36e91b29622a794c40c51ab2307e55b98774ae", "c5ac33a7721bdc82a6620e5341f8c122cfbf0f1abc9cdbaf695fc2f1777f61a5", "e4a3325e4398650c263db4513ddf37cb4ca5df8176d25dbdf6f45cb37392d4e6", "9449c410096ec5e86bcdfa0ad3b814c888b57ff515028248de0dde91bbb75716"], "the protocol");
   // Re-measured (PR 29, Prop: Send a folder as a zip): its Files sentence changes the goals with every switch on.
   // Re-measured (PR 30, Prop: Send a speech file): its speech sentence changes the goals with every switch on.
   // Re-measured (Prop: Send Word and PowerPoint files): its officeHowTo sentence changes the goals with every switch on.
@@ -70010,6 +70013,7 @@ Deno.test("files (office): the goal says how to send a Word or PowerPoint file r
   }
   assert(!SUP.slackGoal("d", ["1"], true, "").includes(s), "Slack stays text only");
   // The protocol, composed for every connector and the pinned Pep text, hashed as they were before this change.
+  // Re-measured (Prop: A refused reply is never sent): the Telegram line says 3,900 characters, so the three with Telegram change.
   const combos = [
     { view: false, outbox: false }, { view: true, outbox: true },
     { view: false, outbox: true, message: ["team", "me"], notify: true, auto: "me" },
@@ -70018,9 +70022,9 @@ Deno.test("files (office): the goal says how to send a Word or PowerPoint file r
   ];
   assertEquals([...combos.map((c) => sha256HexBytes(te7.encode(PROTO1291.composeLoopProtocol(c)))), sha256HexBytes(te7.encode(PROTO1291.PROTOCOL_PEP))], [
     "371f4c885d40f5588500ec63f138a1c7128e62e3468af9d7a75428998c517dd2", "e57f790cbdb72d06df0a83a4fd4c1e51aa81f5d6fdac8db6a2d938a6b49ef8df",
-    "c8e732ae47cc029e7ad1840d3ec7bd3795f7349d40402fce978c37e94cb328c1", "ba4c667fc6a5b0812c5e32d2bd61b5131263b6e1a252d8cc58baf2694d495dc0",
-    "930b4bbb82ab27c3b3ec8c2bdfa6d850e7890f4673e1ecadd74219c1ee12ec83", "a63ba3779b3756c4c5d13ee7c1d808712d8e7fe311280373877edff33e131db5",
-    "00cf9501bd9bc24d48c622f7e485fdec511d397ed6cb841947203bb021ec494a", "d840d9a080f995c367be30e6a992cf37d587233a009bf5ad5576d0e656410fe7"]);
+    "c8e732ae47cc029e7ad1840d3ec7bd3795f7349d40402fce978c37e94cb328c1", "e414499d3c96ea4101d92bfd9b7ddb1e905fd243da5e550049040fa41e9ef750",
+    "5f34a04e71b32bbc02ea519bf3d7544a57505fbd1e2e04c905da9da0f1d1b5c6", "a63ba3779b3756c4c5d13ee7c1d808712d8e7fe311280373877edff33e131db5",
+    "890a873f5dbd99723bb539702f66e44008ea578072007877b0f78a1934890485", "d840d9a080f995c367be30e6a992cf37d587233a009bf5ad5576d0e656410fe7"]);
 });
 
 /* ---- Next version ("Prop: Record a page as a GIF"): a request may name a page, and PROMPIT records it as its picture ---- */
@@ -70535,7 +70539,7 @@ Deno.test("gif: while the installed courier's code does not know a GIF request, 
     // Re-aimed (merged with files out): each door asks GIF's question, then the file's.
     for (const door of ["const old = why || !isOutboxRequest(f.rel) ? null : gifWriteRefusal(f.content) ?? fileWriteRefusal(f.content, deployDirs().courier);",
       "const old = gifWriteRefusal(text) ?? fileWriteRefusal(text, deployDirs().courier);\n            if (old) return Promise.resolve({ ok: false, error: old });",
-      "?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);",
+      "?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier)\n                ?? (pepText.has(rel) ? requestWriteRefusal(pepText.get(rel), connectorGrantsFor(state().connectors, chatKey(project)), deployDirs().courier) : null) : null), pepWalls);",
       "const old = gifWriteRefusal(p.text) ?? fileWriteRefusal(p.text, courierNow); if (old) failed.push("]) {
       assert(run.includes(door), "the run's door: " + door);
     }
@@ -88072,6 +88076,246 @@ Deno.test({
       assertEquals(Deno.readTextFileSync(joinPath(root, "a.txt")), "a\n", "a cut block is never applied");
       assertEquals(PE_RUN.PEP_WRITER_SEAM.writes - writes, 0);
     });
+  },
+});
+
+/* ---- Prop: A refused reply is never sent (8 December 2026) ------------------------------------------------------------
+ * A request PROMPIT's parse refuses is never put into outbox/ while a courier is installed: the courier judges a file by
+ * its own code and sent a Telegram reply PROMPIT had said "will NOT be sent" (VOLKS's v0.2.0 test, item 4). And Telegram
+ * and Slack replies may be 3,900 characters (VOLKS's pick, "Raise it to the courier's limit"). */
+import { requestWriteRefusal as RR_refusal, requestKinds as RR_kinds, HELD_STAYS as RR_HELD, OUTBOX_CHAT_TEXT_MAX as RR_CHAT_MAX, OUTBOX_TEXT_MAX as RR_TEXT_MAX,
+  OUTBOX_CAPTION_MAX as RR_CAPTION_MAX, parseOutboxItem as RR_parse, outboxRequestCheck as RR_check, connectorGrantsFor as RR_grants, heldItems as RR_held,
+  holdOutboxRequest as RR_hold } from "./prompit_outbox.ts";
+import { TELEGRAM_TEXT_MAX as RR_TG_MAX, telegramText as RR_tgText } from "./courier/telegram.ts";
+import { SLACK_TEXT_MAX as RR_SLACK_MAX } from "./courier/slack.ts";
+import { PROTOCOL_LOOP_TELEGRAM as RR_PROTO_TG } from "./prompit_protocol.ts";
+import { finishHeldOutbox as RR_finish, propRuns as RR_propRuns } from "./prompit_run.ts";
+
+/** The grants of a project with Discord's "team" and the operator's own "me" (approval off). */
+const rrConn = (key: string) => sanitizeConnectors({
+  discord: { enabled: true, destinations: [{ name: "team" }, { name: "me", mine: true, auto_send: true }], mine_daily_cap: 3 },
+  grants: { [key]: ["team", "me"] },
+})!;
+const rrMsg = (text: string, to = "me") => JSON.stringify({ kind: "message", to, text });
+/** A courier folder (made) and one that is not there. */
+function withRrCourier(fn: (dir: string, none: string) => void | Promise<void>): Promise<void> {
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_rr_courier_" }).replaceAll("\\", "/");
+  return Promise.resolve(fn(dir, joinPath(dir, "not-installed"))).finally(() => Deno.removeSync(dir, { recursive: true }));
+}
+
+Deno.test("refused reply: a request PROMPIT's parse refuses is refused with the parser's reason and the kinds, only while a courier is installed; a valid one never is", async () => {
+  await withRrCourier((courier, none) => {
+    const g = RR_grants(rrConn("k"), "k");
+    const kinds = RR_kinds(g);
+    assert(kinds.includes('"message" (to: team or me, text)') && kinds.includes('"notify" (text)'), "VALIDITY: the kinds name the grants: " + kinds);
+    const cases: [string, string][] = [
+      ["not json", "not JSON"],
+      [JSON.stringify({ text: "hi" }), 'kind must be "email", "message", "notify", "telegram", "slack", "reminder" or "schedule" (got undefined)'],
+      [rrMsg("   "), "text is empty"],
+      [rrMsg("a\u0007b"), "text holds a control character"],
+      [JSON.stringify({ kind: "telegram", text: "t", image: "a.png", gif: "game/index.html" }), "a request carries one image, one video or one GIF, never two: send the other in a request of its own"],
+      [JSON.stringify({ kind: "telegram", text: "t", image: "a.png", file: "notes/a.md" }), "a request carries one of image, video, GIF, file or folder, never two: send the other in a request of its own"],
+      [rrMsg("x".repeat(RR_TEXT_MAX + 1)), `text longer than ${RR_TEXT_MAX} characters`],
+      [JSON.stringify({ kind: "telegram", text: "x".repeat(RR_CHAT_MAX + 1) }), `text longer than ${RR_CHAT_MAX} characters`],
+      ["", "not JSON"],
+    ];
+    for (const [raw, why] of cases) {
+      assertEquals(RR_parse(raw), { error: why }, "VALIDITY: the parser's own reason: " + raw.slice(0, 40));
+      assertEquals(RR_refusal(raw, g, courier), `not written, because it would not be sent: ${why}. A request here is one of: ${kinds}.`, raw.slice(0, 40));
+      assertEquals(RR_refusal(raw, g, courier, true), `not written, because it would not be sent: ${why}. A request here is one of: ${kinds}. ${RR_HELD}`, "held: " + raw.slice(0, 40));
+      assertEquals([RR_refusal(raw, g, none), RR_refusal(raw, g, "")], [null, null], "no courier installed: written as before: " + raw.slice(0, 40));
+    }
+    assertEquals(RR_HELD, "The reply you wrote before under this name is still held and goes out when the task ends: write it again within the limits to replace it.");
+    for (const ok of [rrMsg("x".repeat(RR_TEXT_MAX)), rrMsg("see https://x.example"), rrMsg("hi", "team"), JSON.stringify({ kind: "notify", text: "done" }),
+      JSON.stringify({ kind: "telegram", text: "x".repeat(RR_CHAT_MAX) }), JSON.stringify({ kind: "slack", text: "x".repeat(RR_CHAT_MAX) }),
+      JSON.stringify({ kind: "message", to: "nobody", text: "not granted, but well formed: OUTBOX says so" })]) {
+      assertEquals(RR_refusal(ok, g, courier, true), null, ok.slice(0, 50));
+    }
+    // One list of kinds: the malformed note gives the same one, and says it as before.
+    assertEquals(RR_check("outbox/a.json", "not json", g, 3).note, `[OUTBOX outbox/a.json will NOT be sent: not JSON. A request here is one of: ${kinds}.]`);
+  });
+});
+
+Deno.test("refused reply (3b): Telegram and Slack text may be 3,900 characters; Discord, notes and captions keep theirs; the courier sends the longest whole, with the longest address in front", () => {
+  assertEquals([RR_CHAT_MAX, RR_TEXT_MAX, RR_CAPTION_MAX], [3_900, 1_900, 950]);
+  for (const kind of ["telegram", "slack"]) {
+    assert("item" in RR_parse(JSON.stringify({ kind, text: "x".repeat(3_900) })), kind + ": 3,900 is taken");
+    assertEquals(RR_parse(JSON.stringify({ kind, text: "x".repeat(3_901) })), { error: "text longer than 3900 characters" }, kind + ": 3,901 is refused");
+  }
+  assertEquals(RR_parse(rrMsg("x".repeat(1_901))), { error: "text longer than 1900 characters" }, "a Discord message keeps 1,900");
+  assertEquals(RR_parse(JSON.stringify({ kind: "notify", text: "x".repeat(1_901) })), { error: "text longer than 1900 characters" }, "a note keeps 1,900");
+  for (const [field, v, what] of [["image", "a.png", "an image"], ["gif", "game/index.html", "an image"], ["file", "notes/a.md", "a file"], ["video", "clip.webm", "a video"]]) {
+    assertEquals(RR_parse(JSON.stringify({ kind: "telegram", text: "x".repeat(951), [field]: v })), { error: `text longer than 950 characters, the most that goes with ${what} in Telegram` }, "a caption keeps 950: " + field);
+  }
+  // The courier: the longest Prop address it takes (a-z0-9, 32 characters) and the text, under its cut, whole.
+  for (const src of ["./courier/telegram.ts", "./courier/slack.ts"]) {
+    const s = Deno.readTextFileSync(new URL(src, import.meta.url));
+    assert(s.includes("if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(address)") && s.includes("`@${m.address}: `"), src + ": a Prop's address is at most 32 characters, in front as @<address>: ");
+  }
+  const prefix = "@" + "a".repeat(32) + ": ";
+  assertEquals(prefix.length, 35);
+  for (const max of [RR_TG_MAX, RR_SLACK_MAX]) assert(RR_CHAT_MAX + prefix.length <= max, `${RR_CHAT_MAX} + ${prefix.length} <= ${max}`);
+  const longest = prefix + "y".repeat(RR_CHAT_MAX);
+  assertEquals(RR_tgText(longest), { text: longest }, "the courier's own check takes it");
+  assertEquals((longest).slice(0, RR_TG_MAX), longest, "and its cut leaves it whole");
+  // Where the model and the operator are told: the number the parser holds.
+  const n = RR_CHAT_MAX.toLocaleString("en-US");
+  assert(RR_PROTO_TG.includes(`up to ${n} characters`), RR_PROTO_TG);
+  const ws = Deno.readTextFileSync(new URL("./prompit_ui_workspace.js", import.meta.url));
+  for (const who of ["Telegram", "Slack"]) {
+    assert(ws.includes(`"Approval is OFF for ${who}. A reply, and PROMPIT's answer to a command, go out without you seeing them first: up to " + draft.cap + " a day, a reply up to ${n} characters, and never with a link`), who);
+  }
+});
+
+Deno.test("refused reply (3b): a 3,900-character Telegram reply is held and released whole", async () => {
+  await withProject1237(async ({ root, name }) => {
+    const text = "z".repeat(RR_CHAT_MAX);
+    assert(RR_hold(name, 7, "tg.json", JSON.stringify({ kind: "telegram", text, reply_to: "12" })).ok);
+    assertEquals(await finishHeldOutbox(name, 7, "done_unverified"), { held: 1, released: 1, kept: 0 });
+    assertEquals(JSON.parse(Deno.readTextFileSync(root + "/outbox/tg.json")).text, text);
+  });
+});
+
+/** A real run on a scratch project with Discord granted ("me" without approval), the courier installed in a scratch folder
+ *  (or `courier: false`: none), and a Prop's task 7 in flight when `prop`. The engine answers `script(n)`. */
+async function rrRun(prop: boolean, courier: boolean, script: (n: number, ctx: { root: string; project: string }) => string | null,
+  check: (r: Awaited<ReturnType<typeof rw1Pump>> & { root: string; project: string }) => void | Promise<void>, before?: (root: string) => void) {
+  await withSnapProject(async (project, root) => {
+    const cdir = Deno.makeTempDirSync({ prefix: "prompit_rr_run_courier_" });
+    const saved = { deploy: state().deploy ?? null, connectors: state().connectors };
+    try {
+      Deno.mkdirSync(joinPath(root, "outbox"));
+      before?.(root);
+      mutateState((m) => { m.deploy = { ...(m.deploy ?? {}), courier_dir: courier ? cdir : joinPath(cdir, "none") }; m.connectors = rrConn(chatKey(project)); });
+      if (prop) RR_propRuns.set(project, { project, taskId: 7, goal: "rr goal", src: "watch", started: Date.now(), controller: new AbortController() } as never);
+      let r;
+      try { r = await rw1Pump(project, (n) => script(n, { root, project }), prop ? CP_PROP_TAB : "rr"); }
+      finally { RR_propRuns.delete(project); }
+      await check({ ...r, root, project });
+    } finally {
+      mutateState((m) => { m.deploy = saved.deploy ?? undefined; m.connectors = saved.connectors; });
+      try { Deno.removeSync(loopDirFor(project), { recursive: true }); } catch { /* none */ }
+      Deno.removeSync(cdir, { recursive: true });
+    }
+  });
+}
+const rrFile = (rel: string, text: string) => "```file:" + rel + "\n" + text + "\n```\n";
+const rrOutbox = (root: string) => { try { return [...Deno.readDirSync(joinPath(root, "outbox"))].filter((e) => e.isFile).map((e) => e.name).sort(); } catch { return [] as string[]; } };
+const rrCards = (events: Record<string, unknown>[]) => events.filter((e) => e.event === "ACTION_OUTCOMES").flatMap((e) => e.payload as { head: string; o: string; why?: string }[]);
+
+Deno.test({
+  name: "refused reply (REAL run): the task replayed: a valid reply held, one over the limit refused and never in outbox/ with the first still held, a valid one held in its place; one reply goes, the third",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const mid: { held: string[]; outbox: string[] } = { held: [], outbox: [] };
+    await rrRun(true, true, (n, { root, project }) => {
+      if (n === 2) { mid.held = RR_held(project).map((h) => JSON.parse(Deno.readTextFileSync(h.abs)).text); mid.outbox = rrOutbox(root); }
+      return [
+        rrFile("outbox/reply.json", rrMsg("first")),
+        rrFile("outbox/reply.json", rrMsg("x".repeat(RR_TEXT_MAX + 1))),
+        rrFile("drafts/bad.json", rrMsg("   ")) + "```copy\ndrafts/bad.json\noutbox/copied.json\n```\n```move\ndrafts/bad.json\noutbox/moved.json\n```\n",
+        rrFile("outbox/reply.json", rrMsg("third")),
+        "[TASK_COMPLETE]",
+      ][n] ?? null;
+    }, async ({ root, project, audit, lastUser, events }) => {
+      const kinds = RR_kinds(RR_grants(state().connectors, chatKey(project)));
+      const long = `not written, because it would not be sent: text longer than ${RR_TEXT_MAX} characters. A request here is one of: ${kinds}. ${RR_HELD}`;
+      assertEquals(mid, { held: ["first"], outbox: [] }, "after the refusal: nothing in outbox/, the first reply still held");
+      assert(lastUser(2).includes(`[file write REFUSED: outbox/reply.json: ${long}]`), lastUser(2).slice(0, 1500));
+      assert(!lastUser(2).includes("[OUTBOX outbox/reply.json will NOT be sent"), "the old note is not given a second time");
+      assert(rw1Audit(audit, "write-refused").includes(`outbox/reply.json: ${long}`), rw1Audit(audit, "write-refused").join("\n"));
+      // Its card: refused, with the reason (a card's words are cut short; the reason is at their start).
+      assert(rrCards(events).some((c) => c.head.includes("outbox/reply.json") && c.o === "refused" && (c.why ?? "").includes(`[file write REFUSED: outbox/reply.json: not written, because it would not be sent: text longer than ${RR_TEXT_MAX} characters.`)), JSON.stringify(rrCards(events)).slice(0, 1500));
+      // The move and the copy of a malformed request onto outbox/: refused the same way, nothing lands, the source stays.
+      const empty = `not written, because it would not be sent: text is empty. A request here is one of: ${kinds}.`;
+      for (const to of ["outbox/copied.json", "outbox/moved.json"]) assert(lastUser(3).includes(to) && lastUser(3).includes(empty), to + ": " + lastUser(3).slice(0, 1500));
+      assert(exists(joinPath(root, "drafts/bad.json")), "the moved file stays where it was");
+      // No strike: a wrong shape is a mistake, not a reach.
+      assertEquals([rw1Audit(audit, "boundary"), rw1Audit(audit, "canary")], [[], []]);
+      assertEquals(rrOutbox(root), [], "nothing reached outbox/ during the task");
+      assertEquals(RR_held(project).map((h) => JSON.parse(Deno.readTextFileSync(h.abs)).text), ["third"], "the third replaced the first");
+      assertEquals(await RR_finish(project, 7, "done_unverified"), { held: 1, released: 1, kept: 0 }, "exactly one goes");
+      assertEquals([rrOutbox(root), JSON.parse(Deno.readTextFileSync(joinPath(root, "outbox/reply.json"))).text], [["reply.json"], "third"]);
+    });
+  },
+});
+
+Deno.test({
+  name: "refused reply (REAL run): a first write over the limit with nothing held is refused and nothing is held; with no courier installed, today's bytes (written, and the note)",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const over = rrMsg("x".repeat(RR_TEXT_MAX + 1));
+    await rrRun(true, true, (n) => [rrFile("outbox/reply.json", over), "[TASK_COMPLETE]"][n] ?? null, ({ root, project, lastUser }) => {
+      assert(lastUser(1).includes(`[file write REFUSED: outbox/reply.json: not written, because it would not be sent: text longer than ${RR_TEXT_MAX} characters.`), lastUser(1).slice(0, 1200));
+      assert(!lastUser(1).includes(RR_HELD), "nothing was held under that name, so nothing is said to be");
+      assertEquals([rrOutbox(root), RR_held(project)], [[], []]);
+    });
+    await rrRun(true, false, (n) => [rrFile("outbox/reply.json", over), "[TASK_COMPLETE]"][n] ?? null, ({ root, project, lastUser }) => {
+      assert(lastUser(1).includes("[file written: outbox/reply.json]") && lastUser(1).includes(`[OUTBOX outbox/reply.json will NOT be sent: text longer than ${RR_TEXT_MAX} characters.`), lastUser(1).slice(0, 1200));
+      assertEquals([rrOutbox(root), RR_held(project)], [["reply.json"], []], "written as before: no courier, nothing sends it");
+      assertEquals(Deno.readTextFileSync(joinPath(root, "outbox/reply.json")), over + "\n");
+    });
+  },
+});
+
+Deno.test({
+  name: "refused reply (REAL run): in Pump, a whole file and a patch that would make a request malformed are refused, and a valid one is written and noted as before",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const ok = rrMsg("hello team", "team");
+    await rrRun(false, true, (n) => [
+      rrFile("outbox/ok.json", ok) + rrFile("outbox/bad.json", "{ not json"),
+      "```patch:outbox/ok.json\n<<<<\n" + ok + "\n====\n" + rrMsg("y".repeat(RR_TEXT_MAX + 1), "team") + "\n>>>>\n```\n",
+      "[TASK_COMPLETE]",
+    ][n] ?? null, ({ root, lastUser, audit }) => {
+      assert(lastUser(1).includes("[file written: outbox/ok.json]") && lastUser(1).includes("[OUTBOX outbox/ok.json: "), "the valid one, as before: " + lastUser(1).slice(0, 1500));
+      assert(lastUser(1).includes("[file write REFUSED: outbox/bad.json: not written, because it would not be sent: not JSON."), lastUser(1).slice(0, 1500));
+      assert(lastUser(2).includes(`[patch REFUSED: outbox/ok.json: not written, because it would not be sent: text longer than ${RR_TEXT_MAX} characters.`), lastUser(2).slice(0, 1500));
+      assertEquals([rrOutbox(root), Deno.readTextFileSync(joinPath(root, "outbox/ok.json"))], [["ok.json"], ok + "\n"], "the patch changed nothing");
+      assertEquals(rw1Audit(audit, "boundary"), []);
+    });
+  },
+});
+
+Deno.test({
+  name: "refused reply (Pep): a whole file, a move, a copy and a patch that put a malformed request in outbox/ are refused with the reason while a courier is installed; with none, written as before",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    for (const courier of [true, false]) {
+      await withPep4Project(async (project, root) => {
+        const cdir = Deno.makeTempDirSync({ prefix: "prompit_rr_pep_courier_" });
+        const saved = { deploy: state().deploy ?? null, connectors: state().connectors };
+        try {
+          Deno.mkdirSync(joinPath(root, "outbox"));
+          Deno.mkdirSync(joinPath(root, "drafts"));
+          Deno.writeTextFileSync(joinPath(root, "drafts/bad.json"), rrMsg(""));
+          Deno.writeTextFileSync(joinPath(root, "drafts/bad2.json"), rrMsg(""));
+          Deno.writeTextFileSync(joinPath(root, "outbox/ok.json"), rrMsg("alpha", "team") + "\n");
+          mutateState((m) => { m.deploy = { ...(m.deploy ?? {}), courier_dir: courier ? cdir : joinPath(cdir, "none") }; m.connectors = rrConn(chatKey(project)); });
+          const r = await peRun(project, "send it", "Here.\n" + rrFile("outbox/whole.json", "not json")
+            + "```copy\ndrafts/bad.json\noutbox/copied.json\n```\n```move\ndrafts/bad2.json\noutbox/moved.json\n```\n"
+            + pePatch("outbox/ok.json", rrMsg("alpha", "team"), rrMsg("b".repeat(RR_TEXT_MAX + 1), "team")));
+          const cards = (r.outcomes[0] ?? []).map((o) => [o.o, o.why ?? ""]);
+          assertEquals(cards.length, 4, JSON.stringify(cards));
+          if (courier) {
+            const kinds = RR_kinds(RR_grants(state().connectors, chatKey(project)));
+            const words = (why: string) => `not written, because it would not be sent: ${why}. A request here is one of: ${kinds}.`;
+            assert(cards.every(([o]) => o === "refused"), JSON.stringify(cards));
+            assert(cards[0][1].includes(words("not JSON")), cards[0][1]);
+            assert(cards[1][1].includes(words("text is empty")) && cards[2][1].includes(words("text is empty")), JSON.stringify(cards));
+            assert(cards[3][1].includes(words(`text longer than ${RR_TEXT_MAX} characters`)), cards[3][1]);
+            assertEquals(rrOutbox(root), ["ok.json"], "nothing put into outbox/");
+            assertEquals(Deno.readTextFileSync(joinPath(root, "outbox/ok.json")), rrMsg("alpha", "team") + "\n");
+          } else {
+            assert(cards.every(([o]) => o === "done"), JSON.stringify(cards));
+            assertEquals(rrOutbox(root), ["copied.json", "moved.json", "ok.json", "whole.json"], "no courier: written as before");
+          }
+        } finally {
+          mutateState((m) => { m.deploy = saved.deploy ?? undefined; m.connectors = saved.connectors; });
+          Deno.removeSync(cdir, { recursive: true });
+        }
+      });
+    }
   },
 });
 
