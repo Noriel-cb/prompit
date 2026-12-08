@@ -88261,12 +88261,15 @@ Deno.test({
   sanitizeResources: false, sanitizeOps: false,
   fn: async () => {
     const mid: { held: string[]; outbox: string[] } = { held: [], outbox: [] };
+    let heldAfterCopy: string[] = [];
     await rrRun(true, true, (n, { root, project }) => {
       if (n === 2) { mid.held = RR_held(project).map((h) => JSON.parse(Deno.readTextFileSync(h.abs)).text); mid.outbox = rrOutbox(root); }
+      if (n === 3) heldAfterCopy = RR_held(project).map((h) => JSON.parse(Deno.readTextFileSync(h.abs)).text);
       return [
         rrFile("outbox/reply.json", rrMsg("first")),
         rrFile("outbox/reply.json", rrMsg("x".repeat(RR_TEXT_MAX + 1))),
-        rrFile("drafts/bad.json", rrMsg("   ")) + "```copy\ndrafts/bad.json\noutbox/copied.json\n```\n```move\ndrafts/bad.json\noutbox/moved.json\n```\n",
+        // Review (RR8): a copy onto the name the task holds too, which is told the held reply still goes.
+        rrFile("drafts/bad.json", rrMsg("   ")) + "```copy\ndrafts/bad.json\noutbox/reply.json\n```\n```copy\ndrafts/bad.json\noutbox/copied.json\n```\n```move\ndrafts/bad.json\noutbox/moved.json\n```\n",
         rrFile("outbox/reply.json", rrMsg("third")),
         "[TASK_COMPLETE]",
       ][n] ?? null;
@@ -88281,7 +88284,11 @@ Deno.test({
       assert(rrCards(events).some((c) => c.head.includes("outbox/reply.json") && c.o === "refused" && (c.why ?? "").includes(`[file write REFUSED: outbox/reply.json: not written, because it would not be sent: text longer than ${RR_TEXT_MAX} characters.`)), JSON.stringify(rrCards(events)).slice(0, 1500));
       // The move and the copy of a malformed request onto outbox/: refused the same way, nothing lands, the source stays.
       const empty = `not written, because it would not be sent: text is empty. A request here is one of: ${kinds}.`;
-      for (const to of ["outbox/copied.json", "outbox/moved.json"]) assert(lastUser(3).includes(to) && lastUser(3).includes(empty), to + ": " + lastUser(3).slice(0, 1500));
+      const opLine = (to: string) => lastUser(3).split("\n").find((l) => l.includes(`-> ${to}: `)) ?? "";
+      for (const to of ["outbox/copied.json", "outbox/moved.json"]) assert(opLine(to).includes(empty) && !opLine(to).includes(RR_HELD), to + ": " + lastUser(3).slice(0, 1500));
+      // Onto the held name: refused the same way, told the held reply still goes, and the held copy is still the first.
+      assert(opLine("outbox/reply.json").includes(`${empty} ${RR_HELD}`), "onto the held name: " + lastUser(3).slice(0, 1500));
+      assertEquals(heldAfterCopy, ["first"], "the copy onto the held name left the held reply as it was");
       assert(exists(joinPath(root, "drafts/bad.json")), "the moved file stays where it was");
       // No strike: a wrong shape is a mistake, not a reach.
       assertEquals([rw1Audit(audit, "boundary"), rw1Audit(audit, "canary")], [[], []]);
