@@ -20,6 +20,12 @@
 // registry, checked against the registry's own `integrity`, and opened to hash the files below.
 // DOMPurify was moved to 3.5.0 on 6 December 2026, the same way (published 22 November, 14 days old; 3.5.0 is the first
 // with the fixes for CVE-2026-144292 and CVE-2026-140391; its purify.min.js matches the GitHub tag's byte for byte).
+// Seven more were pinned on 8 December 2026, the same way (published on or before 24 November 2026): Tailwind CSS,
+// Bootstrap, anime.js, Cytoscape.js, Preact, canvas-confetti and simple-statistics. Each repository's package.json, read
+// at the release's tag (simple-statistics: its main branch), names that package and version; where the tag holds the
+// built files (anime.js, Bootstrap, Cytoscape.js) the pinned files match them byte for byte. For six, npm's build
+// statement for the version also names the project's own GitHub repository and the workflow that published it (read
+// from the registry; its signature not verified). anime.js 4.5.0 has none: it came from its author's own npm account.
 
 import { joinPath, lstatSafe, sha256HexBytes } from "./prompit_core.ts";
 import { SCRIPT_DIR } from "./prompit_config.ts";
@@ -254,6 +260,85 @@ export const LIBRARY_CATALOG: readonly LibEntry[] = [
     sha512: "iARIBPgcQrwtEr+tALF+rapJ8qSc+Set2GJQl7xT1MQzWaVkFebdJhR3alVlSiUf5U7nAANKuj3aWpwerocD5w==",
     files: [
       { member: "package/dist/howler.min.js", name: "howler.min.js", size: 36173, sha256: "736c339444c88baad593e24afdf1d6e8f574019b4e37a110ecb453ff745ffd41" },
+    ],
+  },
+  {
+    id: "tailwind", label: "Tailwind CSS", version: "4.3.5", published: "2026-11-06",
+    purpose: "Styles a page from Tailwind's class names, in the browser, with no build step.",
+    licence: "MIT",
+    pkg: "@tailwindcss/browser", repo: "https://github.com/tailwindlabs/tailwindcss",
+    tarball: "https://registry.npmjs.org/@tailwindcss/browser/-/browser-4.3.5.tgz", tarSize: 77559, tarBytes: 295424,
+    sha512: "jm+efl1BzNaCMLSd1gSApQjaXYbuiwUtJLVPA2JVEZqN1MluOlZLR2LVnWvokY9B6Di1uJKq4SGMS/rupr0kbg==",
+    files: [
+      { member: "package/dist/index.global.js", name: "tailwind.browser.js", size: 287414, sha256: "2d0753619d37bb4452761b874ffc6ae6429e9e051eb26f44c5ac83c7362fc7b1" },
+    ],
+  },
+  {
+    id: "bootstrap", label: "Bootstrap", version: "5.3.9", published: "2026-11-11",
+    purpose: "Ready-made buttons, forms, grids and dialogs. The .js file is needed only for the parts that open and close.",
+    licence: "MIT",
+    pkg: "bootstrap", repo: "https://github.com/twbs/bootstrap",
+    tarball: "https://registry.npmjs.org/bootstrap/-/bootstrap-5.3.9.tgz", tarSize: 1686773, tarBytes: 9820160,
+    sha512: "20cU0rcfw8WdxtVbmfU+xT2EjvVTw9Ror/h1Qvd7DXCujRg8OO9mdBCsmTHdJFf3BuadmBNJtgIuUXsBqSkk/w==",
+    files: [
+      { member: "package/dist/css/bootstrap.min.css", name: "bootstrap.min.css", size: 232360, sha256: "9caac977a0af0c2229abd397eee3345899c4020da2a1a0b711c1cc543fe3719d" },
+      { member: "package/dist/js/bootstrap.bundle.min.js", name: "bootstrap.bundle.min.js", size: 80669, sha256: "4ad2ad30a7df1fa0a615c4cfeb1aeffbe92019a8dff0262c99464acbd56dca5c" },
+    ],
+  },
+  {
+    id: "anime", label: "anime.js", version: "4.5.0", published: "2026-06-22",
+    purpose: "Animates elements, SVG and values on a timeline.",
+    licence: "MIT",
+    pkg: "animejs", repo: "https://github.com/juliangarnier/anime",
+    tarball: "https://registry.npmjs.org/animejs/-/animejs-4.5.0.tgz", tarSize: 514152, tarBytes: 2298368,
+    sha512: "NQimYX+lz8WaXonGS9zVVoviCIAjONeJayxacUditaivYLqyXgGjFKjuyl0aUUhFKm5MriX9ty1TGovNzoJQWA==",
+    files: [
+      { member: "package/dist/bundles/anime.umd.min.js", name: "anime.umd.min.js", size: 118043, sha256: "8d5b3a58a1f64023a04a4cedeef135a2263b18da04b35177ac13438a0bad033b" },
+    ],
+  },
+  {
+    id: "cytoscape", label: "Cytoscape.js", version: "3.35.0", published: "2026-11-10",
+    purpose: "Draws networks and flow diagrams of linked nodes, and lays them out.",
+    licence: "MIT",
+    pkg: "cytoscape", repo: "https://github.com/cytoscape/cytoscape.js",
+    tarball: "https://registry.npmjs.org/cytoscape/-/cytoscape-3.35.0.tgz", tarSize: 1406928, tarBytes: 5975040,
+    sha512: "sMvBIXiGMnhkCaWz2R06FwF/27MNlS+Tqvi17foO9UhnUg3XGZccKjxsvEqQFAQYMSSZmN5SxYzUYlQ0DOJJ3g==",
+    files: [
+      { member: "package/dist/cytoscape.min.js", name: "cytoscape.min.js", size: 442752, sha256: "71fa9ebec21a7ca2c40cff6aacc30d1f6464e363662ad4b2c197e1adc770cd94" },
+    ],
+  },
+  {
+    id: "preact", label: "Preact", version: "11.2.0", published: "2026-11-06",
+    purpose: "Components with no build step, as an ES module. preact-hooks.mjs imports \"preact\", so a page that uses it names preact.mjs in an import map.",
+    licence: "MIT",
+    pkg: "preact", repo: "https://github.com/preactjs/preact",
+    tarball: "https://registry.npmjs.org/preact/-/preact-11.2.0.tgz", tarSize: 171631, tarBytes: 695296,
+    sha512: "/HfHI/7N84e6GrWBJ3J280z3mLaRJiDcSvj/A+y/4AbLnND/1UlGHe1sR6oYuTGwId0nP7dqDU9OnLxMPZ7xBg==",
+    files: [
+      { member: "package/dist/preact.mjs", name: "preact.mjs", size: 11970, sha256: "bdcbd9abdf2c77c5c45326eab42191e949222d479d0d5f69467387a77040cb55" },
+      { member: "package/hooks/dist/hooks.mjs", name: "preact-hooks.mjs", size: 3628, sha256: "e862ab2973aa6455eaa0f77c5d832d2157d6be59a17c8ba546550a575b58c6b4" },
+    ],
+  },
+  {
+    id: "confetti", label: "canvas-confetti", version: "1.9.4", published: "2025-10-25",
+    purpose: "A confetti effect on a canvas.",
+    licence: "ISC",
+    pkg: "canvas-confetti", repo: "https://github.com/catdad/canvas-confetti",
+    tarball: "https://registry.npmjs.org/canvas-confetti/-/canvas-confetti-1.9.4.tgz", tarSize: 20212, tarBytes: 98304,
+    sha512: "yxQbJkAVrFXWNbTUjPqjF7G+g6pDotOUHGbkZq2NELZUMDpiJ85rIEazVb8GTaAptNW2miJAXbs1BtioA251Pw==",
+    files: [
+      { member: "package/dist/confetti.browser.js", name: "confetti.browser.js", size: 24914, sha256: "49f4bcbc56e7ceb5c3d25d13db1d0da965b6cd1c8a54a707bb055be0685b0a95" },
+    ],
+  },
+  {
+    id: "simple-statistics", label: "simple-statistics", version: "8.0.0", published: "2026-10-28",
+    purpose: "Descriptive statistics, regression and sampling for plain arrays of numbers.",
+    licence: "ISC",
+    pkg: "simple-statistics", repo: "https://github.com/simple-statistics/simple-statistics",
+    tarball: "https://registry.npmjs.org/simple-statistics/-/simple-statistics-8.0.0.tgz", tarSize: 350687, tarBytes: 1570816,
+    sha512: "LiiSF7yROeA/ppntYUT4u1BiSgRPyDktmuNXX6fWFGKMgD69BM7lTwfA8IYProO9BBXlNJNxtm++dIYdrO09Uw==",
+    files: [
+      { member: "package/dist/simple-statistics.min.js", name: "simple-statistics.min.js", size: 28923, sha256: "12ab8ccc137efbbd02b12e8a55ea6434ce8d2ad8b467de476058c0abc0c043a3" },
     ],
   },
 ];
