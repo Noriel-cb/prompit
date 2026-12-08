@@ -19412,7 +19412,11 @@ Deno.test("loop v11.99: a command in PROMPIT's own notation is answered as malfo
   assert(malformedSeen >= 8 && malformedSeen < cases.length, `VALIDITY: both kinds are in the cases (${malformedSeen} malformed)`);
   assertEquals(phrase("read", "notes.txt\n")?.target, "notes.txt", "a read with its path on the next line is labelled with it");
   // Chat mode says so for a file block, rather than dropping it.
-  assert(serverSource().includes("for (const m of plan.malformed) if (/^(file|continue) /.test(m)) emit({ event: \"NOTICE\", payload: `NOT written — ${redactSecrets(m)}` });"), "Chat mode reports a malformed file block");
+  // Re-aimed next version ("Pep: Patch, move, copy and delete", Local's check of 8 December 2026): said through the reply's
+  // `tell`, a NOTICE sent after the reply's cards.
+  const src1199 = serverSource();
+  assert(src1199.includes("for (const m of plan.malformed) if (/^(file|continue) /.test(m)) tell(`NOT written — ${redactSecrets(m)}`);") &&
+    src1199.includes("for (const payload of told) emit({ event: \"NOTICE\", payload });"), "Chat mode reports a malformed file block");
 });
 
 Deno.test("loop v11.99: the handoff asks with a work step's thinking, marks the last result as reference, and records a reply it could not parse", async () => {
@@ -36739,7 +36743,7 @@ Deno.test("support v12.47: the wall stands in every model's write path, as a bou
   assert(src.includes("const scope = chatWriteScope(project, prompt);") &&
     // Re-aimed next version (GIF): and, after the hold, a request naming a GIF while the courier is too old to know one.
     // Re-aimed (files out, review A-F2, merged with GIF): and, after the hold, a request naming a file (or a GIF) while the courier is too old to know one.
-    src.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "and Pep's write");
+    src.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n              const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n              ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "and Pep's write");
 });
 
 Deno.test("pep v12.69: support knowledge is walled from a Pep write too; allow-write opens it; an ordinary support/ stays a folder", () => {
@@ -55921,7 +55925,7 @@ Deno.test("run v12.73: labelledHold holds only a file that is there and may be r
     // passed again for where a path really is.
     // Re-aimed next version (GIF): and, after the hold, a request naming a GIF while the courier is too old to know one.
     // Re-aimed (files out, review A-F2, merged with GIF): and, after the hold, a request naming a file (or a GIF) while the courier is too old to know one.
-    run.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n            const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n            ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "Pep: the support wall, the issue desk's wall, then the hold (labelledHold, noting what it held)");
+    run.includes("const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);\n              const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)\n              ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);"), "Pep: the support wall, the issue desk's wall, then the hold (labelledHold, noting what it held)");
   // Re-aimed next version ("Pep: Patch, move, copy and delete"): through pepWritePlan, writePepFiles' checks in their order, and
   // then the confined writer (or, in a folder it cannot take, writePepFiles' own in-process write).
   assert(run.includes("const pepFiles = [...plan.labelledFiles.map((l) => ({ rel: l.rel, content: l.content, label: l.label })), ...plan.files];") &&
@@ -87715,6 +87719,57 @@ Deno.test({
       const r2 = await peRun(project, "second", "Fine.");
       const sent = r2.sent(0).filter((m) => m.role === "user");
       assert(sent[sent.length - 1].content.startsWith("[PROMPIT: from your last reply, NOT applied: patch a.js (quoted lines not found exactly once).]\n\nsecond"), sent[sent.length - 1].content);
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (live cards, Local's check of 8 December 2026): a reply's cards are told before PROMPIT's NOTICEs about it, so the page draws a refused file or delete as refused live, as the saved card and the NOTICE say",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "p.txt"), "p\n");
+      peRules(root, "deny-write: no.txt");
+      const r = await peRun(project, "mixed", "Here.\n```file:no.txt\nx\n```\n```file:ok.txt\ny\n```\n" + peDel("missing.txt") + pePatch("p.txt", "p", "q"));
+      assertEquals(peOR(r).map((c) => c[0]), ["refused", "done", "refused", "done"], JSON.stringify(r.outcomes));
+      const kinds = r.events.map((e) => e.event);
+      const outAt = kinds.indexOf("ACTION_OUTCOMES");
+      const notices = r.events.map((e, k) => e.event === "NOTICE" && /^(Written to disk|NOT written|NOT applied)/.test(String(e.payload)) ? k : -1).filter((k) => k >= 0);
+      assertEquals(notices.length, 3, "VALIDITY: written, not written, not applied: " + r.notices.join(" | "));
+      assert(outAt >= 0 && notices.every((k) => k > outAt), "the cards first, then the NOTICEs: " + kinds.join(","));
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep edits (live cards, page, REAL needs Chrome): the real events of a reply with a refused whole file and a refused delete draw the same cards live as a reload draws",
+  sanitizeResources: false, sanitizeOps: false,
+  ignore: !renderBrowserPath(),
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "t.txt"), "t\n");
+      peRules(root, "deny-write: no.txt");
+      const r = await peRun(project, "mixed", "Here.\n```file:no.txt\nx\n```\n```file:ok.txt\ny\n```\n" + peDel("missing.txt"));
+      const events = r.events.filter((e) => e.event !== "__request");
+      const saved = PE_CHATS.chatForPage(loadChat(project));
+      const page = await chatPageRun(`
+       async function body() {
+        var EVENTS = ${JSON.stringify(events)}, SAVED = ${JSON.stringify(saved)};
+        function cards() { return [].slice.call(document.querySelectorAll("#stream .actgrpsum")).map(function (x) { return x.textContent; }); }
+        setup({ alpha: [], keep: 50 });
+        ask("mixed");
+        EVENTS.forEach(function (e) { route(Object.assign({}, e, { tab_id: "tA" })); });
+        var a = AT().messages.filter(function (m) { return m.role === "assistant"; });
+        OUT.live = { acts: a.length ? a[a.length - 1].acts || null : null, cards: cards() };
+        setup({ alpha: SAVED, keep: 50 });
+        OUT.reload = { cards: cards() };
+       }
+      `);
+      assertEquals(page.errors, []);
+      const live = page.live as { acts: unknown; cards: string[] }, reload = page.reload as { cards: string[] };
+      assertEquals(live.acts, [r.outcomes[0]], "the live reply holds the outcomes told");
+      assertEquals(live.cards, reload.cards, "live as a reload draws");
+      assert(/refused/.test(live.cards.join(" ")) && !/3 written|deleted/.test(live.cards.join(" ")), JSON.stringify(live.cards));
     });
   },
 });
