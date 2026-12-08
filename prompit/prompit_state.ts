@@ -171,6 +171,10 @@ export interface SamplingPrefs {
    *  pass, 0 to LOOP_MAX_REVIEW_ROUNDS; 0 by default (CRITICAL_PASSES_DEFAULT; 2 before 8 December 2026). Never sent to the engine: the run passes it to the loop
    *  (prompit_run.ts, criticalPassCap). */
   critical_passes?: number;
+  /** Next version, PEP COMPACT AT: how full Pep's context gets before its older turns are summarised, as a share of the
+   *  context (50, 60, 70, 80 or 90), or 0 for Auto (when the chat no longer fits). Never sent to the engine: Pep reads it
+   *  (prompit_run.ts, pepCompactPoint). Pump and Props do not use it. */
+  pep_compact_at?: number;
   /** Step 5 SAMPLING AUTO: use the loaded model file's recommended temperature, top-p, top-k and min-p (its
    *  `general.sampling.*`) for each one the file carries, in place of the dials. ON by default; absent reads as ON.
    *  A Prop profile's own sampling never uses it (prompit_run.ts). */

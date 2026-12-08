@@ -456,7 +456,8 @@ async function openChat(r) {
     const res = await post("/api/chat/sessions/open", { project: t.name, id: r.id });
     if (!res.ok || res.data.error) { prompitAlert("Could not open that chat: " + (res.data.error || res.status)); return; }
     const msgs = res.data.messages || [];
-    t.messages = msgs.map((m) => ({ role: m.role, content: m.content, ts: m.ts || 0, ...(m.role === "assistant" && Array.isArray(m.parts) ? { parts: m.parts } : {}), ...(m.role === "assistant" && Array.isArray(m.acts) ? { acts: m.acts } : {}), ...(m.role === "assistant" && typeof m.think === "string" ? { think: m.think } : {}) }));
+    // A compaction note keeps its record, as loadChat keeps it (next version, PEP COMPACT AT).
+    t.messages = msgs.map((m) => ({ role: m.role, content: m.content, ts: m.ts || 0, ...(m.role === "assistant" && Array.isArray(m.parts) ? { parts: m.parts } : {}), ...(m.role === "assistant" && Array.isArray(m.acts) ? { acts: m.acts } : {}), ...(m.role === "assistant" && typeof m.think === "string" ? { think: m.think } : {}), ...(pepCompactOf(m) ? { compact: pepCompactOf(m) } : {}) }));
     t.streamIdx = -1; t.chatTrimmed = chatFull(t);   // next version: read back at the cap, older ones may have gone
     chatFresh(t);   // next version: a chat loaded afresh, its keys from 0 and the old chat's forgotten
     const u = res.data.usage || { in: 0, out: 0, think: 0 };

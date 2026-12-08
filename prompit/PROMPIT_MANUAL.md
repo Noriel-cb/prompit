@@ -3866,6 +3866,22 @@ Prop with no profile, use the ENGINE one. It applies from the next message (a pr
 the Prop's next task), and the audit's `budget` line ends with `critical passes up to N`, the
 number that run was given.
 
+**PEP COMPACT AT** (next version, in the ENGINE popover right after CRITICAL PASSES, one
+setting for every project) sets how full Pep's context gets before its older turns are
+summarised: **Auto**, the default, or 90, 80, 70, 60 or 50% of the context. At that point
+PROMPIT sends one extra request: the older turns exactly as they were last sent, and one ask
+for a short summary (its reply is capped at 1,024 tokens, or an eighth of the context when that
+is less). The summary is only text: a file block in it is never written. From then on the
+summary and the newest turns (about half the point) are sent; when the chat fills again, the
+next summary covers the earlier one too. The chat on screen and on disk is never changed: the
+summary is saved as its own folded card, **Compacted: N earlier turn(s)**, placed where the
+kept turns start, and shown there again after a reload. Secrets are redacted from it, and a
+summary that names a file on the canary list is thrown away. If the summary fails (the engine
+failed, the reply was empty, the reply was cut off, it named a file on the canary list, or the
+request would not fit the context), PROMPIT drops the oldest turns as before and says so in a
+NOTICE. Pump and Props are not affected; they use HANDOFF AT. With a cloud provider it always
+works as Auto. It applies from the next message.
+
 **Opened from disk** (v12.4). A page that works in the Preview can still fail when you
 double-click it: Chrome treats a `file://` page as having no origin, and refuses its module
 scripts (`<script type="module">` and every `import`), its `fetch()` and XMLHttpRequest, its
@@ -5133,7 +5149,7 @@ a moment after the window is drawn. Anything you change in that moment is kept: 
 the rail (PROJECTS stays on, not the panel you used last time), the inspector tab, split view,
 folding the inspector or the Pump card, hiding the budget boxes, panel widths, the theme,
 Promport, the preview width, and the SAMPLING boxes (temp, top-p, top-k, presence penalty,
-DRY, THINKING, AUTO, MAX REPLY, WRITE RESERVE, PLAN STEP THINKING, SHOW RENDERS, CRITICAL PASSES). What you
+DRY, THINKING, AUTO, MAX REPLY, WRITE RESERVE, PLAN STEP THINKING, SHOW RENDERS, CRITICAL PASSES, PEP COMPACT AT). What you
 changed is saved as usual; everything you did not touch comes back as it was. The MODE switch
 too: a mode pressed before your open folders are listed stays on, and the first folder shown is
 picked as a press of the switch picks it (the one you used last if that mode lists it, else the
@@ -5689,6 +5705,12 @@ whole.
   this chat are not shown, they no longer fit. Files written in them: …]`, and the
   transcript says how many turns were not sent. Changing CTX can move where the cut falls,
   once.
+- **Or they are summarised (next version).** When PEP COMPACT AT is reached (with **Auto**,
+  when the chat no longer fits), the model first writes a summary of the older turns, and the
+  first turn sent opens with it: `[PROMPIT: the <n> earlier turn(s) of this chat are
+  summarised here ...]`, the files written in them named by PROMPIT itself. The newest turns
+  are sent as before. The summary is a folded **Compacted** card in the chat. If it cannot be
+  made, the turns are dropped as above, with a NOTICE that says why.
 
 **In the PROMPIT Chats folder, paths are relative to that chat's own subfolder** (§5), and
 a path that tries to climb out of it is refused with the same message an escape from a
@@ -6187,7 +6209,7 @@ effect.
 line); **LOADING AND MEMORY** (DECODING, FLASH-ATTN, KV QUANT, MMAP, VISION, and Pro-Strata's
 EXPERT SKIP, CACHE BIAS, VRAM RESERVE and RAM CACHE); **SAMPLING** (AUTO, TEMP, TOP-P, TOP-K,
 PRESENCE, DRY), "next message"; and **HOW PROMPIT WORKS WITH IT** (WRITE RESERVE, PLAN STEP
-THINKING, SHOW RENDERS, CRITICAL PASSES), "next message". The first two groups' headers show a yellow
+THINKING, SHOW RENDERS, CRITICAL PASSES, PEP COMPACT AT), "next message". The first two groups' headers show a yellow
 "restart to apply" only while the engine runs and a setting in that group differs from what
 the engine was started with: change CTX and MODEL AND SIZE says it; change KV QUANT and
 LOADING AND MEMORY says it. START or RESTART clears it, and so do STOP and putting the
@@ -6198,7 +6220,7 @@ one is saved until the next start, since PROMPIT does not know what the running 
 started with for them; a reload forgets that mark. A START or RESTART that went through also
 clears the "last request was allowed ..." line under MAX REPLY, which described the engine
 run that ended. The last group is folded until you open it, and PROMPIT keeps your choice;
-while folded, its header names any of the four that is not at its default (0 for each). **RESTART** and
+while folded, its header names any of the five that is not at its default (Auto for PEP COMPACT AT, else 0). **RESTART** and
 **START** are on the title row at the top right, with `changed, restart to apply` just left
 of them while either group's words show. **Engine paths** (the same button) is on that row too,
 just left of the words and RESTART, so the order is Engine paths, the words, RESTART, START; in

@@ -48,6 +48,10 @@ let vllmUnsentSaidGen = -1;
  *  the conversation (stepFigures) instead of a note sent and then dropped, which broke the engine's prompt cache. */
 export function requestBudget(
   systemContent: string, messages: ChatMsg[], isLocal: boolean, loopMode: boolean, samp: SamplingPrefs, mode: ThinkMode,
+  /** Next version, PEP COMPACT AT: a lower cap for this one reply, in tokens (the summary's, pepSummaryCap); 0, and every
+   *  caller that passes none, is the cap as before. Never raises the cap, and a reply that has no room ("floor") keeps
+   *  its verdict. */
+  capAt = 0,
 ): { promptChars: number; budget: ReturnType<typeof replyBudget>; thinkBudget: number; think: { budget: number; note: string } | null } {
   // Ask for a reply that actually FITS. Requesting a flat 8192 tokens on a
   // 16k context with a large system prompt made llama.cpp clip the answer
@@ -60,7 +64,8 @@ export function requestBudget(
   // Next version: kept reasoning (KEEP THINKING) is sent, so it is counted. So are a Pep turn's kept budget figures, with
   // the four characters that go around them (withKeptFigures); a request with none is counted as before.
   const promptChars = systemContent.length + messages.reduce((n, m) => n + m.content.length + (m.reasoning?.length ?? 0) + keptFiguresChars(m), 0) + images * IMAGE_PROMPT_TOKENS * CHARS_PER_TOKEN;
-  const budget = replyBudget(promptChars, isLocal);
+  const sized = replyBudget(promptChars, isLocal);
+  const budget = capAt > 0 && sized.limitedBy !== "floor" && sized.cap > capAt ? { ...sized, cap: capAt } : sized;
   const replyCap = budget.cap;
   // Thinking is capped so that an answer always fits, and the model is TOLD
   // what it has. Local only: a cloud provider has its own reasoning controls
@@ -113,7 +118,7 @@ export function makeStreamModel(
   /** Next version: the folder this run is for ("" for none), so a vLLM request carries that folder's cache salt. */
   project = "",
 ) {
-  return async function* (messages: ChatMsg[], stepSignal?: AbortSignal, mode: ThinkMode = "full", opts?: { figuresKept?: boolean }): AsyncGenerator<Delta> {
+  return async function* (messages: ChatMsg[], stepSignal?: AbortSignal, mode: ThinkMode = "full", opts?: { figuresKept?: boolean; replyCapAt?: number }): AsyncGenerator<Delta> {
     box.reason = "";
     box.usage = undefined;
     box.timings = undefined;
@@ -128,7 +133,7 @@ export function makeStreamModel(
     box.usageRunning = false;
     box.liveOut = undefined; box.liveOutAt = undefined; box.liveFirst = undefined;
     box.vllmMetrics = undefined;
-    const { promptChars, budget, thinkBudget, think: sized } = requestBudget(systemContent, messages, isLocal, loopMode, samp, mode);
+    const { promptChars, budget, thinkBudget, think: sized } = requestBudget(systemContent, messages, isLocal, loopMode, samp, mode, opts?.replyCapAt ?? 0);
     const replyCap = budget.cap;
     box.replyCap = replyCap;
     box.replyLimit = budget.limitedBy;

@@ -143,7 +143,9 @@ async function loadChat(t) {
     // And what became of each block (next version), drawn on its card as it was live.
     // And its reasoning (next version), read back by the server from thinking.log for the page alone: one folded THINKING
     // card per reply, as a finished reply shows in the same tab.
-    t.messages = r.data.messages.map((m) => ({ role: m.role, content: m.content, ts: m.ts, ...(m.role === "assistant" && Array.isArray(m.parts) ? { parts: m.parts } : {}), ...(m.role === "assistant" && Array.isArray(m.acts) ? { acts: m.acts } : {}), ...(m.role === "assistant" && typeof m.think === "string" ? { think: m.think } : {}) }));
+    // And a compaction note's record (next version, PEP COMPACT AT), only when sound (pepCompactOf): without it a reload drew
+    // the note as one of PROMPIT's plain notes, with no summary to open.
+    t.messages = r.data.messages.map((m) => ({ role: m.role, content: m.content, ts: m.ts, ...(m.role === "assistant" && Array.isArray(m.parts) ? { parts: m.parts } : {}), ...(m.role === "assistant" && Array.isArray(m.acts) ? { acts: m.acts } : {}), ...(m.role === "assistant" && typeof m.think === "string" ? { think: m.think } : {}), ...(pepCompactOf(m) ? { compact: pepCompactOf(m) } : {}) }));
     t.streamIdx = -1; t.chatTrimmed = chatFull(t);   // next version: read back at the cap, older ones may have gone
     chatFresh(t);   // next version: a chat loaded afresh, its keys from 0 and the old chat's forgotten
     if (t === AT()) { renderChat(); updateCounters(); }

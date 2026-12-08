@@ -57,6 +57,35 @@ export interface ChatMsg {
    *  A user turn only. Stored with the turn, kept only in STEP_FIGURES_SHAPE wherever it is read back, never shown
    *  (chatForPage). */
   figures?: string;
+  /** Next version, PEP COMPACT AT: on a note only, the summary the model wrote of the turns before it, how many turns it
+   *  stands for and the files PROMPIT's record says were written in them (prompit_pep.ts, pepCompactPlan). The note's
+   *  place in the chat marks the cut. Never sent as a turn; Pep's copy opens its first turn after it with it. */
+  compact?: ChatCompact;
+}
+
+/** Next version, PEP COMPACT AT: one compaction's record, kept on its note (ChatMsg.compact). */
+export interface ChatCompact { summary: string; turns: number; files: string[] }
+/** The longest summary a note keeps, in characters. */
+export const CHAT_COMPACT_MAX_CHARS = 16_000;
+/** The most file names a note keeps. */
+export const CHAT_COMPACT_MAX_FILES = 1_000;
+/** A stored compaction record, or undefined when it is not one (next version). Data read back from disk: a summary that
+ *  is not empty and within its cap, a whole number of turns from 1, and a list of file names. */
+export function cleanCompact(raw: unknown): ChatCompact | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const o = raw as Record<string, unknown>;
+  const { summary, turns, files } = o;
+  if (typeof summary !== "string" || !summary.trim() || summary.length > CHAT_COMPACT_MAX_CHARS) return undefined;
+  if (typeof turns !== "number" || !Number.isSafeInteger(turns) || turns < 1) return undefined;
+  if (!Array.isArray(files) || files.length > CHAT_COMPACT_MAX_FILES || !files.every((f) => typeof f === "string" && f.length > 0 && f.length <= 4096)) return undefined;
+  return { summary, turns, files: files.slice() as string[] };
+}
+/** A message with its compaction record kept only when sound, and only on a note (next version). */
+function withCleanCompact(m: ChatMsg): ChatMsg {
+  if (m.compact === undefined) return m;
+  const compact = m.role === "note" ? cleanCompact(m.compact) : undefined;
+  const { compact: _drop, ...rest } = m;
+  return compact ? { ...rest, compact } : rest;
 }
 
 /** Next version: exactly what stepFigures (prompit_request.ts) writes, and nothing else. Kept here, below the request
@@ -462,7 +491,9 @@ export function loadChat(project: string): ChatMsg[] {
       // And the outcomes, against the reply offsets just kept (next version).
       .map(withCleanActs)
       // And a turn's budget figures, only in the shape PROMPIT writes, only on a user turn (next version).
-      .map(withCleanFigures);
+      .map(withCleanFigures)
+      // And a note's compaction record, only when sound (next version, PEP COMPACT AT).
+      .map(withCleanCompact);
   } catch (e) { return unreadable(redactSecrets(String(e)).slice(0, 160)); }
 }
 
@@ -545,7 +576,11 @@ export function normalizeTranscript(messages: ChatMsg[], budget = chatBudgetChar
 export function redactedMessage(m: ChatMsg): ChatMsg {
   // v12.112 (review of PR #83): the outcomes kept are redacted again too, as the content is, on every save.
   const r = redactedContentOf(m);
-  return r.acts ? { ...r, acts: r.acts.map((l) => recleanActOutcomes(l, redactSecrets)) } : r;
+  const a = r.acts ? { ...r, acts: r.acts.map((l) => recleanActOutcomes(l, redactSecrets)) } : r;
+  // Next version, PEP COMPACT AT: a note's summary and file names are redacted again too, on every save.
+  if (a.compact === undefined) return a;
+  const c = withCleanCompact(a);
+  return c.compact ? { ...c, compact: { ...c.compact, summary: redactSecrets(c.compact.summary), files: c.compact.files.map((f) => redactSecrets(f)) } } : c;
 }
 function redactedContentOf(m: ChatMsg): ChatMsg {
   const content = redactSecrets(m.content);

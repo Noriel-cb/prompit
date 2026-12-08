@@ -653,6 +653,26 @@ function route(m) {
     case "NOTICE":
       sysLine(t, m.payload || "", false);
       break;
+    case "PEP_COMPACTED": {
+      // Next version, PEP COMPACT AT: the note of a compaction, put where the saved chat has it: right before the
+      // operator's message `back` messages from the newest (1 is the one being answered). Not found on screen (older
+      // messages left): nothing is drawn now, and a reload draws it from the saved chat.
+      const p = m.payload || {};
+      const note = { role: "note", content: String((p.note && p.note.content) || ""), ts: Number(p.note && p.note.ts) || Date.now(), compact: p.note && p.note.compact };
+      const back = Number(p.back);
+      if (!pepCompactOf(note) || !note.content || !Number.isSafeInteger(back) || back < 1) break;
+      let at = -1;
+      for (let i = t.messages.length - 1, n = 0; i >= 0; i--) if (t.messages[i].role === "user" && ++n === back) { at = i; break; }
+      if (at < 0) break;
+      const seq = msgSeq(t, at);
+      t.messages.splice(at, 0, note);
+      if (t.streamIdx >= at) t.streamIdx++;
+      // Every remembered key of a message from there on moves with it.
+      moveKeys(t, (k) => k >= seq ? k + 1 : k);
+      trimChat(t);
+      if (active) renderChat(); else t.hasActivity = true;
+      break;
+    }
     case "THINK_RETAG": {
       // The engine streamed reasoning with no OPENING tag — the chat template
       // had opened the block in the prompt — so it reached the screen as the

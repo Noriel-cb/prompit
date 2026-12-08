@@ -390,6 +390,8 @@ async function init() {
       put("renderview", st.data.sampling.auto_view_render ? "1" : "0");
       // CRITICAL PASSES, absent from a state file written before it: 0, like the server (opt-in since 8 December 2026).
       put("critpass", String(st.data.sampling.critical_passes ?? 0));
+      // Next version: PEP COMPACT AT, absent from a state file written before it: Auto (0), like the server. `??`, never `||`.
+      put("pepcompact", String(st.data.sampling.pep_compact_at ?? 0));
       // Step 5: absent from a state file written before SAMPLING AUTO: on, like the server.
       if (!moved.includes("auto")) samplingAuto = st.data.sampling.sampling_auto !== false;
       applySamplingAuto();

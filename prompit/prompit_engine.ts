@@ -327,6 +327,8 @@ export const SAMPLING_DEFAULTS: Readonly<SamplingPrefs> = Object.freeze({
   sampling_auto: true,
   // CRITICAL PASSES: 0, opt-in (the operator, 8 December 2026; CRITICAL_PASSES_DEFAULT). It was 2 before.
   critical_passes: CRITICAL_PASSES_DEFAULT,
+  // Next version: PEP COMPACT AT, Auto.
+  pep_compact_at: 0,
   max_tokens: DEFAULT_LOCAL_REPLY_TOKENS,
 } as SamplingPrefs);
 
