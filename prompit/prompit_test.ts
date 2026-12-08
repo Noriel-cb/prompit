@@ -85046,6 +85046,50 @@ Deno.test({
 });
 
 Deno.test({
+  name: "videos (hub review, 8 December 2026): a held video reply waits when approval is ticked again before its task ends; a ticket is never written for a request changed after its check; through an older courier a /video answer and a held reply wait, are counted as waiting and paged",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const heldAlerts = (P: string) => readAlerts(5000).filter((l) => l.kind === "outbox-held" && l.project === P).map((l) => l.detail);
+    // Approval ticked again while the task worked: released, unticketed, waiting, and the record says why.
+    await withVideoRule(vidRuleConn(true), async ({ project, root, courier }) => {
+      Deno.mkdirSync(joinPath(root, "clips"), { recursive: true });
+      Deno.writeFileSync(joinPath(root, "clips/walk.webm"), webm1285(4000));
+      assert(OBWOUT.holdOutboxRequest(project, 9, "late.json", vidRuleReq("clips/walk.webm")).ok, "VALIDITY: held under the rule");
+      mutateState((m) => { m.connectors = vidRuleConn(false)(project); });
+      assertEquals(await OBWRUN.finishHeldOutbox(project, 9, "done_unverified"), { held: 1, released: 1, kept: 0 });
+      assertEquals(OBWIMG.hasVideoTicket(courier, project, "late.json", Deno.readFileSync(joinPath(root, "outbox/late.json"))), false, "no ticket");
+      assert(rw1Audit(auditOf1253(project), "outbox-video-waits").includes("late.json: its video clips/walk.webm waits in OUTBOX for approval: its reply does not go by your rule any more"), auditOf1253(project).slice(-600));
+      // A request changed in outbox/ after it was checked gets no ticket.
+      const v = { rel: "clips/walk.webm", bytes: webm1285(4000), sha256: sha256HexBytes(webm1285(4000)) };
+      mutateState((m) => { m.connectors = vidRuleConn(true)(project); });
+      Deno.writeTextFileSync(joinPath(root, "outbox/c.json"), vidRuleReq("clips/other.webm"));
+      assertEquals(OBWRUN.videoTicketFor(project, root, "c.json", vidRuleReq("clips/walk.webm"), v), "the request in outbox/ is not the one that was just checked");
+      assertEquals(OBWIMG.hasVideoTicket(courier, project, "c.json", Deno.readFileSync(joinPath(root, "outbox/c.json"))), false, "none for what is there");
+      assertEquals(OBWIMG.hasVideoTicket(courier, project, "c.json", new TextEncoder().encode(vidRuleReq("clips/walk.webm"))), false, "none for what was checked");
+      Deno.writeTextFileSync(joinPath(root, "outbox/c.json"), vidRuleReq("clips/walk.webm"));
+      assertEquals(OBWRUN.videoTicketFor(project, root, "c.json", vidRuleReq("clips/walk.webm"), v), null, "VALIDITY: the same request is ticketed");
+    });
+    // Through a courier from before video tickets, under the rule: nothing is ticketed, so it waits, and says so.
+    await withVideoRule(vidRuleConn(true), async ({ project, root, courier }) => {
+      Deno.mkdirSync(joinPath(root, "videos"), { recursive: true });
+      Deno.writeFileSync(joinPath(root, "videos/task-7.webm"), webm1285(7000));
+      const said: string[] = [];
+      assertEquals(await OBWRUN.videoTaskReply(project, root, 7, { via: "telegram", to: "telegram", id: "2001" }, "videos/task-7.webm", { writeRefusal: () => null }, () => {}, (l) => said.push(l)), "approval");
+      assert(said.includes("● the answer is in outbox/video-7.json; it waits for your approval in OUTBOX"), said.join(" | "));
+      assertEquals(OBWIMG.hasVideoTicket(courier, project, "video-7.json", Deno.readFileSync(joinPath(root, "outbox/video-7.json"))), false);
+      // A held reply with a video at a good end: counted as waiting, and paged.
+      Deno.mkdirSync(joinPath(root, "clips"), { recursive: true });
+      Deno.writeFileSync(joinPath(root, "clips/walk.webm"), webm1285(4000));
+      assert(OBWOUT.holdOutboxRequest(project, 5, "w.json", vidRuleReq("clips/walk.webm")).ok);
+      const tally = { auto: 0, waiting: 0 };
+      assertEquals(await OBWRUN.finishHeldOutbox(project, 5, "done_verified", 0, 0, tally), { held: 1, released: 1, kept: 0 });
+      assertEquals(tally, { auto: 0, waiting: 1 }, "it waits, so it is not counted as going");
+      assert(heldAlerts(project).includes("task #5: 1 reply(ies) with a video wait in OUTBOX for your approval, not sent"), heldAlerts(project).join(" | "));
+    }, false);
+  },
+});
+
+Deno.test({
   name: "outbox read wall: in a run, when the reader cannot start, a request's video could not be read: nothing is charged and nothing was hashed in PROMPIT's process",
   sanitizeResources: false, sanitizeOps: false,
   fn: async () => {

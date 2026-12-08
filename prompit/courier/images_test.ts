@@ -1915,6 +1915,64 @@ Deno.test("email (8 December 2026): with approval off and Email's Videos on, a P
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });
 
+Deno.test("hub review (8 December 2026): with nine videos sent today, two by rule in one pass: one goes, the other waits, through Telegram, Discord and Email alike", async () => {
+  const dir = tmp();
+  try {
+    const clip = webm(6000), sha = await frozenClip(dir, clip);
+    const pending = async (outbox: string, project: string, req: Record<string, unknown>) => {
+      Deno.mkdirSync(outbox, { recursive: true });
+      for (const n of ["v1.json", "v2.json"]) {
+        const raw = te.encode(JSON.stringify({ ...req, text: n, body: n }));
+        Deno.writeFileSync(`${outbox}/${n}`, raw);
+        await vidTicket(dir, project, n, raw, sha, clip.length);
+      }
+    };
+    const waiting = (outbox: string) => ["v1.json", "v2.json"].filter((n) => exists(`${outbox}/${n}`)).length;
+    for (const today of [VIDEOS_PER_DAY - 1, 0]) {
+      const want = today ? 1 : 2;   // VALIDITY (0 today): both go, so the second waits above only for the count
+      // Telegram.
+      const tout = dir + "pip/outbox";
+      await pending(tout, "pip", { kind: "telegram", video: "clips/walk.webm" });
+      const st0 = (await telegramPass(dir, tgSettings(dir, {}), TG, undefined, TNOW, tg([]).call, all, { upload: tgUploads().upload })).state;
+      const u = tgUploads();
+      const r = await telegramPass(dir, tgSettings(dir, { videos: true, auto_send: true }), TG, { ...st0, videos: today }, TNOW, tg([]).call, all, { upload: u.upload });
+      assertEquals([u.calls.length, r.state.videos, waiting(tout)], [want, today + want, 2 - want], "Telegram, " + today + " today");
+      Deno.removeSync(tout, { recursive: true });
+      // Discord.
+      const dout = dir + "proj/outbox", droute = { project: "proj", outbox: dout, allow: ["team", "me"] };
+      const day0 = (await deliverDiscord(droute, connFile({ videos: true }), { team: HOOK, me: HOOK }, freshDiscordDay(), now, noPost, undefined, { dir, upload: uploads().upload })).day;   // today's, with nothing to send
+      await pending(dout, "proj", { kind: "message", to: "me", video: "clips/walk.webm" });
+      const du = uploads();
+      const dr = await deliverDiscord(droute, connFile({ videos: true }), { team: HOOK, me: HOOK }, { ...day0, videos: today }, now, noPost, undefined, { dir, upload: du.upload });
+      assertEquals([du.calls.length, dr.day.videos, waiting(dout)], [want, today + want, 2 - want], "Discord, " + today + " today");
+      Deno.removeSync(dout, { recursive: true });
+      // Email.
+      const es0 = (await emailPass(dir, emSettings(dir, {}), PASS, placed({ pass_n: 1 }), TNOW, NOLEGACY, mailbox([]).io, all, {})).state;   // today's, with nothing to send
+      await pending(tout, "pip", { kind: "email", subject: "s", video: "clips/walk.webm" });
+      const box = mailbox([]);
+      const er = await emailPass(dir, emSettings(dir, { auto_send: true, videos: true }), PASS, { ...es0, videos: today }, TNOW, NOLEGACY, box.io, all, {});
+      assertEquals([box.sent.length, er.state.videos, waiting(tout)], [want, today + want, 2 - want], "Email, " + today + " today");
+      Deno.removeSync(tout, { recursive: true });
+    }
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("hub review (8 December 2026): ruledVideo never takes a ticket that is a link, whatever it points to", async () => {
+  const dir = tmp();
+  try {
+    const clip = webm(5000), sha = await frozenClip(dir, clip);
+    const o = { kind: "telegram", text: "the walk", video: "clips/walk.webm" }, raw = te.encode(JSON.stringify(o));
+    const tpath = await vidTicket(dir, "pip", "a.json", raw, sha, clip.length);
+    const ask = () => ruledVideo(dir, true, "pip", "a.json", raw, o, TELEGRAM_VIDEO_MAX_BYTES, "Telegram", 0);
+    assert(await ask() !== null, "VALIDITY: the ticket as PROMPIT writes it is taken");
+    const elsewhere = `${dir}elsewhere-ticket.json`;
+    Deno.renameSync(tpath, elsewhere);
+    let linked = false;
+    try { Deno.symlinkSync(elsewhere, tpath); linked = true; } catch { /* Windows without the privilege to make a link */ }
+    if (linked) assertEquals(await ask(), null, "a link to exactly that ticket is not taken");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
 Deno.test("email v12.85: a hand-written mail route never sends a request that names a video, approved or on its auto-approve list", async () => {
   assert(/carries a video/.test((parseApproved(emApproved({ to: ["a@b.co"], video: "x.webm" })) as { error: string }).error));
   assert(/carries a video/.test((parseApproved(emApproved({ to: ["a@b.co"], video_sha256: "0".repeat(64) })) as { error: string }).error));
