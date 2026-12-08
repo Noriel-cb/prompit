@@ -65982,6 +65982,57 @@ Deno.test("switches: the four explainers that named a box name the switch; every
   assert(html.includes("Tick <b>Read replies aloud</b>") && html.includes("Off until you tick it.") && html.includes("configured and enabled for Pump and Prop"), "the other tick words are kept");
 });
 
+/* --- Prop: Explain self-scheduling ---------------------------------------------------------------------------------------
+ *
+ * SELF-SCHEDULING had a switch and no explainer. It gets a "?" beside its title, built exactly as QUICK ANSWERS builds its own
+ * (.hw, button.q, toggleHelp, .pop), with the approved words; nothing else in the section changes. */
+
+/** The section as it was before the explainer, byte for byte (main 5b64f7e). */
+const SELFSCHED_SECTION_BEFORE = `<!-- Prop: Set a reminder when asked. SELF-SCHEDULING, per Prop, off until ticked. -->
+            <div class="btl-sec">
+              <div class="btl-sechd">SELF-SCHEDULING</div>
+              <div class="btl-secb">
+                <input id="butler-selfsched" type="checkbox" class="cw-switch" role="switch" aria-label="Self-scheduling" onchange="savePropSelfSched().catch(oops)">
+              </div>
+            </div>`;
+
+/** The explainer, exactly as approved. */
+const SELFSCHED_HELP = `
+                <span class="hw"><button class="q" onclick="toggleHelp(event)" title="What self-scheduling is">?</button><span class="pop">
+                  <h4>SELF-SCHEDULING</h4>
+                  <p>Lets this Prop set reminders and ask for scheduled tasks when someone tells it to.</p>
+                  <p>A reminder goes back to the chat it was asked in, at the time asked, once or daily. PROMPIT sends the stored words itself; no model runs. It follows that chat's approval rule.</p>
+                  <p>A scheduled task is only a request. It appears in ACTIVE TASKS switched off, and runs only after you press APPROVE. Only you, or a person allowed to command this Prop, can ask for one.</p>
+                  <p>Off until you tick it. The Prop cannot change or remove a schedule, and a task started by a schedule cannot set another.</p>
+                </span></span>
+              `;
+
+function selfSchedSection(html: string): string {
+  const a = html.indexOf("<!-- Prop: Set a reminder when asked. SELF-SCHEDULING");
+  assert(a >= 0, "the section's comment");
+  const b = html.indexOf(`<div class="btl-sec">`, html.indexOf(`<div class="btl-sec">`, a) + 1);
+  assert(b > a, "the next section");
+  return html.slice(a, b).trimEnd();
+}
+
+Deno.test("Prop: Explain self-scheduling: the section holds one explainer, with the approved words, built as QUICK ANSWERS builds its own", () => {
+  const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
+  const sec = selfSchedSection(html);
+  assertEquals(sec.split(`<span class="hw">`).length - 1, 1, "one explainer");
+  assertEquals(sec.split(`class="pop"`).length - 1, 1, "one pop");
+  assertEquals(sec.split(SELFSCHED_HELP).length - 1, 1, "the approved words, exactly");
+  assert(sec.includes(`<div class="btl-sechd">SELF-SCHEDULING${SELFSCHED_HELP}</div>`), "beside the title, inside its line");
+  // Built as QUICK ANSWERS' own: the same opening, the same button and the same closing.
+  const qa = html.slice(html.indexOf(`<div class="btl-sechd">QUICK ANSWERS`), html.indexOf("<!-- Prop: Set a reminder when asked. SELF-SCHEDULING"));
+  assert(qa.includes(`<span class="hw"><button class="q" onclick="toggleHelp(event)" title="What quick answers are">?</button><span class="pop">\n                  <h4>QUICK ANSWERS</h4>`), "QUICK ANSWERS' shape");
+  assert(qa.includes(`</p>\n                </span></span>\n              </div>`), "QUICK ANSWERS' closing");
+});
+
+Deno.test("Prop: Explain self-scheduling: nothing else in the section changed", () => {
+  const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
+  assertEquals(selfSchedSection(html).replace(SELFSCHED_HELP, ""), SELFSCHED_SECTION_BEFORE, "the section is main's, but for the explainer");
+});
+
 /* --- v12.79: EMB against the real model's answers ---
  *
  * Measured on the Windows VM and this PC, 30 October 2026, llama.cpp b11977, EmbeddingGemma 2 BF16 and its mmproj (the

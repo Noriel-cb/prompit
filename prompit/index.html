@@ -2107,7 +2107,15 @@ script: test/run.js</pre>
 
             <!-- Prop: Set a reminder when asked. SELF-SCHEDULING, per Prop, off until ticked. -->
             <div class="btl-sec">
-              <div class="btl-sechd">SELF-SCHEDULING</div>
+              <div class="btl-sechd">SELF-SCHEDULING
+                <span class="hw"><button class="q" onclick="toggleHelp(event)" title="What self-scheduling is">?</button><span class="pop">
+                  <h4>SELF-SCHEDULING</h4>
+                  <p>Lets this Prop set reminders and ask for scheduled tasks when someone tells it to.</p>
+                  <p>A reminder goes back to the chat it was asked in, at the time asked, once or daily. PROMPIT sends the stored words itself; no model runs. It follows that chat's approval rule.</p>
+                  <p>A scheduled task is only a request. It appears in ACTIVE TASKS switched off, and runs only after you press APPROVE. Only you, or a person allowed to command this Prop, can ask for one.</p>
+                  <p>Off until you tick it. The Prop cannot change or remove a schedule, and a task started by a schedule cannot set another.</p>
+                </span></span>
+              </div>
               <div class="btl-secb">
                 <input id="butler-selfsched" type="checkbox" class="cw-switch" role="switch" aria-label="Self-scheduling" onchange="savePropSelfSched().catch(oops)">
               </div>
