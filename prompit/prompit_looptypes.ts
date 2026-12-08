@@ -364,8 +364,8 @@ export interface LoopDeps {
   makeVideo?: (ask: { rel: string; prompt: string; size: string | null; seconds: number | null; start?: string | null; end?: string | null }) => Promise<{ ok: boolean; rel: string; error?: string; bytes?: number; size?: string; seconds?: number; frames?: number; fps?: number; audio?: boolean; seed?: number; ms?: number; restart: string | null; asked?: string; askedSeconds?: number; framed?: "start" | "both"; record?: string }>;
   videosMax?: number;
   /** Next version ("Pump: Record a page as a video"): record one page as a video or a picture (prompit_pagevideo.ts
-   *  recordForRun), only where the operator ticked "Pump and Prop may record pages" and both self-tests passed. Absent:
-   *  a record block is refused, naming the tick. */
+   *  recordForRun), built in wherever both self-tests passed. Absent: a record block is refused (the browser cannot
+   *  render or encode). */
   recordPage?: (ask: RecordRequest) => Promise<{ ok: true; rel: string; kind: "webm" | "png"; page: string; size: string; seconds: number; fps: number; frames: number; atMs: number; sound: boolean; bytes: number; ms: number } | { ok: false; rel: string; error: string; boundary?: boolean; form?: true }>;
   /** `transcribe` (AUD): transcribe the one audio file a step's ```transcribe block names and write its transcript beside
    *  it, through the run's own read and write guards and the sandboxed worker (prompit_audio.ts, transcribeFile). Absent

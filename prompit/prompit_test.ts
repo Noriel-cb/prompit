@@ -65919,7 +65919,6 @@ const SW_ROWS: [string, string][] = [
   ["eimg-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="eimg-on" checked onchange="imgToggleOn().catch(oops)"> Pump and Prop may make pictures</label>`],
   ["evdo-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="evdo-on" checked onchange="vdoToggleOn().catch(oops)"> Pump and Prop may make videos</label>`],
   // Next version ("Pump: Record a page as a video"): opt in, so it starts unticked.
-  ["evdo-rec", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="evdo-rec" onchange="vdoToggleRecord().catch(oops)"> Pump and Prop may record pages</label>`],
   ["eaud-speak", `<label class="eimg-on" id="eaud-speak-l"><input type="checkbox" class="cw-switch" role="switch" id="eaud-speak" onchange="audSetupChanged().catch(oops)"> Read replies aloud</label>`],
   ["eaud-on", `<label class="eimg-on"><input type="checkbox" class="cw-switch" role="switch" id="eaud-on" checked onchange="audToggleOn().catch(oops)"> Pump and Prop may transcribe</label>`],
   // AUD speech files: opt-out like transcribe, images and videos (checked by default once a speaking encoder is set up).
@@ -71200,7 +71199,7 @@ Deno.test("record: the loop records one page a step through recordPage, names it
   const seen2: string[] = [];
   const h2 = harness((n, msgs) => { seen2.push(String(msgs[msgs.length - 1].content)); return n === 0 ? "```record:clips/a.webm\npage: a.html\n```" : "[TASK_COMPLETE]"; }, { maxItersPerCycle: 2 });
   await runLoopCore(h2.deps);
-  assert((seen2[1] ?? "").includes("[record REFUSED: PROMPIT records no pages in this run (\"Pump and Prop may record pages\" is unticked under VDO in the engine settings, or this machine's browser cannot render or encode).]"), (seen2[1] ?? "").slice(0, 600));
+  assert((seen2[1] ?? "").includes("[record REFUSED: PROMPIT records no pages in this run (this machine's browser cannot render or encode).]"), (seen2[1] ?? "").slice(0, 600));
   // A judged-bad block shows the form.
   const seen3: string[] = [];
   const h3 = harness((n, msgs) => { seen3.push(String(msgs[msgs.length - 1].content)); return n === 0 ? "```record:a.mp4\npage: a.html\n```" : "[TASK_COMPLETE]"; }, {
@@ -71210,20 +71209,32 @@ Deno.test("record: the loop records one page a step through recordPage, names it
   assert((seen3[1] ?? "").includes(`[record NOT made: a.mp4: a.mp4: a recording is written as .webm (a video) or .png (a picture). The form: ${PVACT.RECORD_FORM}]`), (seen3[1] ?? "").slice(0, 600));
 });
 
-Deno.test("record: the PAGE RECORDINGS note fits its room with every sentence on, sits right after VIDEOS and only where the verb is offered; the protocol prompt and the other notes never read the tick", () => {
-  assertEquals(PV.RECORD_NOTE_ROOM, 1000);
+Deno.test("record: the PAGE RECORDINGS note is short (500 alone, 750 with both sentences), sits right after VIDEOS and only where the verb is offered, its example parses, and a wrong ask is answered with the full form; the protocol prompt and the other notes never read it", () => {
+  assertEquals(PV.RECORD_NOTE_ROOM, 750);
   const all = PV.recordNote(true, true), none = PV.recordNote(false, false);
+  assert(none.length <= 500, `${none.length} of 500 for the note alone`);
   assert(all.length <= PV.RECORD_NOTE_ROOM, `${all.length} of ${PV.RECORD_NOTE_ROOM}`);
-  assert(none.includes("```record:clips/chart.webm 1280x720 8s") && none.includes("`page: charts/sales.html`") && none.includes("1280x720, 640x360, 720x1280, 360x640") && none.includes("1 to 20 seconds (default 5)") && none.includes("At most 4 videos and 12 pictures this run.") && none.includes("performance.now()"), none);
+  assertEquals(none, "Record a page as a video or a picture, ONE per step:\n```record:clips/chart.webm 1280x720 8s\npage: charts/sales.html\n```\n(your own path; .webm is a video, .png a picture; the size and the length may be left out). PROMPIT plays the page with no network; a video takes minutes. Move things by the clock (performance.now()), never by counting frames. A record: block with no page: line is answered with the full form (sizes, lengths, sound, fps, at).", "the brief's words");
+  assertEquals(none.length, 446);
   assert(!none.includes("video:") && !none.includes("image:"), "no word of the other verbs unless they are offered");
   assert(PV.recordNote(true, false).endsWith("use video: for footage described in words.") && PV.recordNote(false, true).endsWith("use image: for a picture described in words."));
+  assertEquals(all, [none, "Use record: for charts, slides, text, captions and diagrams you can draw in a page; use video: for footage described in words.", "Use record: with a .png for a picture you can draw in a page; use image: for a picture described in words."].join("\n"), "the two sentences word for word");
+  // The example in the note is a record ask as written, and it judges to a 1280x720 8 s video.
+  const ex = PVACT.parseActions(none);
+  assertEquals([ex.records.length, ex.badRecords.length, ex.records[0]?.rel, ex.records[0]?.page, ex.records[0]?.size, ex.records[0]?.seconds], [1, 0, "clips/chart.webm", "charts/sales.html", "1280x720", 8]);
+  const judged = PV.judgeRecordAsk(ex.records[0]);
+  assert(!("error" in judged) && judged.kind === "webm" && judged.w === 1280 && judged.seconds === 8, JSON.stringify(judged));
+  // The full form: everything the short note leaves out, by prompit_pagevideo.ts's own numbers.
+  for (const want of [...PV.RECORD_SIZES, "(the default)", `Length: ${PV.RECORD_SECONDS_MIN} to ${PV.RECORD_SECONDS_MAX} seconds`, `(default ${PV.RECORD_SECONDS_DEFAULT})`, "sound: clips/voice.wav", `fps: ${PV.RECORD_FPS.join(" or ")} (default ${PV.RECORD_FPS_DEFAULT})`, "for a picture at: 2s", `0 to ${PV.RECORD_AT_MAX_S} seconds`, `At most ${PV.RECORD_VIDEOS_PER_RUN} videos and ${PV.RECORD_PICTURES_PER_RUN} pictures a run`, ".webm is a video, .png a picture", "page: charts/sales.html"]) {
+    assert(PVACT.RECORD_FORM.includes(want), "the form holds " + want);
+  }
+  assertEquals(PV.RECORD_SIZES[0], "1280x720", "VALIDITY: the default the form names");
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
-  const head = "--- PAGE RECORDINGS (made by PROMPIT and written into the project through the same refusals as a write) ---";
+  const head = "--- PAGE RECORDINGS ---";
   assertEquals(run.split(head).length - 1, 1, "one place");
   const vids = run.indexOf("...(videoNote ? [`--- VIDEOS (made by PROMPIT");
-  const mine = run.indexOf("...(recordOffered ? [`" + head);
+  const mine = run.indexOf("...(recordOffered ? [`" + head + "`, recordNote(!!vidProfile, !!imgProfile), ``] : []),");
   assert(vids > 0 && mine > vids && !run.slice(run.indexOf("\n", vids) + 1, mine).includes("..."), "directly after the VIDEOS block");
-  assert(run.includes("recordNote(!!vidProfile, !!imgProfile)"), "the one sentence more where a video or image model is offered too");
   // The protocol prompt and the IMAGES, VIDEOS, AUDIO and SPEECH notes are built from nothing the tick or the verb touches.
   const proto = Deno.readTextFileSync(new URL("./prompit_protocol.ts", import.meta.url));
   assert(!/record:|record_page|pages_record|PAGE RECORDINGS/.test(proto), "the protocol prompt knows nothing of it");
@@ -71234,8 +71245,9 @@ Deno.test("record: the PAGE RECORDINGS note fits its room with every sentence on
   const audio = run.slice(run.indexOf("...(audioSetup ? [`--- AUDIO"), run.indexOf("// AUD: coherent with IMAGES and VIDEOS, only where models may make speech."));
   assert(audio.length > 100 && !/record/i.test(audio), "AUDIO");
   assertEquals(run.split("composeLoopProtocol(protoPieces)").length - 1, 1, "VALIDITY: the protocol is composed once");
-  assert(run.indexOf("composeLoopProtocol(protoPieces)") < run.indexOf("const recordTick = "), "and before the tick is even read");
-  assert(run.includes('const recordTick = mode === "loop" && state().pages_record === true;') && run.includes("const encoderState = recordTick && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;") && run.includes("const recordOffered = encoderState?.ok === true;"), "offered only with the tick, the render's self-test and the encoder's");
+  assert(run.indexOf("composeLoopProtocol(protoPieces)") < run.indexOf("const encoderState = "), "and before the encoder is even asked");
+  assert(run.includes('const encoderState = mode === "loop" && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;') && run.includes("const recordOffered = encoderState?.ok === true;"), "offered to every Pump and Prop run where the render's self-test and the encoder's pass, and nothing else");
+  assert(!/pages_record|recordTick/.test(run), "no tick is read");
   // Review: a recording goes through this run's own walls: its write refusals (asked before and with the size), the sound
   // under its read fences, one count for the whole run, its stop and its boundary (SOURCE PIN, as the GIF's context is).
   const recWire = run.slice(run.indexOf("        ...(recordOffered ? {\n          recordPage: async (ask: RecordRequest) => {"), run.indexOf("        // TRANSCRIPTS (AUD), only when AUD is set up and ticked"));
@@ -71245,24 +71257,39 @@ Deno.test("record: the PAGE RECORDINGS note fits its room with every sentence on
     recWire.includes("signal: controller.signal, boundary,") && recWire.includes("if (!r.ok && r.boundary) boundary("), recWire);
 });
 
-Deno.test("record: the tick is opt in, kept only when ticked, audited each way, an alert when turned on; and the page draws it from the answer", async () => {
-  const was = state().pages_record;
+Deno.test("record: built in, no tick: a saved pages_record of either kind is not kept by a start, changes nothing and raises nothing; the VDO save takes no record field; the panel shows no tick", async () => {
+  const before = state() as unknown as Record<string, unknown>;
+  const was = { has: "pages_record" in before, v: before.pages_record };
+  const alerts = () => readAlerts(1000).filter((l) => l.kind === "record-tool").length;
   try {
-    mutateState((s) => { delete s.pages_record; });
-    const status = async () => (await (await API1253.videoStatusEndpoint()).json()).record;
-    assertEquals(await status(), false, "off on every install");
-    const on = await API1253.videoSettingsEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ record: true }) }));
-    assertEquals([(await on.json()).record, state().pages_record], [true, true]);
-    const off = await API1253.videoSettingsEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ record: false }) }));
-    assertEquals([(await off.json()).record, "pages_record" in state()], [false, false], "unticked is not stored");
-  } finally { mutateState((s) => { if (was) s.pages_record = true; else delete s.pages_record; }); }
+    for (const v of [true, false]) {
+      mutateState((st) => { (st as unknown as Record<string, unknown>).pages_record = v; });
+      const onDisk = JSON.parse(Deno.readTextFileSync(STATE_FILE)) as Record<string, unknown>;
+      assertEquals(onDisk.pages_record, v, "VALIDITY: an old state file holds it");
+      assert(!("pages_record" in (readStateFromDisk() as unknown as Record<string, unknown>)), `a start does not keep pages_record: ${v}`);
+    }
+    mutateState((st) => { delete (st as unknown as Record<string, unknown>).pages_record; });
+    const status = await (API1253.videoStatusEndpoint()).json() as Record<string, unknown>;
+    assert(!("record" in status), "VDO's answer has no record field");
+    const a0 = alerts();
+    const snap = JSON.stringify(state());
+    for (const record of [true, false]) {
+      const r = await API1253.videoSettingsEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ record }) }));
+      assertEquals(r.status, 200, "answered as any unknown field is");
+      assert(!("record" in (await r.json() as Record<string, unknown>)));
+      assertEquals(JSON.stringify(state()), snap, "the state is unchanged");
+    }
+    assertEquals(alerts(), a0, "no alert");
+  } finally {
+    mutateState((st) => { const s = st as unknown as Record<string, unknown>; if (was.has) s.pages_record = was.v; else delete s.pages_record; });
+  }
   const api = Deno.readTextFileSync(new URL("./prompit_api.ts", import.meta.url));
-  assert(api.includes('if (setRecord) said.push(body.record === true ? "Pump and Prop may record pages (ticked)" : "Pump and Prop may not record pages (unticked)");') &&
-    api.includes('if (setRecord && body.record === true && !recordWas) appendAlert("record-tool", "_profiles", "Pump and Prop may now record pages as videos and pictures (engine settings, VDO)", "info");'), "audited each way; an alert when turned on");
+  assert(!/pages_record|record-tool|setRecord|record pages/.test(api), "the VDO save knows nothing of it");
   const st = Deno.readTextFileSync(new URL("./prompit_state.ts", import.meta.url));
-  assert(st.includes("...(data.pages_record === true ? { pages_record: true } : {}),"), "a state read keeps it only when true");
+  assert(!st.includes("data.pages_record") && !/^\s*pages_record\?:/m.test(st), "a state read does not name it");
   const ui = pageSource();
-  assert(ui.includes('$("evdo-rec").checked = d.record === true;') && ui.includes('await vdoSave({ record: $("evdo-rec").checked }, "whether Pump and Prop may record pages");'), "drawn from the answer, saved as it changes");
+  assert(!ui.includes("evdo-rec") && !ui.includes("vdoToggleRecord") && !ui.includes("may record pages"), "no tick in the VDO panel, and nothing that saves one");
+  assert(ui.includes('id="evdo-on"') && ui.includes("Pump and Prop may make videos"), "VALIDITY: the VDO panel is the one read");
 });
 
 Deno.test("record: the encoder's self-test is asked once a PROMPIT start per browser, passes only on a result that parses, and a probe the run's stop cut short is asked again", async () => {
