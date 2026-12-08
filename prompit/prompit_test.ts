@@ -71207,6 +71207,15 @@ Deno.test("record: the loop records one page a step through recordPage, names it
   });
   await runLoopCore(h3.deps);
   assert((seen3[1] ?? "").includes(`[record NOT made: a.mp4: a.mp4: a recording is written as .webm (a video) or .png (a picture). The form: ${PVACT.RECORD_FORM}]`), (seen3[1] ?? "").slice(0, 600));
+  // Planning (b): a length on a picture is not refused, and not silent either: the result line says it was not used.
+  for (const [fence, said] of [["```record:shots/s.png 1280x720 1s", "; a picture has no length, so the 1 s given was not used"], ["```record:shots/s.png", ""]] as const) {
+    const seen4: string[] = [];
+    const h4 = harness((n, msgs) => { seen4.push(String(msgs[msgs.length - 1].content)); return n === 0 ? fence + "\npage: s.html\n```" : "[TASK_COMPLETE]"; }, {
+      maxItersPerCycle: 2, recordPage: (ask) => Promise.resolve({ ok: true as const, rel: ask.rel, kind: "png" as const, page: "s.html", size: "1280x720", seconds: 0, fps: 0, frames: 1, atMs: 4000, sound: false, bytes: 7243, ms: 600 }),
+    });
+    await runLoopCore(h4.deps);
+    assert((seen4[1] ?? "").includes(`[picture recorded: shots/s.png (1280x720, page time 4 s of s.html, 7.1 kB${said}). It is a picture: do not read it as text`), (seen4[1] ?? "").slice(0, 800));
+  }
 });
 
 Deno.test("record: the PAGE RECORDINGS note is short (500 alone, 750 with both sentences), sits right after VIDEOS and only where the verb is offered, its example parses, and a wrong ask is answered with the full form; the protocol prompt and the other notes never read it", () => {
@@ -71214,16 +71223,19 @@ Deno.test("record: the PAGE RECORDINGS note is short (500 alone, 750 with both s
   const all = PV.recordNote(true, true), none = PV.recordNote(false, false);
   assert(none.length <= 500, `${none.length} of 500 for the note alone`);
   assert(all.length <= PV.RECORD_NOTE_ROOM, `${all.length} of ${PV.RECORD_NOTE_ROOM}`);
-  assertEquals(none, "Record a page as a video or a picture, ONE per step:\n```record:clips/chart.webm 1280x720 8s\npage: charts/sales.html\n```\n(your own path; .webm is a video, .png a picture; the size and the length may be left out). PROMPIT plays the page with no network; a video takes minutes. Move things by the clock (performance.now()), never by counting frames. A record: block with no page: line is answered with the full form (sizes, lengths, sound, fps, at).", "the brief's words");
-  assertEquals(none.length, 446);
+  assertEquals(none, "Record a page as a video or a picture, ONE per step:\n```record:clips/chart.webm\npage: charts/sales.html\n```\n(your own path; .webm is a video, .png a picture. A size and a length may follow the path, such as 1280x720 8s: write the ones asked for, or leave them out). PROMPIT plays the page with no network; a video takes minutes. Move things by the clock (performance.now()), never by counting frames. A record: block with no page: line is answered with the full form (sizes, lengths, sound, fps, at).", "the brief's words");
+  assertEquals(none.length, 500);
+  // Planning (a): the example names no size and no length, so a model does not copy them (Local: a 12B model asked for
+  // 5 s recorded the example's 8 s).
+  assertEquals(none.split("\n")[1], "```record:clips/chart.webm", "the example line is the path alone");
   assert(!none.includes("video:") && !none.includes("image:"), "no word of the other verbs unless they are offered");
   assert(PV.recordNote(true, false).endsWith("use video: for footage described in words.") && PV.recordNote(false, true).endsWith("use image: for a picture described in words."));
   assertEquals(all, [none, "Use record: for charts, slides, text, captions and diagrams you can draw in a page; use video: for footage described in words.", "Use record: with a .png for a picture you can draw in a page; use image: for a picture described in words."].join("\n"), "the two sentences word for word");
   // The example in the note is a record ask as written, and it judges to a 1280x720 8 s video.
   const ex = PVACT.parseActions(none);
-  assertEquals([ex.records.length, ex.badRecords.length, ex.records[0]?.rel, ex.records[0]?.page, ex.records[0]?.size, ex.records[0]?.seconds], [1, 0, "clips/chart.webm", "charts/sales.html", "1280x720", 8]);
+  assertEquals([ex.records.length, ex.badRecords.length, ex.records[0]?.rel, ex.records[0]?.page, ex.records[0]?.size, ex.records[0]?.seconds], [1, 0, "clips/chart.webm", "charts/sales.html", null, null]);
   const judged = PV.judgeRecordAsk(ex.records[0]);
-  assert(!("error" in judged) && judged.kind === "webm" && judged.w === 1280 && judged.seconds === 8, JSON.stringify(judged));
+  assert(!("error" in judged) && judged.kind === "webm" && judged.w === 1280 && judged.seconds === PV.RECORD_SECONDS_DEFAULT, JSON.stringify(judged));
   // The full form: everything the short note leaves out, by prompit_pagevideo.ts's own numbers.
   for (const want of [...PV.RECORD_SIZES, "(the default)", `Length: ${PV.RECORD_SECONDS_MIN} to ${PV.RECORD_SECONDS_MAX} seconds`, `(default ${PV.RECORD_SECONDS_DEFAULT})`, "sound: clips/voice.wav", `fps: ${PV.RECORD_FPS.join(" or ")} (default ${PV.RECORD_FPS_DEFAULT})`, "for a picture at: 2s", `0 to ${PV.RECORD_AT_MAX_S} seconds`, `At most ${PV.RECORD_VIDEOS_PER_RUN} videos and ${PV.RECORD_PICTURES_PER_RUN} pictures a run`, ".webm is a video, .png a picture", "page: charts/sales.html"]) {
     assert(PVACT.RECORD_FORM.includes(want), "the form holds " + want);

@@ -456,10 +456,10 @@ export const RECORD_NOTE_ROOM = 750;
 export function recordNote(video: boolean, image: boolean): string {
   return [
     "Record a page as a video or a picture, ONE per step:",
-    "```record:clips/chart.webm 1280x720 8s",
+    "```record:clips/chart.webm",
     "page: charts/sales.html",
     "```",
-    "(your own path; .webm is a video, .png a picture; the size and the length may be left out). PROMPIT plays the page with no network; a video takes minutes. Move things by the clock (performance.now()), never by counting frames. A record: block with no page: line is answered with the full form (sizes, lengths, sound, fps, at).",
+    "(your own path; .webm is a video, .png a picture. A size and a length may follow the path, such as 1280x720 8s: write the ones asked for, or leave them out). PROMPIT plays the page with no network; a video takes minutes. Move things by the clock (performance.now()), never by counting frames. A record: block with no page: line is answered with the full form (sizes, lengths, sound, fps, at).",
     ...(video ? ["Use record: for charts, slides, text, captions and diagrams you can draw in a page; use video: for footage described in words."] : []),
     ...(image ? ["Use record: with a .png for a picture you can draw in a page; use image: for a picture described in words."] : []),
   ].join("\n");

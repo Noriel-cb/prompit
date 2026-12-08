@@ -2677,7 +2677,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
             acts.done("records", 0);
             if (r.kind === "png") {
               deps.audit("record", `${r.rel}: ${r.page}, picture, ${r.size}, page time ${r.atMs} ms, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
-              obs.push(`[picture recorded: ${r.rel} (${r.size}, page time ${r.atMs / 1000} s of ${r.page}, ${kb(r.bytes)}). It is a picture: do not read it as text${deps.viewImage ? "; view it to look at it" : ""}.]`);
+              obs.push(`[picture recorded: ${r.rel} (${r.size}, page time ${r.atMs / 1000} s of ${r.page}, ${kb(r.bytes)}${ask.seconds !== null ? `; a picture has no length, so the ${ask.seconds} s given was not used` : ""}). It is a picture: do not read it as text${deps.viewImage ? "; view it to look at it" : ""}.]`);
             } else {
               deps.audit("record", `${r.rel}: ${r.page}, video, ${r.size}, ${r.seconds} s, ${r.frames} frames at ${r.fps} fps, ${r.sound ? "with sound" : "silent"}, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
               obs.push(`[video recorded: ${r.rel} (${r.size}, ${r.seconds} s, ${r.fps} frames a second, ${r.sound ? "with sound" : "silent"}, ${kb(r.bytes)}, from ${r.page}). It is a video: do not read it, view it or render it.]`);
