@@ -8,7 +8,7 @@
 import { SCRIPT_DIR, SANDBOX_JOB_MEMORY_BYTES, SANDBOX_MEM_MB, SCRIPT_SCOPE_TASKS, SANDBOX_SCRATCH_DIR, SANDBOX_MAX_FILE_BYTES, SANDBOX_RUN_TIMEOUT_MS, EngineError, userProfileDir, PLACED_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
-import { type ConnectorGrants, type ReminderItem, type ScheduleItem, connectorGrantsFor, outboxRequestCheck, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords } from "./prompit_outbox.ts";
+import { type ConnectorGrants, type ReminderItem, type ScheduleItem, connectorGrantsFor, outboxRequestCheck, requestWriteRefusal, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, listOutMediaWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, sweepCourierImages, courierKnowsTickets, type OutImage } from "./prompit_images.ts";
 import { readOutFileWith, readPlainWith, docSource, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, isSoundRel, WAV_MEDIA, preparedSound, assemblePieces, outSize, outWhole, capped, type PreparedOut } from "./prompit_outfiles.ts";
 import { recordForRequest, gifRecordingFor, carryGifRecording, gifWriteRefusal, type GifImage } from "./prompit_gif.ts";
@@ -536,6 +536,8 @@ export interface PepEditEnv {
   chatsHome: boolean;
   /** Called before each change, awaited: the message's rollback point is taken at the first. */
   beforeChange: () => Promise<void>;
+  /** The project's grants, for the kinds a refused request is told of (requestWriteRefusal). Absent: none granted. */
+  grants?: ConnectorGrants;
 }
 
 /** A refusal of one path from the project root by the project's own rules, with its code, or null. */
@@ -547,6 +549,7 @@ function pepRulesRefusal(enforce: EnforceRules, t: string, bytes: number): strin
  *  paths changed, from the project root. */
 export async function applyPepEdits(env: PepEditEnv, plan: ActionPlan): Promise<{ sets: PepEditSet[]; changed: string[] }> {
   const { root, scope, enforce, signal } = env;
+  const grants: ConnectorGrants = env.grants ?? connectorGrantsFor(null, null);
   const sets: PepEditSet[] = [];
   const changed: string[] = [];
   const base = scope ? joinPath(root, scope) : root;
@@ -612,6 +615,8 @@ export async function applyPepEdits(env: PepEditEnv, plan: ActionPlan): Promise<
       try { text = Deno.readTextFileSync(src); } catch { /* unreadable: not a request that goes out */ }
       const old = gifWriteRefusal(text) ?? fileWriteRefusal(text, deployDirs().courier);
       if (old) why = { w: old };
+      // Nor one PROMPIT's parse refuses, which a courier could send by its own rules (requestWriteRefusal).
+      else { const notSent = requestWriteRefusal(text, grants, deployDirs().courier); if (notSent) why = { w: notSent }; }
     }
     if (why) { no(why.w, why.r); continue; }
     await env.beforeChange();
@@ -675,6 +680,9 @@ export async function applyPepEdits(env: PepEditEnv, plan: ActionPlan): Promise<
     // A request in the outbox is judged by the text that would land, as a written one is (gifWriteRefusal, fileWriteRefusal).
     const old = isOutboxRequest(F) ? gifWriteRefusal(next) ?? fileWriteRefusal(next, deployDirs().courier) : null;
     if (old) { no(old); continue; }
+    // Nor one PROMPIT's parse refuses (requestWriteRefusal).
+    const notSent = isOutboxRequest(F) ? requestWriteRefusal(next, grants, deployDirs().courier) : null;
+    if (notSent) { no(notSent); continue; }
     await env.beforeChange();
     if (signal.aborted) { sets.push({ kind: "patches", i, o: "not run", why: stopped, r: "stopped" }); continue; }
     PEP_WRITER_SEAM.writes++;
@@ -2360,6 +2368,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           const allowedAt: number[] = [];
           const refused: SandboxWriteResult[] = [];
           const refusedAt = new Set<number>();
+          // A request PROMPIT's parse refuses is not put where a courier could send it (requestWriteRefusal): judged by the
+          // grants as they are at this batch.
+          const writeGrants = reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), reminderTask());
           batch.forEach((f, i) => {
             // v12.72: one file's refusal and its boundary charge, in containment order (runWriteGuards' writeRefusal): the
             // same closure an image this run makes is refused by.
@@ -2369,7 +2380,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // Next version and review (A-F2): a request naming a GIF or a file is not put where a courier too old to know one
             // would send its words alone.
             const old = why || !isOutboxRequest(f.rel) ? null : gifWriteRefusal(f.content) ?? fileWriteRefusal(f.content, deployDirs().courier);
-            if (old) { refused.push({ rel: f.rel, ok: false, error: old }); refusedAt.add(i); }
+            // Nor one PROMPIT's parse refuses, which a courier could send by its own rules (requestWriteRefusal). A request this
+            // task holds under that name stays held: a refused write is never handed to divertHeldWrites.
+            const notSent = old ?? (why || !isOutboxRequest(f.rel) ? null : requestWriteRefusal(f.content, writeGrants, deployDirs().courier, heldRels.has(canonicalRel(f.rel))));
+            if (notSent) { refused.push({ rel: f.rel, ok: false, error: notSent }); refusedAt.add(i); }
             else if (why) { refused.push({ rel: f.rel, ok: false, error: why, ...(early ? {} : { held: true }) }); refusedAt.add(i); }
             else { allowed.push(f.labelled === undefined ? f : { rel: f.rel, content: f.content }); allowedAt.push(i); }
           });
@@ -2867,6 +2881,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             try { text = Deno.readTextFileSync(src); } catch { /* unreadable: not a request */ }
             const old = gifWriteRefusal(text) ?? fileWriteRefusal(text, deployDirs().courier);
             if (old) return Promise.resolve({ ok: false, error: old });
+            // Nor one PROMPIT's parse refuses (requestWriteRefusal); a request this task holds under that name stays held.
+            const notSent = requestWriteRefusal(text, reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), reminderTask()), deployDirs().courier, heldRels.has(canonicalRel(op.to)));
+            if (notSent) return Promise.resolve({ ok: false, error: notSent });
           }
           // A PROP's delete lands in .prompit_trash/ instead of vanishing;
           // an operator's own loop keeps the real delete (they are watching).
@@ -3383,7 +3400,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               // (unsandboxableReason), the files are written as before, in PROMPIT's own process, and that is said once.
               const pepWalls = (rel: string) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel);
               const filePlan = pepWritePlan(root, pepFiles, scope, pepRules, (rel) => pepWalls(rel)
-              ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier) : null), pepWalls);
+              ?? (heldAs.has(rel) ? heldBy(rel) : null) ?? (isOutboxRequest(rel) ? gifWriteRefusal(pepText.get(rel)) ?? fileWriteRefusal(pepText.get(rel), deployDirs().courier)
+                ?? (pepText.has(rel) ? requestWriteRefusal(pepText.get(rel), connectorGrantsFor(state().connectors, chatKey(project)), deployDirs().courier) : null) : null), pepWalls);
               if (filePlan.items.length) await pepBeforeChange();
               const unconfined = unsandboxableReason(root);
               let written: { wrote: string[]; refused: string[]; verdicts: PepVerdict[] };
@@ -3429,7 +3447,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               const edits = await applyPepEdits({
                 root, scope: chatWriteScope(project, prompt), enforce: pepRules, signal: controller.signal,
                 walls: (rel) => supportWallRefusal(project, root, pepRules, rel) ?? issuesWallRefusal(project, pepRules, rel),
-                chatsHome: pepInChatsHome, beforeChange: pepBeforeChange,
+                chatsHome: pepInChatsHome, beforeChange: pepBeforeChange, grants: connectorGrantsFor(state().connectors, chatKey(project)),
               }, plan);
               pepEditSets = edits.sets;
               for (const rel of edits.changed) emit({ event: "FILE_WRITTEN", rel });

@@ -128,7 +128,7 @@ export const PROTOCOL_LOOP_NOTIFY =
 
 /** v12.50: only when this project is one of Telegram's Props. The courier sends it to the chat of the message it answers. */
 export const PROTOCOL_LOOP_TELEGRAM =
-  `- A Telegram message: an outbox file holding {"kind": "telegram", "text": "...", "reply_to": "<the message's ID>"}; up to 1,900 characters, {WHEN}.\n`;
+  `- A Telegram message: an outbox file holding {"kind": "telegram", "text": "...", "reply_to": "<the message's ID>"}; up to 3,900 characters, {WHEN}.\n`;
 
 /** v12.50: only when this project is one of Email's Props (with an address of the operator's to reach). No address and no
  *  shape here: with every other piece on there are some 45 characters left under the 6,050 cap, so a request with no

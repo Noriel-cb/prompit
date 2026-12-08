@@ -29,6 +29,12 @@ export const EMAIL_RE = /^[^\s@<>,;"']+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/;
  *  characters (Discord's own limit is 2,000). */
 export const OUTBOX_TEXT_MAX = 1_900;
 
+/** The longest text of a Telegram or a Slack message (VOLKS, 8 December 2026: "Raise it to the courier's limit"). The courier
+ *  takes 4,000 (courier/telegram.ts TELEGRAM_TEXT_MAX, courier/slack.ts SLACK_TEXT_MAX) and puts a Prop's address in front
+ *  (at most 35 characters) before it cuts at that limit, so 100 are left for it (pinned by a test). A text that goes with an
+ *  image, a video or a file keeps OUTBOX_CAPTION_MAX. */
+export const OUTBOX_CHAT_TEXT_MAX = 3_900;
+
 /** v12.50: `in_reply_to`, under the Email connector, is the ID of the operator's email it answers (its file name in
  *  inbox/email/, such as e12), so the courier sends it in that thread.
  *  v12.53: `image`, on an email, a message and a Telegram message (never a note): the path of ONE image in the project. A
@@ -151,10 +157,10 @@ const oneOfWords = "a request carries one of image, video, GIF, file or folder, 
 
 /** The text of a message or a note: trimmed, carriage returns folded, and
  *  refused with any other control character (a tab and a newline are text). */
-function outboxText(v: unknown): { text: string } | { error: string } {
+function outboxText(v: unknown, max = OUTBOX_TEXT_MAX): { text: string } | { error: string } {
   const text = String(v ?? "").replace(/\r\n?/g, "\n").trim();
   if (!text) return { error: "text is empty" };
-  if (text.length > OUTBOX_TEXT_MAX) return { error: `text longer than ${OUTBOX_TEXT_MAX} characters` };
+  if (text.length > max) return { error: `text longer than ${max} characters` };
   // deno-lint-ignore no-control-regex
   if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return { error: "text holds a control character" };
   return { text };
@@ -202,7 +208,7 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
   }
   // v12.50: a Telegram message; its reply_to is the ID of the message it answers, as it is named in inbox/telegram/.
   if (o.kind === "telegram") {
-    const t = outboxText(o.text);
+    const t = outboxText(o.text, OUTBOX_CHAT_TEXT_MAX);
     if ("error" in t) return t;
     const img = outboxImage(o.image);
     if ("error" in img) return img;
@@ -223,7 +229,7 @@ export function parseOutboxItem(raw: string): { item: OutboxItem } | { error: st
   }
   // A Slack message, as Telegram's; text only for now.
   if (o.kind === "slack") {
-    const t = outboxText(o.text);
+    const t = outboxText(o.text, OUTBOX_CHAT_TEXT_MAX);
     if ("error" in t) return t;
     if ((o.image !== undefined && o.image !== null && o.image !== "") || (o.video !== undefined && o.video !== null && o.video !== "")) return { error: 'Slack takes text only for now: leave "image" and "video" out' };
     if (named(o.file)) return { error: 'Slack takes text only for now: leave "file" out' };
@@ -562,6 +568,39 @@ export function outboxAutoSends(item: OutboxItem, g: ConnectorGrants): boolean {
   return item.kind === "message" && autoSendDest(g) === item.to && !NOTIFY_LINK_RE.test(item.text);
 }
 
+/** The kinds of request this project may write, as the model is told them when one is malformed (outboxRequestCheck) or
+ *  refused (requestWriteRefusal): one list, from the grants the OUTBOX judges by. */
+export function requestKinds(g: ConnectorGrants): string {
+  // v12.85: and `video` where that connector's videos are on.
+  // Files: and `file` where that connector's files are on.
+  const kinds = [g.email ? `"email" (to: ${g.email.mine.join(" or ")}, subject, body, in_reply_to${g.images?.email ? ", image" : ""}${g.videos?.email ? ", video" : ""}${g.files?.email ? ", file, folder" : ""})` : '"email" (to, subject, body)'];
+  if (g.enabled && g.allowed.length) kinds.push(`"message" (to: ${g.allowed.join(" or ")}, text${g.images?.discord ? ", image" : ""}${g.videos?.discord ? ", video" : ""}${g.files?.discord ? ", file, folder" : ""})`);
+  const mine = g.destinations.find((d) => d.mine);
+  if (g.enabled && mine && g.allowed.includes(mine.name)) kinds.push('"notify" (text)');
+  if (g.telegram) kinds.push(`"telegram" (text, reply_to${g.images?.telegram ? ", image" : ""}${g.videos?.telegram ? ", video" : ""}${g.files?.telegram ? ", file, folder" : ""})`);
+  if (g.slack) kinds.push('"slack" (text, reply_to)');
+  if (g.reminder) kinds.push('"reminder" (reply_to, text, and one of in_minutes, at or daily)');
+  if (g.schedule) kinds.push('"schedule" (goal, and one of daily, every_hours, at or in_minutes; reply_to from a chat)');
+  return kinds.join("; ");
+}
+
+/** What a refused write adds when this task already holds a request under the same name: that one still goes. */
+export const HELD_STAYS = "The reply you wrote before under this name is still held and goes out when the task ends: write it again within the limits to replace it.";
+
+/** Why a model's text may not be put at an outbox request's path, or null: PROMPIT's own parse refuses it, and a courier is
+ *  installed in `courierDir`, which judges a file by its own code and could send what PROMPIT says will not be sent (a
+ *  Telegram reply over PROMPIT's limit, 8 December 2026). So the file is never written; a request this task holds under that
+ *  name stays held (`held`, said in HELD_STAYS). With no courier installed nothing can send it, and the write goes on as it
+ *  did, with outboxRequestCheck's note. Not a reach: a wrong shape is a mistake, and no strike is charged for it. As
+ *  prompit_gif.ts gifWriteRefusal and prompit_outfiles.ts fileWriteRefusal are asked, in every path that puts a model's text
+ *  at such a path. */
+export function requestWriteRefusal(content: string | undefined, g: ConnectorGrants, courierDir: string, held = false): string | null {
+  if (!courierDir || !isDir(courierDir)) return null;
+  const parsed = parseOutboxItem(content ?? "");
+  if (!("error" in parsed)) return null;
+  return `not written, because it would not be sent: ${parsed.error}. A request here is one of: ${requestKinds(g)}.${held ? ` ${HELD_STAYS}` : ""}`;
+}
+
 /** What the model is told, and the audit line, when a step writes an outbox
  *  request (v12.6). The same judgement the OUTBOX makes: shape, then grant. */
 export function outboxRequestCheck(
@@ -595,17 +634,7 @@ export function outboxRequestCheck(
 ): { note: string; audit: string } {
   const name = rel.split("/").pop() ?? rel;
   const parsed = parseOutboxItem(raw);
-  // v12.85: and `video` where that connector's videos are on.
-  // Files: and `file` where that connector's files are on.
-  const kinds = [g.email ? `"email" (to: ${g.email.mine.join(" or ")}, subject, body, in_reply_to${g.images?.email ? ", image" : ""}${g.videos?.email ? ", video" : ""}${g.files?.email ? ", file, folder" : ""})` : '"email" (to, subject, body)'];
-  if (g.enabled && g.allowed.length) kinds.push(`"message" (to: ${g.allowed.join(" or ")}, text${g.images?.discord ? ", image" : ""}${g.videos?.discord ? ", video" : ""}${g.files?.discord ? ", file, folder" : ""})`);
-  const mine = g.destinations.find((d) => d.mine);
-  if (g.enabled && mine && g.allowed.includes(mine.name)) kinds.push('"notify" (text)');
-  if (g.telegram) kinds.push(`"telegram" (text, reply_to${g.images?.telegram ? ", image" : ""}${g.videos?.telegram ? ", video" : ""}${g.files?.telegram ? ", file, folder" : ""})`);
-  if (g.slack) kinds.push('"slack" (text, reply_to)');
-  if (g.reminder) kinds.push('"reminder" (reply_to, text, and one of in_minutes, at or daily)');
-  if (g.schedule) kinds.push('"schedule" (goal, and one of daily, every_hours, at or in_minutes; reply_to from a chat)');
-  if ("error" in parsed) return { note: `[OUTBOX ${rel} will NOT be sent: ${parsed.error}. A request here is one of: ${kinds.join("; ")}.]`, audit: `${name}: malformed: ${parsed.error}` };
+  if ("error" in parsed) return { note: `[OUTBOX ${rel} will NOT be sent: ${parsed.error}. A request here is one of: ${requestKinds(g)}.]`, audit: `${name}: malformed: ${parsed.error}` };
   const why = outboxGrantVerdict(parsed.item, g);
   if (why) return { note: `[OUTBOX ${rel} will NOT be ${parsed.item.kind === "reminder" || parsed.item.kind === "schedule" ? "set" : "sent"}: ${why}.]`, audit: `${name}: not granted: ${why}` };
   if (parsed.item.kind === "reminder") {

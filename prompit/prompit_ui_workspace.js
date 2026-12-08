@@ -3246,7 +3246,7 @@ function depTgEditor(d, mk, act) {
     ar.appendChild(mk("span", "cw-aplab", "Replies wait for my approval"));
     aF.appendChild(ar);
     const autoText = () => draft.auto
-      ? "Approval is OFF for Telegram. A reply, and PROMPIT's answer to a command, go out without you seeing them first: up to " + draft.cap + " a day, 1,900 characters each, and never with a link (that waits for you)." + (saved.auto && saved.enabled ? "" : " Not saved yet: press Save & apply.")
+      ? "Approval is OFF for Telegram. A reply, and PROMPIT's answer to a command, go out without you seeing them first: up to " + draft.cap + " a day, a reply up to 3,900 characters, and never with a link (that waits for you)." + (saved.auto && saved.enabled ? "" : " Not saved yet: press Save & apply.")
       : "Each reply waits in OUTBOX until you approve it, and goes when its task ends.";
     const aSub = mk("div", "cw-sub", autoText());
     aF.appendChild(aSub);
@@ -3820,7 +3820,7 @@ function depSlEditor(d, mk, act) {
     aF.appendChild(ar);
     const saved = depSlSaved(d);
     const autoText = () => draft.auto
-      ? "Approval is OFF for Slack. A reply, and PROMPIT's answer to a command, go out without you seeing them first: up to " + draft.cap + " a day, 1,900 characters each, and never with a link (that waits for you)." + (saved.auto && saved.enabled ? "" : " Not saved yet: press Save & apply.")
+      ? "Approval is OFF for Slack. A reply, and PROMPIT's answer to a command, go out without you seeing them first: up to " + draft.cap + " a day, a reply up to 3,900 characters, and never with a link (that waits for you)." + (saved.auto && saved.enabled ? "" : " Not saved yet: press Save & apply.")
       : "Each reply waits in OUTBOX until you approve it, and goes when its task ends.";
     const aSub = mk("div", "cw-sub", autoText());
     aF.appendChild(aSub);
