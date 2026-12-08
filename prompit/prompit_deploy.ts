@@ -939,11 +939,9 @@ export function connectorsPlan(conn: ConnectorsState | null | undefined, project
       telegram = { enabled: true, allow_ids: tg.allow_ids, members, default: dfltHit ? dfltHit[0] : members[0].project, daily_cap: tg.daily_cap, ...(tg.auto_send ? { auto_send: true } : {}),
         // v12.53: images, only when the operator switched them on. No host is added: a photo comes from Telegram's own.
         ...(tg.images ? { images: true } : {}),
-        // v12.54: and that a reply's image goes by the rule its text goes by, only when the operator switched that on too.
-        ...(tg.images && tg.images_auto ? { images_auto: true } : {}),
         // v12.70: receipts and status lines, only when the operator switched them on.
         ...(tg.progress ? { progress: true } : {}),
-        // v12.85: videos out (each approved), only when the operator switched them on. No host: they go to Telegram's own.
+        // v12.85: videos out, only when the operator switched them on. No host: they go to Telegram's own.
         ...(tg.videos ? { videos: true } : {}),
         // Files: a Prop's file out with a reply, only when the operator switched Files on. No host: Telegram's own.
         ...(tg.files ? { files: true } : {}),
@@ -1009,8 +1007,7 @@ export function connectorsPlan(conn: ConnectorsState | null | undefined, project
         daily_cap: em.daily_cap, ...(em.auto_send ? { auto_send: true } : {}),
         // v12.53: images, only with Props (the operator's own mail); never for support. They ride inside the mail itself.
         ...(em.images && props ? { images: true } : {}),
-        ...(em.images && props && em.images_auto ? { images_auto: true } : {}),
-        // v12.85: a Prop's video out (each approved), only with Props: it goes only to the operator's own addresses.
+        // v12.85: a Prop's video out, only with Props: it goes only to the operator's own addresses.
         ...(em.videos && props ? { videos: true } : {}),
         // Files: a Prop's file out, only with Props: it goes only to the operator's own addresses.
         ...(em.files && props ? { files: true } : {}),
@@ -1023,7 +1020,7 @@ export function connectorsPlan(conn: ConnectorsState | null | undefined, project
       "//": "Written by PROMPIT (DEPLOY, Connectors). No secrets here: each destination's webhook address goes in courier.json under discord_webhooks, and the bot's token under discord_bot_token, which PROMPIT never reads.",
       version: 1,
       // v12.85: `videos` only when the operator switched them on; a video goes to discord.com like any post, so no host.
-      discord: { enabled: discord.enabled, destinations, mine_daily_cap: discord.mine_daily_cap, ...(discord.images ? { images: true } : {}), ...(discord.images && discord.images_auto ? { images_auto: true } : {}), ...(discord.progress ? { progress: true } : {}), ...(discord.videos ? { videos: true } : {}), ...(discord.files ? { files: true } : {}) },
+      discord: { enabled: discord.enabled, destinations, mine_daily_cap: discord.mine_daily_cap, ...(discord.images ? { images: true } : {}), ...(discord.progress ? { progress: true } : {}), ...(discord.videos ? { videos: true } : {}), ...(discord.files ? { files: true } : {}) },
       routes,
       ...(telegram ? { telegram } : {}),
       ...(slack ? { slack } : {}),
@@ -1602,7 +1599,6 @@ export async function deployConnectorsSaveEndpoint(req: Request): Promise<Respon
   // audit and on the phone: it is the one setting that lets a model's words leave without a person.
   const wasAuto = state().connectors?.discord.destinations.find((d) => d.auto_send)?.name ?? null;
   const wasImages = !!(state().connectors?.discord.enabled && state().connectors?.discord.images);
-  const wasImagesAuto = wasImages && !!state().connectors?.discord.images_auto;
   const wasProgress = !!(state().connectors?.discord.enabled && state().connectors?.discord.progress);
   const wasVideos = !!(state().connectors?.discord.enabled && state().connectors?.discord.videos);   // v12.85
   const wasFiles = !!(state().connectors?.discord.enabled && state().connectors?.discord.files);
@@ -1680,7 +1676,6 @@ export async function deployConnectorsSaveEndpoint(req: Request): Promise<Respon
     loopAudit("_install", "issues-desk", `per-person daily ticket limit is ON again for ${name}${per ? ` (${per}/person/day)` : ""}`);
   }
   imagesSwitched("Discord", wasImages, next.discord.enabled && next.discord.images === true, plan.net.includes(DISCORD_IMAGE_NET_HOST));
-  imagesAutoSwitched("Discord", wasImagesAuto, next.discord.enabled && next.discord.images === true && next.discord.images_auto === true);
   progressSwitched("Discord", wasProgress, next.discord.enabled && next.discord.progress === true);
   videosSwitched("Discord", VIDEO_CAP_BYTES.discord, wasVideos, next.discord.enabled && next.discord.videos === true);
   filesSwitched("Discord", wasFiles, next.discord.enabled && next.discord.files === true, plan.net.includes(DISCORD_IMAGE_NET_HOST));
@@ -1693,35 +1688,24 @@ export async function deployConnectorsSaveEndpoint(req: Request): Promise<Respon
 
 /** v12.53: the images switch of one connector, recorded when it changes, in the audit and (turned on) in the alerts: it
  *  is the setting that lets a file come in from outside, and for Discord it puts one more host on the courier's run line.
- *  An image going OUT waits for a person unless the operator switches that off as well (imagesAutoSwitched, v12.54), and
- *  that is said here too. */
+ *  An image going OUT goes the way its reply goes (8 December 2026), and that is said here too. */
 function imagesSwitched(label: string, was: boolean, now: boolean, host: boolean): void {
   if (was === now) return;
   loopAudit("_install", "connectors-images", now
-    ? `images switched ON for ${label}: PNG, JPEG, GIF and WebP up to ${CONNECTOR_IMAGE_MAX_BYTES / 1024 / 1024} MB, ${CONNECTOR_IMAGES_PER_MESSAGE} a message, ${CONNECTOR_IMAGES_PER_DAY} a day, only from people who may already instruct a Prop there; a Prop's image out waits for approval${host ? `; the courier may now reach ${DISCORD_IMAGE_NET_HOST.split(":")[0]} (after its restart)` : ""}`
+    ? `images switched ON for ${label}: PNG, JPEG, GIF and WebP up to ${CONNECTOR_IMAGE_MAX_BYTES / 1024 / 1024} MB, ${CONNECTOR_IMAGES_PER_MESSAGE} a message, ${CONNECTOR_IMAGES_PER_DAY} a day, only from people who may already instruct a Prop there; a Prop's image out goes the way its reply goes${host ? `; the courier may now reach ${DISCORD_IMAGE_NET_HOST.split(":")[0]} (after its restart)` : ""}`
     : `images switched OFF for ${label}: none is taken in and none is sent`);
-  if (now) appendAlert("images-on", "_install", `images are now taken in from ${label} (from the people who may instruct a Prop there) and a Prop may ask to send one back, which waits for your approval`, "info");
-}
-
-/** v12.54: the switch that lets a reply's IMAGE go out without a person, recorded when it changes, in the audit and (turned
- *  on) on the phone, as switching approval off for the text is: it is the change that lowers a guard. */
-function imagesAutoSwitched(label: string, was: boolean, now: boolean): void {
-  if (was === now) return;
-  loopAudit("_install", "outbox-approval", now
-    ? `approval switched OFF for images through ${label}: a reply's image goes out by the rule its text goes by (the same recipients, the same daily cap, never with a link), and nobody sees it first`
-    : `approval is ON again for images through ${label}: a reply that carries one waits in OUTBOX`);
-  if (now) appendAlert("approval-off", "_install", `a reply's image through ${label} now goes out without your approval wherever its messages do; nobody sees the picture first`, "warn");
+  if (now) appendAlert("images-on", "_install", `images are now taken in from ${label} (from the people who may instruct a Prop there) and a Prop may send one back with a reply; it goes the way the reply goes, so where replies go without your approval, so does the image`, "info");
 }
 
 /** v12.85: the videos switch of one connector, recorded when it changes, in the audit and (turned on) in the alerts, as
  *  the images switch is: it is the setting that lets a Prop ask to send a file the size of a video. Nothing comes in by
- *  it, and every video waits for the operator's approval, so turning it on lowers no guard on what goes unseen. */
+ *  it. A video goes the way its reply goes (8 December 2026), so where replies go without approval, it goes unseen. */
 function videosSwitched(label: string, cap: number, was: boolean, now: boolean): void {
   if (was === now) return;
   loopAudit("_install", "connectors-videos", now
-    ? `videos switched ON for ${label}: a Prop's reply may carry one WebM video (${cap / 1024 / 1024} MB at most here, ${VIDEOS_PER_DAY} a day), which always waits for approval; none is taken in`
+    ? `videos switched ON for ${label}: a Prop's reply may carry one WebM video (${cap / 1024 / 1024} MB at most here, ${VIDEOS_PER_DAY} a day), which goes the way its reply goes; none is taken in`
     : `videos switched OFF for ${label}: none is sent`);
-  if (now) appendAlert("videos-on", "_install", `a Prop may now ask to send one video with a reply through ${label}; each waits for your approval in OUTBOX`, "info");
+  if (now) appendAlert("videos-on", "_install", `a Prop may now send one video with a reply through ${label}; it goes the way the reply goes, so where replies go without your approval, so does the video`, "info");
 }
 
 /** Files: the Files switch of one connector, recorded when it changes, in the audit and (turned on) in the alerts. On, a
@@ -1796,13 +1780,12 @@ export async function deployTelegramSaveEndpoint(req: Request): Promise<Response
     discord: cur?.discord ?? { enabled: false, destinations: [], mine_daily_cap: CONNECTOR_MINE_CAP_DEFAULT },
     grants: cur?.grants ?? {}, applied: cur?.applied ?? null,
     // B4: a new pairing code at every save; one sent to the bot before it no longer marks anyone.
-    telegram: { enabled: t.enabled === true, allow_ids: ids, may_command: cmds, members, project: projects[dflt] ? chatKey(dflt) : "", daily_cap: t.daily_cap, auto_send: t.auto_send === true, pair_code: newPairCode(), images: t.images === true, images_auto: t.images_auto === true, progress: t.progress === true, videos: t.videos === true, files: t.files === true },
+    telegram: { enabled: t.enabled === true, allow_ids: ids, may_command: cmds, members, project: projects[dflt] ? chatKey(dflt) : "", daily_cap: t.daily_cap, auto_send: t.auto_send === true, pair_code: newPairCode(), images: t.images === true, progress: t.progress === true, videos: t.videos === true, files: t.files === true },
     email: cur?.email, slack: cur?.slack,
   });
   if (!next || !next.telegram) return json({ error: "no Telegram settings in the request" }, 400);
   const wasAuto = !!(cur?.telegram?.enabled && cur.telegram.auto_send);
   const wasImages = !!(cur?.telegram?.enabled && cur.telegram.images);
-  const wasImagesAuto = wasImages && !!cur?.telegram?.images_auto;
   const wasProgress = !!(cur?.telegram?.enabled && cur.telegram.progress);
   const wasVideos = !!(cur?.telegram?.enabled && cur.telegram.videos);   // v12.85
   const wasFiles = !!(cur?.telegram?.enabled && cur.telegram.files);
@@ -1826,7 +1809,6 @@ export async function deployTelegramSaveEndpoint(req: Request): Promise<Response
     if (nowAuto) appendAlert("approval-off", "_install", `Telegram replies and PROMPIT's answers there now go out without your approval (up to ${tg.daily_cap} a day, no links)`, "warn");
   }
   imagesSwitched("Telegram", wasImages, tg.enabled && tg.images === true, false);
-  imagesAutoSwitched("Telegram", wasImagesAuto, tg.enabled && tg.images === true && tg.images_auto === true);
   progressSwitched("Telegram", wasProgress, tg.enabled && tg.progress === true);
   videosSwitched("Telegram", VIDEO_CAP_BYTES.telegram, wasVideos, tg.enabled && tg.videos === true);
   filesSwitched("Telegram", wasFiles, tg.enabled && tg.files === true);
@@ -1951,14 +1933,13 @@ export async function deployEmailSaveEndpoint(req: Request): Promise<Response> {
     discord: cur?.discord ?? { enabled: false, destinations: [], mine_daily_cap: CONNECTOR_MINE_CAP_DEFAULT },
     grants: cur?.grants ?? {}, applied: cur?.applied ?? null, telegram: cur?.telegram, slack: cur?.slack,
     email: {
-      enabled: e.enabled === true, address, mine, members, project: projects[dflt] ? chatKey(dflt) : "", daily_cap: e.daily_cap, auto_send: e.auto_send === true, images: e.images === true, images_auto: e.images_auto === true, videos: e.videos === true, files: e.files === true,
+      enabled: e.enabled === true, address, mine, members, project: projects[dflt] ? chatKey(dflt) : "", daily_cap: e.daily_cap, auto_send: e.auto_send === true, images: e.images === true, videos: e.videos === true, files: e.files === true,
       ...(s ? { support: { ...s, project: chatKey(sp) } } : {}),
     },
   });
   if (!next || !next.email) return json({ error: "no Email settings in the request" }, 400);
   const wasAuto = !!(cur?.email?.enabled && cur.email.auto_send);
   const wasImages = !!(cur?.email?.enabled && cur.email.images);
-  const wasImagesAuto = wasImages && !!cur?.email?.images_auto;
   const wasVideos = !!(cur?.email?.enabled && cur.email.videos);   // v12.85
   const wasFiles = !!(cur?.email?.enabled && cur.email.files);
   const filesNo = filesOnRefusal(wasFiles, !!(next.email.enabled && next.email.files));
@@ -1981,7 +1962,6 @@ export async function deployEmailSaveEndpoint(req: Request): Promise<Response> {
     if (nowAuto) appendAlert("approval-off", "_install", `Email from a Prop to you now goes out without your approval (up to ${em.daily_cap} a day, no links)`, "warn");
   }
   imagesSwitched("Email", wasImages, em.enabled && em.images === true, false);
-  imagesAutoSwitched("Email", wasImagesAuto, em.enabled && em.images === true && em.images_auto === true);
   videosSwitched("Email", VIDEO_CAP_BYTES.email, wasVideos, em.enabled && em.videos === true);
   filesSwitched("Email", wasFiles, em.enabled && em.files === true);
   return json({ ok: true, installed, restart_needed: lineChanged, refused: plan.refused, launcher: courierLauncher(), ...(lineRefused ? { line_refused: lineRefused } : {}) });

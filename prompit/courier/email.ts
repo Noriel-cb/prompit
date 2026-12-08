@@ -31,7 +31,7 @@
 import { NOTIFY_LINK_RE, SUPPORT_IN_DIR, receiptPath, stampClaim, scrubAddresses, keepsDay, newEpoch, DISCORD_CLAIM_STALE_MS, REMINDER_SEND_RE, parseReminderSend, type ReminderSend } from "./discord.ts";
 import { connDeadlines, connectTimedOut, connectWithin, IMAP_LIMITS, SMTP_LIMITS, smtpSend, type Approved, type NetLimits, type SmtpConfig } from "./outbox.ts";
 import { takeImages, takeFiles, fileInKind, fileInCap, type FileInExt, approvedImage, ruledImage, namesImage, base64Bytes, base64Lines, mb, IMAGE_MAX_BYTES, type FrozenImage,
-  approvedVideo, namesVideo, fileMime, EMAIL_VIDEO_MAX_BYTES, type FrozenVideo, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, type FrozenDoc } from "./images.ts";
+  approvedVideo, namesVideo, ruledVideo, fileMime, EMAIL_VIDEO_MAX_BYTES, type FrozenVideo, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, type FrozenDoc } from "./images.ts";
 import type { OfficeKind } from "./office.ts";
 
 /** The courier's own folders: instructions in, support answers out (prompit_email.ts EMAIL_IN, EMAIL_OUT; pinned). */
@@ -85,10 +85,8 @@ export interface EmailSettings {
   /** v12.53: the operator switched images on for Email: the images in their OWN mail are kept for the Prop, and a Prop's
    *  approved email to them may carry one. Never for a support question, whose attachments stay named and dropped. */
   images: boolean;
-  /** v12.54: an email's image goes by the rule its text goes by (`auto_send`), with PROMPIT's ticket. Only with `images`. */
-  images_auto: boolean;
-  /** v12.85: the operator switched videos on for Email: a Prop's APPROVED email to them may carry one, attached (images.ts,
-   *  approvedVideo). Absent = off. There is no rule that sends one without approval. */
+  /** v12.85: the operator switched videos on for Email: a Prop's email to them may carry one, attached, which goes the way
+   *  the email goes (images.ts, approvedVideo and ruledVideo). Absent = off. */
   videos?: boolean;
   /** Files: the operator switched Files on for Email: a Prop's email to them may carry one file, attached, which goes the
    *  way the email goes (images.ts, approvedFile and ruledFile). Absent = off. */
@@ -117,7 +115,7 @@ export function parseEmailSettings(raw: unknown): EmailSettings | null {
   if (!support && !(members.length && mine.length)) return null;
   return {
     address, mine, members: mine.length ? members : [], default: String(t.default ?? members[0]?.project ?? ""),
-    daily_cap: num(t.daily_cap, 20, 200), auto_send: t.auto_send === true, support, images: t.images === true, images_auto: t.images === true && t.images_auto === true,
+    daily_cap: num(t.daily_cap, 20, 200), auto_send: t.auto_send === true, support, images: t.images === true,
     videos: t.videos === true, files: t.files === true,
   };
 }
@@ -1194,7 +1192,7 @@ export async function emailPass(
     }
   };
   /** Send one claimed request; false when the pass should stop (a passing failure, tried again next pass). */
-  const deliver = async (base: string, name: string, claimed: string, o: Record<string, unknown>, back: string, why: string | null, mail: () => { to: string[]; mime: string; id: string }, auto: boolean, onSent: () => void, ruledSha = "", ruledFileSha = ""): Promise<boolean> => {
+  const deliver = async (base: string, name: string, claimed: string, o: Record<string, unknown>, back: string, why: string | null, mail: () => { to: string[]; mime: string; id: string }, auto: boolean, onSent: () => void, ruledSha = "", ruledFileSha = "", ruledVideoSha = ""): Promise<boolean> => {
     const out = why ? { ok: false as const, error: why } : await (async () => { const m = mail(); const r = await io.send(smtp, m.to, m.mime); return r.ok ? { ok: true as const, id: m.id } : r; })();
     // A permanent refusal (5xx) waits; a temporary one (4xx) is retried like any passing failure.
     if (!out.ok && !why && /^AUTH:\s*5\d\d\b/.test(out.error)) {
@@ -1216,7 +1214,7 @@ export async function emailPass(
     try {
       if (out.ok) {
         // v12.54: a picture that went by the rule is named in the receipt, as Telegram's and Discord's are.
-        fileIn(base, "sent", name, o, { courier: { at: now.toISOString(), outcome: "sent", detail: `Email message ${out.id}`, ...(auto ? { auto: true } : {}), ...(ruledSha ? { image_sha256: ruledSha, image_by: "rule" } : {}), ...(ruledFileSha ? { file_sha256: ruledFileSha, file_by: "rule" } : {}) } });
+        fileIn(base, "sent", name, o, { courier: { at: now.toISOString(), outcome: "sent", detail: `Email message ${out.id}`, ...(auto ? { auto: true } : {}), ...(ruledSha ? { image_sha256: ruledSha, image_by: "rule" } : {}), ...(ruledFileSha ? { file_sha256: ruledFileSha, file_by: "rule" } : {}), ...(ruledVideoSha ? { video_sha256: ruledVideoSha, video_by: "rule" } : {}) } });
         st.sent++; onSent();
         delete memo.refused;
         st.last_ok = now.toISOString();
@@ -1309,7 +1307,7 @@ export async function emailPass(
     if (!going || legacyHeld.includes(m.project) || unreadable.includes(m.project)) continue;
     staleClaims(m.outbox);
     const approved = `${m.outbox}/approved`;
-    const work: { name: string; src: string; claimed: string; o: Record<string, unknown>; auto: boolean; ruled?: { img: FrozenImage; sha256: string }; ruledDoc?: { file: FrozenDoc; sha256: string } }[] = [];
+    const work: { name: string; src: string; claimed: string; o: Record<string, unknown>; auto: boolean; ruled?: { img: FrozenImage; sha256: string }; ruledDoc?: { file: FrozenDoc; sha256: string }; ruledVid?: { video: FrozenVideo; sha256: string } }[] = [];
     for (const name of sorted(approved)) {
       if (!nameOk(name)) continue;
       const src = `${approved}/${name}`;
@@ -1328,12 +1326,18 @@ export async function emailPass(
         const to = (Array.isArray(o.to) ? o.to : o.to === undefined || o.to === null ? [] : [o.to]).map((x) => String(x ?? "").trim().toLowerCase()).filter(Boolean);
         const t = answerText(o.body);
         if (!to.every((x) => settings.mine.includes(x)) || "error" in t || NOTIFY_LINK_RE.test(t.text + " " + String(o.subject ?? ""))) continue;   // for a person, in OUTBOX
-        // v12.85: a video always waits for a person: no rule sends one, so it is never taken here.
-        if (namesVideo(o)) continue;
-        // v12.53: an image waits for a person. v12.54: unless the operator's rule covers Email's images and PROMPIT left a
-        // ticket for exactly this request (images.ts, ruledImage): then it goes with the picture PROMPIT froze.
+        // v12.85: a video waits for a person. 8 December 2026: unless Videos is on in this courier's own copy and PROMPIT left
+        // a ticket for exactly this request (images.ts, ruledVideo): then it goes with the video PROMPIT froze.
+        let ruledVid: { video: FrozenVideo; sha256: string } | null = null;
+        if (namesVideo(o)) {
+          const goingVids = work.filter((w) => w.auto && w.ruledVid).length;
+          ruledVid = await ruledVideo(dir, settings.videos === true, m.project, name, bytes, o, EMAIL_VIDEO_MAX_BYTES, "Email", (st.videos ?? 0) + goingVids);
+          if (!ruledVid) continue;
+        }
+        // v12.53: an image waits for a person, unless Email's images are on and PROMPIT left a ticket for exactly this
+        // request (images.ts, ruledImage): then it goes with the picture PROMPIT froze.
         let ruled: { img: FrozenImage; sha256: string } | null = null;
-        if (namesImage(o)) { ruled = await ruledImage(dir, settings.images, settings.images_auto, m.project, name, bytes, o); if (!ruled) continue; }
+        if (namesImage(o)) { ruled = await ruledImage(dir, settings.images, m.project, name, bytes, o); if (!ruled) continue; }
         // Files: a file waits for a person unless Files is on in this courier's own copy and PROMPIT left a ticket for
         // exactly this request (images.ts, ruledFile). Never the words alone.
         let ruledDoc: { file: FrozenDoc; sha256: string } | null = null;
@@ -1344,7 +1348,7 @@ export async function emailPass(
         }
         if (st.auto + work.filter((w) => w.auto).length >= settings.daily_cap) break;
         try { Deno.mkdirSync(approved, { recursive: true }); } catch { /* exists */ }
-        work.push({ name, src, claimed: `${approved}/${name}.sending`, o, auto: true, ...(ruled ? { ruled } : {}), ...(ruledDoc ? { ruledDoc } : {}) });
+        work.push({ name, src, claimed: `${approved}/${name}.sending`, o, auto: true, ...(ruled ? { ruled } : {}), ...(ruledDoc ? { ruledDoc } : {}), ...(ruledVid ? { ruledVid } : {}) });
       }
     }
     for (const w of work) {
@@ -1370,9 +1374,9 @@ export async function emailPass(
       // picture a ticket named when the request was taken (ruled); one without is refused here, as before.
       const pic: null | { img: FrozenImage } | { error: string } = why0 ? null : w.auto ? (w.ruled ? { img: w.ruled.img } : namesImage(w.o) ? { error: "an image never goes without the operator's approval" } : null) : await approvedImage(dir, w.o, settings.images, "Email");
       // v12.85: the video an approved email carries, from this courier's own folder, checked again against what an email
-      // carries and today's count; attached as an image is. Never by the auto path.
+      // carries and today's count; attached as an image is. By the auto path only the bytes a ticket named (ruledVid).
       const clip: null | { video: FrozenVideo } | { error: string } = why0 || !namesVideo(w.o) ? null
-        : w.auto ? { error: "a video never goes without the operator's approval" }
+        : w.auto ? (w.ruledVid ? { video: w.ruledVid.video } : { error: "a video goes without the operator's approval only with PROMPIT's ticket" })
         : await approvedVideo(dir, w.o, settings.videos === true, "Email", EMAIL_VIDEO_MAX_BYTES, st.videos ?? 0);
       // Files: the file an email carries: by approval the bytes PROMPIT froze then, by the auto path only those a ticket
       // named when the request was taken; attached as an image is.
@@ -1386,14 +1390,13 @@ export async function emailPass(
       going = await deliver(m.outbox, w.name, w.claimed, w.o, w.auto ? w.src : `${approved}/${w.name}`, why, () => {
         const mid = newId();
         return { to, id: mid, mime: buildMail({ from: settings.address, fromName: `PROMPIT @${m.address}`, to, subject, body: (t as { text: string }).text, messageId: mid, inReplyTo: ref?.msgid || undefined, references: ref?.references, date: now, image, video, doc }) };
-      }, w.auto, () => { if (w.auto) st.auto++; if (video) st.videos = (st.videos ?? 0) + 1; if (doc) st.files = (st.files ?? 0) + 1; }, w.ruled && image ? w.ruled.sha256 : "", w.ruledDoc && doc ? w.ruledDoc.sha256 : "");
+      }, w.auto, () => { if (w.auto) st.auto++; if (video) st.videos = (st.videos ?? 0) + 1; if (doc) st.files = (st.files ?? 0) + 1; }, w.ruled && image ? w.ruled.sha256 : "", w.ruledDoc && doc ? w.ruledDoc.sha256 : "", w.ruledVid && video ? w.ruledVid.sha256 : "");
     }
   }
   status.today = { ...today_(), ...(settings.videos ? { videos: st.videos ?? 0 } : {}), ...(settings.files ? { files: st.files ?? 0 } : {}) };
   status.last_ok = st.last_ok;
   // v12.53: what THIS courier does with images, so DEPLOY shows the running courier and not what it was asked.
   if (settings.images) status.images = true;
-  if (settings.images_auto) status.images_auto = true;   // v12.54
   if (settings.videos) status.videos = true;   // v12.85, and its count today above
   if (settings.files) status.files = true;   // Files, and its count today above
   return { state: st, messages, status };

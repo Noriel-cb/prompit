@@ -298,7 +298,7 @@ const TG_TOKEN = "123456789:AAEhBP0av28q2yKxQbcrH-h8wVfJmzQ0VrI";
 const ME = "111111111", STRANGER = "999999999";
 const TG_SHAPES = new Set(["getUpdates", "sendMessage", "setMessageReaction", "editMessageText"]);
 function tgSettings(dir: string, progress: boolean, allow = [ME]): TelegramSettings {
-  return { allow_ids: allow, members: [{ address: "pip", project: "pip", outbox: dir + "pip/outbox" }], default: "pip", daily_cap: 20, auto_send: false, pair_code: "", images: false, images_auto: false, progress };
+  return { allow_ids: allow, members: [{ address: "pip", project: "pip", outbox: dir + "pip/outbox" }], default: "pip", daily_cap: 20, auto_send: false, pair_code: "", images: false, progress };
 }
 function tgRec(updates: unknown[]): { call: TelegramCall; calls: { method: string; body: Record<string, unknown> }[] } {
   const calls: { method: string; body: Record<string, unknown> }[] = [];

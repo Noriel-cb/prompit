@@ -1957,11 +1957,9 @@ export interface TelegramState {
   auto_send?: true;
   /** v12.53: images with a message are taken, and a reply may carry one (see CONNECTOR_IMAGE_MAX_BYTES). */
   images?: true;
-  /** v12.54: a reply's image goes out by the rule its text goes by (see `images_auto` under ConnectorsState). Only with `images`. */
-  images_auto?: true;
   /** v12.70: receipts and status lines go without approval (see `progress` under ConnectorsState). */
   progress?: true;
-  /** v12.85: a reply may carry one video, which always waits for approval (see `videos` under ConnectorsState). */
+  /** v12.85: a reply may carry one video, which goes the way the reply goes (see `videos` under ConnectorsState). */
   videos?: true;
   /** Files: a reply may carry one file, which goes the way the reply goes (see `files` under ConnectorsState). */
   files?: true;
@@ -2015,9 +2013,7 @@ export interface EmailState {
   auto_send?: true;
   /** v12.53: images in the operator's own mail are taken, and a Prop's email to them may carry one. */
   images?: true;
-  /** v12.54: an email's image goes out by the rule its text goes by. Only with `images`. */
-  images_auto?: true;
-  /** v12.85: a Prop's email to the operator may carry one video, which always waits for approval. */
+  /** v12.85: a Prop's email to the operator may carry one video, which goes the way the email goes. */
   videos?: true;
   /** Files: a Prop's email to the operator may carry one file, which goes the way the email goes. */
   files?: true;
@@ -2039,16 +2035,15 @@ export const EMAIL_DAILY_IN_MAX = 1000;
 /** v12.53, images (the operator, 12 October 2026: "I want images to be two-way, no other files for now", for Telegram,
  *  Discord and email). One switch per connector, `images`, absent = off, which is how every install starts. On, the courier
  *  takes the images that come with a message from someone who may already give that Prop instructions (never a stranger's
- *  support question), and a Prop's reply may carry one, which a person approves whatever `auto_send` says. For
- *  Discord it also adds one host to the courier's run line (DISCORD_IMAGE_NET_HOST in prompit_deploy.ts).
+ *  support question), and a Prop's reply may carry one. For Discord it also adds one host to the courier's run line
+ *  (DISCORD_IMAGE_NET_HOST in prompit_deploy.ts).
  *
- *  v12.54, `images_auto` (the operator, 12 October 2026, after the first Telegram image test: "the image-attached messages
- *  can be sent without approval too"). A second switch per connector, absent = off, kept only while `images` is on, so an
- *  install that had approval off for its messages does not start sending pictures because it was updated. On, a reply's
- *  image goes out by the SAME rule its text goes by: without approval only where that connector's messages already go
- *  without approval (the same recipients, the same daily cap, never with a link), and it waits in OUTBOX everywhere else.
- *  Nobody sees such a picture before it goes; what went is in the audit by its hash, and the courier checks its own copy
- *  of this switch and a ticket only PROMPIT can write (prompit_images.ts, ruleTicket). */
+ *  A reply's image goes out by the SAME rule its text goes by: without approval only where that connector's messages
+ *  already go without approval (the same recipients, the same daily cap, never with a link), and it waits in OUTBOX
+ *  everywhere else. From v12.54 that took a second switch, `images_auto`; on 8 December 2026 VOLKS asked for every
+ *  outbound file to go where its reply goes once approval is unticked, so the second switch is gone and a saved one is
+ *  dropped when the settings are read. Nobody sees such a picture before it goes; what went is in the audit by its hash,
+ *  and the courier asks for a ticket only PROMPIT can write (prompit_images.ts, writeRuleTicket). */
 export const CONNECTOR_IMAGE_MAX_BYTES = 4 * 1024 * 1024;
 /** Images taken from one incoming message at most; the rest are named and dropped, as every attachment was before. */
 export const CONNECTOR_IMAGES_PER_MESSAGE = 4;
@@ -2075,8 +2070,9 @@ export const CONNECTOR_OFFICE_IN_MAX_BYTES = 20 * 1024 * 1024;
  *
  *  v12.85, `videos` (the operator: videos out through the connectors, safety, sandboxing and monitoring first). One switch
  *  per connector, Discord, Telegram and Email, absent = off, kept only as the boolean true, as `images` is. On, a Prop's
- *  reply may carry ONE WebM video in its project, and that reply ALWAYS waits for the operator in OUTBOX: there is no
- *  second switch, and no rule sends a video unseen. Out only: no video is ever taken in. The sizes, the count and the
+ *  reply may carry ONE WebM video in its project. Until 8 December 2026 that reply always waited for the operator in
+ *  OUTBOX; since then (VOLKS: every outbound file goes where its reply goes) it goes the way the reply goes, frozen and
+ *  ticketed as an image is (prompit_images.ts, writeVideoTicket). Out only: no video is ever taken in. The sizes, the count and the
  *  checks are prompit_images.ts's (VIDEO_CAP_BYTES, VIDEOS_PER_DAY, readOutVideo), the courier's the same.
  *
  *  Files, `files` (VOLKS, 7 December 2026: files and folders out, safely). One switch per connector, Discord, Telegram and
@@ -2085,7 +2081,7 @@ export const CONNECTOR_OFFICE_IN_MAX_BYTES = 20 * 1024 * 1024;
 export interface ConnectorsState {
   // 26 November 2026: `app_id`, the Discord app's Application ID, for the invite link the DISCORD window shows. Not a secret,
   // never sent to the courier.
-  discord: { enabled: boolean; destinations: ConnectorDestination[]; mine_daily_cap: number; images?: true; images_auto?: true; progress?: true; videos?: true; files?: true; app_id?: string };
+  discord: { enabled: boolean; destinations: ConnectorDestination[]; mine_daily_cap: number; images?: true; progress?: true; videos?: true; files?: true; app_id?: string };
   /** v12.50: Telegram, a private channel to the Props (absent until it is set up). */
   telegram?: TelegramState;
   /** v12.50: Email (prompit_email.ts); absent until first saved. */
@@ -2234,7 +2230,7 @@ export function sanitizeConnectors(raw: unknown): ConnectorsState | null {
   const telegram = sanitizeTelegram(r.telegram);
   const email = sanitizeEmail(r.email);
   const slack = sanitizeSlack(r.slack);
-  return { discord: { enabled: d.enabled === true, destinations, mine_daily_cap, ...(d.images === true ? { images: true as const } : {}), ...(d.images === true && d.images_auto === true ? { images_auto: true as const } : {}), ...(d.progress === true ? { progress: true as const } : {}), ...(d.videos === true ? { videos: true as const } : {}), ...(d.files === true ? { files: true as const } : {}), ...(typeof d.app_id === "string" && DISCORD_ID_RE.test(d.app_id) ? { app_id: d.app_id } : {}) }, grants, applied, ...(telegram ? { telegram } : {}), ...(email ? { email } : {}), ...(slack ? { slack } : {}) };
+  return { discord: { enabled: d.enabled === true, destinations, mine_daily_cap, ...(d.images === true ? { images: true as const } : {}), ...(d.progress === true ? { progress: true as const } : {}), ...(d.videos === true ? { videos: true as const } : {}), ...(d.files === true ? { files: true as const } : {}), ...(typeof d.app_id === "string" && DISCORD_ID_RE.test(d.app_id) ? { app_id: d.app_id } : {}) }, grants, applied, ...(telegram ? { telegram } : {}), ...(email ? { email } : {}), ...(slack ? { slack } : {}) };
 }
 
 /** Telegram's settings (v12.50), or null when they hold nothing usable. The same rules as a hall's members: each project
@@ -2269,7 +2265,6 @@ export function sanitizeTelegram(raw: unknown): TelegramState | null {
     allow_ids, may_command, members, project, daily_cap,
     ...(t.auto_send === true ? { auto_send: true as const } : {}),
     ...(t.images === true ? { images: true as const } : {}),
-    ...(t.images === true && t.images_auto === true ? { images_auto: true as const } : {}),
     ...(t.progress === true ? { progress: true as const } : {}),
     ...(t.videos === true ? { videos: true as const } : {}),
     ...(t.files === true ? { files: true as const } : {}),
@@ -2353,7 +2348,6 @@ export function sanitizeEmail(raw: unknown): EmailState | null {
     address, mine, members, project, daily_cap,
     ...(t.auto_send === true ? { auto_send: true as const } : {}),
     ...(t.images === true ? { images: true as const } : {}),
-    ...(t.images === true && t.images_auto === true ? { images_auto: true as const } : {}),
     ...(t.videos === true ? { videos: true as const } : {}),
     ...(t.files === true ? { files: true as const } : {}),
     ...(support ? { support } : {}),

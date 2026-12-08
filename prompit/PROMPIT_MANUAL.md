@@ -2605,8 +2605,15 @@ answer names its path in the project instead.
 
 **Sending a video.** A request in `outbox/` may name one `.webm` video instead of an image
 (`"video": "videos/walk.webm"`). Each connector has its own **Videos** tick, in its window
-under DEPLOY, off by default; a channel Prop is told how to send one back only while it is on. **A request that names a video
-always waits for your approval in OUTBOX:** there is no rule that sends one. **APPROVE plays the
+under DEPLOY, off by default; a channel Prop is told how to send one back only while it is on. **A video
+goes the way its reply goes** (since 8 December 2026; until then it always waited): where replies
+through that connector go without your approval (no link in the words, inside the daily count), the
+video goes with the reply and nobody watches it first; otherwise it waits in OUTBOX. To send one
+unseen, PROMPIT reads the whole file through the reader, under the project's read rules, freezes
+those exact bytes in the courier's folder and leaves the courier a ticket for that one request; the
+courier sends those bytes or nothing. In a Prop's task the reply is held until the task ends, then
+the video goes as it is then. A request written in Pep mode, or moved or copied into `outbox/`,
+waits for you. Where a video waits, **APPROVE plays the
 video in PROMPIT's window**, fetched from the project as you open it, and the approval names the
 hash of those very bytes: what you watched there is what goes, and if the file changes before you
 press APPROVE, the approval is refused. Watching it in PREVIEW beforehand is not enough on its own,
@@ -2615,7 +2622,8 @@ PROMPIT reads the video under the project's read rules and freezes its bytes for
 which checks them again before sending: Telegram up to 50 MB, Discord up to 20 MB, email up to
 18 MB, at most 10 videos a day. The couriers need **update code** for this: until then PROMPIT
 refuses to approve a request with a video, and a courier sending by your rule may send such a
-request's words without its video.
+request's words without its video. A courier whose code is older than 8 December 2026 knows no
+video ticket: until you press **update code**, a video that would go by your rule waits for you.
 
 **The card, and your text model.** A video model never shares the card with the text model.
 PROMPIT's own text model is stopped for each video. After a Pump run's own video it is
@@ -2716,8 +2724,8 @@ the reason is one line in the Shell pane and one audit line (`record-selftest`),
 block is refused, saying this machine's browser cannot render or encode.
 
 **Sending one.** A recorded `.webm` is a video and a recorded `.png` a picture: a Prop sends
-them as any video or picture, under each connector's switches, and a video always waits for
-your approval in OUTBOX.
+them as any video or picture, under each connector's switches, and each goes the way its reply
+goes.
 
 The audit log records each recording (`record`: the page, the size, the length, the frames
 and rate, sound or silent, bytes, seconds) or why there is none (`record-refused`).
@@ -7108,8 +7116,9 @@ failed read, and the file is never read some other way. What stands, plainly:
   `canary:` rules, as before), `HANDOFF.md`, the project map, the hashes PROMPIT compares,
   and the OUTBOX page's own list, previews and approval, where you see each file. A video an
   outbox request names is checked by the reader without its content crossing over (only its
-  size, its hash and its first 64 bytes), and a held reply's picture is read by the reader
-  when its task ends.
+  size, its hash and its first 64 bytes); one that goes by your rule for replies is read whole
+  through the reader, in pieces checked against that hash, and a held reply's picture or video
+  is read by the reader when its task ends.
 - **There is no kernel wall for reads yet.** On Windows, Deno's permissions and the two
   checks are the whole of it (the reader runs in a Job Object, as a write does). On Linux the
   reader runs inside the same second wall as a write, which keeps files outside the project
@@ -7761,7 +7770,7 @@ before: a picture sent to a Prop is named and dropped, and a Prop cannot send on
   it is still over, the request is refused and the Prop is told why. The GIF is kept beside
   PROMPIT (`.prompit_loop/<project>/gif/`), never in the project, until the request is
   decided or sent, and 7 days at most. From then on it is a request with an image: the
-  Images switch and the second box decide, **view image** shows the recording, and what
+  Images switch and your rule for replies decide, **view image** shows the recording, and what
   you approve is those bytes. A step records one page, a run 6, and only where the render
   self-test passed; a request written in Pep mode, moved, copied, or changed other than by
   a step has no recording and cannot be approved. The record has a `gif` line (the page,
@@ -7769,17 +7778,13 @@ before: a picture sent to a Prop is named and dropped, and a Prop cannot send on
   reason. A courier whose code is older than this would send the words without the GIF, so
   until you press **update code** (DEPLOY, Courier) PROMPIT writes no such request into
   `outbox/` and approves none.
-- **An image waits for you, unless you tick the second box (v12.54).** Even where you
-  switched approval off, a request with an image waits in OUTBOX. Its row says **with an
-  image**; **view image** shows it; and **approve** shows the picture in the question
-  itself.
-- **The second box: "An image goes without approval where its reply does".** It is under
-  Images in each connector's window, starts **off**, and can only be ticked while Images
-  is on (unticking Images unticks it; ticking Images again leaves it off). Ticked, a
-  reply's image goes out with the reply **without you seeing it first**, but only where
-  that same reply would go out by itself anyway: approval switched off for it in that
-  window, no link in it, inside the same daily count. Everything else with an image still
-  waits in OUTBOX. Turning it on is written in the record and sent to your alerts once.
+- **An image goes the way its reply goes** (8 December 2026; from v12.54 until then a second
+  box under Images decided, and it is gone: a setting saved with it is dropped). Where Images
+  is ticked and a reply would go out by itself anyway (approval switched off for it in that
+  window, no link in it, inside the same daily count), its image goes with it **without you
+  seeing it first**. Everything else with an image waits in OUTBOX: its row says **with an
+  image**; **view image** shows it; and **approve** shows the picture in the question itself.
+  Images starts **off**, and ticking it is written in the record and sent to your alerts once.
   - **What still protects you.** PROMPIT, not the courier, reads the picture, under the
     folder's read rules (a credential file or a file your rules fence is refused). It
     copies the exact bytes into the courier's folder and leaves the courier a ticket for
@@ -7790,7 +7795,7 @@ before: a picture sent to a Prop is named and dropped, and a Prop cannot send on
   - **What it does not protect.** Nobody looks at the picture before it goes, and a
     `deny-read:` fence written by folder does not follow a file a Prop moves out of that
     folder (see RULES): for pictures that must never leave, write the fence by extension
-    or by name, or leave this box unticked.
+    or by name, or keep approval ticked for that connector's replies.
   - **In a Prop's task** the reply is held until the task ends, like any reply that goes
     by itself, and the picture sent is the file as it is then. If the task does not
     finish, the reply waits in OUTBOX with its picture: **view image**, then approve or
@@ -7800,7 +7805,7 @@ before: a picture sent to a Prop is named and dropped, and a Prop cannot send on
     you to press **update code**.
   - **Only a request written by a step of Pump or Prop can go this way.** One written in
     Pep mode, or put into `outbox/` by a move or a copy, waits for you with its picture,
-    whatever the boxes say.
+    whatever your rule says.
 - **What you approve is what goes, byte for byte.** At your approval PROMPIT copies the
   very bytes you were shown into the courier's own folder (`outbox-images/`, named by
   their SHA-256), and the courier sends that copy. If the file changed after you looked,
@@ -8718,7 +8723,7 @@ which checks them again before sending (Discord as an attachment, Telegram as a 
 an attachment to your own addresses only), at most 10 a day per connector. A file goes the way its
 reply goes: where replies go without your approval, so does the file; otherwise it waits in OUTBOX,
 whose row says **with a file** (or **with a page**) and whose APPROVE window shows the whole text. A
-file whose text holds an outside address always waits for you, and so does every page. Press **update code** under DEPLOY,
+file whose text holds an outside address always waits for you. Press **update code** under DEPLOY,
 Courier, once before ticking Files: an older courier does not know files, so PROMPIT refuses the
 tick and the approval until it is updated; and until then a request that names a file is not put into
 `outbox/` at all (a step's write, a move or copy, Pep, or a held reply at its task's end), since the
@@ -8789,12 +8794,14 @@ a text file goes: by your rule for replies, waiting for you when the text holds 
 says **with a Word file** or **with a PowerPoint file** and its size, and APPROVE shows the text it
 is written from. Where its replies go without your approval, nobody sees it before it goes.
 
-**A page always waits for you.** Whatever your rule for replies, a request that names a page
-(`.html` or `.htm`), packed or not, waits in OUTBOX until you approve it, is never held for a task's end, and the
-courier refuses to send one without your approval on its own as well. The lock's policy says
-`webrtc 'block'`, but Chrome and Edge do not honour that word, so in those browsers a script in a
-locked page can still open a peer-to-peer connection to a server and send whatever the page holds,
-once someone opens it. The APPROVE window for a page says so above its text.
+**A page goes the way its reply goes, too** (8 December 2026; until then a page always waited).
+Where replies go without your approval, a request that names a page (`.html` or `.htm`), packed or
+not, goes with its reply as a locked page, held to a task's end like any such reply, and nobody sees
+it first. Know this before you switch approval off: the lock's policy says `webrtc 'block'`, but
+Chrome and Edge do not honour that word, so in those browsers a script in a locked page can still
+open a peer-to-peer connection to a server and send whatever the page holds, once someone opens it.
+Where a page waits, the APPROVE window says so above its text. A courier whose code is older than
+this sends no page without your approval: press **update code** under DEPLOY, Courier.
 
 **Text files people send.** The same **Files** tick also lets text files in. A `.txt`, `.md`,
 `.csv` or `.json` file that comes with a message is kept beside it in the Prop's `inbox/<app>/`

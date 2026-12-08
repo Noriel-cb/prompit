@@ -9,7 +9,7 @@ import { state, appendAlert, cleanPathInput, mutateState, projectRoot, chatKey }
 import { json, broadcast } from "./prompit_wire.ts";
 import { outboxList, outboxDecide, connectorGrantsFor, heldRows, heldDecide, heldTaskDir, heldItems, parseOutboxItem, OUTBOX_NAME_RE, docOf, docWords, type DecideImage, type DecideVideo, type DecideFile } from "./prompit_outbox.ts";
 import { keepFileForCourier, sweepFilesFor, hasFileTicket, isPageRel, isSoundRel, officeOf, WAV_MEDIA, preparedSound, outSize, type PreparedOut } from "./prompit_outfiles.ts";
-import { readOutImage, freezeImage, sweepCourierImages, hasRuleTicket, IMAGE_MIME, IMAGE_SHA_RE, imageKind, type OutImage, readOutVideo, readOutMedia, listOutVideo, keepVideoForCourier, type OutVideo } from "./prompit_images.ts";
+import { readOutImage, freezeImage, sweepCourierImages, hasRuleTicket, hasVideoTicket, IMAGE_MIME, IMAGE_SHA_RE, imageKind, type OutImage, readOutVideo, readOutMedia, listOutVideo, keepVideoForCourier, type OutVideo } from "./prompit_images.ts";
 import { readFenceVerdict } from "./prompit_looptools.ts";
 import { propRunOf, propWorking, outboxReads } from "./prompit_run.ts";
 import { projectRunHeld } from "./prompit_runs.ts";
@@ -300,6 +300,16 @@ export function outboxListEndpoint(url: URL, file?: (rel: string) => PreparedOut
       try {
         const src = safeTarget(root, `outbox/${row.name}`), courier = deployDirs().courier;
         ticketed = !!src && !!courier && hasFileTicket(courier, project, row.name, Deno.readFileSync(src));
+      } catch { /* unreadable: not ticketed */ }
+      if (!ticketed) delete row.auto;
+      continue;
+    }
+    // 8 December 2026: and a request with a video, only while the courier holds PROMPIT's ticket for exactly this request.
+    if (row.auto && row.video) {
+      let ticketed = false;
+      try {
+        const src = safeTarget(root, `outbox/${row.name}`), courier = deployDirs().courier;
+        ticketed = !!src && !!courier && hasVideoTicket(courier, project, row.name, Deno.readFileSync(src));
       } catch { /* unreadable: not ticketed */ }
       if (!ticketed) delete row.auto;
       continue;

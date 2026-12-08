@@ -9,7 +9,7 @@ import { safeTarget, OUTBOX_DIR, OUTBOX_DECIDED } from "./prompit_paths.ts";
 import { isDir, joinPath, statSafe, isFile, exists, sha256HexSync, writeFileAtomic, parentDir } from "./prompit_core.ts";
 import { CONNECTOR_NAME_RE, DISCORD_ID_RE, loopDirFor, CONNECTOR_IMAGE_MAX_BYTES, type ConnectorsState } from "./prompit_state.ts";
 import { requestImagePath, requestVideoPath, requestGifPath, VIDEO_CAP_BYTES, type OutImage, type OutVideo } from "./prompit_images.ts";
-import { requestFilePath, requestFolderPath, isPageRel, officeRef, officeOf, OFFICE_SOURCE_RE, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
+import { requestFilePath, requestFolderPath, officeRef, officeOf, OFFICE_SOURCE_RE, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
 import { isOfficeKind, PPTX_MAX_SLIDES, type OfficeKind } from "./prompit_office.ts";
 import { PROP_GOAL_MAX } from "./prompit_propstate.ts";
 
@@ -37,10 +37,10 @@ export const OUTBOX_CHAT_TEXT_MAX = 3_900;
 
 /** v12.50: `in_reply_to`, under the Email connector, is the ID of the operator's email it answers (its file name in
  *  inbox/email/, such as e12), so the courier sends it in that thread.
- *  v12.53: `image`, on an email, a message and a Telegram message (never a note): the path of ONE image in the project. A
- *  request that names one never goes out by itself; the operator sees the picture, and what they approved is what is sent.
+ *  v12.53: `image`, on an email, a message and a Telegram message (never a note): the path of ONE image in the project.
+ *  What is approved, or frozen for the courier where the reply goes without approval, is what is sent.
  *  v12.85: `video`, on the same three kinds: the path of ONE WebM video (.webm) in the project, instead of an image, never
- *  beside one. A request that names one ALWAYS waits for the operator's approval: no rule sends a video.
+ *  beside one. Since 8 December 2026 it goes the way its reply goes, as an image does (videoGoesByRule).
  *  Next version: `gif`, on the same three kinds: the path of ONE page (.html, .htm) in the project, which PROMPIT records
  *  as a GIF when a step writes the request (prompit_gif.ts), instead of an image or a video. From then on it is a request
  *  with an image everywhere: the recording is its picture.
@@ -378,11 +378,8 @@ export interface ConnectorGrants {
   email?: { auto: boolean; cap: number; mine: string[] };
   /** v12.53: the connectors the operator switched images on for. Absent = none: a request that names an image is refused. */
   images?: { discord?: true; telegram?: true; email?: true };
-  /** v12.54: the connectors where a reply's image goes by the rule its text goes by (`images_auto`). Absent = none: an
-   *  image waits for a person, whatever the rule for the text. Never set for a connector whose images are off. */
-  images_auto?: { discord?: true; telegram?: true; email?: true };
   /** v12.85: the connectors the operator switched videos on for. Absent = none: a request that names a video is refused.
-   *  There is no `videos_auto`, on purpose: a video always waits for a person (outboxAutoSends). */
+   *  On, a video goes the way its reply goes (videoGoesByRule), as an image and a file do: there is no second switch. */
   videos?: { discord?: true; telegram?: true; email?: true };
   /** Files: the connectors the operator switched Files on for. Absent = none: a request that names a file is refused. On,
    *  a file goes the way its reply goes (fileGoesByRule): there is no second switch. */
@@ -405,11 +402,6 @@ export function connectorGrantsFor(conn: ConnectorsState | null | undefined, pro
     ...(conn.telegram?.enabled && conn.telegram.images ? { telegram: true as const } : {}),
     ...(conn.email?.enabled && conn.email.images ? { email: true as const } : {}),
   };
-  const images_auto = {
-    ...(images.discord && conn.discord.images_auto ? { discord: true as const } : {}),
-    ...(images.telegram && conn.telegram?.images_auto ? { telegram: true as const } : {}),
-    ...(images.email && conn.email?.images_auto ? { email: true as const } : {}),
-  };
   // v12.85: built as `images` is: a connector that is off grants no video, whatever its switch still says.
   const videos = {
     ...(conn.discord.enabled && conn.discord.videos ? { discord: true as const } : {}),
@@ -429,7 +421,7 @@ export function connectorGrantsFor(conn: ConnectorsState | null | undefined, pro
   const slack = sl && sl.enabled && sl.allow_ids.length && sl.members.some((m) => m.project === projectKey) ? { slack: { auto: sl.auto_send === true, cap: sl.daily_cap } } : {};
   const em = conn.email;
   const email = em && em.enabled && em.mine.length && em.members.some((m) => m.project === projectKey) ? { email: { auto: em.auto_send === true, cap: em.daily_cap, mine: em.mine } } : {};
-  return { enabled: conn.discord.enabled, destinations: conn.discord.destinations, allowed: conn.grants[projectKey] ?? [], ...telegram, ...slack, ...email, ...(Object.keys(images).length ? { images } : {}), ...(Object.keys(images_auto).length ? { images_auto } : {}), ...(Object.keys(videos).length ? { videos } : {}), ...(Object.keys(files).length ? { files } : {}) };
+  return { enabled: conn.discord.enabled, destinations: conn.discord.destinations, allowed: conn.grants[projectKey] ?? [], ...telegram, ...slack, ...email, ...(Object.keys(images).length ? { images } : {}), ...(Object.keys(videos).length ? { videos } : {}), ...(Object.keys(files).length ? { files } : {}) };
 }
 
 /** Why a well-formed request may not be sent from this project, or null
@@ -512,46 +504,44 @@ export function autoSendDest(g: ConnectorGrants): string | null {
   return mine && g.allowed.includes(mine.name) ? mine.name : null;
 }
 
-/** v12.54: whether the image this request names may go out by the operator's rule: only where they switched that on for
- *  the request's own connector (DEPLOY, the Images field; off until they do). Whether the REQUEST then goes by itself is
- *  outboxAutoSends, which asks here first and judges the text exactly as it judges a request with no image. */
+/** v12.54: whether the image this request names may go the way its reply goes: whenever the operator switched Images on for
+ *  the request's own connector (VOLKS, 8 December 2026: "Make all outbound files be sent out without approval once wait for
+ *  approval is unticked"; until then a second switch, `images_auto`, was needed). Whether the REQUEST then goes by itself
+ *  is outboxAutoSends, which asks here first and judges the text exactly as it judges a request with no image. */
 export function imageGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
-  // v12.85: nor beside a video (which the parse refuses anyway): a request with a video goes by no rule at all.
+  // v12.85: nor beside a video (which the parse refuses anyway).
   // Next version: a GIF of a page is a picture, judged by the same rule.
   if (item.kind === "notify" || !hasPicture(item) || item.video) return false;
-  return item.kind === "telegram" ? !!g.images_auto?.telegram : item.kind === "email" ? !!g.images_auto?.email : !!g.images_auto?.discord;
+  return item.kind === "telegram" ? !!g.images?.telegram : item.kind === "email" ? !!g.images?.email : !!g.images?.discord;
 }
 
-/** v12.85: whether the video a request names may go out by a rule. Never: the answer is here so it is asked and pinned
- *  like imageGoesByRule's, not assumed. There is no `videos_auto` and no switch that makes one (see outboxAutoSends). */
-export function videoGoesByRule(_item: OutboxItem, _g: ConnectorGrants): false {
-  return false;
+/** v12.85: whether the video a request names may go the way its reply goes: whenever the operator switched Videos on for
+ *  the request's own connector (VOLKS, 8 December 2026, as for images and files; until then a video always waited). */
+export function videoGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
+  if (item.kind === "notify" || !item.video || hasPicture(item) || docOf(item)) return false;
+  return item.kind === "telegram" ? !!g.videos?.telegram : item.kind === "email" ? !!g.videos?.email : !!g.videos?.discord;
 }
 
 /** Files: whether the file a request names may go the way its reply goes: whenever the operator switched Files on for the
  *  request's own connector (there is no second switch; VOLKS, 7 December 2026: "They can go out the same way as other
  *  messages once the wait for my approval is ticked off"). Whether the REQUEST then goes by itself is outboxAutoSends,
  *  which judges the text exactly as for a request with no file; whether its FILE holds an outside address is judged where
- *  the file is read (outboxRequestCheck, and the release at a task's end). Ruling R2 (VOLKS, 7 December 2026): a PAGE
- *  never goes by a rule, whatever the switches say, as a video never does (isPageRel); so it is never held, and no ticket
- *  is written for one. */
+ *  the file is read (outboxRequestCheck, and the release at a task's end). A PAGE goes the same way (VOLKS, 8 December
+ *  2026, "I said all files", replacing ruling R2 of 7 December): its lock still holds, but Chrome and Edge ignore its
+ *  `webrtc 'block'`, so a script in a page that went unseen can reach a server once someone opens it. */
 export function fileGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
-  if (!docOf(item) || item.kind === "notify" || item.kind === "slack" || item.image || item.video || (item.file && isPageRel(item.file))) return false;
+  if (!docOf(item) || item.kind === "notify" || item.kind === "slack" || item.image || item.video) return false;
   return item.kind === "telegram" ? !!g.files?.telegram : item.kind === "email" ? !!g.files?.email : !!g.files?.discord;
 }
 
 /** Whether this request goes out by itself (v12.36): a message to the auto-send destination, with no
  *  link in it. A note is not judged here: it has gone out without a tap since v12.6. */
 export function outboxAutoSends(item: OutboxItem, g: ConnectorGrants): boolean {
-  // v12.85: a request that names a video NEVER goes by itself, whatever the operator's rule for its text, for its images,
-  // or anything else. The deliberate safety choice for videos: nobody has seen a moving picture and its sound before it
-  // goes unless a person looks at the request in OUTBOX and approves it, so there is no rule that skips them, and no
-  // ticket for a video (prompit_images.ts). goesOutByItself, isHoldable and the OUTBOX row all ask here, so such a
-  // request is never held either; the courier leaves one alone on every path that sends without approval, on its own.
+  // v12.85: a request that names a video goes by itself only where Videos is on for its connector (8 December 2026; until
+  // then never); then the text decides, as below. goesOutByItself, isHoldable and the OUTBOX row all ask here.
   if (item.kind !== "notify" && item.video && !videoGoesByRule(item, g)) return false;
-  // v12.53: a request that names an image does not go by itself, whatever the operator's rule for its text: they see the
-  // picture first. (goesOutByItself, isHoldable and the OUTBOX row all ask here; the courier refuses one on its own too.)
-  // v12.54: unless they switched that on for this connector's images as well; then the text decides, as below.
+  // v12.53: a request that names an image goes by itself only where Images is on for its connector; then the text decides.
+  // (goesOutByItself, isHoldable and the OUTBOX row all ask here; the courier asks for PROMPIT's ticket on its own too.)
   if (hasPicture(item) && !imageGoesByRule(item, g)) return false;
   // Files: a request that names a file goes by itself only where Files is on for its connector; then the text decides.
   if (docOf(item) && !fileGoesByRule(item, g)) return false;
@@ -631,6 +621,10 @@ export function outboxRequestCheck(
   // Prop: Ask for a scheduled task: what takes a schedule request this check passed (prompit_reminders.ts, takeScheduleAsk),
   // as `reminder` takes a reminder. Absent, none is taken.
   schedule?: (item: ScheduleItem, raw: string, held: boolean) => { note: string; audit: string },
+  // 8 December 2026: what lets a video go by the operator's rule for a request already in outbox/ (not a held one: that is
+  // done when the task ends), as `byRule` does for an image: it freezes the bytes just read in full and writes the
+  // courier's ticket, and answers why it could not, or null. Absent, or refused, the request waits for a person.
+  videoByRule?: (v: OutVideo | ListedVideo, name: string, raw: string) => string | null,
 ): { note: string; audit: string } {
   const name = rel.split("/").pop() ?? rel;
   const parsed = parseOutboxItem(raw);
@@ -649,7 +643,7 @@ export function outboxRequestCheck(
   const heldTail = " It is not in outbox/ until then: do not look for it there and do not write it again (writing the same name replaces it).";
   // v12.53: a request that names an image. The file is read now, so a wrong path or a file that is no image is said while
   // the model can still fix it; it is read AGAIN when the operator looks and when they approve, and what they approve is
-  // what goes. It never goes by itself, so it is never held either.
+  // what goes. It goes the way its reply goes (imageGoesByRule).
   // Next version: or a GIF of the page a request names, recorded now (`gif`); the recording is its picture from here on.
   if (parsed.item.kind !== "notify" && (parsed.item.image || parsed.item.gif)) {
     const isGif = !!parsed.item.gif;
@@ -684,20 +678,22 @@ export function outboxRequestCheck(
       return { note: `[OUTBOX ${rel}: ${s}, ${kb}. It waits for the operator's approval (${why}). Nothing more to do for it.${tail}]`, audit: `${name}: ${s}, ${kb0} KB, ${sha}: waits for approval: ${why}` };
     }
     return {
-      note: `[OUTBOX ${rel}: ${s}, ${kb}. ${imageGoesByRule(parsed.item, g) ? "It waits" : "An image always waits"} for the operator's approval: they see the picture first. Nothing more to do for it.${tail}]`,
+      note: `[OUTBOX ${rel}: ${s}, ${kb}. It waits for the operator's approval: they see the picture first. Nothing more to do for it.${tail}]`,
       audit: `${name}: ${s}, ${kb0} KB, sha256 ${got.sha256.slice(0, 16)}: waits for approval`,
     };
   }
   // v12.85: a request that names a video. Read now when it can be, so a wrong path, a file that is no WebM, or one larger
   // than its connector takes is said while the model can still fix it; read AGAIN when OUTBOX lists it and when the
-  // operator approves it, and what they approve is what goes. It never goes by itself, so it is never held either.
+  // operator approves it, and what they approve is what goes. Since 8 December 2026 it goes the way its reply goes, as an
+  // image does: held to the task's end in a Prop's task, at once otherwise, with the bytes PROMPIT read in full and froze
+  // (`videoByRule`: the ticket only PROMPIT can write). Where it was only listed (its size and hash), it waits.
   if (parsed.item.kind !== "notify" && parsed.item.video) {
     const clip = parsed.item.video;
     const cap = videoCapOf(parsed.item);
     const way = `Name one WebM video file (.webm) in this project, ${mbWords(cap.bytes)} at most for ${cap.label}, or leave "video" out and write the request again.`;
     if (!video) {
       return {
-        note: `[OUTBOX ${rel}: ${s}. Its video could not be checked here: it is checked when OUTBOX lists it, and a video always waits for the operator's approval. Nothing more to do for it.]`,
+        note: `[OUTBOX ${rel}: ${s}. Its video could not be checked here: it is checked when OUTBOX lists it, and it waits for the operator's approval. Nothing more to do for it.]`,
         audit: `${name}: ${s}: its video was not checked here (OUTBOX checks it): waits for approval`,
       };
     }
@@ -707,16 +703,24 @@ export function outboxRequestCheck(
     const over = videoOverCap(parsed.item, bytes);
     if (over) return { note: `[OUTBOX ${rel} will NOT be sent: its video ${clip}: ${over}. ${way}]`, audit: `${name}: video refused: ${clip}: ${over}` };
     const size = mbWords(bytes);
+    const sha = `sha256 ${got.sha256.slice(0, 16)}`;
+    if (outboxAutoSends(parsed.item, g)) {
+      const dayCap = parsed.item.kind === "telegram" ? g.telegram?.cap ?? mineDailyCap : parsed.item.kind === "email" ? g.email?.cap ?? mineDailyCap : mineDailyCap;
+      if (held) return { note: `[OUTBOX ${rel}: ${s}, ${size}; held until this task ends, then the courier sends it with its video without waiting for the operator's approval (up to ${dayCap} a day).${heldTail}]`, audit: `${name}: ${s}, ${size}, ${sha}: held until the task ends, then sent without approval` };
+      const why = videoByRule ? videoByRule(got, name, raw) : "its video could not be handed to the courier here";
+      if (!why) return { note: `[OUTBOX ${rel}: ${s}, ${size}; the courier sends it shortly with its video without waiting for the operator's approval (up to ${dayCap} a day). Nothing more to do for it.]`, audit: `${name}: ${s}, ${size}, ${sha}: sends without approval` };
+      return { note: `[OUTBOX ${rel}: ${s}, ${size}. It waits for the operator's approval (${why}). Nothing more to do for it.]`, audit: `${name}: ${s}, ${size}, ${sha}: waits for approval: ${why}` };
+    }
     return {
-      note: `[OUTBOX ${rel}: ${s}, ${size}. A video always waits for the operator's approval, whatever the rule for its text. Nothing more to do for it.]`,
-      audit: `${name}: ${s}, ${size}, sha256 ${got.sha256.slice(0, 16)}: waits for approval`,
+      note: `[OUTBOX ${rel}: ${s}, ${size}, waiting for the operator's approval. Nothing more to do for it.]`,
+      audit: `${name}: ${s}, ${size}, ${sha}: waits for approval`,
     };
   }
   // Files: a request that names a file. Read now (through the reader, by the caller), so a wrong path, a file that is no
   // text, or a page that loads a file beside it is said while the model can still fix it; read AGAIN when OUTBOX shows it
   // and when the operator approves it, or when the rule sends it, and what is approved is what goes. It goes the way its
   // reply goes, unless a text it sends holds an outside address: then it waits, as a message with a link does. A page
-  // always waits (Ruling R2).
+  // too (8 December 2026; until then a page always waited).
   const fr = docOf(parsed.item);
   if (fr) {
     const isFolder = fr.endsWith("/");
@@ -743,13 +747,6 @@ export function outboxRequestCheck(
     const sha = `sha256 ${got.sha256.slice(0, 16)}`;
     // Part B: the files a packed page leaves out, named to the Prop (a script that loads them by name finds nothing).
     const tail = leftOutWords(got.leftOut);
-    // Ruling R2: a page always waits (fileGoesByRule), and the Prop is told so as it writes the request.
-    if (got.kind === "page") {
-      return {
-        note: `[OUTBOX ${rel}: ${s}, ${size}. A page always waits for the operator's approval, whatever the rule for its text. Nothing more to do for it.${tail}]`,
-        audit: `${name}: ${s}, ${size}, ${sha}: a page: waits for approval`,
-      };
-    }
     if (outboxAutoSends(parsed.item, g)) {
       const cap = parsed.item.kind === "telegram" ? g.telegram?.cap ?? mineDailyCap : parsed.item.kind === "email" ? g.email?.cap ?? mineDailyCap : mineDailyCap;
       if (got.link) {
@@ -903,10 +900,15 @@ export function outboxList(
             if (outboxAutoSends(parsed.item, grants)) row.auto = true;
           }
         }
-        // v12.85: a request that names a video shows its path, size and hash, or says why it cannot go. Never `auto`.
+        // v12.85: a request that names a video shows its path, size and hash, or says why it cannot go. `auto` only by the
+        // rule (8 December 2026), and the endpoint takes it away again unless the courier holds PROMPIT's ticket for it.
         else if (parsed.item.kind !== "notify" && parsed.item.video) {
           const clip = videoOfRow(parsed.item, video);
-          if ("blocked" in clip) row.blocked = clip.blocked; else row.video = clip.video;
+          if ("blocked" in clip) row.blocked = clip.blocked;
+          else {
+            row.video = clip.video;
+            if (outboxAutoSends(parsed.item, grants)) row.auto = true;
+          }
         }
         // Files: a request that names a file shows what goes, or says why it cannot go. `auto` only by the rule, and the
         // endpoint takes it away again unless the courier holds PROMPIT's ticket for exactly these bytes.
@@ -1381,8 +1383,8 @@ export function heldRows(
   project: string, grants: ConnectorGrants, runningTask: number | null,
   // v12.54: what reads the image a held request names (the endpoint hands in the project's own read rules).
   image?: (rel: string) => OutImage | { error: string },
-  // v12.85: and the video one names. None is ever held (a video never goes by itself), but a file found here is shown
-  // and checked like a waiting one, never waved through.
+  // v12.85: and the video one names (one held where the rule lets it go with its reply, since 8 December 2026), shown and
+  // checked like a waiting one, never waved through.
   video?: (rel: string) => OutVideo | ListedVideo | { error: string },
   // Next version: and the recording of a GIF one names (one held where the rule lets its picture go).
   gif?: GifReader,

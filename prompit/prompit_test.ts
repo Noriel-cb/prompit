@@ -24989,7 +24989,7 @@ Deno.test("page v12.29: Save & apply saves in the window, which stays open and s
   assert(!dom.byId["conn-modal"].hidden && f.state().depConnOpen, "saving never closes the window");
   // Re-aimed in v12.53: the form has the Images switch, off until ticked. v12.70: and Show progress, off until ticked.
   // v12.85: and Videos, off until ticked. Re-aimed (files out): and Files, off until ticked.
-  assertEquals(sent[1], { discord: { enabled: true, destinations: [{ name: "primo", mine: true }], mine_daily_cap: 5, images: false, images_auto: false, progress: false, videos: false, files: false }, grants: { p: ["primo"] } }, "one save sends the whole form");
+  assertEquals(sent[1], { discord: { enabled: true, destinations: [{ name: "primo", mine: true }], mine_daily_cap: 5, images: false, progress: false, videos: false, files: false }, grants: { p: ["primo"] } }, "one save sends the whole form (8 December 2026: no second Images switch)");
   assert(w.save().textContent === "✓ Saved" && w.save().disabled && w.discard().disabled, "✓ Saved: " + w.save().textContent);
   assert(w.foot().some((e) => /^Saved at /.test(e.text)), "the footer says when it saved");
   // Re-aimed in v12.34: nothing is asked of the operator any more; the window says how PROMPIT's own restart went.
@@ -38732,7 +38732,7 @@ Deno.test("page v12.50: Telegram's row and window: steps from what is saved and 
   assert(block.includes('depSecret("telegram_bot_token")') && !/telegram_bot_token"\s*:\s*[^"]*\+/.test(block), "the token goes only through the courier's window");
   // Re-aimed in v12.53: and the Images switch. v12.54: and its second switch, never on without the first.
   // Re-aimed in v12.85: and the Videos switch. Re-aimed (files out): and the Files switch.
-  assert(block.includes('post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } })'), "Save sends names, IDs, who may command, the rule, its cap, the Images switch, (v12.70) Show progress, (v12.85) Videos and Files");
+  assert(block.includes('post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } })'), "Save sends names, IDs, who may command, the rule, its cap, the Images switch, (v12.70) Show progress, (v12.85) Videos and Files");
   // Re-aimed in v12.61: the row is handed to CONNECTORS' button (tctx's row is `tile`).
   assert(ui.includes("if (cr && cr.ok) depTelegramRow(cr.data, tctx);"), "the row is drawn in CONNECTORS");
   const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
@@ -40777,12 +40777,15 @@ Deno.test("outbox v12.53: a request may name ONE image by a path inside the proj
   // One switch does not open another connector.
   const gTg = OUT1253.connectorGrantsFor(conn({ telegram: true }), "K1");
   assert(OUT1253.outboxGrantVerdict(tgItem, gTg) === null && /switched off for Discord/.test(String(OUT1253.outboxGrantVerdict(msgItem, gTg))) && /switched off for Email/.test(String(OUT1253.outboxGrantVerdict(emItem, gTg))));
-  // By itself: never, whatever the operator's rule for the text. (Approval is off for all three above.)
+  // Re-aimed (8 December 2026, VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+  // unticked"; until then never): by itself exactly where its text goes by itself. (Approval is off for all three above.)
   const pairs: [OUT1253.OutboxItem, OUT1253.OutboxItem][] = [[{ kind: "telegram", text: "t" }, tgItem], [{ kind: "message", to: "me", text: "t" }, msgItem], [{ kind: "email", to: [OWNER1250], subject: "s", body: "b" }, emItem]];
+  const gWait = { ...gOn, telegram: gOn.telegram && { ...gOn.telegram, auto: false }, email: gOn.email && { ...gOn.email, auto: false }, destinations: gOn.destinations.map((d) => ({ ...d, auto_send: undefined })) } as OUT1253.ConnectorGrants;
   for (const [plain, withPic] of pairs) {
-    assertEquals([OUT1253.outboxAutoSends(plain, gOn), OUT1253.outboxAutoSends(withPic, gOn)], [true, false], plain.kind + ": the text alone goes by itself (VALIDITY), with an image it waits");
-    assertEquals([OUT1253.goesOutByItself(plain, gOn), OUT1253.goesOutByItself(withPic, gOn)], [true, false], plain.kind);
-    assertEquals([OUT1253.isHoldable(JSON.stringify(plain), gOn), OUT1253.isHoldable(JSON.stringify(withPic), gOn)], [true, false], plain.kind + ": so it is never held either");
+    assertEquals([OUT1253.outboxAutoSends(plain, gOn), OUT1253.outboxAutoSends(withPic, gOn)], [true, true], plain.kind + ": the text alone goes by itself (VALIDITY), and with an image too");
+    assertEquals([OUT1253.goesOutByItself(plain, gOn), OUT1253.goesOutByItself(withPic, gOn)], [true, true], plain.kind);
+    assertEquals([OUT1253.isHoldable(JSON.stringify(plain), gOn), OUT1253.isHoldable(JSON.stringify(withPic), gOn)], [true, true], plain.kind + ": so it is held too");
+    assertEquals([OUT1253.outboxAutoSends(plain, gWait), OUT1253.outboxAutoSends(withPic, gWait), OUT1253.isHoldable(JSON.stringify(withPic), gWait)], [false, false, false], plain.kind + ": approval ticked, both wait (the default)");
   }
   assert(/ with the image a\.png$/.test(OUT1253.outboxSummary(tgItem)) && !/image/.test(OUT1253.outboxSummary({ kind: "telegram", text: "t" })), "the summary names the file, a path and never content");
 });
@@ -40844,14 +40847,15 @@ Deno.test("outbox v12.53: the image a request names is read through the project'
 
 Deno.test("outbox v12.53: what the model is told when it writes a request with an image: refused while it can still fix it, or that it waits for approval; and the run reads the image under its own read rules, a fenced one counted as the reach it is", () => {
   const conn = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
-    telegram: { enabled: true, allow_ids: ["111"], members: [{ project: "K1", address: "pip" }], project: "K1", daily_cap: 7, auto_send: true, images: true } })!;
+    telegram: { enabled: true, allow_ids: ["111"], members: [{ project: "K1", address: "pip" }], project: "K1", daily_cap: 7, auto_send: false, images: true } })!;
+  // Re-aimed (8 December 2026): with approval ticked (the rule's own case is v12.54's test), it waits; no longer "always".
   const g = OUT1253.connectorGrantsFor(conn, "K1");
   const req = JSON.stringify({ kind: "telegram", text: "the page", image: "shots/page.png" });
   const img = { rel: "shots/page.png", bytes: pic1253("png", 3000), ext: "png" as const, sha256: "ab".repeat(32) };
   const asked: string[] = [];
   const ok = OUT1253.outboxRequestCheck("outbox/r.json", req, g, 5, false, (rel) => { asked.push(rel); return img; });
   assertEquals(asked, ["shots/page.png"], "the image is read when the request is written");
-  assert(/always waits for the operator's approval/.test(ok.note) && /3 KB/.test(ok.note) && !/will NOT be sent/.test(ok.note), ok.note);
+  assert(/It waits for the operator's approval: they see the picture first/.test(ok.note) && !/always/.test(ok.note) && /3 KB/.test(ok.note) && !/will NOT be sent/.test(ok.note), ok.note);
   assert(/sha256 abababababababab: waits for approval/.test(ok.audit), "the record names the bytes: " + ok.audit);
   const bad = OUT1253.outboxRequestCheck("outbox/r.json", req, g, 5, false, () => ({ error: "it is not a PNG, JPEG, GIF or WebP image (by its content, whatever its name)" }));
   assert(/will NOT be sent: its image shots\/page\.png: it is not a PNG/.test(bad.note) && /or leave "image" out and write the request again/.test(bad.note), "said, with the way out: " + bad.note);
@@ -40859,7 +40863,9 @@ Deno.test("outbox v12.53: what the model is told when it writes a request with a
   const blind = OUT1253.outboxRequestCheck("outbox/r.json", req, g, 5);
   assert(/will NOT be sent/.test(blind.note), "with nothing to check the image by, it is refused, never waved through");
   // Held is not asked for an image: it never goes by itself, so nothing holds it.
-  const heldPlain = OUT1253.outboxRequestCheck("outbox/p.json", JSON.stringify({ kind: "telegram", text: "t" }), g, 5, true);
+  // Re-aimed (8 December 2026): g has approval ticked now, so the plain one is judged under a copy with it off.
+  const gAuto = OUT1253.connectorGrantsFor(sanitizeConnectors({ ...conn, telegram: { ...conn.telegram!, auto_send: true } })!, "K1");
+  const heldPlain = OUT1253.outboxRequestCheck("outbox/p.json", JSON.stringify({ kind: "telegram", text: "t" }), gAuto, 5, true);
   assert(!/approval/.test(heldPlain.note) || /held/i.test(heldPlain.note), "VALIDITY: a plain one is judged as before: " + heldPlain.note);
   // The kinds a malformed request is told about name `image` only where the switch is on.
   const gOff = OUT1253.connectorGrantsFor(sanitizeConnectors({ ...conn, telegram: { ...conn.telegram!, images: undefined } })!, "K1");
@@ -41169,7 +41175,7 @@ Deno.test("outbox v12.85: PROMPIT and the courier agree on what a WebM is, how l
   assertEquals([CIMG1253.namesVideo({ video: "a.webm" }), CIMG1253.namesVideo({ video_sha256: "a".repeat(64), video_bytes: 1 }), CIMG1253.namesVideo({ image: "a.png" })], [true, true, false]);
 });
 
-Deno.test("outbox v12.85: a request may name ONE video (.webm) by a path inside the project, never beside an image and never on a note; it is granted only where that connector's Videos switch is on, an email with one goes only to your own addresses, and none ever goes by a rule", () => {
+Deno.test("outbox v12.85: a request may name ONE video (.webm) by a path inside the project, never beside an image and never on a note; it is granted only where that connector's Videos switch is on, an email with one goes only to your own addresses, and (8 December 2026) it goes the way its reply goes", () => {
   const parse = (o: Record<string, unknown>) => OUT1253.parseOutboxItem(JSON.stringify(o));
   assertEquals(parse({ kind: "telegram", text: "the walk", video: "clips/walk.webm" }), { item: { kind: "telegram", text: "the walk", video: "clips/walk.webm" } });
   assertEquals(parse({ kind: "message", to: "team", text: "hi", video: "./clips\\walk.webm" }), { item: { kind: "message", to: "team", text: "hi", video: "clips/walk.webm" } }, "written the one way PROMPIT writes a path");
@@ -41221,27 +41227,45 @@ Deno.test("outbox v12.85: a request may name ONE video (.webm) by a path inside 
   assertEquals([offFor("discord").videos, offFor("telegram").videos, offFor("email").videos], [{ telegram: true, email: true }, { discord: true, email: true }, { discord: true, telegram: true }], "off is off");
   assert(/a video goes by email only through the Email connector/.test(String(OUT1253.outboxGrantVerdict(emItem, offFor("email")))), String(OUT1253.outboxGrantVerdict(emItem, offFor("email"))));
   // Images on opens no video, and videos on opens no image.
-  const gImg = OUT1253.connectorGrantsFor(allConn1285({ images: true, images_auto: true }), "K1");
+  const gImg = OUT1253.connectorGrantsFor(allConn1285({ images: true }), "K1");
   assertEquals(OUT1253.outboxGrantVerdict(tgItem, gImg), "videos are switched off for Telegram (DEPLOY, Telegram)");
   assertEquals(OUT1253.outboxGrantVerdict({ kind: "telegram", text: "t", image: "a.png" }, gOn), "images are switched off for Telegram (DEPLOY, Telegram)");
   // An item made by hand with both is refused by the grant too.
   assertEquals(OUT1253.outboxGrantVerdict({ kind: "telegram", text: "t", image: "a.png", video: "a.webm" }, OUT1253.connectorGrantsFor(allConn1285({ videos: true, images: true }), "K1")), "a request carries one image or one video, never both");
 
-  // NEVER by a rule: with approval off for all three, images on and the rule for images on, the text alone goes by itself,
-  // the same request with a video waits for a person, and so is never held either.
-  const gAll = OUT1253.connectorGrantsFor(allConn1285({ videos: true, images: true, images_auto: true }), "K1");
-  assert(gAll.videos && gAll.images_auto && gAll.telegram?.auto && gAll.email?.auto && OUT1253.autoSendDest(gAll) === "me", "VALIDITY: every switch and every rule is on");
+  // Re-aimed (8 December 2026, VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+  // unticked"; until then NEVER by a rule): with approval off for all three and Videos on, a video goes the way its text
+  // goes, and so is held in a Prop's task like any request that goes by itself.
+  const gAll = OUT1253.connectorGrantsFor(allConn1285({ videos: true, images: true }), "K1");
+  assert(gAll.videos && gAll.telegram?.auto && gAll.email?.auto && OUT1253.autoSendDest(gAll) === "me", "VALIDITY: every switch and every rule is on");
   const pairs: [OUT1253.OutboxItem, OUT1253.OutboxItem][] = [[{ kind: "telegram", text: "t" }, tgItem], [{ kind: "message", to: "me", text: "t" }, msgItem], [{ kind: "email", to: [OWNER1250], subject: "s", body: "b" }, emItem]];
   for (const [plain, withClip] of pairs) {
-    assertEquals([OUT1253.outboxAutoSends(plain, gAll), OUT1253.outboxAutoSends(withClip, gAll)], [true, false], plain.kind + ": the text alone goes by itself (VALIDITY), with a video it waits");
-    assertEquals([OUT1253.goesOutByItself(plain, gAll), OUT1253.goesOutByItself(withClip, gAll)], [true, false], plain.kind);
-    assertEquals([OUT1253.isHoldable(JSON.stringify(plain), gAll), OUT1253.isHoldable(JSON.stringify(withClip), gAll)], [true, false], plain.kind + ": so it is never held either");
-    assertEquals(OUT1253.videoGoesByRule(withClip, gAll), false, plain.kind);
+    assertEquals([OUT1253.outboxAutoSends(plain, gAll), OUT1253.outboxAutoSends(withClip, gAll)], [true, true], plain.kind + ": with a video it goes as the text alone goes");
+    assertEquals([OUT1253.goesOutByItself(plain, gAll), OUT1253.goesOutByItself(withClip, gAll)], [true, true], plain.kind);
+    assertEquals([OUT1253.isHoldable(JSON.stringify(plain), gAll), OUT1253.isHoldable(JSON.stringify(withClip), gAll)], [true, true], plain.kind + ": so it is held too");
+    assertEquals([OUT1253.videoGoesByRule(withClip, gAll), OUT1253.videoGoesByRule(withClip, gOff), OUT1253.videoGoesByRule(plain, gAll)], [true, false, false], plain.kind + ": only with Videos on, and only for a video");
   }
-  assertEquals([OUT1253.imageGoesByRule({ kind: "telegram", text: "t", image: "a.png" }, gAll), OUT1253.imageGoesByRule({ kind: "telegram", text: "t", image: "a.png", video: "a.webm" }, gAll)], [true, false], "an image beside a video goes by no rule either");
-  // And the request's own note says so, never "goes out shortly", even under every rule.
-  const said = OUT1253.outboxRequestCheck("outbox/v.json", JSON.stringify(tgItem), gAll, 5, true, undefined, () => null, () => ({ rel: "a.webm", bytes: webm1285(2048), sha256: "cd".repeat(32) }));
-  assert(/A video always waits for the operator's approval, whatever the rule for its text/.test(said.note) && !/shortly|held until/.test(said.note), said.note);
+  // The default still waits: the same requests, Videos on, with approval ticked (the rule off) wait for a person.
+  const gWait = OUT1253.connectorGrantsFor(allConn1285({ videos: true, auto_send: false, destinations: [{ name: "me", mine: true }, { name: "team" }] }), "K1");
+  assert(gWait.videos && !gWait.telegram?.auto && !gWait.email?.auto && OUT1253.autoSendDest(gWait) === null, "VALIDITY: approval is ticked everywhere");
+  for (const [, withClip] of pairs) assertEquals([OUT1253.outboxAutoSends(withClip, gWait), OUT1253.isHoldable(JSON.stringify(withClip), gWait)], [false, false], withClip.kind + ": waits");
+  // A link in its words still makes it wait, as it does with no video.
+  assertEquals(OUT1253.outboxAutoSends({ ...tgItem, text: "see https://example.org" }, gAll), false, "a link waits");
+  assertEquals([OUT1253.imageGoesByRule({ kind: "telegram", text: "t", image: "a.png" }, gAll), OUT1253.imageGoesByRule({ kind: "telegram", text: "t", image: "a.png", video: "a.webm" }, gAll)], [true, false], "an image beside a video goes by no rule");
+  // And the request's own note says what happens: shortly only with PROMPIT's ticket written, held in a task, else it waits and says why.
+  const clip1285 = () => ({ rel: "a.webm", bytes: webm1285(2048), sha256: "cd".repeat(32) });
+  const said = OUT1253.outboxRequestCheck("outbox/v.json", JSON.stringify(tgItem), gAll, 5, false, undefined, () => null, clip1285);
+  assert(/It waits for the operator's approval \(its video could not be handed to the courier here\)/.test(said.note) && !/shortly|held until/.test(said.note), said.note);
+  const seen: string[] = [];
+  const goes = OUT1253.outboxRequestCheck("outbox/v.json", JSON.stringify(tgItem), gAll, 5, false, undefined, () => null, clip1285, undefined, undefined, undefined, undefined, (v, name) => { seen.push(name + ":" + ("bytes" in v ? v.bytes.length : -1)); return null; });
+  assert(/the courier sends it shortly with its video without waiting for the operator's approval \(up to 7 a day\)/.test(goes.note) && /sends without approval$/.test(goes.audit), goes.note + " | " + goes.audit);
+  assertEquals(seen, ["v.json:2048"], "the bytes read are the bytes handed on");
+  const refused = OUT1253.outboxRequestCheck("outbox/v.json", JSON.stringify(tgItem), gAll, 5, false, undefined, () => null, clip1285, undefined, undefined, undefined, undefined, () => "the courier is too old");
+  assert(/It waits for the operator's approval \(the courier is too old\)/.test(refused.note) && /waits for approval: the courier is too old$/.test(refused.audit), refused.note);
+  const held = OUT1253.outboxRequestCheck("outbox/v.json", JSON.stringify(tgItem), gAll, 5, true, undefined, () => null, clip1285, undefined, undefined, undefined, undefined, () => { throw new Error("a held request writes no ticket now"); });
+  assert(/held until this task ends, then the courier sends it with its video without waiting/.test(held.note), held.note);
+  const waits = OUT1253.outboxRequestCheck("outbox/v.json", JSON.stringify(tgItem), gWait, 5, false, undefined, () => null, clip1285, undefined, undefined, undefined, undefined, () => { throw new Error("no ticket while approval is ticked"); });
+  assert(/waiting for the operator's approval\. Nothing more to do for it\.\]$/.test(waits.note) && !/shortly|held until/.test(waits.note), waits.note);
 });
 
 Deno.test("outbox v12.85: the video a request names is read through the project's wall and its read rules: a fenced file refused before it is opened, inside the project, a plain file and no link, named .webm, a WebM by its own first bytes, 50 MB at most", () => {
@@ -41308,13 +41332,14 @@ Deno.test("outbox v12.85: the video a request names is read through the project'
 });
 
 Deno.test("outbox v12.85: what the model is told when it writes a request with a video: refused while it can still fix it (a wrong file, or one larger than its connector takes), else that it always waits for approval; with no reader here it waits, unchecked, for OUTBOX", () => {
-  const g = OUT1253.connectorGrantsFor(allConn1285({ videos: true }), "K1");
+  // Re-aimed (8 December 2026): with approval ticked it waits (the rule's own case is the v12.85 grant test); no longer "always".
+  const g = OUT1253.connectorGrantsFor(allConn1285({ videos: true, auto_send: false }), "K1");
   const req = (o: Record<string, unknown>) => JSON.stringify({ kind: "telegram", text: "the walk", video: "clips/walk.webm", ...o });
   const clip = { rel: "clips/walk.webm", bytes: webm1285(3 * 1024 * 1024), sha256: "ab".repeat(32) };
   const asked: string[] = [];
   const ok = OUT1253.outboxRequestCheck("outbox/r.json", req({}), g, 5, false, undefined, undefined, (rel) => { asked.push(rel); return clip; });
   assertEquals(asked, ["clips/walk.webm"], "the video is read when the request is written");
-  assert(/A video always waits for the operator's approval/.test(ok.note) && /3\.0 MB/.test(ok.note) && !/will NOT be sent/.test(ok.note), ok.note);
+  assert(/3\.0 MB, waiting for the operator's approval\./.test(ok.note) && !/always/.test(ok.note) && /3\.0 MB/.test(ok.note) && !/will NOT be sent/.test(ok.note), ok.note);
   assertEquals(ok.audit, "r.json: Telegram message (8 chars) with the video clips/walk.webm, 3.0 MB, sha256 abababababababab: waits for approval", "the record names the file, its size and its bytes");
   const bad = OUT1253.outboxRequestCheck("outbox/r.json", req({}), g, 5, false, undefined, undefined, () => ({ error: "it is not a WebM video (by its content, whatever its name)" }));
   assert(/will NOT be sent: its video clips\/walk\.webm: it is not a WebM video/.test(bad.note) && /Name one WebM video file \(\.webm\) in this project, 50\.0 MB at most for Telegram, or leave "video" out/.test(bad.note), "said, with the way out: " + bad.note);
@@ -41326,7 +41351,8 @@ Deno.test("outbox v12.85: what the model is told when it writes a request with a
   assert(!/will NOT be sent/.test(OUT1253.outboxRequestCheck("outbox/t.json", req({}), g, 5, false, undefined, undefined, () => big).note), "VALIDITY: Telegram takes it");
   // No reader handed in (a caller that does not read videos): not refused and not waved through: it waits for OUTBOX.
   const blind = OUT1253.outboxRequestCheck("outbox/r.json", req({}), g, 5);
-  assert(/Its video could not be checked here/.test(blind.note) && /a video always waits for the operator's approval/.test(blind.note) && !/shortly/.test(blind.note), blind.note);
+  // Re-aimed (8 December 2026): no longer "a video always waits"; unchecked, it still waits.
+  assert(/Its video could not be checked here/.test(blind.note) && /it waits for the operator's approval/.test(blind.note) && !/shortly/.test(blind.note), blind.note);
   assert(/its video was not checked here \(OUTBOX checks it\): waits for approval/.test(blind.audit), blind.audit);
   // A switch that is off is said first, as for an image.
   const off = OUT1253.outboxRequestCheck("outbox/r.json", req({}), OUT1253.connectorGrantsFor(allConn1285(), "K1"), 5, false, undefined, undefined, () => clip);
@@ -41357,13 +41383,15 @@ Deno.test("outbox v12.85: OUTBOX lists a request's video (its file, size and has
     const rows = (video?: typeof reader, gr = g) => Object.fromEntries(OUT1253.outboxList(root, gr, undefined, video).pending.map((p) => [p.name, p]));
     const list = rows(reader);
     assertEquals(list["v1.json"].video, { rel: "clips/walk.webm", bytes: 9000, sha256: listed }, "where it is, how large, and the hash of its bytes");
-    assertEquals([list["v1.json"].blocked, list["v1.json"].auto, list["v1.json"].image], [undefined, undefined, undefined], "never said to go by itself");
+    // Re-aimed (8 December 2026): under this rule (approval off, Videos on) the list says it goes by itself; the endpoint
+    // takes that away again unless the courier holds PROMPIT's ticket (the test of hasVideoTicket's row).
+    assertEquals([list["v1.json"].blocked, list["v1.json"].auto, list["v1.json"].image], [undefined, true, undefined], "goes the way its reply goes");
     assertEquals(list["v2.json"].blocked, "its video clips/none.webm: it is not there");
     assertEquals(list["v3.json"].blocked, "its video clips/big.webm: it is 21.0 MB; Discord takes 20.0 MB at most", "what the courier would refuse cannot be approved");
     assert(/videos cannot be checked here/.test(String(rows()["v1.json"].blocked)), "with nothing to read the video by, it is blocked, never waved through");
     assert(/videos are switched off for Telegram/.test(String(rows(reader, OUT1253.connectorGrantsFor(allConn1285(), "K1"))["v1.json"].blocked)));
-    // Even under every rule, never `auto`.
-    assertEquals(rows(reader, OUT1253.connectorGrantsFor(allConn1285({ videos: true, images: true, images_auto: true }), "K1"))["v1.json"].auto, undefined);
+    // Re-aimed (8 December 2026): with approval ticked, never `auto` (the default).
+    assertEquals(rows(reader, OUT1253.connectorGrantsFor(allConn1285({ videos: true, auto_send: false }), "K1"))["v1.json"].auto, undefined);
     const frozenDir = joinPath(courier, IMG1253.OUTBOX_VIDEOS_DIR);
     const reqSha = (name: string) => sha256HexSync(Deno.readTextFileSync(joinPath(root, "outbox/" + name)));
     const clip = (shown: string, freeze = (v: IMG1253.OutVideo) => IMG1253.freezeVideo(courier, v)): OUT1253.DecideVideo => ({ read: reader, shown, freeze });
@@ -41568,7 +41596,8 @@ Deno.test("deploy v12.85: each connector's save keeps its Videos switch and tell
     assertEquals(["videos" in file().discord, "videos" in file().telegram, "videos" in file().email, pages("Telegram"), pages("Email"), pages("Discord")], [false, false, false, tg0 + 1, em0 + 1, dc0 + 1], "turning it off pages nobody");
     const audit = auditSince();
     for (const [label, mb] of [["Telegram", 50], ["Email", 18], ["Discord", 20]] as [string, number][]) {
-      assert(audit.includes(`videos switched ON for ${label}: a Prop's reply may carry one WebM video (${mb} MB at most here, 10 a day), which always waits for approval; none is taken in`) && audit.includes(`videos switched OFF for ${label}: none is sent`), label + " in the record: " + audit.slice(-900));
+      // Re-aimed (8 December 2026): a video goes the way its reply goes.
+      assert(audit.includes(`videos switched ON for ${label}: a Prop's reply may carry one WebM video (${mb} MB at most here, 10 a day), which goes the way its reply goes; none is taken in`) && audit.includes(`videos switched OFF for ${label}: none is sent`), label + " in the record: " + audit.slice(-900));
     }
     assertEquals(audit.split("connectors-videos").length - 1, 6, "one line a change, none for a save that changed nothing");
     // The phone has words for it (courier.ts KIND_WORDS).
@@ -41596,16 +41625,17 @@ Deno.test("page v12.85: each connector window has the Videos switch, off until t
   const f = depVideosField(field, dom.mk, draft, "Telegram", "tg-videos", () => { refreshed++; }, " ONLY-THIS-CONNECTOR.");
   const boxes = dom.all(f).filter((e) => e.tag === "input");
   const sub = dom.all(f).find((e) => e.className === "cw-sub")!;
-  assertEquals(boxes.length, 1, "one box: there is no second switch that would send a video without approval");
+  assertEquals(boxes.length, 1, "one box: there is no second switch (8 December 2026: a video goes the way its reply goes)");
   assertEquals([boxes[0].type, boxes[0].checked, boxes[0].attrs["data-cw"], boxes[0].attrs["aria-label"]], ["checkbox", false, "tg-videos", "Videos through Telegram"]);
   assert(/^Off: /.test(sub.textContent), "off says so: " + sub.textContent);
   const help = helps["Videos"].join(" ");
-  for (const fact of ["WebM (.webm)", "never by its name", "50 MB at most", "Out only", "one video", "never taken in", "waits in OUTBOX for your approval", "no setting that sends a video without you", "At most 10 videos a day", "Off until you tick it", "ONLY-THIS-CONNECTOR."]) {
+  // Re-aimed (8 December 2026): it goes the way the reply goes, and the ? says both sides of that.
+  for (const fact of ["WebM (.webm)", "never by its name", "50 MB at most", "Out only", "one video", "never taken in", "It goes the way the reply goes", "where the reply waits in OUTBOX, you see the file and size first", "where approval is off (no web links, within the daily limit), it goes without you seeing it", "the courier sends those exact bytes or nothing", "At most 10 videos a day", "Off until you tick it", "ONLY-THIS-CONNECTOR."]) {
     assert(help.includes(fact), "the ? says: " + fact + " — " + help);
   }
   boxes[0].checked = true; (boxes[0].onchange as () => void)();
   assertEquals([draft.videos, refreshed], [true, 1], "a tick is the draft's, and the window's steps and foot are painted again");
-  assertEquals(sub.textContent, "Videos are ON for Telegram. A reply that carries one always waits for your approval.");
+  assertEquals(sub.textContent, "Videos are ON for Telegram. Where a reply goes out without your approval, its video goes with it and nobody sees it first. Where a reply waits for you, so does its video.");
   const open = depVideosField(field, dom.mk, { videos: true }, "Email", "em-videos", () => {}, "");
   assertEquals(dom.all(open).find((e) => e.tag === "input")!.checked, true, "opened on a connector whose videos are on: ticked");
   // In all three windows, beside the images switch, each under its own key and with its own size.
@@ -41624,7 +41654,7 @@ Deno.test("page v12.85: each connector window has the Videos switch, off until t
   assert(!/GPU|graphics|Windows|Linux|macOS|Ubuntu|model/i.test(help), "no hardware, system or model in the ?: " + help);
 });
 
-Deno.test("page v12.85: an OUTBOX row with a video names its file and size and says it always waits for approval; approving plays it in PROMPIT's window and names the hash of the bytes played, and with none listed there is no approval", async () => {
+Deno.test("page v12.85: an OUTBOX row with a video names its file and size (8 December 2026: no longer that it always waits); approving plays it in PROMPIT's window and names the hash of the bytes played, and with none listed there is no approval", async () => {
   const ui = pageSource();
   const grab = (name: string) => { const i = ui.indexOf("async function " + name + "("); assert(i >= 0, name); return ui.slice(i, ui.indexOf("\n}\n", i) + 2); };
   class El {
@@ -41656,9 +41686,10 @@ Deno.test("page v12.85: an OUTBOX row with a video names its file and size and s
   const rows = els["outbox-list"].kids;
   assertEquals(rows.length, 3, "VALIDITY: three rows were drawn");
   const head = (i: number) => rows[i].kids[0].textContent, acts = (i: number) => rows[i].kids[2].kids.map((b) => b.textContent);
-  assert(head(0).endsWith(" · with the video clips/walk.webm (3.0 MB), which always waits for your approval"), head(0));
+  // Re-aimed (8 December 2026): no longer "which always waits for your approval".
+  assert(head(0).endsWith(" · with the video clips/walk.webm (3.0 MB)"), head(0));
   assert(head(1).endsWith(" · cannot be approved: its video clips/gone.webm: it is not there") && !head(1).includes("with the video"), head(1));
-  assert(head(2).includes(" · with the video clips/walk.webm (3.0 MB), which always waits for your approval"), head(2));
+  assert(head(2).includes(" · with the video clips/walk.webm (3.0 MB)") && !head(2).includes("always"), head(2));
   assertEquals([acts(0), acts(1), acts(2)], [["approve", "reject"], ["reject"], ["approve", "reject"]], "no look (no player here); only reject for one that cannot go");
   await rows[0].kids[2].kids[0].onclick!();
   await rows[2].kids[2].kids[0].onclick!();
@@ -42497,12 +42528,13 @@ Deno.test("page v12.53: each connector window has the Images switch, off until t
   assertEquals([box.type, box.checked, box.attrs["data-cw"], box.attrs["aria-label"]], ["checkbox", false, "tg-images", "Images through Telegram"]);
   assert(/^Off: /.test(sub.textContent), "off says so: " + sub.textContent);
   const help = helps["Images"].join(" ");
-  for (const fact of ["PNG, JPEG, GIF, and WebP", "actual file contents", "4 MB each", "up to 4 attached images", "maximum 40 per day", "Images from strangers are never accepted", "one image to a reply", "wait in OUTBOX", "check the second box", "vision model", "ONLY-THIS-CONNECTOR."]) {
+  for (const fact of ["PNG, JPEG, GIF, and WebP", "actual file contents", "4 MB each", "up to 4 attached images", "maximum 40 per day", "Images from strangers are never accepted", "one image to a reply", "It goes the way the reply goes", "where the reply waits in OUTBOX, you see the picture first", "vision model", "ONLY-THIS-CONNECTOR."]) {   // Re-aimed (8 December 2026): no second box
     assert(help.includes(fact), "the ? says: " + fact + " — " + help);
   }
   box.checked = true; (box.onchange as () => void)();
   assertEquals([draft.images, refreshed], [true, 1], "a tick is the draft's, and the window's steps and foot are painted again");
-  assert(/^Images are ON for Telegram\. A reply that carries one waits for your approval\.$/.test(sub.textContent), sub.textContent);
+  // Re-aimed (8 December 2026): true whichever way the window's approval box stands.
+  assert(/^Images are ON for Telegram\. Where a reply goes out without your approval, its image goes with it and nobody sees the picture first\. Where a reply waits for you, so does its image\.$/.test(sub.textContent), sub.textContent);
   box.checked = false; (box.onchange as () => void)();
   assertEquals([draft.images, /^Off: /.test(sub.textContent)], [false, true]);
   const open = depImagesField(field, dom.mk, { images: true }, "Email", "em-images", () => {}, "");
@@ -42514,7 +42546,9 @@ Deno.test("page v12.53: each connector window has the Images switch, off until t
   assert(tgSig.includes("g: !!x.images") && emSig.includes("g: !!x.images") && dcChanges.includes("if (!!draft.images !== !!saved.images) n++;"), "a tick changed is a change to save, in each window");
   assert(v1192Grab(ui, "depTgSaved").includes("images: !!t.images") && v1192Grab(ui, "depEmSaved").includes("images: !!e.images") && ui.includes("images: !!d.connectors.discord.images,"), "each window opens on what is saved");
   // Re-aimed in v12.54: each save also carries the second switch, never on without the first.
-  assertEquals(ui.split("daily_cap: draft.cap, images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto").length - 1, 3, "Save sends it: Telegram, Email and Discord");
+  // Re-aimed (8 December 2026, every file goes where its reply goes): the second switch is gone; each save carries Images alone.
+  assertEquals(ui.split("daily_cap: draft.cap, images: !!draft.images, ").length - 1, 3, "Save sends it: Telegram, Email and Discord");
+  assertEquals(ui.includes("images_auto"), false, "and no second switch anywhere");
 });
 
 Deno.test("page v12.53: an OUTBOX row with an image says so and offers a look at it; one whose image cannot go says why and offers no approve", async () => {
@@ -42810,31 +42844,34 @@ const conn1254 = (o: { tg?: Record<string, unknown>; em?: Record<string, unknown
   email: { enabled: true, address: BOT1250, mine: [OWNER1250], members: [{ project: "K1", address: "pip" }], project: "K1", daily_cap: 4, auto_send: true, ...(o.em ?? {}) },
 })!;
 
-Deno.test("state v12.54: the second Images switch is kept only as true and only beside Images; every install starts with it off, and a reload keeps it", () => {
+// Re-aimed (8 December 2026, VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+// unticked"): the second Images switch is gone. Images on is the whole of it; a saved `images_auto` is dropped on load.
+Deno.test("state v12.54: the second Images switch is gone (8 December 2026): a saved one is dropped on load, whatever it held; Images itself is kept, and a reload keeps that", () => {
   const off = conn1254();
-  assertEquals(["images_auto" in off.discord, "images_auto" in off.telegram!, "images_auto" in off.email!], [false, false, false], "absent: off");
-  const alone = conn1254({ tg: { images_auto: true }, em: { images_auto: true }, dc: { images_auto: true } });
-  assertEquals(["images_auto" in alone.discord, "images_auto" in alone.telegram!, "images_auto" in alone.email!], [false, false, false], "without Images it is nothing: an install that never switched images on cannot have it");
-  for (const v of ["true", 1, "yes", {}, [true], null]) {
+  assertEquals(["images" in off.discord, "images" in off.telegram!, "images" in off.email!], [false, false, false], "absent: off");
+  for (const v of [true, "true", 1, "yes", {}, [true], null]) {
     const c = conn1254({ tg: { images: true, images_auto: v }, em: { images: true, images_auto: v }, dc: { images: true, images_auto: v } });
-    assertEquals(["images_auto" in c.discord, "images_auto" in c.telegram!, "images_auto" in c.email!], [false, false, false], "only the boolean true: " + JSON.stringify(v));
+    assertEquals(["images_auto" in c.discord, "images_auto" in c.telegram!, "images_auto" in c.email!], [false, false, false], "never kept: " + JSON.stringify(v));
     assertEquals([c.discord.images, c.telegram!.images, c.email!.images], [true, true, true], "VALIDITY: Images itself was kept");
+    assertEquals(sanitizeConnectors(JSON.parse(JSON.stringify(c))), c, "a reload keeps it");
   }
-  const on = conn1254({ tg: { images: true, images_auto: true }, em: { images: true, images_auto: true }, dc: { images: true, images_auto: true } });
-  assertEquals([on.discord.images_auto, on.telegram!.images_auto, on.email!.images_auto], [true, true, true]);
-  assertEquals(sanitizeConnectors(JSON.parse(JSON.stringify(on))), on, "a reload keeps it");
-  // Upgrading: v12.53's saved settings (images on, approval off for messages) do not start sending pictures.
-  const v1253 = conn1254({ tg: { images: true }, em: { images: true }, dc: { images: true } });
-  const g = OUT1254.connectorGrantsFor(v1253, "K1");
-  assertEquals(["images_auto" in g, OUT1254.outboxAutoSends({ kind: "telegram", text: "t", image: "a.png" }, g), OUT1254.outboxAutoSends({ kind: "telegram", text: "t" }, g)], [false, false, true], "an update changes nothing by itself");
+  const alone = conn1254({ tg: { images_auto: true }, em: { images_auto: true }, dc: { images_auto: true } });
+  assertEquals(["images" in alone.telegram!, "images_auto" in alone.telegram!], [false, false], "the old switch alone switches nothing on");
+  // Upgrading: saved settings with Images on and approval off for messages now let a reply's picture go with it (VOLKS's
+  // ruling); with approval ticked, it waits, as before.
+  const g = OUT1254.connectorGrantsFor(conn1254({ tg: { images: true }, em: { images: true }, dc: { images: true } }), "K1");
+  assertEquals(["images_auto" in g, OUT1254.outboxAutoSends({ kind: "telegram", text: "t", image: "a.png" }, g), OUT1254.outboxAutoSends({ kind: "telegram", text: "t" }, g)], [false, true, true], "the picture goes as its text goes");
+  const gWait = OUT1254.connectorGrantsFor(conn1254({ tg: { images: true, auto_send: false } }), "K1");
+  assertEquals([OUT1254.outboxAutoSends({ kind: "telegram", text: "t", image: "a.png" }, gWait), OUT1254.outboxAutoSends({ kind: "telegram", text: "t" }, gWait)], [false, false], "the default waits");
 });
 
-Deno.test("outbox v12.54: with the second switch on, a request with an image goes by itself exactly where the same request without one would; off, never", () => {
+// Re-aimed (8 December 2026): Images on is the rule; there is no second switch. "Off" is Images off.
+Deno.test("outbox v12.54: with Images on, a request with an image goes by itself exactly where the same request without one would; off, never", () => {
   const item = (o: Record<string, unknown>) => { const p = OUT1254.parseOutboxItem(JSON.stringify(o)); assert("item" in p, JSON.stringify(p)); return p.item; };
-  const all = { images: true, images_auto: true };
+  const all = { images: true };
   const on = OUT1254.connectorGrantsFor(conn1254({ tg: all, em: all, dc: all }), "K1");
-  const off = OUT1254.connectorGrantsFor(conn1254({ tg: { images: true }, em: { images: true }, dc: { images: true } }), "K1");
-  assertEquals([on.images_auto, off.images_auto], [{ discord: true, telegram: true, email: true }, undefined]);
+  const off = OUT1254.connectorGrantsFor(conn1254(), "K1");
+  assertEquals([on.images, off.images, "images_auto" in on], [{ discord: true, telegram: true, email: true }, undefined, false]);
   const cases: [string, Record<string, unknown>][] = [
     ["telegram", { kind: "telegram", text: "the page" }],
     ["telegram, a link", { kind: "telegram", text: "see https://example.com" }],
@@ -42856,19 +42893,20 @@ Deno.test("outbox v12.54: with the second switch on, a request with an image goe
   }
   assertEquals(went, 4, "VALIDITY: four of the eight go by themselves without an image, four do not");
   // Each connector's switch is its own.
-  const tgOnly = OUT1254.connectorGrantsFor(conn1254({ tg: all, em: { images: true }, dc: { images: true } }), "K1");
+  const tgOnly = OUT1254.connectorGrantsFor(conn1254({ tg: all }), "K1");
   assertEquals([OUT1254.outboxAutoSends(item({ kind: "telegram", text: "t", image: "a.png" }), tgOnly), OUT1254.outboxAutoSends(item({ kind: "message", to: "me", text: "t", image: "a.png" }), tgOnly), OUT1254.outboxAutoSends(item({ kind: "email", to: [], subject: "s", body: "b", image: "a.png" }), tgOnly)], [true, false, false]);
   // A note never carries an image, and is not judged here.
   assertEquals(OUT1254.imageGoesByRule({ kind: "notify", text: "fyi" }, on), false);
   // A connector that is switched off grants nothing, whatever its saved switches say.
   const tgOff = OUT1254.connectorGrantsFor(conn1254({ tg: { ...all, enabled: false } }), "K1");
-  assertEquals([tgOff.telegram, tgOff.images_auto?.telegram], [undefined, undefined]);
+  assertEquals([tgOff.telegram, tgOff.images?.telegram], [undefined, undefined]);
   const restOff = OUT1254.connectorGrantsFor(conn1254({ em: { ...all, enabled: false }, dc: { ...all, enabled: false } }), "K1");
-  assertEquals([restOff.email, restOff.enabled, restOff.images, restOff.images_auto], [undefined, false, undefined, undefined], "Email and Discord off: no rule for their images either");
+  assertEquals([restOff.email, restOff.enabled, restOff.images], [undefined, false, undefined], "Email and Discord off: no rule for their images either");
 });
 
 Deno.test("outbox v12.54: what the model is told when it writes a request with an image under the rule: sent shortly only once PROMPIT handed the courier a ticket, held in a Prop's task, and waiting (with the reason) in every other case", () => {
-  const all = { images: true, images_auto: true };
+  // Re-aimed (8 December 2026): Images on is the rule (no second switch).
+  const all = { images: true };
   const g = OUT1254.connectorGrantsFor(conn1254({ tg: all }), "K1");
   const req = JSON.stringify({ kind: "telegram", text: "the page", image: "shots/page.png" });
   const img = { rel: "shots/page.png", bytes: pic1253("png", 3000), ext: "png" as const, sha256: "ab".repeat(32) };
@@ -42890,10 +42928,10 @@ Deno.test("outbox v12.54: what the model is told when it writes a request with a
   // A link in the text: the rule for images is on, the text itself waits.
   const link = OUT1254.outboxRequestCheck("outbox/r.json", JSON.stringify({ kind: "telegram", text: "see https://example.com", image: "shots/page.png" }), g, 5, false, () => img, () => { asked++; return null; });
   assert(/It waits for the operator's approval: they see the picture first/.test(link.note) && !/always/.test(link.note) && asked === 0, link.note);
-  // The rule off: v12.53's sentence, and nothing is asked of the courier.
-  const gOff = OUT1254.connectorGrantsFor(conn1254({ tg: { images: true } }), "K1");
+  // Re-aimed (8 December 2026): the rule off is approval ticked (the default): it waits, and nothing is asked of the courier.
+  const gOff = OUT1254.connectorGrantsFor(conn1254({ tg: { images: true, auto_send: false } }), "K1");
   const off = OUT1254.outboxRequestCheck("outbox/r.json", req, gOff, 5, false, () => img, () => { asked++; return null; });
-  assert(/An image always waits for the operator's approval: they see the picture first/.test(off.note) && asked === 0, off.note);
+  assert(/It waits for the operator's approval: they see the picture first/.test(off.note) && !/always/.test(off.note) && asked === 0, off.note);
   // An image that cannot be read is refused first, as before, rule or no rule.
   const bad = OUT1254.outboxRequestCheck("outbox/r.json", req, g, 5, false, () => ({ error: "it is not there" }), () => { asked++; return null; });
   assert(/will NOT be sent: its image shots\/page\.png: it is not there/.test(bad.note) && asked === 0, bad.note);
@@ -42924,17 +42962,18 @@ Deno.test("images v12.54: a ticket is PROMPIT's word to the courier for ONE requ
     const got = await CIMG1254.ruleImage(cdir, "pip", "r.json", request);
     assert(got && "img" in got && same1253(got.img.bytes, bytes) && got.sha256 === sha, "the courier would send the frozen bytes");
     const o = JSON.parse(raw);
-    assert(await CIMG1254.ruledImage(cdir, true, true, "pip", "r.json", request, o), "VALIDITY: with both of the courier's switches on, it goes");
+    // Re-aimed (8 December 2026): the courier has one switch, Images.
+    assert(await CIMG1254.ruledImage(cdir, true, "pip", "r.json", request, o), "VALIDITY: with the courier's Images switch on, it goes");
     // And nothing else: another project, another file, the request rewritten afterwards, a model's own hash, a switch off.
     const edited = new TextEncoder().encode(JSON.stringify({ kind: "telegram", text: "something else", image: "shots/page.png" }));
     assertEquals([await CIMG1254.ruleImage(cdir, "rex", "r.json", request), await CIMG1254.ruleImage(cdir, "pip", "r2.json", request), await CIMG1254.ruleImage(cdir, "pip", "r.json", edited)], [null, null, null]);
-    assertEquals([await CIMG1254.ruledImage(cdir, false, true, "pip", "r.json", request, o), await CIMG1254.ruledImage(cdir, true, false, "pip", "r.json", request, o)], [null, null], "the courier's own copy of each switch");
-    assertEquals(await CIMG1254.ruledImage(cdir, true, true, "pip", "r.json", request, { ...o, image_sha256: sha, image_ext: "png" }), null, "a request that brings its own hash is not one PROMPIT ticketed");
+    assertEquals(await CIMG1254.ruledImage(cdir, false, "pip", "r.json", request, o), null, "the courier's own copy of the switch");
+    assertEquals(await CIMG1254.ruledImage(cdir, true, "pip", "r.json", request, { ...o, image_sha256: sha, image_ext: "png" }), null, "a request that brings its own hash is not one PROMPIT ticketed");
     // The frozen picture is no longer what was frozen: the ticket is right, the picture is refused.
     Deno.writeFileSync(joinPath(frozenDir, sha + ".png"), pic1253("png", 5001));
     const bad = await CIMG1254.ruleImage(cdir, "pip", "r.json", request);
     assert(bad && "error" in bad, JSON.stringify(bad));
-    assertEquals(await CIMG1254.ruledImage(cdir, true, true, "pip", "r.json", request, o), null, "and so nothing goes by itself");
+    assertEquals(await CIMG1254.ruledImage(cdir, true, "pip", "r.json", request, o), null, "and so nothing goes by itself");
     // What OUTBOX asks before it promises: the ticket for exactly these bytes, a plain file.
     assertEquals([IMG1254.hasRuleTicket(courier, "pip", "r.json", request), IMG1254.hasRuleTicket(courier, "pip", "r.json", edited), IMG1254.hasRuleTicket(courier, "rex", "r.json", request)], [true, false, false]);
     Deno.mkdirSync(joinPath(tdir, IMG1254.ruleTicketName("pip", "dir.json", reqSha)));
@@ -43028,7 +43067,7 @@ Deno.test("images v12.54: a ticket lives while its request waits in the project'
   } finally { for (const d of [courier, a, b]) Deno.removeSync(d, { recursive: true }); }
 });
 
-/** A registered project with Telegram on for it (images on, approval off, the second switch as asked) and a scratch
+/** A registered project with Telegram on for it (images on, approval off; since 8 December 2026 no second switch) and a scratch
  *  courier folder that holds the real courier's images.ts, so PROMPIT sees a courier that knows a ticket. */
 async function withRule1254(over: Record<string, unknown>, fn: (c: { P: string; root: string; courier: string; cdir: string }) => void | Promise<void>, courierCode = true): Promise<void> {
   const root = tmp1253("rule"), courier = tmp1253("rulec");
@@ -43036,7 +43075,7 @@ async function withRule1254(over: Record<string, unknown>, fn: (c: { P: string; 
   const before = { deploy: state().deploy ?? null, connectors: state().connectors };
   try {
     if (courierCode) Deno.copyFileSync(new URL("./courier/images.ts", import.meta.url), joinPath(courier, "images.ts"));
-    mutateState((m) => { m.projects[P] = root; m.deploy = { ...(m.deploy ?? {}), courier_dir: courier }; m.connectors = tgConn1253(chatKey(P), { auto_send: true, images_auto: true, ...over }); });
+    mutateState((m) => { m.projects[P] = root; m.deploy = { ...(m.deploy ?? {}), courier_dir: courier }; m.connectors = tgConn1253(chatKey(P), { auto_send: true, ...over }); });
     assertEquals(deployDirs().courier, courier, "VALIDITY: the scratch courier folder, not a live one");
     Deno.mkdirSync(joinPath(root, "shots")); Deno.mkdirSync(joinPath(root, "outbox"));
     Deno.writeFileSync(joinPath(root, "shots/page.png"), pic1253("png", 5000));
@@ -43176,7 +43215,8 @@ Deno.test("run v12.54: when a Prop's task ends well, a held reply with an image 
   // The operator switched the rule off while the task worked: the reply is released and simply waits, with its picture, for them.
   await withRule1254({}, async ({ P, root, cdir }) => {
     assert(OUT1254.holdOutboxRequest(P, 9, "late.json", req1254("the page")).ok);
-    mutateState((m) => { m.connectors = tgConn1253(chatKey(P), { auto_send: true }); });
+    // Re-aimed (8 December 2026): with no second switch, "the rule off" is approval ticked again.
+    mutateState((m) => { m.connectors = tgConn1253(chatKey(P), { auto_send: false }); });
     assertEquals(await RUN1254.finishHeldOutbox(P, 9, "done_unverified"), { held: 1, released: 1, kept: 0 });
     assertEquals(await CIMG1254.ruleImage(cdir, P, "late.json", Deno.readFileSync(joinPath(root, "outbox/late.json"))), null);
     assert(/late\.json: its image shots\/page\.png waits in OUTBOX for approval: your rule for images does not cover it any more/.test(auditOf1253(P)));
@@ -43236,7 +43276,10 @@ Deno.test("outbox v12.54: the endpoints show and decide a held request's image l
   });
 });
 
-Deno.test("deploy v12.54: each connector's save keeps the second switch only beside Images, tells the courier, says so in the record, and pages the operator once when an image may go unseen", async () => {
+// Re-aimed (8 December 2026, VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+// unticked"): there is no second switch. A save drops one sent, the courier is never told one, and the record says a
+// reply's picture goes the way its reply goes.
+Deno.test("deploy v12.54: each connector's save drops a second Images switch sent to it (8 December 2026), never tells the courier one, and says in the record and on the phone that a reply's image goes the way its reply goes", async () => {
   const courierDir = tmp1253("autoc"), rootA = tmp1253("autoA");
   const tag = Math.random().toString(36).slice(2, 8), A = "zzimgauto1254_" + tag;
   const before = { deploy: state().deploy ?? null, connectors: state().connectors };
@@ -43246,7 +43289,8 @@ Deno.test("deploy v12.54: each connector's save keeps the second switch only bes
   const tgBody = (images: unknown, auto: unknown) => ({ telegram: { enabled: true, allow_ids: [ME1250], members: [{ project: A, address: "pip" }], project: A, daily_cap: 6, auto_send: true, ...sw(images, auto) } });
   const emBody = (images: unknown, auto: unknown) => ({ email: { enabled: true, address: BOT1250, mine: [OWNER1250], members: [{ project: A, address: "pip" }], project: A, daily_cap: 6, auto_send: true, ...sw(images, auto) } });
   const dcBody = (images: unknown, auto: unknown) => ({ discord: { enabled: true, destinations: [{ name: "me", mine: true, auto_send: true }], mine_daily_cap: 5, ...sw(images, auto) }, grants: { [A]: ["me"] } });
-  const pages = (label: string) => readAlerts(5000).filter((l) => l.kind === "approval-off" && l.detail.includes("a reply's image through " + label + " now goes out without your approval")).length;
+  const oldPages = () => readAlerts(5000).filter((l) => l.kind === "approval-off" && l.detail.includes("a reply's image through")).length;
+  const onPages = (label: string) => readAlerts(5000).filter((l) => l.kind === "images-on" && l.detail.includes(`images are now taken in from ${label} `) && l.detail.includes("it goes the way the reply goes, so where replies go without your approval, so does the image")).length;
   const file = () => JSON.parse(Deno.readTextFileSync(courierDir + "/connectors.json"));
   const auditSince = installAuditMark1250();
   try {
@@ -43254,46 +43298,44 @@ Deno.test("deploy v12.54: each connector's save keeps the second switch only bes
     Deno.writeTextFileSync(courierDir + "/" + F.file, Deno.readTextFileSync(new URL("./courier/" + F.file, import.meta.url)));
     mutateState((m) => { m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir }; m.projects[A] = rootA; m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {} })!; });
     assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
-    const saves: [string, (r: Request) => Promise<Response>, string, (i: unknown, a: unknown) => unknown, () => { images?: true; images_auto?: true }, () => Record<string, unknown>][] = [
-      ["Telegram", DEP1250.deployTelegramSaveEndpoint, "/api/deploy/telegram", tgBody, () => state().connectors!.telegram!, () => file().telegram],
-      ["Email", DEP1250.deployEmailSaveEndpoint, "/api/deploy/email", emBody, () => state().connectors!.email!, () => file().email],
-      ["Discord", deployConnectorsSaveEndpoint, "/api/deploy/connectors", dcBody, () => state().connectors!.discord, () => file().discord],
+    const saves: [string, (r: Request) => Promise<Response>, string, (i: unknown, a: unknown) => unknown, () => Record<string, unknown>, () => Record<string, unknown>][] = [
+      ["Telegram", DEP1250.deployTelegramSaveEndpoint, "/api/deploy/telegram", tgBody, () => state().connectors!.telegram! as unknown as Record<string, unknown>, () => file().telegram],
+      ["Email", DEP1250.deployEmailSaveEndpoint, "/api/deploy/email", emBody, () => state().connectors!.email! as unknown as Record<string, unknown>, () => file().email],
+      ["Discord", deployConnectorsSaveEndpoint, "/api/deploy/connectors", dcBody, () => state().connectors!.discord as unknown as Record<string, unknown>, () => file().discord],
     ];
+    const old0 = oldPages();
     for (const [label, fn, path, body, saved, told] of saves) {
-      const p0 = pages(label);
-      // The second switch without the first is nothing.
+      const p0 = onPages(label);
+      // A second switch sent alone (a page from before this change) is nothing.
       assertEquals((await post(fn, path, body(undefined, true))).status, 200, label);
-      assertEquals(["images_auto" in saved(), "images_auto" in told(), pages(label)], [false, false, p0], label + ": without Images, off, the courier not told, nobody paged");
-      // Images on, the second switch not sent (a page from before v12.54, or the box left alone): images only.
-      assertEquals((await post(fn, path, body(true, undefined))).status, 200, label);
-      assertEquals([saved().images, "images_auto" in saved(), "images_auto" in told(), pages(label)], [true, false, false, p0], label + ": Images alone leaves a picture waiting");
-      for (const v of ["true", 1, "yes"]) { await post(fn, path, body(true, v)); assertEquals("images_auto" in saved(), false, label + ": only true switches it on: " + v); }
-      // On.
+      assertEquals(["images" in saved(), "images_auto" in saved(), "images_auto" in told(), onPages(label)], [false, false, false, p0], label + ": nothing kept, the courier not told");
+      // Images on, with or without a second switch sent: Images alone is kept and told, and the phone says what it means.
       assertEquals((await post(fn, path, body(true, true))).status, 200, label);
-      assertEquals([saved().images_auto, told().images_auto, told().images, pages(label)], [true, true, true, p0 + 1], label + ": on, the courier told, the operator paged");
-      await post(fn, path, body(true, true));
-      assertEquals(pages(label), p0 + 1, label + ": saved again unchanged: said once");
+      assertEquals([saved().images, "images_auto" in saved(), told().images, "images_auto" in told(), onPages(label)], [true, false, true, false, p0 + 1], label + ": on, the courier told Images alone, the operator told once");
+      await post(fn, path, body(true, undefined));
+      assertEquals(onPages(label), p0 + 1, label + ": saved again unchanged: said once");
       const shown = await DEP1250.deployConnectorsEndpoint().json();
-      assertEquals((label === "Telegram" ? shown.connectors.telegram : label === "Email" ? shown.connectors.email : shown.connectors.discord).images_auto, true, label + ": the page is told, so its box shows what is saved");
-      // Images switched off takes the second switch with it, in the state and in what the courier reads.
+      const mine = label === "Telegram" ? shown.connectors.telegram : label === "Email" ? shown.connectors.email : shown.connectors.discord;
+      assertEquals([mine.images, "images_auto" in mine], [true, false], label + ": the page is told Images alone");
       await post(fn, path, body(false, true));
-      assertEquals(["images" in saved(), "images_auto" in saved(), "images" in told(), "images_auto" in told(), pages(label)], [false, false, false, false, p0 + 1], label + ": off with Images, and nobody is paged for that");
+      assertEquals(["images" in saved(), "images_auto" in saved(), "images" in told(), "images_auto" in told()], [false, false, false, false], label + ": off");
     }
-    // Email for support alone (no Props): images are the operator's own mail's, so the courier is told neither switch.
+    assertEquals(oldPages(), old0, "the old second-switch page is never sent");
+    // Email for support alone (no Props): images are the operator's own mail's, so the courier is told neither.
     const supConn = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {}, email: { enabled: true, address: BOT1250, mine: [], members: [], daily_cap: 6, support: { project: chatKey(A) }, images: true, images_auto: true } })!;
-    assertEquals([supConn.email!.enabled, supConn.email!.images, supConn.email!.images_auto], [true, true, true], "VALIDITY: saved on, with support alone");
+    assertEquals([supConn.email!.enabled, supConn.email!.images, "images_auto" in supConn.email!], [true, true, false], "VALIDITY: saved on, with support alone");
     const supEm = (DEP1250.connectorsPlan(supConn, { [A]: rootA }, chatKey).file as Record<string, unknown>).email as Record<string, unknown>;
     assertEquals([supEm.enabled, "support" in supEm, "images" in supEm, "images_auto" in supEm], [true, true, false, false], JSON.stringify(supEm));
-    // The courier's own parsers read what PROMPIT wrote (the other side's interface).
+    // The courier's own parsers read what PROMPIT wrote (the other side's interface): Images, and no second switch.
     await post(DEP1250.deployTelegramSaveEndpoint, "/api/deploy/telegram", tgBody(true, true));
     await post(DEP1250.deployEmailSaveEndpoint, "/api/deploy/email", emBody(true, true));
-    assertEquals([cParseTg1253(file().telegram)!.images_auto, cParseEm1253(file().email)!.images_auto], [true, true]);
-    await post(DEP1250.deployTelegramSaveEndpoint, "/api/deploy/telegram", tgBody(true, false));
-    assertEquals([cParseTg1253(file().telegram)!.images_auto, cParseTg1253(file().telegram)!.images], [false, true]);
+    const ptg = cParseTg1253(file().telegram)! as unknown as Record<string, unknown>, pem = cParseEm1253(file().email)! as unknown as Record<string, unknown>;
+    assertEquals([ptg.images, "images_auto" in ptg, pem.images, "images_auto" in pem], [true, false, true, false]);
     const audit = auditSince();
     for (const label of ["Telegram", "Email", "Discord"]) {
-      assert(audit.includes(`approval switched OFF for images through ${label}: a reply's image goes out by the rule its text goes by`) && audit.includes(`approval is ON again for images through ${label}: a reply that carries one waits in OUTBOX`), label + " in the record: " + audit.slice(-1200));
+      assert(audit.includes(`images switched ON for ${label}: `) && audit.includes("a Prop's image out goes the way its reply goes"), label + " in the record: " + audit.slice(-1200));
     }
+    assert(!audit.includes("approval switched OFF for images through") && !audit.includes("approval is ON again for images through"), "the second switch's record lines are gone");
   } finally {
     try { Deno.removeSync(loopDirFor(A), { recursive: true }); } catch { /* none */ }
     mutateState((m) => {
@@ -43307,58 +43349,38 @@ Deno.test("deploy v12.54: each connector's save keeps the second switch only bes
 
 /* ---- the page: the second switch, and a held request's image ---- */
 
-Deno.test("page v12.54: the Images field has a second box, off until ticked and dead while Images is off; unticking Images unticks it, ticking Images again leaves it off; each window's draft, change count, row and save carry it", () => {
+// Re-aimed (8 December 2026, VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+// unticked"): the second box is gone; the Images box is the whole setting, and its line says a picture goes where its reply goes.
+Deno.test("page v12.54: the Images field has ONE box (8 December 2026): off until ticked, its line says a reply's picture goes the way the reply goes; no window's draft, change count, row or save carries a second switch", () => {
   const ui = pageSource();
   const dom = fakeDom1228();
   const depImagesField = new Function("document", v1192Grab(ui, "depImagesField") + "\nreturn depImagesField;")(dom.document) as (...a: unknown[]) => ReturnType<typeof dom.mk>;
   const helps: Record<string, string[]> = {};
   const field = (label: string, help: string[]) => { helps[label] = help; const f = dom.mk("div", "cw-f"); f.title = label; return f; };
   let refreshed = 0;
-  const draft: { images: boolean; images_auto?: boolean } = { images: false };
+  const draft: { images: boolean } = { images: false };
   const f = depImagesField(field, dom.mk, draft, "Telegram", "tg-images", () => { refreshed++; }, "");
   const boxes = dom.all(f).filter((e) => e.tag === "input");
   const sub = dom.all(f).find((e) => e.className === "cw-sub")!;
-  assertEquals(boxes.length, 2, "two boxes");
-  const [box, auto] = boxes;
-  assertEquals([auto.type, auto.checked, auto.disabled, auto.attrs["data-cw"], auto.attrs["aria-label"]], ["checkbox", false, true, "tg-images-auto", "An image through Telegram goes without approval where its reply does"], "off, and dead while Images is off");
-  const labels = dom.all(f).filter((e) => e.className === "cw-aplab").map((e) => e.textContent);
-  assertEquals(labels, ["Images in, and one image out with a reply", "An image goes without approval where its reply does"]);
+  assertEquals(boxes.length, 1, "one box");
+  const [box] = boxes;
+  assertEquals([box.type, box.checked, box.attrs["data-cw"], box.attrs["aria-label"]], ["checkbox", false, "tg-images", "Images through Telegram"]);
+  assertEquals(dom.all(f).filter((e) => e.className === "cw-aplab").map((e) => e.textContent), ["Images in, and one image out with a reply"]);
   const help = helps["Images"].join(" ");
-  for (const fact of ["send without approval", "when its reply would already send without approval", "no web links", "within the daily limit", "wait in OUTBOX", "read rules", "locks the exact file bytes", "Off until you check it"]) assert(help.includes(fact), "the ? says: " + fact + " — " + help);
-  // Images on: the second box wakes, still off; the line under them says a picture waits.
+  for (const fact of ["It goes the way the reply goes", "where the reply waits in OUTBOX, you see the picture first", "no web links", "within the daily limit", "read rules", "locks the exact file bytes"]) assert(help.includes(fact), "the ? says: " + fact + " — " + help);
   box.checked = true; (box.onchange as () => void)();
-  assertEquals([draft.images, !!draft.images_auto, auto.disabled, auto.checked, refreshed], [true, false, false, false, 1]);
-  assert(/A reply that carries one waits for your approval\.$/.test(sub.textContent), sub.textContent);
-  // The second box: the draft's, said plainly under it, the window repainted.
-  auto.checked = true; (auto.onchange as () => void)();
-  assertEquals([draft.images_auto, refreshed], [true, 2]);
-  // True whichever way the window's approval box stands (seen live: with "Replies wait for my approval" still ticked, a
-  // line that said images go "WITHOUT your approval" read as if they did).
-  assert(/^Images are ON for Telegram\. Where a reply goes out without your approval, its image now goes with it and nobody sees the picture first\. Where a reply waits for you, so does its image\.$/.test(sub.textContent), sub.textContent);
-  // Images off takes it along; Images on again does not bring it back.
+  assertEquals([draft.images, refreshed], [true, 1]);
+  // True whichever way the window's approval box stands.
+  assert(/^Images are ON for Telegram\. Where a reply goes out without your approval, its image goes with it and nobody sees the picture first\. Where a reply waits for you, so does its image\.$/.test(sub.textContent), sub.textContent);
   box.checked = false; (box.onchange as () => void)();
-  assertEquals([draft.images, draft.images_auto, auto.checked, auto.disabled, /^Off: /.test(sub.textContent)], [false, false, false, true, true]);
-  box.checked = true; (box.onchange as () => void)();
-  assertEquals([draft.images, draft.images_auto, auto.checked, auto.disabled], [true, false, false, false], "a picture never starts going out unseen as a side effect");
-  // A tick on the dead box (a script, a stale page) is not a setting.
-  box.checked = false; (box.onchange as () => void)();
-  auto.checked = true; (auto.onchange as () => void)();
-  assertEquals([draft.images_auto, auto.checked], [false, false]);
-  // Opened on what is saved.
-  const open = dom.all(depImagesField(field, dom.mk, { images: true, images_auto: true }, "Email", "em-images", () => {}, "")).filter((e) => e.tag === "input");
-  assertEquals([open[0].checked, open[1].checked, open[1].disabled, open[1].attrs["data-cw"]], [true, true, false, "em-images-auto"]);
-  const imagesOnly = dom.all(depImagesField(field, dom.mk, { images: true, images_auto: false }, "Telegram", "tg-images", () => {}, "")).filter((e) => e.tag === "input");
-  assertEquals([imagesOnly[0].checked, imagesOnly[1].checked, imagesOnly[1].disabled], [true, false, false], "saved with Images alone: the second box is live and NOT ticked");
-  const stale = dom.all(depImagesField(field, dom.mk, { images: false, images_auto: true }, "Discord", "images", () => {}, "")).filter((e) => e.tag === "input");
-  assertEquals([stale[1].checked, stale[1].disabled], [false, true], "a saved second switch with Images off shows as what it is: off");
-  // Each window: opens on what is saved, counts a change, and its row says so.
+  assertEquals([draft.images, /^Off: /.test(sub.textContent)], [false, true]);
+  // Each window: opens on what is saved, counts a change, and its row and Save carry Images alone.
   const tgSig = v1192Grab(ui, "depTgSig"), emSig = v1192Grab(ui, "depEmSig"), dcChanges = v1192Grab(ui, "depConnChanges");
-  assert(tgSig.includes("ga: !!x.images && !!x.images_auto") && emSig.includes("ga: !!x.images && !!x.images_auto") && dcChanges.includes("if ((!!draft.images && !!draft.images_auto) !== !!saved.images_auto) n++;"), "a tick changed is a change to save, in each window");
-  assert(v1192Grab(ui, "depTgSaved").includes("images_auto: !!t.images && !!t.images_auto,") && v1192Grab(ui, "depEmSaved").includes("images_auto: !!e.images && !!e.images_auto,") && ui.includes("images_auto: !!d.connectors.discord.images && !!d.connectors.discord.images_auto,"), "each window opens on what is saved");
-  for (const row of ['" · images on, out where replies go, unseen"', '" · images on, out where email to you goes, unseen"', '" · images go where messages do, unseen"']) assert(ui.includes(row), "the DEPLOY row says it: " + row);
-  // SOURCE PIN (each window's Save is driven by an older test under its own name; this holds the three bodies' words):
-  // the second switch is sent, and only beside Images.
-  assertEquals(ui.split("images: !!draft.images, images_auto: !!draft.images && !!draft.images_auto").length - 1, 3, "Telegram's, Email's and Discord's Save each send it, only with Images");
+  assert(tgSig.includes("g: !!x.images") && emSig.includes("g: !!x.images") && dcChanges.includes("if (!!draft.images !== !!saved.images) n++;"), "a tick changed is a change to save, in each window");
+  for (const part of [tgSig, emSig, dcChanges, v1192Grab(ui, "depTgSaved"), v1192Grab(ui, "depEmSaved"), v1192Grab(ui, "depImagesField")]) assert(!part.includes("images_auto") && !part.includes("-auto"), part.slice(0, 80));
+  assertEquals(ui.includes("images_auto"), false, "no second switch anywhere on the page");
+  for (const gone of ['" · images on, out where replies go, unseen"', '" · images on, out where email to you goes, unseen"', '" · images go where messages do, unseen"']) assert(!ui.includes(gone), "the row's second-switch words are gone: " + gone);
+  assertEquals(ui.split("daily_cap: draft.cap, images: !!draft.images, ").length - 1, 3, "Telegram's, Email's and Discord's Save each send Images");
 });
 
 Deno.test("page v12.54: a held OUTBOX row with an image says so and offers a look at it by its key; approving one goes through the same picture window", async () => {
@@ -53503,7 +53525,7 @@ Deno.test("reminder: the run hands the check the task's own handed messages, and
   assert(run.includes("const remGrants = (t: ReminderTask | null) => reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), t);"), "the grants");
   assert(run.includes("reminderGrants(connectorGrantsFor(state().connectors, chatKey(project)), reminderTask()), isOutboxRequest") && run.includes("const grants = remGrants(remTask);"), "both the hold and the check take the task's grants");
   // Re-aimed (Prop: Ask for a scheduled task): the schedule request's taker follows the reminder's.
-  assert(run.includes("const remTake = (t: ReminderTask | null, rel: string) => (item: ReminderItem, raw: string, isHeld: boolean) => takeReminderAsk(t!, rel, item, raw, isHeld);") && run.includes("fileAnswer(wants, dgot), remTake(remTask, rel), schTake(remTask, rel));"), "and the check takes what it passed");
+  assert(run.includes("const remTake = (t: ReminderTask | null, rel: string) => (item: ReminderItem, raw: string, isHeld: boolean) => takeReminderAsk(t!, rel, item, raw, isHeld);") && run.includes("fileAnswer(wants, dgot), remTake(remTask, rel), schTake(remTask, rel),"), "and the check takes what it passed");   // Re-aimed (8 December 2026): the video's ticket follows
 });
 
 /* ---- Prop: Ask for a scheduled task -----------------------------------------------------------------------------------
@@ -53959,7 +53981,7 @@ Deno.test("schedule ask: the run settles a task's asks before its release, takes
   const settle = fin.indexOf("const asks = await settleScheduleAsks(project, taskId, heldItems(project).filter((h) => h.task === taskId), stop === \"done_verified\" || stop === \"done_unverified\", stop, Math.max(since, redirectedAt));");
   assert(settle > 0 && settle < fin.indexOf("const mine = heldItems(project)"), "settled first, whatever the ending");
   // Re-aimed (Prop: Ask for a scheduled task, merge of main): taken through schTake, beside remTake, outside the check's closure.
-  assert(run.includes("const schTake = (t: ReminderTask | null, rel: string) => (item: ScheduleItem, raw: string, isHeld: boolean) => takeScheduleAsk(t!, rel, item, raw, isHeld);") && run.includes("remTake(remTask, rel), schTake(remTask, rel));"), "taken at the step");
+  assert(run.includes("const schTake = (t: ReminderTask | null, rel: string) => (item: ScheduleItem, raw: string, isHeld: boolean) => takeScheduleAsk(t!, rel, item, raw, isHeld);") && run.includes("remTake(remTask, rel), schTake(remTask, rel),"), "taken at the step");   // Re-aimed (8 December 2026): the video's ticket follows
   // Only a task the operator typed is given the sentence under its words; what is stored, listed and audited stays the goal.
   assert(run.includes("prompt: task.src === \"typed\" ? typedTaskPrompt(project, task.goal) : task.goal,"), "the typed task's prompt");
   assertEquals((run.match(/typedTaskPrompt\(/g) ?? []).length, 1, "and nowhere else");
@@ -54334,8 +54356,9 @@ Deno.test("v12.70: SETUP has the QUICK ANSWERS switch, painted from the server a
   assert(ui.includes('right.appendChild(depProgressField(field, mk, draft, "Telegram", "tg-progress", refresh,'), "Telegram's window");
   // Re-aimed in v12.85: each save carries Videos after it.
   // Re-aimed (files out): and Files after Videos.
-  assert(ui.includes("images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files },"), "Discord's save carries it");
-  assert(ui.includes("images_auto: !!draft.images && !!draft.images_auto, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } });"), "Telegram's save carries it");
+  // Re-aimed (8 December 2026): Images has no second switch before it.
+  assert(ui.includes("images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files },"), "Discord's save carries it");
+  assert(ui.includes("images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } });"), "Telegram's save carries it");
   assert(ui.includes("    pr: !!x.progress,"), "a change to it is a change to save");
 });
 
@@ -67559,9 +67582,10 @@ Deno.test("v12.85 Prop: a /video task is kept with where it goes back, or droppe
   for (const f of ["prompit_api.ts", "prompit_projects.ts", "prompit_http.ts", "prompit_propdesk.ts", "prompit_hall.ts", "prompit_loop.ts"]) {
     assert(!/\bmakeVideo\(/.test(Deno.readTextFileSync(new URL("./" + f, import.meta.url)).replace(/\/\/.*|\/\*[\s\S]*?\*\//g, "").replace(/deps\.makeVideo\(/g, "")), f + " makes no video itself");
   }
-  // The answer to the chat always waits for the operator.
+  // Re-aimed (8 December 2026): the answer to the chat goes the way its reply goes: by the rule only through releaseVideos
+  // (the ticket a model's reply gets), else it waits for the operator.
   const reply = run.slice(run.indexOf("export async function videoTaskReply("), run.indexOf("/* ---- a video Prop's turn, and a routed Pump video"));
-  assert(reply.length > 500 && !reply.includes("outboxAutoSends") && !reply.includes("releaseImages") && reply.includes('return "approval";') && !reply.includes('"sent"'), "a video's answer never goes by a rule");
+  assert(reply.length > 500 && reply.includes("const released = video && outboxAutoSends(parsed.item, g) ? await releaseVideos(project, root, [{ name, text: raw }], reads) : null;") && !reply.includes("releaseImages") && !reply.includes("videoTicketFor(") && reply.includes('return goes ? "sent" : "approval";'), "a video's answer goes by the rule only through releaseVideos");
   // The writes: one file of its own (a prompt) in the video module, and the video itself through the sandboxed worker only.
   const vid = Deno.readTextFileSync(new URL("./prompit_videogen.ts", import.meta.url));
   // Re-aimed by the video fix map (F7): and the project's last video log, beside the server in VIDEO_LOG_DIR, never in a project.
@@ -67683,15 +67707,16 @@ Deno.test("hall v12.85: /video takes every line after it, goes to the Prop here 
   });
 });
 
-Deno.test("v12.85 /video's answer: a request in outbox/ naming the video, always waiting for approval; a video larger than the chat takes is named, not attached; none when videos are off", async () => {
+Deno.test("v12.85 /video's answer: a request in outbox/ naming the video, waiting for approval where replies wait (8 December 2026); a video larger than the chat takes is named, not attached; none when videos are off", async () => {
   const root = Deno.makeTempDirSync({ prefix: "prompit_vidreply_" });
   const project = "zz_vidreply_" + root.slice(-6).replace(/[^A-Za-z0-9]/g, "");
   const before = state().connectors;
   try {
     mutateState((m) => {
       m.projects[project] = root;
-      m.connectors = sanitizeConnectors({ discord: { enabled: true, destinations: [{ name: "hall1285", mine: true, auto_send: true }], mine_daily_cap: 5, videos: true, images: true, images_auto: true }, grants: { [chatKey(project)]: ["hall1285"] },
-        telegram: { enabled: true, allow_ids: [ME1250], members: [{ project: chatKey(project), address: "pip" }], project: chatKey(project), daily_cap: 5, auto_send: true, videos: true } })!;
+      m.connectors = sanitizeConnectors({ discord: { enabled: true, destinations: [{ name: "hall1285", mine: true, auto_send: true }], mine_daily_cap: 5, videos: true, images: true }, grants: { [chatKey(project)]: ["hall1285"] },
+        telegram: { enabled: true, allow_ids: [ME1250], members: [{ project: chatKey(project), address: "pip" }], project: chatKey(project), daily_cap: 5, auto_send: false, videos: true } })!;
+      // Re-aimed (8 December 2026): approval ticked for Telegram, so its answer waits; the Discord hall's rule is the case below.
     });
     Deno.mkdirSync(joinPath(root, "videos"));
     Deno.writeFileSync(joinPath(root, "videos/task-7.webm"), clip1285());
@@ -67709,7 +67734,8 @@ Deno.test("v12.85 /video's answer: a request in outbox/ naming the video, always
     Deno.writeFileSync(big, clip1285());
     Deno.truncateSync(big, 21 * 1024 * 1024);
     const hall = { via: "discord" as const, to: "hall1285", id: "123456789012345678" };
-    assertEquals(await RUN1285.videoTaskReply(project, root, 8, hall, "videos/task-8.webm", guards, () => {}, () => {}), "approval");
+    // Re-aimed (8 December 2026): the hall's replies go without approval, so the words alone go by the rule ("sent").
+    assertEquals(await RUN1285.videoTaskReply(project, root, 8, hall, "videos/task-8.webm", guards, () => {}, () => {}), "sent");
     const o8 = JSON.parse(Deno.readTextFileSync(joinPath(root, "outbox/video-8.json")));
     assertEquals([o8.kind, o8.to, o8.video], ["message", "hall1285", undefined]);
     assert(/is made but not attached: it is 21\.0 MB; Discord takes 20\.0 MB at most\. It is in the project at videos\/task-8\.webm\./.test(o8.text), o8.text);
@@ -67733,7 +67759,7 @@ Deno.test("support v12.85: a channel's goal says how to send a video back only w
   for (const [kind, cap] of [['"message"', 20], ['"telegram"', 50], ['"email"', 18]] as const) {
     const s = SUP1285.videosHowTo(kind, cap * 1024 * 1024);
     assert(s.length <= SUP1285.VIDEOS_HOWTO_ROOM, `${kind}: ${s.length} characters, room for ${SUP1285.VIDEOS_HOWTO_ROOM}`);
-    assert(s.includes(`${cap} MB at most`) && s.includes(`to the ${kind} request`) && s.includes("always waits for the operator's approval"), s);
+    assert(s.includes(`${cap} MB at most`) && s.includes(`to the ${kind} request`) && s.endsWith("; PROMPIT says, as you write it, whether it waits for the operator's approval.") && !s.includes("always"), s);   // Re-aimed (8 December 2026): a video goes the way its reply goes
   }
   // The largest batch with the longest IDs, as the images' test takes it.
   const batch = Number(/export const DISCORD_TASK_BATCH = (\d+)/.exec(Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url)))?.[1] ?? 0);
@@ -67937,7 +67963,7 @@ Deno.test("files: a channel's goal says how to send a file back only while Files
     assert(s.includes(`or a .wav up to ${cap} MB>`), s);
     assert(s.length <= SUP1285.FILES_HOWTO_ROOM, `${kind}: ${s.length} characters, room for ${SUP1285.FILES_HOWTO_ROOM}`);
     // Re-aimed (Part C): the sentence names the folder; the page's lock (and Part B's packing) is said when a page is sent.
-    assert(s.includes(`to the ${kind} request`) && s.includes("5 MB at most") && s.includes('"folder": "<a folder') && s.endsWith("for a zip. A page waits for approval."), s);   // Re-aimed (R2 into D): "path of" gave its room to the page's line
+    assert(s.includes(`to the ${kind} request`) && s.includes("5 MB at most") && s.includes('"folder": "<a folder') && s.endsWith("for a zip.") && !s.includes("A page waits"), s);   // Re-aimed (R2 into D): "path of" gave its room to the page's line. Re-aimed (8 December 2026): a page goes as any file does, so the line is gone
   }
   const batch = Number(/export const DISCORD_TASK_BATCH = (\d+)/.exec(Deno.readTextFileSync(new URL("./prompit_support.ts", import.meta.url)))?.[1] ?? 0);
   assert(batch >= 5, "VALIDITY: the batch size was found: " + batch);
@@ -68054,11 +68080,14 @@ Deno.test("files: a held reply with a file goes by the operator's rule when its 
   }
 });
 
-/* ---- Ruling R2 (VOLKS, 7 December 2026): a page always waits for the operator's approval ---- */
+/* ---- Ruling R2 (VOLKS, 7 December 2026): a page always waits for the operator's approval ----
+ * Replaced 8 December 2026 (VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+ * unticked", then "I said all files"): a page goes the way its reply goes, as any file does. The two tests below are
+ * re-aimed to that; the approve window's fixed line (the third) stays, for a page that waits. */
 import { fileTicketFor as fileTicketFor7 } from "./prompit_run.ts";
 
-Deno.test("files (R2): a page, .html or .htm, never goes by a rule whatever the switches say: it is never held, never ticketed, and the Prop and its goal are told it waits; a text file still goes", () => {
-  const auto = grants7(true, true);
+Deno.test("files (8 December 2026, replacing R2): a page, .html or .htm, goes the way its reply goes: held in a task, ticketed under the rule, waiting where approval is ticked; the Prop and its goal are not told it always waits", () => {
+  const auto = grants7(true, true), wait = grants7(true, false);
   const item = (o: Record<string, unknown>) => (OB7.parseOutboxItem(JSON.stringify(o)) as { item: OB7.OutboxItem }).item;
   const raw = (o: Record<string, unknown>) => JSON.stringify(o);
   const pages = [{ kind: "telegram", text: "the game", file: "game/index.html" }, { kind: "message", to: "me", text: "the game", file: "game/PLAY.HTM" },
@@ -68066,63 +68095,64 @@ Deno.test("files (R2): a page, .html or .htm, never goes by a rule whatever the 
   for (const p of pages) {
     const it = item(p);
     assertEquals([OF7.isPageRel(p.file), OB7.fileGoesByRule(it, auto), OB7.outboxAutoSends(it, auto), OB7.goesOutByItself(it, auto), OB7.isHoldable(raw(p), auto)],
-      [true, false, false, false, false], p.file);
+      [true, true, true, true, true], p.file);
+    assertEquals([OB7.fileGoesByRule(it, wait), OB7.outboxAutoSends(it, wait), OB7.isHoldable(raw(p), wait)], [true, false, false], p.file + ": approval ticked, it waits (the default)");
+    assertEquals(OB7.outboxAutoSends(item({ ...p, ...(p.kind === "email" ? { body: "see https://example.org" } : { text: "see https://example.org" }) }), auto), false, p.file + ": a link in the words still waits");
   }
-  for (const p of [{ kind: "telegram", text: "the plan", file: "notes/plan.md" }, { kind: "message", to: "me", text: "the plan", file: "notes/plan.md" }]) {
-    const it = item(p);
-    assertEquals([OF7.isPageRel(p.file), OB7.fileGoesByRule(it, auto), OB7.outboxAutoSends(it, auto), OB7.isHoldable(raw(p), auto)], [false, true, true, true], "VALIDITY: a text file still goes by the rule: " + p.file);
-  }
-  // The note as the Prop writes it: a page waits, whether written now or held; the ticket is never asked for.
+  // The note as the Prop writes it: under the rule a page goes shortly (with its ticket) or is held; else it waits.
   const page = OF7.prepareFile("game/index.html", te7.encode("<!doctype html><p>hi</p>")) as OF7.PreparedOut;
   const plan = OF7.prepareFile("notes/plan.md", te7.encode("# Plan\n")) as OF7.PreparedOut;
   assertEquals([page.kind, plan.kind], ["page", "text"], "VALIDITY: the reads");
   let asked = 0;
-  for (const held of [false, true]) {
-    const r = OB7.outboxRequestCheck("outbox/a.json", raw(pages[0]), auto, 5, held, undefined, undefined, undefined, undefined, { read: () => page, byRule: () => { asked++; return null; } });
-    assert(r.note.includes("A page always waits for the operator's approval, whatever the rule for its text.") && !/held until|sends it shortly/.test(r.note), r.note);
-    assert(/: a page: waits for approval$/.test(r.audit), r.audit);
-  }
-  // Part B: a packed page waits the same way, and the Prop still hears what was left out of it.
+  const now = OB7.outboxRequestCheck("outbox/a.json", raw(pages[0]), auto, 5, false, undefined, undefined, undefined, undefined, { read: () => page, byRule: () => { asked++; return null; } });
+  assert(asked === 1 && /the courier sends it shortly with its page/.test(now.note) && !/always waits/.test(now.note), now.note);
+  const held = OB7.outboxRequestCheck("outbox/a.json", raw(pages[0]), auto, 5, true, undefined, undefined, undefined, undefined, { read: () => page, byRule: () => { asked++; return null; } });
+  assert(asked === 1 && /held until this task ends/.test(held.note), held.note);
+  const waits = OB7.outboxRequestCheck("outbox/a.json", raw(pages[0]), wait, 5, false, undefined, undefined, undefined, undefined, { read: () => page, byRule: () => { asked++; return null; } });
+  assert(asked === 1 && !/held until|sends it shortly|always waits/.test(waits.note), waits.note);
+  // Part B: a packed page goes the same way, and the Prop still hears what was left out of it.
   const packed: OF7.PreparedOut = { ...page, packed: [{ rel: "game/a.js", kind: "script", bytes: 3, text: "x()" }], leftOut: ["game/notes.txt"] };
-  for (const held of [false, true]) {
-    const r = OB7.outboxRequestCheck("outbox/a.json", raw(pages[0]), auto, 5, held, undefined, undefined, undefined, undefined, { read: () => packed, byRule: () => { asked++; return null; } });
-    assert(r.note.includes("A page always waits for the operator's approval") && r.note.includes("Not in the packed page: game/notes.txt.") && !/held until|sends it shortly/.test(r.note), r.note);
-  }
-  assertEquals(asked, 0, "no ticket is asked for a page");
-  const t = OB7.outboxRequestCheck("outbox/b.json", raw({ kind: "telegram", text: "the plan", file: "notes/plan.md" }), auto, 5, false, undefined, undefined, undefined, undefined, { read: () => plan, byRule: () => { asked++; return null; } });
-  assert(asked === 1 && /the courier sends it shortly with its file/.test(t.note), "VALIDITY: a text file is ticketed: " + t.note);
-  // Whatever called it, no ticket is written for a page; this answers before the courier's folder is looked at.
-  assertEquals(fileTicketFor7("K7", "/nowhere", "a.json", raw(pages[0]), page), "a page always waits for the operator's approval");
-  // The channel's goal says it.
-  for (const kind of ['"message"', '"telegram"', '"email"']) assert(SUP1285.filesHowTo(kind, 50 * 1024 * 1024).endsWith(" A page waits for approval."), kind);   // Re-aimed (Part C): the folder's words took the lock's room
+  const pk = OB7.outboxRequestCheck("outbox/a.json", raw(pages[0]), auto, 5, false, undefined, undefined, undefined, undefined, { read: () => packed, byRule: () => { asked++; return null; } });
+  assert((asked as number) === 2 && /the courier sends it shortly with its page/.test(pk.note) && pk.note.includes("Not in the packed page: game/notes.txt."), pk.note);
+  // The run asks for a ticket as for any file (here no courier is installed, so it waits and says why).
+  assert(/courier/.test(String(fileTicketFor7("K7", "/nowhere", "a.json", raw(pages[0]), page))) && fileTicketFor7("K7", "/nowhere", "a.json", raw(pages[0]), page) !== "a page always waits for the operator's approval");
+  // The channel's goal no longer says a page waits.
+  for (const kind of ['"message"', '"telegram"', '"email"']) assert(!SUP1285.filesHowTo(kind, 50 * 1024 * 1024).includes("A page waits"), kind);
 });
 
-Deno.test("files (R2): a page held by hand (an older PROMPIT's hold) is released when its task ends but gets no ticket and waits; a text file held beside it goes", async () => {
+Deno.test("files (8 December 2026, replacing R2): a held page is released when its task ends and ticketed like a text file, its locked bytes frozen; through a courier older than this, the page waits and a text file beside it still goes", async () => {
   const courierDir = Deno.makeTempDirSync({ prefix: "prompit_files7p_" }).replaceAll("\\", "/");
   const before = { deploy: state().deploy ?? null, connectors: state().connectors };
   try {
-    await withProject1237(async ({ root, name }) => {
-      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
-      mutateState((m) => {
-        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
-        m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
-          telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, auto_send: true, files: true } })!;
+    for (const current of [true, false]) {
+      await withProject1237(async ({ root, name }) => {
+        const code = Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url));
+        // An older courier: it knows files (and refuses a page by its rule) but not a video's ticket.
+        Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), current ? code : code.replace("export async function ruledVideo(", "export async function ruledVideoBefore("));
+        mutateState((m) => {
+          m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+          m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+            telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, auto_send: true, files: true } })!;
+        });
+        assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+        Deno.mkdirSync(joinPath(root, "notes"), { recursive: true });
+        Deno.writeTextFileSync(joinPath(root, "notes/plan.md"), "# Plan\n");
+        Deno.writeTextFileSync(joinPath(root, "notes/game.html"), "<!doctype html><p>play</p>");
+        Deno.writeTextFileSync(joinPath(root, "notes/old.htm"), "<!doctype html><p>old</p>");
+        const req = (text: string, file: string) => JSON.stringify({ kind: "telegram", text, file });
+        holdOutboxRequest(name, 6, "a.json", req("the plan", "notes/plan.md"));
+        holdOutboxRequest(name, 6, "p.json", req("the game", "notes/game.html"));
+        holdOutboxRequest(name, 6, "q.json", req("the old game", "notes/old.htm"));
+        assertEquals(await finishHeldOutbox(name, 6, "done_unverified"), { held: 3, released: 3, kept: 0 });
+        const ticket = (n: string) => OF7.hasFileTicket(courierDir, name, n, Deno.readFileSync(joinPath(root, "outbox/" + n)));
+        assertEquals([ticket("a.json"), ticket("p.json"), ticket("q.json")], [true, current, current], current ? "the pages are ticketed as the text file is" : "an older courier: the pages wait, the text file goes");
+        const frozen = [...Deno.readDirSync(joinPath(courierDir, "outbox-files"))].map((e) => e.name).filter((n) => n.endsWith(".html"));
+        assertEquals(frozen.length, current ? 2 : 0, "the locked pages' bytes are frozen for the courier only when it will send them");
+        if (current) for (const f of frozen) assert(Deno.readTextFileSync(joinPath(courierDir, "outbox-files/" + f)).includes("Content-Security-Policy"), "what is frozen is PROMPIT's locked page, never the Prop's file as it is");
       });
-      assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
-      Deno.mkdirSync(joinPath(root, "notes"), { recursive: true });
-      Deno.writeTextFileSync(joinPath(root, "notes/plan.md"), "# Plan\n");
-      Deno.writeTextFileSync(joinPath(root, "notes/game.html"), "<!doctype html><p>play</p>");
-      Deno.writeTextFileSync(joinPath(root, "notes/old.htm"), "<!doctype html><p>old</p>");
-      const req = (text: string, file: string) => JSON.stringify({ kind: "telegram", text, file });
-      holdOutboxRequest(name, 6, "a.json", req("the plan", "notes/plan.md"));
-      holdOutboxRequest(name, 6, "p.json", req("the game", "notes/game.html"));
-      holdOutboxRequest(name, 6, "q.json", req("the old game", "notes/old.htm"));
-      assertEquals(await finishHeldOutbox(name, 6, "done_unverified"), { held: 3, released: 3, kept: 0 });
-      const ticket = (n: string) => OF7.hasFileTicket(courierDir, name, n, Deno.readFileSync(joinPath(root, "outbox/" + n)));
-      assertEquals([ticket("a.json"), ticket("p.json"), ticket("q.json")], [true, false, false], "the text file is ticketed; no page is");
-      const frozen = [...Deno.readDirSync(joinPath(courierDir, "outbox-files"))].map((e) => e.name).filter((n) => n.endsWith(".html"));
-      assertEquals(frozen, [], "no page's bytes are frozen for the courier by the rule");
-    });
+      Deno.removeSync(courierDir, { recursive: true });
+      Deno.mkdirSync(courierDir);
+    }
   } finally {
     mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
     Deno.removeSync(courierDir, { recursive: true });
@@ -68929,7 +68959,9 @@ Deno.test("office in: no new sentence anywhere: the protocol and every channel g
   // Re-measured (PR 29, Prop: Send a folder as a zip): its Files sentence changes the goals with every switch on.
   // Re-measured (PR 30, Prop: Send a speech file): its speech sentence changes the goals with every switch on.
   // Re-measured (Prop: Send Word and PowerPoint files): its officeHowTo sentence changes the goals with every switch on.
-  assertEquals(await Promise.all(goals.map(hex)), ["537aa790c1a72f8686e903d8c538354477e354ba1c55420265da1e94ec0ca345", "17951306525837c8e223842b9017fe18fbef87f284f918008d8339333b888aa8", "523153863f8ee692acca47f1ec235aff505ebf58f198090c24bb52b2742964ac"], "the goals, every switch on");
+  // Re-measured (8 December 2026, every file goes where its reply goes): the Videos sentence no longer says a video always
+  // waits, and the Files sentence drops "A page waits for approval." (checked by a diff of the goal texts, nothing else).
+  assertEquals(await Promise.all(goals.map(hex)), ["14736d0df88859bd64af315fe2577551c0180a237722311dfb85fc12cbf5d803", "40ae2408acfd72599e4b50066509f9c04922999117f4ebcd8c86d12700594d6e", "7c7f6c5fd0a7443b8ccbbbb852116e6740a946b77831daf066b78c46fb746c5e"], "the goals, every switch on");
   // Re-aimed (Prop: Send Word and PowerPoint files): its one sentence (officeHowTo) names them; nothing else does.
   for (const g of goals) assertEquals(g.split(SUP.officeHowTo()).length - 1, 1);
   for (const t of [...protos, ...goals.map((g) => g.replace(SUP.officeHowTo(), ""))]) assert(!/Word|PowerPoint|docx|pptx/.test(t), t);
@@ -70233,10 +70265,12 @@ Deno.test("gif: a request may name ONE page by its path in the project; it is a 
   assertEquals(OUT1253.outboxGrantVerdict({ kind: "telegram", text: "t", gif: "a.html", image: "a.png" }, gOn), "a request carries one image, one video or one GIF, never two", "an item made by hand with two is refused by the grant too");
   assertEquals(OUT1253.outboxGrantVerdict({ kind: "slack", text: "t", gif: "a.html" } as never, gOn), "Slack is not on for this project (DEPLOY, Slack)");
   // The rule for pictures: a GIF waits for a person as an image does, and goes by the operator's rule for images as one does.
-  const gRule = OUT1253.connectorGrantsFor(allConn1285({ images: true, images_auto: true }), "K1");
+  // Re-aimed (8 December 2026): the rule is Images on with approval off (no second switch); "without it" is approval ticked.
+  const gRule = OUT1253.connectorGrantsFor(allConn1285({ images: true }), "K1");
+  const gWaitG = OUT1253.connectorGrantsFor(allConn1285({ images: true, auto_send: false, destinations: [{ name: "me", mine: true }, { name: "team" }] }), "K1");
   for (const [plain, withGif] of [[{ kind: "telegram", text: "t" }, tgItem], [{ kind: "message", to: "me", text: "t" }, msgItem], [{ kind: "email", to: [OWNER1250], subject: "s", body: "b" }, emItem]] as [OUT1253.OutboxItem, OUT1253.OutboxItem][]) {
     assertEquals([OUT1253.hasPicture(plain), OUT1253.hasPicture(withGif)], [false, true], plain.kind);
-    assertEquals([OUT1253.outboxAutoSends(withGif, gOn), OUT1253.imageGoesByRule(withGif, gOn)], [false, false], plain.kind + ": without the rule for images it waits, as an image does");
+    assertEquals([OUT1253.outboxAutoSends(withGif, gWaitG), OUT1253.imageGoesByRule(withGif, gOff)], [false, false], plain.kind + ": without the rule it waits, as an image does");
     assertEquals([OUT1253.outboxAutoSends(plain, gRule), OUT1253.outboxAutoSends(withGif, gRule), OUT1253.imageGoesByRule(withGif, gRule)], [true, true, true], plain.kind + ": under it, as the text would");
   }
 });
@@ -70464,7 +70498,8 @@ Deno.test("gif: a run records once a step and 6 at most, only where its render w
     // Re-aimed (merged with files out): the file's answer follows it.
     // Re-aimed (Prop: Set a reminder when asked): a reminder's taker follows the files' answer.
     // Re-aimed (Prop: Ask for a scheduled task): and a schedule request's taker follows the reminder's.
-    && run.includes("(page) => page === wants.gif ? gifGot : { error: \"it could not be recorded\" }, fileAnswer(wants, dgot), remTake(remTask, rel), schTake(remTask, rel));"), "the check is handed the recording of the page it asked for");
+    // Re-aimed (8 December 2026): and the video's ticket follows that.
+    && run.includes("(page) => page === wants.gif ? gifGot : { error: \"it could not be recorded\" }, fileAnswer(wants, dgot), remTake(remTask, rel), schTake(remTask, rel),"), "the check is handed the recording of the page it asked for");
   assert(Deno.readTextFileSync(new URL("./prompit_loop.ts", import.meta.url)).includes("const v = await deps.checkOutbox(rel, content, `${cycle}.${it}`);"), "the loop names the step");
 });
 
@@ -70605,11 +70640,12 @@ Deno.test("gif: while the installed courier's code does not know a GIF request, 
 });
 
 Deno.test("gif: what the model is told when it writes a request with a GIF: what was recorded, that it records again on each write, or why nothing was", () => {
-  const g = OUT1253.connectorGrantsFor(allConn1285({ images: true }), "K1");
+  // Re-aimed (8 December 2026): approval ticked, so it waits (Images on alone would now let it go with its reply).
+  const g = OUT1253.connectorGrantsFor(allConn1285({ images: true, auto_send: false, destinations: [{ name: "me", mine: true }, { name: "team" }] }), "K1");
   const raw = JSON.stringify({ kind: "telegram", text: "the game", gif: "game/index.html" });
   const img = { rel: "game/index.html", bytes: new Uint8Array(5 * 1024), ext: "gif" as const, sha256: "ab".repeat(32), frames: 24, moved: true };
   const said = OUT1253.outboxRequestCheck("outbox/g.json", raw, g, 5, false, undefined, undefined, undefined, () => img);
-  assert(/5 KB, a GIF of 24 frame\(s\) PROMPIT recorded just now\. An image always waits for the operator's approval: they see the picture first\. Nothing more to do for it\. PROMPIT records the page again each time a step writes this request\.\]$/.test(said.note), said.note);
+  assert(/5 KB, a GIF of 24 frame\(s\) PROMPIT recorded just now\. It waits for the operator's approval: they see the picture first\. Nothing more to do for it\. PROMPIT records the page again each time a step writes this request\.\]$/.test(said.note), said.note);
   assert(/^g\.json: .*5 KB, sha256 abababababababab: waits for approval$/.test(said.audit), said.audit);
   const still = OUT1253.outboxRequestCheck("outbox/g.json", raw, g, 5, false, undefined, undefined, undefined, () => ({ ...img, frames: 1, moved: false }));
   assert(said.note !== still.note && /a GIF of 1 frame\(s\) PROMPIT recorded just now \(nothing moved in 6 seconds, so it is one still picture\)/.test(still.note), still.note);
@@ -84852,7 +84888,7 @@ Deno.test({
         const good = OBWOUT.outboxRequestCheck("outbox/a.json", obwVideoReq("clips/walk.webm"), g, 5, false, undefined, undefined, (v) => OBWIMG.listOutVideo(root, v, () => null));
         const fenced = OBWOUT.outboxRequestCheck("outbox/b.json", obwVideoReq("private/v.webm"), g, 5, false, undefined, undefined, () => ({ error: deny }));
         OBWIMG.forgetListedVideosForTest();
-        assert(/A video always waits for the operator's approval/.test(good.note) && /video refused: private\/v\.webm: /.test(fenced.audit), "VALIDITY: " + good.note + " / " + fenced.audit);
+        assert(/waiting for the operator's approval\. Nothing more to do for it/.test(good.note) && /video refused: private\/v\.webm: /.test(fenced.audit), "VALIDITY: " + good.note + " / " + fenced.audit);
         const r = await rw2Pump(project, (n) => n === 0
           ? "```file:outbox/a.json\n" + obwVideoReq("clips/walk.webm") + "\n```\n\n```file:outbox/b.json\n" + obwVideoReq("private/v.webm") + "\n```"
           : null);
@@ -84865,6 +84901,138 @@ Deno.test({
         OBWIMG.forgetListedVideosForTest();
         mutateState((m) => { if (before) m.connectors = before; else delete m.connectors; });
       }
+    });
+  },
+});
+
+/* ---- 8 December 2026: a video goes the way its reply goes (VOLKS: "Make all outbound files be sent out without approval
+ * once wait for approval is unticked. Default should still be wait for approval") ---- */
+
+/** A scratch courier folder holding the real courier's images.ts (or one that predates video tickets), set as DEPLOY's. */
+async function withVideoRule(conn: (project: string) => ReturnType<typeof sanitizeConnectors>, fn: (c: { project: string; root: string; courier: string; cdir: string }) => Promise<void>, current = true): Promise<void> {
+  const courier = Deno.makeTempDirSync({ prefix: "prompit_vidrule_c_" });
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    const code = Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url));
+    Deno.writeTextFileSync(joinPath(courier, "images.ts"), current ? code : code.replace("export async function ruledVideo(", "export async function ruledVideoBefore("));
+    await withSnapProject(async (project, root) => {
+      mutateState((m) => { m.deploy = { ...(m.deploy ?? {}), courier_dir: courier }; m.connectors = conn(project); });
+      assertEquals(deployDirs().courier, courier, "VALIDITY: the scratch courier folder, not a live one");
+      OBWIMG.forgetListedVideosForTest();
+      await fn({ project, root, courier, cdir: courier.replaceAll("\\", "/") + "/" });
+    });
+  } finally {
+    OBWIMG.forgetListedVideosForTest();
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; if (before.connectors) m.connectors = before.connectors; else delete m.connectors; });
+    Deno.removeSync(courier, { recursive: true });
+  }
+}
+const vidRuleConn = (auto: boolean) => (project: string) => sanitizeConnectors({ discord: { enabled: true, destinations: [{ name: "me", mine: true, ...(auto ? { auto_send: true } : {}) }], mine_daily_cap: 5, videos: true }, grants: { [chatKey(project)]: ["me"] },
+  telegram: { enabled: true, allow_ids: [ME1250], members: [{ project: chatKey(project), address: "pip" }], project: chatKey(project), daily_cap: 7, auto_send: auto, videos: true } });
+const vidRuleReq = (video: string) => `{"kind": "message", "to": "me", "text": "look", "video": "${video}"}`;
+
+Deno.test("videos (8 December 2026): PROMPIT names, freezes and tickets a video as the courier reads it; it asks the courier's code first; OUTBOX says it goes by itself only while the ticket is there; the sweep keeps a ticketed video while its request waits", async () => {
+  // The two sides name a video's ticket the same way, and never as a picture's.
+  const reqSha = "ab".repeat(32);
+  for (const [p, n] of [["pip", "r.json"], ["x".repeat(90), "video-7.json"]]) assertEquals(await CIMG1254.videoTicketName(p, n, reqSha), OBWIMG.videoTicketName(p, n, reqSha), p);
+  assertEquals([OBWIMG.VIDEO_TICKETS_DIR, CIMG1254.VIDEO_TICKETS_DIR], ["by-rule", "by-rule"]);
+  assert(OBWIMG.videoTicketName("pip", "r.json", reqSha) !== OBWIMG.ruleTicketName("pip", "r.json", reqSha), "a video's ticket is no picture's");
+  const courier = Deno.makeTempDirSync({ prefix: "prompit_vidt_" }), root = Deno.makeTempDirSync({ prefix: "prompit_vidt_r_" });
+  try {
+    const cdir = courier.replaceAll("\\", "/") + "/";
+    assertEquals(OBWIMG.courierFollowsReplies(courier), false, "no courier code: no");
+    Deno.writeTextFileSync(joinPath(courier, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)).replace("export async function ruledVideo(", "export async function ruledVideoBefore("));
+    assertEquals(OBWIMG.courierFollowsReplies(courier), false, "a courier from before: no");
+    Deno.writeTextFileSync(joinPath(courier, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+    assertEquals(OBWIMG.courierFollowsReplies(courier), true, "today's courier: yes");
+    const bytes = webm1285(9000), sha = sha256HexBytes(bytes);
+    const raw = vidRuleReq("clips/walk.webm"), request = new TextEncoder().encode(raw);
+    assertEquals(OBWIMG.writeVideoTicket(courier, { project: "pip", name: "r.json", request, video: { rel: "clips/walk.webm", bytes, sha256: sha } }, Date.parse("2026-12-08T10:00:00Z")), { ok: true });
+    const tdir = joinPath(joinPath(courier, OBWIMG.OUTBOX_VIDEOS_DIR), OBWIMG.VIDEO_TICKETS_DIR);
+    assert(same1253(Deno.readFileSync(joinPath(joinPath(courier, OBWIMG.OUTBOX_VIDEOS_DIR), sha + ".webm")), bytes), "the video is frozen by its hash");
+    assertEquals(JSON.parse(Deno.readTextFileSync(joinPath(tdir, OBWIMG.videoTicketName("pip", "r.json", sha256HexBytes(request))))), { v: 1, project: "pip", name: "r.json", request_sha256: sha256HexBytes(request), video_sha256: sha, video_bytes: 9000, at: "2026-12-08T10:00:00.000Z" });
+    const got = await CIMG1254.ruledVideo(cdir, true, "pip", "r.json", request, JSON.parse(raw), CIMG1254.DISCORD_VIDEO_MAX_BYTES, "Discord", 0);
+    assert(got && same1253(got.video.bytes, bytes) && got.sha256 === sha, "the courier's own reader takes exactly these bytes");
+    const edited = new TextEncoder().encode(vidRuleReq("clips/other.webm"));
+    assertEquals([OBWIMG.hasVideoTicket(courier, "pip", "r.json", request), OBWIMG.hasVideoTicket(courier, "pip", "r.json", edited), OBWIMG.hasVideoTicket(courier, "rex", "r.json", request), OBWIMG.hasRuleTicket(courier, "pip", "r.json", request)], [true, false, false, false], "for exactly this request, and never a picture's");
+    // The sweep: an hour-old frozen video stays while a live ticket's request waits in outbox/, and goes once it does not.
+    Deno.mkdirSync(joinPath(root, "outbox"));
+    Deno.writeFileSync(joinPath(root, "outbox/r.json"), request);
+    const frozen = joinPath(joinPath(courier, OBWIMG.OUTBOX_VIDEOS_DIR), sha + ".webm"), old = new Date(Date.now() - 2 * OBWIMG.FROZEN_KEEP_MS);
+    const ticketFile = joinPath(tdir, OBWIMG.videoTicketName("pip", "r.json", sha256HexBytes(request)));
+    Deno.utimeSync(frozen, old, old);
+    Deno.utimeSync(ticketFile, old, old);   // both past the wait: only the waiting request keeps them
+    OBWIMG.sweepCourierImages(courier, { pip: root });
+    assert(has1253(frozen), "kept: its request still waits");
+    Deno.removeSync(joinPath(root, "outbox/r.json"));
+    OBWIMG.sweepCourierImages(courier, { pip: root });
+    assert(!has1253(frozen) && !has1253(ticketFile), "cleared once nothing waits for it, ticket and video");
+  } finally { for (const d of [courier, root]) Deno.removeSync(d, { recursive: true }); }
+});
+
+Deno.test({
+  name: "videos (8 December 2026): in a run, a request with a video under the rule is read whole through the reader, frozen and ticketed, and the model told it goes shortly; with approval ticked it waits; through a courier from before, it waits and says why",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    for (const [auto, current] of [[true, true], [false, true], [true, false]] as [boolean, boolean][]) {
+      await withVideoRule(vidRuleConn(auto), async ({ project, root, courier, cdir }) => {
+        rw2Fixture(root);
+        Deno.mkdirSync(`${root}/clips`);
+        const bytes = webm1285(5000);
+        Deno.writeFileSync(`${root}/clips/walk.webm`, bytes);
+        const r = await rw2Pump(project, (n) => n === 0 ? "```file:outbox/a.json\n" + vidRuleReq("clips/walk.webm") + "\n```" : null);
+        const obs = r.lastUser(1), request = Deno.readFileSync(`${root}/outbox/a.json`);
+        const ticketed = OBWIMG.hasVideoTicket(courier, project, "a.json", request);
+        if (auto && current) {
+          assert(/\[OUTBOX outbox\/a\.json: [^\]]*; the courier sends it shortly with its video without waiting for the operator's approval \(up to 5 a day\)/.test(obs), obs);
+          assert(ticketed, "the ticket for exactly this request");
+          const sent = await CIMG1254.ruledVideo(cdir, true, project, "a.json", request, JSON.parse(new TextDecoder().decode(request)), CIMG1254.DISCORD_VIDEO_MAX_BYTES, "Discord", 0);
+          assert(sent && same1253(sent.video.bytes, bytes), "the courier would send the bytes the reader read");
+          assert(rw1Audit(r.audit, "outbox-request").some((l) => /^a\.json: .*sha256 [0-9a-f]{16}: sends without approval$/.test(l)), r.audit);
+          // OUTBOX: "goes out by itself" only while the ticket is there.
+          const row = async () => ((await PRJ1254.outboxListEndpoint(new URL("http://x/api/outbox?project=" + project)).json()).pending as { name: string; auto?: true; video?: unknown }[]).find((x) => x.name === "a.json")!;
+          assertEquals([(await row()).auto, !!(await row()).video], [true, true]);
+          const tdir = joinPath(joinPath(courier, OBWIMG.OUTBOX_VIDEOS_DIR), OBWIMG.VIDEO_TICKETS_DIR);
+          for (const t of [...Deno.readDirSync(tdir)]) Deno.removeSync(joinPath(tdir, t.name));
+          assertEquals([(await row()).auto, !!(await row()).video], [undefined, true], "no ticket: the row promises nothing");
+        } else if (!auto) {
+          assert(/\[OUTBOX outbox\/a\.json: [^\]]*, waiting for the operator's approval\. Nothing more to do for it\.\]/.test(obs) && !ticketed, "approval ticked: it waits, unticketed: " + obs);
+        } else {
+          assert(/It waits for the operator's approval \(the courier's code is older than this PROMPIT's: press update code under DEPLOY, Courier\)/.test(obs) && !ticketed, "an older courier: it waits and says why: " + obs);
+        }
+      }, current);
+    }
+  },
+});
+
+Deno.test({
+  name: "videos (8 December 2026): a held reply with a video is ticketed when its task ends well, the video as it is then; a /video answer goes with its video under the rule and waits with approval ticked",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withVideoRule(vidRuleConn(true), async ({ project, root, courier, cdir }) => {
+      Deno.mkdirSync(joinPath(root, "clips"), { recursive: true });
+      Deno.writeFileSync(joinPath(root, "clips/walk.webm"), webm1285(4000));
+      const g = OBWOUT.connectorGrantsFor(state().connectors, chatKey(project));
+      assert(OBWOUT.isHoldable(vidRuleReq("clips/walk.webm"), g), "VALIDITY: under the rule a reply with a video is held like its text");
+      assert(OBWOUT.holdOutboxRequest(project, 4, "v.json", vidRuleReq("clips/walk.webm")).ok);
+      const final = webm1285(6000);
+      Deno.writeFileSync(joinPath(root, "clips/walk.webm"), final);
+      assertEquals(await OBWRUN.finishHeldOutbox(project, 4, "done_verified"), { held: 1, released: 1, kept: 0 });
+      const req = Deno.readFileSync(joinPath(root, "outbox/v.json"));
+      const got = await CIMG1254.ruledVideo(cdir, true, project, "v.json", req, JSON.parse(new TextDecoder().decode(req)), CIMG1254.DISCORD_VIDEO_MAX_BYTES, "Discord", 0);
+      assert(got && same1253(got.video.bytes, final), "ticketed with the bytes there when the task ended");
+      assert(rw1Audit(auditOf1253(project), "outbox-video-rule").some((l) => l.startsWith("v.json: its video clips/walk.webm, 6000 bytes, sha256 ")), auditOf1253(project).slice(-600));
+      // /video's answer to Telegram, under the rule: it goes, with its ticket.
+      Deno.mkdirSync(joinPath(root, "videos"));
+      Deno.writeFileSync(joinPath(root, "videos/task-7.webm"), webm1285(7000));
+      const said: string[] = [];
+      assertEquals(await OBWRUN.videoTaskReply(project, root, 7, { via: "telegram", to: "telegram", id: "2001" }, "videos/task-7.webm", { writeRefusal: () => null }, () => {}, (l) => said.push(l)), "sent");
+      assert(said.includes("● the answer is in outbox/video-7.json; it goes by your rule, without approval"), said.join(" | "));
+      assert(OBWIMG.hasVideoTicket(courier, project, "video-7.json", Deno.readFileSync(joinPath(root, "outbox/video-7.json"))), "its ticket");
+      // Approval ticked again: the next answer waits, unticketed.
+      mutateState((m) => { m.connectors = vidRuleConn(false)(project); });
+      assertEquals(await OBWRUN.videoTaskReply(project, root, 8, { via: "telegram", to: "telegram", id: "2002" }, "videos/task-7.webm", { writeRefusal: () => null }, () => {}, () => {}), "approval");
+      assertEquals(OBWIMG.hasVideoTicket(courier, project, "video-8.json", Deno.readFileSync(joinPath(root, "outbox/video-8.json"))), false);
     });
   },
 });
@@ -84950,7 +85118,8 @@ Deno.test({
           const t0 = Date.now();
           while (!has1253(joinPath(root, "outbox/late.json")) && Date.now() - t0 < 20_000) await new Promise((r) => setTimeout(r, 20));
           await new Promise((r) => setTimeout(r, 600));
-          mutateState((m) => { m.connectors = tgConn1253(chatKey(P), { auto_send: true }); });
+          // Re-aimed (8 December 2026): with no second switch, the rule goes off by ticking approval again.
+          mutateState((m) => { m.connectors = tgConn1253(chatKey(P), { auto_send: false }); });
           assertEquals(await ending, { held: 1, released: 1, kept: 0 });
         });
       } finally { slow.done(); }
@@ -85030,8 +85199,9 @@ Deno.test({
       assert(new RegExp(`^image-20\\.json: [^\\n]*, 5 KB, sha256 ${sha}: sends without approval$`).test(rw1Audit(auditOf1253(P), "outbox-request")[0] ?? ""), auditOf1253(P));
       assertEquals(figures(P), ["task #20's reply: 1 reader start(s); the fence list built 1 time(s)"]);
     });
-    // No rule for images: nothing is released, and the record line reads it once.
-    await withRule1254({ images_auto: false }, async ({ P, root }) => {
+    // No rule for images: nothing is released, and the record line reads it once. Re-aimed (8 December 2026): with no
+    // second switch, "no rule" is approval ticked.
+    await withRule1254({ auto_send: false }, async ({ P, root }) => {
       assertEquals(await OBWRUN.imageTaskReply(P, root, 21, tg("2003"), "shots/page.png", { writeRefusal: () => null }, () => {}, () => {}), "approval");
       const sha = sha256HexBytes(Deno.readFileSync(joinPath(root, "shots/page.png"))).slice(0, 16);
       assert(new RegExp(`^image-21\\.json: [^\\n]*, 5 KB, sha256 ${sha}: waits for approval$`).test(rw1Audit(auditOf1253(P), "outbox-request")[0] ?? ""), auditOf1253(P));
@@ -85044,8 +85214,9 @@ Deno.test({
     try {
       mutateState((m) => {
         m.projects[project] = root;
-        m.connectors = sanitizeConnectors({ telegram: { enabled: true, allow_ids: [ME1250], members: [{ project: chatKey(project), address: "pip" }], project: chatKey(project), daily_cap: 5, auto_send: true, videos: true } })!;
+        m.connectors = sanitizeConnectors({ telegram: { enabled: true, allow_ids: [ME1250], members: [{ project: chatKey(project), address: "pip" }], project: chatKey(project), daily_cap: 5, auto_send: false, videos: true } })!;
       });
+      // Re-aimed (8 December 2026): approval ticked, so this video waits (under the rule it would now go with its reply).
       Deno.mkdirSync(joinPath(root, "videos"));
       Deno.writeFileSync(joinPath(root, "videos/task-7.webm"), webm1285(9000));
       obwSettle(joinPath(root, "videos/task-7.webm"));
@@ -85145,7 +85316,7 @@ Deno.test({
         const linked = OBWOUT.outboxRequestCheck("outbox/a.json", obwVideoReq("notes/v.webm"), g, 5, false, undefined, undefined, (v) => OBWIMG.listOutVideo(root, v, () => null));
         const kept = OBWOUT.outboxRequestCheck("outbox/b.json", obwVideoReq("clips/h.webm"), g, 5, false, undefined, undefined, () => ({ error: OBWRUN.READ_WALL_KEPT }));
         OBWIMG.forgetListedVideosForTest();
-        assert(/A video always waits for the operator's approval/.test(linked.note) && !/refused/.test(linked.audit), "VALIDITY: main takes the linked one: " + linked.audit);
+        assert(/waiting for the operator's approval\. Nothing more to do for it/.test(linked.note) && !/refused/.test(linked.audit), "VALIDITY: main takes the linked one: " + linked.audit);
         assert(!("error" in OBWIMG.listOutVideo(root, "clips/h.webm", () => null)), "VALIDITY: PROMPIT's own checks let the hard-linked one through");
         OBWIMG.forgetListedVideosForTest();
         const r = await rw2Pump(project, (n) => n === 0
@@ -85212,7 +85383,7 @@ Deno.test({
     try {
       mutateState((m) => {
         m.projects[project] = root;
-        m.connectors = sanitizeConnectors({ telegram: { enabled: true, allow_ids: [ME1250], members: [{ project: chatKey(project), address: "pip" }], project: chatKey(project), daily_cap: 5, auto_send: true, videos: true } })!;
+        m.connectors = sanitizeConnectors({ telegram: { enabled: true, allow_ids: [ME1250], members: [{ project: chatKey(project), address: "pip" }], project: chatKey(project), daily_cap: 5, auto_send: false, videos: true } })!;   // Re-aimed (8 December 2026): approval ticked, so the answer waits
       });
       Deno.mkdirSync(joinPath(root, "videos"));
       Deno.writeFileSync(joinPath(root, "videos/task-7.webm"), webm1285(9000));
@@ -86002,7 +86173,8 @@ Deno.test({
           : n === 1 ? req("b.json", "{")
           : n === 2 ? req("c.json", '{"kind": "message", "to": "team", "text": "look", "image": "private/pic.png"}')
           : null);
-        assert(/\[OUTBOX outbox\/a\.json: [^\]]*, 3 KB\. An image always waits for the operator's approval/.test(r.lastUser(1)), "the image was read and judged: " + r.lastUser(1));
+        // Re-aimed (8 December 2026): "It waits" (no longer "always"; "team" sends nothing by itself).
+        assert(/\[OUTBOX outbox\/a\.json: [^\]]*, 3 KB\. It waits for the operator's approval: they see the picture first/.test(r.lastUser(1)), "the image was read and judged: " + r.lastUser(1));
         const sha = sha256HexBytes(bytes);
         assert(rw1Audit(r.audit, "outbox-request").some((l) => l.includes(`3 KB, sha256 ${sha.slice(0, 16)}: waits for approval`)), "the bytes judged are the picture's: " + r.audit);
         assert(r.lastUser(2).includes("[OUTBOX outbox/b.json will NOT be sent"), "VALIDITY: the malformed one is said");
@@ -90609,6 +90781,7 @@ Deno.test("vLLM leftovers (2, SOURCE SCAN): no server module cuts text before it
     "prompit_run.ts all.slice",                                                       // a list, inside a redaction
     "prompit_run.ts got.sha256.slice",                                                // a hash
     "prompit_run.ts got.sha256.slice",                                                // a hash (files out: a file's, as a picture's)
+    "prompit_run.ts got.sha256.slice",                                                // a hash (8 December 2026: a video's by the rule, as a picture's)
     "prompit_run.ts redactSecrets(all.slice(cap).map((a) => a.rel).join(\",",       // a list, joined whole, then redacted
     "prompit_run.ts sha256HexSync(PROTOCOL_LOOP).slice",                              // a hash
     "prompit_run.ts sha256HexSync(QUICK_SYSTEM).slice",                               // a hash

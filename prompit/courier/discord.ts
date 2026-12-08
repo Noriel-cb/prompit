@@ -26,7 +26,7 @@
  */
 
 import { discordCandidates, discordFileCandidates, takeFiles, takeImages, approvedImage, ruledImage, namesImage, imageForm, type ImageFetch, type FrozenImage,
-  approvedVideo, namesVideo, DISCORD_VIDEO_MAX_BYTES, type FrozenFile, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, isDocExt, type FrozenDoc } from "./images.ts";
+  approvedVideo, namesVideo, ruledVideo, type FrozenVideo, DISCORD_VIDEO_MAX_BYTES, type FrozenFile, approvedFile, ruledFile, namesFile, FILE_CAP_BYTES, isDocExt, type FrozenDoc } from "./images.ts";
 
 export const DISCORD_TEXT_MAX = 1_900;
 /** The same rule as PROMPIT's CONNECTOR_NAME_RE (prompit_state.ts). */
@@ -503,12 +503,12 @@ export interface DiscordDestination { name: string; mine: boolean; kind?: Discor
 export interface DiscordRoute { project: string; outbox: string; allow: string[] }
 export interface ConnectorsFile {
   /** `images` (v12.53): the operator switched images on for Discord. Absent = off: no attachment is ever fetched. */
-  /** `images_auto` (v12.54): a message's image goes by the rule its text goes by, with PROMPIT's ticket. Only with `images`. */
   /** `progress` (v12.70): receipts and status lines go without approval, in the channels the bot reads for a Prop. */
-  /** `videos` (v12.85): an APPROVED message may carry one video (images.ts, approvedVideo). Absent = off; no rule sends one. */
+  /** `videos` (v12.85): a message may carry one video, which goes the way the message goes (images.ts, approvedVideo and
+   *  ruledVideo). Absent = off. */
   /** `files` (Files): a message may carry one file, which goes the way the message goes (images.ts, approvedFile and
    *  ruledFile). Absent = off. */
-  discord: { enabled: boolean; destinations: DiscordDestination[]; mine_daily_cap: number; images?: true; images_auto?: true; progress?: true; videos?: true; files?: true };
+  discord: { enabled: boolean; destinations: DiscordDestination[]; mine_daily_cap: number; images?: true; progress?: true; videos?: true; files?: true };
   routes: DiscordRoute[];
 }
 export type DiscordItem = { kind: "message"; to: string; text: string; reply_to?: string } | { kind: "notify"; text: string };
@@ -673,7 +673,7 @@ export function parseConnectorsFile(raw: string): ConnectorsFile | { error: stri
     routes.push({ project: String(r.project ?? "?").slice(0, 60), outbox, allow });
   }
   return {
-    discord: { enabled: d.enabled === true, destinations, mine_daily_cap: Number.isFinite(cap) && cap >= 1 ? Math.min(200, Math.floor(cap)) : 20, ...(d.images === true ? { images: true as const } : {}), ...(d.images === true && d.images_auto === true ? { images_auto: true as const } : {}), ...(d.progress === true ? { progress: true as const } : {}), ...(d.videos === true ? { videos: true as const } : {}), ...(d.files === true ? { files: true as const } : {}) },
+    discord: { enabled: d.enabled === true, destinations, mine_daily_cap: Number.isFinite(cap) && cap >= 1 ? Math.min(200, Math.floor(cap)) : 20, ...(d.images === true ? { images: true as const } : {}), ...(d.progress === true ? { progress: true as const } : {}), ...(d.videos === true ? { videos: true as const } : {}), ...(d.files === true ? { files: true as const } : {}) },
     routes,
   };
 }
@@ -866,7 +866,7 @@ export async function deliverDiscord(
     }
   } catch { /* approved/ absent: normal */ }
   // The work: approved Discord requests, then the operator's own notes.
-  const work: { name: string; src: string; claimed: string; o: Record<string, unknown>; auto: boolean; ruled?: { img: FrozenImage; sha256: string }; ruledDoc?: { file: FrozenDoc; sha256: string } }[] = [];
+  const work: { name: string; src: string; claimed: string; o: Record<string, unknown>; auto: boolean; ruled?: { img: FrozenImage; sha256: string }; ruledDoc?: { file: FrozenDoc; sha256: string }; ruledVid?: { video: FrozenVideo; sha256: string } }[] = [];
   try {
     for (const e of Deno.readDirSync(approvedDir)) {
       if (!e.isFile || !nameOk(e.name)) continue;
@@ -893,13 +893,19 @@ export async function deliverDiscord(
         // to theirs with the switch on, waits in OUTBOX for them, exactly as before.
         if (p.item.kind === "message" && !(mine.auto_send === true && p.item.to === mine.name)) continue;
         if (NOTIFY_LINK_RE.test(p.item.text)) continue;   // for a person, in OUTBOX
-        // v12.85: a video always waits for a person: no rule sends one, so it is never taken here.
-        if (namesVideo(o)) continue;
-        // v12.53: an image waits for a person. v12.54: unless the operator's rule covers Discord's images, it is a MESSAGE
-        // (a note carries none), and PROMPIT left a ticket for exactly this request (images.ts, ruledImage).
+        // v12.85: a video waits for a person. 8 December 2026: unless it is a MESSAGE, Discord's Videos switch is on in this
+        // courier's own copy, and PROMPIT left a ticket for exactly this request (images.ts, ruledVideo).
+        let ruledVid: { video: FrozenVideo; sha256: string } | null = null;
+        if (namesVideo(o)) {
+          const going = work.filter((w) => w.auto && w.ruledVid).length;
+          ruledVid = p.item.kind === "message" && img ? await ruledVideo(img.dir, conn.discord.videos === true, route.project, e.name, bytes, o, DISCORD_VIDEO_MAX_BYTES, "Discord", (day.videos ?? 0) + going) : null;
+          if (!ruledVid) continue;
+        }
+        // v12.53: an image waits for a person, unless Discord's images are on, it is a MESSAGE (a note carries none), and
+        // PROMPIT left a ticket for exactly this request (images.ts, ruledImage).
         let ruled: { img: FrozenImage; sha256: string } | null = null;
         if (namesImage(o)) {
-          ruled = p.item.kind === "message" && img ? await ruledImage(img.dir, conn.discord.images === true, conn.discord.images_auto === true, route.project, e.name, bytes, o) : null;
+          ruled = p.item.kind === "message" && img ? await ruledImage(img.dir, conn.discord.images === true, route.project, e.name, bytes, o) : null;
           if (!ruled) continue;
         }
         // Files: a file waits for a person unless it is a MESSAGE, Discord's Files switch is on in this courier's own copy,
@@ -912,7 +918,7 @@ export async function deliverDiscord(
         }
         if (day.auto + work.filter((w) => w.auto).length >= conn.discord.mine_daily_cap) break;
         try { Deno.mkdirSync(approvedDir, { recursive: true }); } catch { /* exists */ }
-        work.push({ name: e.name, src, claimed: `${approvedDir}/${e.name}.sending`, o, auto: true, ...(ruled ? { ruled } : {}), ...(ruledDoc ? { ruledDoc } : {}) });
+        work.push({ name: e.name, src, claimed: `${approvedDir}/${e.name}.sending`, o, auto: true, ...(ruled ? { ruled } : {}), ...(ruledDoc ? { ruledDoc } : {}), ...(ruledVid ? { ruledVid } : {}) });
       }
     } catch (err) { if (!blocked && !(err instanceof Deno.errors.NotFound)) blocked = `cannot read ${route.outbox}: ${scrubAddresses(err instanceof Error ? err.message : String(err))}`; }
   }
@@ -947,12 +953,13 @@ export async function deliverDiscord(
         : await approvedImage(img.dir, w.o, conn.discord.images === true, "Discord");
       if (got && "error" in got) why = got.error; else if (got) pic = got.img;
     }
-    // v12.85: the video an approved MESSAGE carries, from the courier's own folder (never a note's, never by itself),
-    // checked again against what Discord takes for a file and today's count; attached exactly as an image is.
+    // v12.85: the video an approved MESSAGE carries, from the courier's own folder (never a note's), checked again against
+    // what Discord takes for a file and today's count; attached exactly as an image is. By the auto path, only the bytes a
+    // ticket named when the request was taken (ruledVid).
     let clip: FrozenFile | null = null;
     if (!why && namesVideo(w.o)) {
       const got: { video: FrozenFile } | { error: string } | null = "item" in p && p.item.kind !== "message" ? { error: "a note carries no video: send a message" }
-        : w.auto ? { error: "a video never goes without the operator's approval" }
+        : w.auto ? (w.ruledVid ? { video: w.ruledVid.video } : { error: "a video goes without the operator's approval only with PROMPIT's ticket" })
         : !img ? { error: "this courier was not told where approved videos are kept" }
         : await approvedVideo(img.dir, w.o, conn.discord.videos === true, "Discord", DISCORD_VIDEO_MAX_BYTES, day.videos ?? 0);
       if (got && "error" in got) why = got.error; else if (got) clip = got.video;
@@ -1002,7 +1009,7 @@ export async function deliverDiscord(
     }
     const receipt = {
       ...(w.auto ? { decided: "approve", decided_by: "auto-send", decided_at: now.toISOString() } : {}),
-      courier: { at: now.toISOString(), outcome: outcome.ok ? "sent" : "failed", detail: outcome.ok ? `Discord message ${outcome.id || "(no id)"}` : scrubAddresses(outcome.error), ...(w.ruled ? { image_sha256: w.ruled.sha256, image_by: "rule" } : {}), ...(w.ruledDoc ? { file_sha256: w.ruledDoc.sha256, file_by: "rule" } : {}) },
+      courier: { at: now.toISOString(), outcome: outcome.ok ? "sent" : "failed", detail: outcome.ok ? `Discord message ${outcome.id || "(no id)"}` : scrubAddresses(outcome.error), ...(w.ruled ? { image_sha256: w.ruled.sha256, image_by: "rule" } : {}), ...(w.ruledDoc ? { file_sha256: w.ruledDoc.sha256, file_by: "rule" } : {}), ...(w.ruledVid ? { video_sha256: w.ruledVid.sha256, video_by: "rule" } : {}) },
     };
     try {
       file(outcome.ok ? "sent" : "failed", w.name, w.o, receipt);
@@ -2422,7 +2429,6 @@ export function discordStatus(
     restart_needed: (conn.discord.enabled && conn.discord.destinations.length > 0 && !permitted.net) || permitted.unreadable.length > 0 || permitted.imagesNet === false,
     // v12.53: what THIS courier does with images: on, and whether it may download them yet.
     ...(conn.discord.images ? { images: true, images_net: permitted.imagesNet !== false } : {}),
-    ...(conn.discord.images && conn.discord.images_auto ? { images_auto: true } : {}),   // v12.54
     // v12.85: what THIS courier does with videos, and how many it sent today (VIDEOS_PER_DAY at most).
     ...(conn.discord.videos ? { videos: true, videos_today: day.videos ?? 0 } : {}),
     // Files: what THIS courier does with files, and how many it sent today (FILES_PER_DAY at most).
