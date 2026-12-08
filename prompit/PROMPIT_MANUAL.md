@@ -5760,7 +5760,12 @@ writes refused by the rules are told, never counted. In the PROMPIT Chats folder
 that chat's own subfolder only: the home's `PROMPIT.md` judges each path, a `PROMPIT.md` inside a
 chat's folder is never rules, and a render's page cannot load another chat's files (a halt file
 lands in the chat's subfolder there). The sandbox's self-test runs at the first look of a
-message, the render's at its first render.
+message, the render's at its first render. Some models (Gemma 4) ask for a look in their own
+tool-call tokens instead of a fenced block: PROMPIT reads such a call for one of the six looks
+as the block it stands for and adds that block under the reply, so you see what ran. A call
+that is not a look (a write, a delete) is never run from those tokens, and a look block that
+opens in the middle of a line is not read either: the model is told why and gets one more
+turn, and where no step is left you are told with a NOTICE.
 
 **In the PROMPIT Chats folder, paths are relative to that chat's own subfolder** (§5), and
 a path that tries to climb out of it is refused with the same message an escape from a

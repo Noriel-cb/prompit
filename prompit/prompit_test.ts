@@ -88724,6 +88724,82 @@ Deno.test("Pep looks (review: guards no run here reaches): looks are off when th
   assert(prev.includes("const pngRoot = scoped ? safeTarget(root, opts.scope!) : root;"), "a confined render's picture lands in the chat's folder");
 });
 
+// Next version (Windows check, 8 December 2026, Gemma 4 12B): a look asked for in a form PROMPIT does not read. Five of nine
+// messages ended with nothing run and nothing said: the model's own tool-call tokens, or a look fence opened mid-line.
+Deno.test({
+  name: "Pep looks (not read): a look in the model's own tool-call tokens is read as its fenced block, appended to the reply, and runs; a call that is no look, and a look fence opened mid-line, run nothing and are SAID: the model gets PROMPIT's note as a step and one more turn; beside real looks the note follows their results; past the step limit the operator is told once",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    // The detectors. Gemma 4's tokens count anywhere on a line; a tag named in prose still does not.
+    for (const yes of [
+      "I will render it.\n\n<|tool_call>call:render\nindex.html\n<tool_call|>",
+      '<|tool_call>call:list{path:"."}<tool_call|>',
+      "Now the page.<|tool_call>call:render:index.html<tool_call|>",
+    ]) assert(usedForeignToolSyntax(yes), JSON.stringify(yes));
+    assert(!usedForeignToolSyntax("The <tool_call> element is part of some chat templates."), "prose that names the tag");
+    assert(!usedForeignToolSyntax(`${PL_F}file:t.md\na token: <|tool_call>\n${PL_F}`), "a written file may hold the token");
+    assertEquals(ACTg4.gluedLookFences(`I will list it.${PL_F}list\n.\n${PL_F}\nThen render.${PL_F}render\nindex.html\n${PL_F}`), ["list", "render"]);
+    assertEquals(ACTg4.gluedLookFences(`${PL_F}list\n.\n${PL_F}${PL_F}read\na.txt\n${PL_F}`), [], "a closer that is the next opener is not mid-line");
+    assertEquals(ACTg4.gluedLookFences(`${PL_F}${PL_F.slice(0, 1)}file:doc.md\nsee this.${PL_F}list\n.\n${PL_F}\n${PL_F}${PL_F.slice(0, 1)}`), [], "inside a file the model writes");
+    // v11.71 stands: a mid-line verb fence is still not an action.
+    assertEquals(parseActions(`see ${PL_F}read\na.js\n${PL_F}`).reads.length, 0);
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "a.txt"), "alpha\n");
+      Deno.writeTextFileSync(joinPath(root, "b.txt"), "beta\n");
+      // 1. The tokens alone: a step of PROMPIT's note, then the model's next reply.
+      // 0. A LOOK in the tokens, each shape Gemma wrote: read as fenced blocks, appended, run, carded, saved.
+      assertEquals(ACTg4.nativeLookCallsToText("<|tool_call>call:render\nindex.html\n<tool_call|>"), { text: PL_F + "render\nindex.html\n" + PL_F, n: 1, unmapped: 0 });
+      assertEquals(ACTg4.nativeLookCallsToText('x.<|tool_call>call:list{path:"."}<tool_call|><|tool_call>call:list{path:". "}<tool_call|>').text, PL_F + "list\n.\n" + PL_F, "the same look once");
+      assertEquals(ACTg4.nativeLookCallsToText("<|tool_call>call:render:index.html<tool_call|><|tool_call>call:list:.{}<tool_call|>").n, 2);
+      assertEquals(ACTg4.nativeLookCallsToText("<|tool_call>call:read\na.txt\nb.txt\n<tool_call|>").text, PL_F + "read\na.txt\nb.txt\n" + PL_F);
+      assertEquals(ACTg4.nativeLookCallsToText('<|tool_call>call:read{path:<|"|>a.txt<|"|>}<tool_call|>').text, PL_F + "read\na.txt\n" + PL_F);
+      for (const no of ['<|tool_call>call:write_file{path:"a.txt",content:"x"}<tool_call|>', '<|tool_call>call:delete\na.txt\n<tool_call|>', "<|tool_call>call:read\na.txt\n", "<|tool_call>call:render\n" + PL_F.slice(0, 1) + "x" + PL_F.slice(0, 1) + "\n<tool_call|>", PL_F + "file:t.md\n<|tool_call>call:read\na.txt\n<tool_call|>\n" + PL_F])
+        assertEquals(ACTg4.nativeLookCallsToText(no).n, 0, JSON.stringify(no));
+      const n0 = await pep4Run(project, "what is in a?", (n) => n === 0
+        ? { text: "I will read it.\n\n<|tool_call>call:read\na.txt\n<tool_call|>" }
+        : { text: "alpha" });
+      assertEquals(n0.bodies.length, 2, n0.notices.join(" | "));
+      assert(plTurn(n0, 1).startsWith(PL_PEP.PEP_LOOKS_HEAD) && plTurn(n0, 1).includes("alpha") && !plTurn(n0, 1).includes("PROTOCOL"), plTurn(n0, 1));
+      assertEquals(plCards(n0, 0).map((c) => [c[0], c[1]]), [[PL_F + "read", "done"]], JSON.stringify(n0.outcomes));
+      assert((n0.said("TOKEN") as string[]).join("").includes("<tool_call|>\n" + PL_F + "read\na.txt\n" + PL_F + "\n"), "the block is appended to the reply on screen: " + JSON.stringify(n0.said("TOKEN")));
+      assert(pep4Saved(project).replies[0].endsWith(PL_F + "read\na.txt\n" + PL_F + "\n"), "and to the saved reply");
+      const r = await pep4Run(project, "save a note", (n) => n === 0
+        ? { text: "I will save it.\n\n<|tool_call>call:write_file{path:\"n.txt\",content:\"x\"}<tool_call|>" }
+        : { text: "Sorry." });
+      assertEquals(r.bodies.length, 2, "the note is a step: " + r.notices.join(" | "));
+      assert(plTurn(r, 1).startsWith(PL_PEP.PEP_SLIP_HEAD + "\n\n" + PL_PEP.PEP_SLIP_FOREIGN + "\n"), plTurn(r, 1));
+      assert(!r.notices.includes(PL_PEP.PEP_SLIP_NOTICE), "the model was told, so the operator is not");
+      assertEquals(pep4Saved(project).chat.map((m) => m.role), ["user", "assistant", "user", "assistant"], "the note's turn is not saved: two messages, a reply each");
+      // 2. A fence opened mid-line: named, and nothing run for it.
+      const g = await pep4Run(project, "list it", (n) => n === 0
+        ? { text: `I will list the folder.${PL_F}list\n.\n${PL_F}\n\nThe folder holds one file.` }
+        : { text: "ok" });
+      assertEquals(g.bodies.length, 2);
+      assert(plTurn(g, 1).startsWith(PL_PEP.PEP_SLIP_HEAD + "\n\n" + PL_PEP.pepSlipGlued(["list"]) + "\n"), plTurn(g, 1));
+      // 3. Beside a real look: its results first, the note after them, one step.
+      const b = await pep4Run(project, "read a", (n) => n === 0
+        ? { text: `${PL_F}read\na.txt\n${PL_F}\n<|tool_call>call:delete\nb.txt\n<tool_call|>` }
+        : { text: "alpha" });
+      assertEquals(b.bodies.length, 2);
+      const turn = plTurn(b, 1);
+      assert(turn.startsWith(PL_PEP.PEP_LOOKS_HEAD) && turn.includes("alpha") && turn.includes("\n\n" + PL_PEP.PEP_SLIP_FOREIGN) && turn.indexOf("alpha") < turn.indexOf(PL_PEP.PEP_SLIP_FOREIGN), turn);
+      assert(isFile(joinPath(root, "b.txt")), "the call in the tokens deleted nothing");
+      // 4. Past the step limit the model cannot be told: the operator is, once.
+      const l = await pep4Run(project, "keep looking", (n) => n < PL_PEP.PEP_MAX_STEPS
+        ? { text: `${PL_F}read\n${n % 2 ? "a.txt" : "b.txt"}:1-${n + 1}\n${PL_F}\n` }
+        : { text: "<|tool_call>call:delete\na.txt\n<tool_call|>" });
+      assertEquals(l.bodies.length, PL_PEP.PEP_MAX_STEPS + 1, l.notices.join(" | "));
+      assertEquals(l.notices.filter((x) => x === PL_PEP.PEP_SLIP_NOTICE).length, 1, l.notices.join(" | "));
+      // 5. A look and a call that is no look, both in the tokens: the look runs, and the other is still said.
+      const m = await pep4Run(project, "read a, delete b", (n) => n === 0
+        ? { text: "<|tool_call>call:read\na.txt:1-1\n<tool_call|>\n<|tool_call>call:delete\nb.txt\n<tool_call|>" }
+        : { text: "alpha" });
+      assert(plTurn(m, 1).startsWith(PL_PEP.PEP_LOOKS_HEAD) && plTurn(m, 1).includes("\n\n" + PL_PEP.PEP_SLIP_FOREIGN), plTurn(m, 1));
+      assert(isFile(joinPath(root, "b.txt")), "nothing deleted");
+    });
+  },
+});
+
 Deno.test({
   name: "Pep looks (the loop's bytes): a list, a read, a ranged read, an outline and a search come back as a Pump step's observation of the same ask on the same folder, byte for byte",
   sanitizeResources: false, sanitizeOps: false,

@@ -10,7 +10,7 @@ import { type EnforceRules, parseEnforce, canaryRefusal, enforceRefusal, denyRea
 import { linkedRel } from "./prompit_paths.ts";
 import { joinPath, ensureParentDir, fileEnding, withFinalNewline, isFile } from "./prompit_core.ts";
 import { writeRefusedReason, rulesFileRefusal, safeTarget, pathRefusalReason, hardLinkWriteRefusal, credentialChangeRefusal, canonicalRel } from "./prompit_paths.ts";
-import { extractFileFences, type ActOutcome, parseActions, type PlanAtKind, ACT_REASONS, ACT_HEAD_CHARS, type ActionPlan } from "./prompit_actions.ts";
+import { extractFileFences, usedForeignToolSyntax, gluedLookFences, nativeLookCallsToText, type ActOutcome, parseActions, type PlanAtKind, ACT_REASONS, ACT_HEAD_CHARS, type ActionPlan } from "./prompit_actions.ts";
 import { normalizeTranscript, CHAT_MAX_MESSAGES, type ChatMsg, keptFiguresChars, keptUnappliedChars, keptLookedChars, LOOKED_MAX, cleanFigures, cleanParts, cleanActs, UNAPPLIED_MAX, type ChatCompact, cleanCompact, CHAT_COMPACT_MAX_CHARS, CHAT_COMPACT_MAX_FILES, MIN_HISTORY_CHARS, CHARS_PER_TOKEN, stripImages } from "./prompit_chats.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 
@@ -368,6 +368,33 @@ export const PEP_LOOKS_LOCAL = "Not run: looks need a local engine.";
 export const PEP_LOOKS_PROVIDER_NOTICE = "Pep looks at files by itself only with a local engine. With a provider it sees the files you attach.";
 /** A message whose own replies and results no longer fit the room ends here (brief, section 5). */
 export const PEP_LOOKS_ROOM_NOTICE = "Pep's looks and replies in this message no longer fit the model's context window, so the message ended here. Nothing was cut out of the middle. Send another message to go on, or raise CTX (and RESTART the engine).";
+/** Next version (Windows check, 8 December 2026, Gemma 4 12B): a look asked for in a form PROMPIT does not read. Five of
+ *  nine messages wrote the model's own tool-call tokens, or opened a look fence in the middle of a line; nothing ran, nothing
+ *  was said, and the message ended. The model is told why (a step, as a look is), and the operator when it cannot be. */
+export const PEP_SLIP_HEAD = "[PROMPIT: part of your last reply ran nothing. This is why.]";
+export const PEP_SLIP_FOREIGN =
+  "[PROTOCOL: the reply used a native tool-call format (<|tool_call>, <tool_call> or <function=...>). PROMPIT does not read "
+  + "that format and nothing ran for it. A look is a fenced block that opens its own line: ```list, ```read, ```outline, "
+  + "```search, ```sandbox or ```render, its path or text on the next line, then a closing ```. Write the look again that way.]";
+export function pepSlipGlued(verbs: string[]): string {
+  return `[PROTOCOL: ${verbs.map((v) => "```" + v).join(", ")} opened in the middle of a line, after other words, so PROMPIT did not read `
+    + `${verbs.length === 1 ? "it" : "them"} and nothing ran. Anything written under ${verbs.length === 1 ? "it" : "them"} as a result was not one. `
+    + "A fenced block opens its own line. Write the look again that way, and wait for its result.]";
+}
+/** ...and the operator is told once a message, when the model could not be (the step limit, or no room). */
+export const PEP_SLIP_NOTICE = "The model asked for a look in a form PROMPIT does not read, so nothing ran for it. Send another message to let it try again.";
+/** The notes for one reply's slips, or none. PURE. */
+export function pepLookSlips(answer: string): { notes: string[]; kinds: string[] } {
+  const notes: string[] = [], kinds: string[] = [];
+  // A look in the tokens was read as its fenced block (nativeLookCallsToText, appended to the reply): nothing to say then.
+  if (usedForeignToolSyntax(answer)) {
+    const native = nativeLookCallsToText(answer);
+    if (!native.n || native.unmapped) { notes.push(PEP_SLIP_FOREIGN); kinds.push("native tool-call format"); }
+  }
+  const glued = gluedLookFences(answer);
+  if (glued.length) { notes.push(pepSlipGlued(glued)); kinds.push(`mid-line fence (${glued.join(" ")})`); }
+  return { notes, kinds };
+}
 /** A chat of PROMPIT Chats that has no folder yet has nothing to look at. */
 export const PEP_LOOKS_NO_FOLDER = "this chat has no folder yet, so there is nothing to look at";
 /** The looks could not be proven on this machine (the sandbox's self-test): every look of the message is refused with it. */

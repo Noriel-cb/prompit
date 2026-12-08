@@ -22,7 +22,7 @@ import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, p
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
-import { parseActions, loopToolsFor, withRenderTool, withRecordTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest } from "./prompit_actions.ts";
+import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest } from "./prompit_actions.ts";
 import { encoderSelfTest, encoderStartLine, recordForRun, recordNote } from "./prompit_pagevideo.ts";
 // Next version ("Pep: Patch, move, copy and delete"): on a line of its own, so an import added beside the one above does not meet it.
 import { applyHunkPatch, keepLineEndings, actDiff, type ActDiff, type PlanAtKind, type ActReason, ACT_REASONS } from "./prompit_actions.ts";
@@ -48,7 +48,7 @@ import { renderRepoMap, LOOP_MAP_CHARS } from "./prompit_outline.ts";
 import { fromBase64 } from "./prompit_terminals.ts";
 import { THINK_BUF_FLUSH_BYTES, appendThinking, THINK_LOG_FILE } from "./prompit_thinking.ts";
 import { pepWritePlan, pepUnappliedLine, pepTranscript, pepTurnFigures, type PepVerdict, pepCompactPlan, pepCompactPoint, pepSummaryCap, pepAcceptSummary, pepCompactNote, PEP_SUMMARY_REFUSALS } from "./prompit_pep.ts";
-import { PEP_MAX_STEPS, PEP_LOOK_KINDS, pepLookCount, PEP_LOOKS_HEAD, PEP_LOOKS_LIMIT, PEP_LOOKS_LIMIT_NOTICE, PEP_LOOKS_LOCAL, PEP_LOOKS_PROVIDER_NOTICE, PEP_LOOKS_ROOM_NOTICE, PEP_LOOKS_NO_FOLDER, pepLooksOff, pepLookedItem, pepLookedLine } from "./prompit_pep.ts";
+import { PEP_MAX_STEPS, PEP_LOOK_KINDS, pepLookCount, PEP_LOOKS_HEAD, PEP_LOOKS_LIMIT, PEP_LOOKS_LIMIT_NOTICE, PEP_LOOKS_LOCAL, PEP_LOOKS_PROVIDER_NOTICE, PEP_LOOKS_ROOM_NOTICE, PEP_LOOKS_NO_FOLDER, pepLooksOff, pepLookedItem, pepLookedLine, PEP_SLIP_HEAD, PEP_SLIP_NOTICE, pepLookSlips } from "./prompit_pep.ts";
 import { lookReads, lookReadsOver, lookOutlines, lookLists, lookSearches, lookSandboxes, lookRender, type LookStep } from "./prompit_loop.ts";
 import { redactSecrets, secretHoldBack } from "./prompit_secrets.ts";
 import { engineMatches, ProfileRefused, taskNeedsSwitch, pickWithProfiles, engineProfiles, effectiveProfileName, profileByName, profileRunFields, imageProfileForModels, videoProfileForModels } from "./prompit_profiles.ts";
@@ -3189,7 +3189,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
        *  saved, so it is never the operator's words. */
       /** Next version, Pep's looks: the characters of the last request this message sent, for the sized reads (R4). */
       let pepLastSent = 0;
-      const pepRequest = async (msgs: ChatMsg[], thinking: ThinkMode): Promise<string> => {
+      const pepRequest = async (msgs: ChatMsg[], thinking: ThinkMode, looks = true): Promise<string> => {
         pepLastSent = systemContent.length + msgs.reduce((n, m) => n + m.content.length, 0);
         const outputBuffer: string[] = [];
         try {
@@ -3201,6 +3201,19 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             outputBuffer.push(delta.d);
             emit({ event: "TOKEN", payload: delta.d, kind: "text" });
             liveTick();
+          }
+          // Next version: looks asked for in the model's own tool-call tokens are read as the fenced blocks they stand for,
+          // appended to the reply as Pump appends a mapped native call, so the page, the cards and the saved reply all see
+          // the block that ran. Never on a stopped reply, and never on the answer to PROMPIT's ask for the rest of a file.
+          if (looks && isLocal && !controller.signal.aborted) {
+            const so = outputBuffer.join("");
+            const native = nativeLookCallsToText(so);
+            if (native.n) {
+              const add = (so.endsWith("\n") ? "" : "\n") + native.text + "\n";
+              outputBuffer.push(add);
+              emit({ event: "TOKEN", payload: add, kind: "text" });
+              if (project) loopAudit(project, "pep-looks", `${native.n} look(s) in native tool-call tokens read as fenced blocks${native.unmapped ? `, ${native.unmapped} call(s) not read` : ""}`);
+            }
           }
         } finally {
           // Even a halted reply is kept, so the conversation stays coherent.
@@ -3364,7 +3377,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // (R1), and the render is confined to that folder (R2).
       /** Steps taken this message (replies whose looks were run). */
       let pepSteps = 0;
-      let pepLimitSaid = false, pepProviderSaid = false;
+      let pepLimitSaid = false, pepProviderSaid = false, pepSlipSaid = false;
       /** What this message's looks showed, names and counts only, for the next operator turn (pepLookedLine). */
       const pepLooked: string[] = [];
       /** The dedupe of one message, as the loop keeps one cycle's (R3: its words byte for byte). */
@@ -3431,6 +3444,14 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         const t0 = Date.now();
         const st = await renderSelfTest(project, root, controller.signal);
         loopAudit(project, "pep-looks", `render self-test ${st.ok ? "passed" : `failed (${st.error})`} in ${Date.now() - t0} ms`);
+        // Next version: in a chat of PROMPIT Chats the probe runs at the home (the registered folder a preview serves), and it
+        // left its two folders there, empty. They go when empty; a chat's own renders are in that chat's folder.
+        if (pepInChatsHome) {
+          for (const rel of [".prompit_run/selftest", ".prompit_run/render", ".prompit_run"]) {
+            const abs = safeTarget(root, rel);
+            if (abs) { try { Deno.removeSync(abs); } catch { /* not empty, or not there: left as it is */ } }
+          }
+        }
         if (st.ok) env.deps.renderPage = async (rel) => { const r = await env.looks.renderPage(rel); env.renders.set(rel, r); return r; };
       };
       /** One step's looks, in the loop's order, on `acts` (a reply's card recorder): the PROMPIT turn with their results. */
@@ -3656,6 +3677,18 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
                 pepNoteLooked(plan, lookLog, pepEnv ? await pepEnv : null);
               }
             }
+            // Next version: a look asked for in a form PROMPIT does not read (the model's own tool-call tokens, a fence opened
+            // mid-line). Nothing ran for it, and until now nothing was said: the message ended on it. The model is told, beside
+            // this step's results or as a step of its own; where no step is left, the operator is, once a message.
+            if (!halted && isLocal) {
+              const slips = pepLookSlips(answer);
+              if (slips.notes.length) {
+                if (project) loopAudit(project, "pep-looks", `not read: ${slips.kinds.join("; ")}`);
+                if (lookTurn !== null) lookTurn += "\n\n" + slips.notes.join("\n");
+                else if (!pepLookCount(plan) && pepSteps < PEP_MAX_STEPS) { lookTurn = `${PEP_SLIP_HEAD}\n\n${slips.notes.join("\n")}`; pepSteps++; }
+                else if (!pepLookCount(plan) && !pepSlipSaid) { pepSlipSaid = true; tell(PEP_SLIP_NOTICE); }
+              }
+            }
             rec.looks = lookLog;
             // IMAGES (v12.72): a Pep reply's ```image blocks. v12.73: Pep makes no pictures (the operator, 26 October 2026: the
             // image tool is Pump's and Prop's), and is told nothing about them; a reply that asks anyway is SAID, never silent.
@@ -3743,7 +3776,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           }
           asks++;
           emit({ event: "NOTICE", payload: `Asking for the rest of ${ask.rel}, ${asks} of ${PEP_MAX_ASKS}.` });
-          answer = await pepRequest(ask.msgs, "reduced");
+          answer = await pepRequest(ask.msgs, "reduced", false);
           iterations++;
         }
       } finally {
