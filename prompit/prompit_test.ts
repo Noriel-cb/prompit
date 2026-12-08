@@ -87795,6 +87795,52 @@ Deno.test({
   },
 });
 
+Deno.test({
+  name: "Pep edits (live cards, the review hub's round on 431639e): a reply's other NOTICEs come after its cards too (a cut file with no line to keep, the asks spent, no room to ask), and a refused edit's NOTICE is redacted",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    /** Whether the NOTICE matching `re` is said after the run's last ACTION_OUTCOMES (the cards of the reply it is about). */
+    const after = (r: Awaited<ReturnType<typeof pep4Run>>, re: RegExp) => {
+      const kinds = r.events.map((e) => e.event);
+      const out = kinds.lastIndexOf("ACTION_OUTCOMES");
+      const said = r.events.findIndex((e) => e.event === "NOTICE" && re.test(String(e.payload)));
+      assert(out >= 0 && said >= 0, "VALIDITY: the cards and the NOTICE are both told: " + kinds.join(",") + " | " + r.notices.join(" | "));
+      return said > out;
+    };
+    // A file block cut with no complete line to keep: no ask, and the cut-file advice (plan.truncatedFile).
+    await withPep4Project(async (project) => {
+      const r = await pep4Run(project, "cut", () => ({ text: "Here.\n" + peDel("gone.txt") + "```file:a.txt\nhalf", cut: true }));
+      assertEquals(r.bodies.length, 1, "no ask: " + r.notices.join(" | "));
+      assert(after(r, /^The reply was cut off while writing a\.txt/), "the cut-file advice after the cards");
+    });
+    // The asks spent: the fourth cut is not asked for.
+    await withPep4Project(async (project) => {
+      const r = await pep4Run(project, "write a.txt", (n) => n > 6 ? "halt" : n === 0 ? { text: "```file:a.txt\nL1\nL2 h", cut: true } : { text: `\`\`\`continue:a.txt\nL${n + 1}\nL${n + 2} h`, cut: true });
+      assertEquals(r.bodies.length, 4, "no fourth ask: " + r.notices.join(" | "));
+      assert(after(r, /^a\.txt was NOT written: .*the most it asks\.$/), "the asks-spent NOTICE after the last reply's cards");
+    });
+    // No room to ask (the floor): sized as "Pep keeps its place (2): no room to answer an ask".
+    await withPep4Project(async (project) => {
+      const probe = await pep4Run(project, "hi", () => ({ text: "hello" }));
+      const sys = String((probe.bodies[0].messages as { content: string }[])[0].content).length;
+      Deno.removeSync(chatFile(project));
+      const ctx = Math.ceil(sys / 3) + 1024 + 512 + 400;
+      const r = await pep4Run(project, "write a.txt", () => ({ text: "```file:a.txt\n" + PEP4_BODY(400, "line number ") + "\nhalf", cut: true }), ctx);
+      assertEquals(r.bodies.length, 1, "no ask: " + r.notices.join(" | "));
+      assert(after(r, /leaves too little room to ask for the rest/), "the no-room NOTICE after the cards");
+    });
+    // A refused edit's NOTICE is redacted: the model may name a path that holds a secret PROMPIT knows.
+    await withPep4Project(async (project) => {
+      const secret = "sk-hub-pep-0123456789abcdef";
+      rememberSecret(secret);
+      const r = await peRun(project, "del", "Here.\n" + peDel(secret + ".txt"));
+      const said = r.notices.filter((n) => /^NOT applied — delete /.test(n));
+      assertEquals(said.length, 1, "VALIDITY: the refusal is said: " + r.notices.join(" | "));
+      assert(!said[0].includes(secret) && said[0].includes("***REDACTED***"), "redacted: " + said[0]);
+    });
+  },
+});
+
 Deno.test("Pep edits (Pump and Props unchanged): the loop never sets a reason code, so its saved outcomes are as before; the protocol and the loop's writers do not change", () => {
   const loop = Deno.readTextFileSync(new URL("./prompit_loop.ts", import.meta.url));
   assert(!loop.includes("ACT_REASONS") && !loop.includes("ActReason"), "the loop names no code");
