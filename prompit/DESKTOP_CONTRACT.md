@@ -69,6 +69,8 @@ differently, that goes through the PROMPIT side's plan, build, test, merge and r
     exactly those ports plus 8080, 8081, 8082, 8083 and 8084 (the audio model's second port,
     used only when another program holds 8081; without it on the line that fallback is refused).
   - `--no-open` stops PROMPIT opening a browser, which the shell must always pass.
+  - `--shell-update`, after `--no-open`, only from a shell that does everything in "Self-install (`--shell-update`)"
+    (§5). Without it PROMPIT updates as before: it saves the checked installer in Downloads and the operator runs it.
   - Never add flags beyond these, and never pass `--unsigned` or `--accept-new-key`.
     Those are the operator's, typed by hand.
 - **A real console with a hidden window. Output never captured. [in place, measured v11.85]**
@@ -303,11 +305,14 @@ differently, that goes through the PROMPIT side's plan, build, test, merge and r
         under it. Report what was built and measured in this contract.
 - **No remote content, no updater endpoint, no telemetry, no crash reporter** that sends
   anything off the machine (`CLAUDE.md` §0.4). An updater, if ever wanted, is a separate
-  decision for the operator. **One exception, decided by the operator on 2 December 2026 (v0.1.1):** PROMPIT itself
+  decision for the operator. **The rule since 8 December 2026 (the operator's pick, "Windows and Linux"):** PROMPIT itself
   (not the shell) may, on the operator's press after a one-time consent, fetch the release's `SHA256SUMS`,
   `SHA256SUMS.sig` and this system's installer from the repository's own Releases page, through its fetch child
-  (`github.com:443`, `release-assets.githubusercontent.com:443`). It checks them against the pinned release key and
-  saves the installer in Downloads; the operator runs it. The shell gains no updater.
+  (`github.com:443`, `release-assets.githubusercontent.com:443`), and check them against the pinned release key. With
+  `--shell-update` it keeps the checked installer in `<install>/.prompit_update/installer/`, asks once, and installs it:
+  on Windows the shell starts it after PROMPIT closes, on Linux PROMPIT asks through `pkexec` ("Self-install
+  (`--shell-update`)", §5). Without the argument it saves the installer in Downloads and the operator runs it. The shell
+  downloads nothing, checks no signature and gains no updater plugin.
 - **A page that is gone is loaded again (v12.74). [open, the shell's to build]** The operator has seen the
   window go blank after PROMPIT was minimised for a long while, or after it hung, and stay blank (27 October
   2026). The cause is not pinned: no WebView2 crash report and no application error on the Windows VM, which runs
@@ -343,6 +348,58 @@ differently, that goes through the PROMPIT side's plan, build, test, merge and r
     Do not invent a route for it.
 - Whatever it does, the shell must not leave a `deno.exe` running after it says PROMPIT
   has stopped.
+
+### Self-install (`--shell-update`)
+
+Decided by the operator on 8 December 2026 ("Windows and Linux"). Only a shell that does all of this passes
+`--shell-update` (§3); without it nothing here applies. The shell downloads nothing and checks no signature: PROMPIT did
+both, under the pinned release key. No updater plugin, no new dependency, no network from the shell.
+
+- **The folder.** PROMPIT keeps the checked installer at `<install>/.prompit_update/installer/<file>`, a folder made new
+  for each press.
+- **The marker.** After the operator's one confirm, and only then, PROMPIT writes
+  `<install>/.prompit_update/shell_update.json` in one step (a temporary file, then a rename), then closes as "Close
+  PROMPIT now" does. Exactly one of these two shapes, the fields in this order, no others:
+  ```
+  { "v": 1, "kind": "installer", "file": "<name>", "sha256": "<hex>", "version": "<new>", "from": "<running>", "at": <ms> }
+  { "v": 1, "kind": "restart", "version": "<new>", "from": "<running>", "at": <ms> }
+  ```
+  `installer` is Windows: `file` is `PROMPIT-<N.N[.N]>-setup.exe`, `sha256` its 64 lowercase hex. `restart` is Linux:
+  PROMPIT has already installed the `.deb`. `version` and `from` are `vN.N[.N]`; `at` is milliseconds since 1970.
+
+What the shell does (the shell's brief, word for word):
+
+1. **Say it.** Pass `--shell-update` to the server after `--no-open`, on Windows and Linux. Only a shell that does all
+   of this file passes it.
+2. **When the server ends.** Look for `<install>/.prompit_update/shell_update.json`. Act only when all of this holds;
+   otherwise do exactly what the shell does today when the server ends.
+   - It parses, `v` is 1, `kind` is `installer` (Windows) or `restart` (Linux).
+   - `at` is no more than 120 seconds old.
+   - Windows: `file` is a bare name of the form `PROMPIT-<N.N[.N]>-setup.exe`, it is a regular file (no link) at
+     `<install>\.prompit_update\installer\<file>`, and its SHA-256 equals `sha256`.
+
+   Leave the marker where it is. PROMPIT reads and removes it at its next start, and reports the result.
+3. **Windows: start the installer and leave.**
+   - Start `"<install>\.prompit_update\installer\<file>" /P /UPDATE /R` as the shell's own child, **outside the job**
+     that holds conhost and deno.exe (the job has no breakaway; a process inside it dies with the shell).
+   - Then exit the shell at once and cleanly, with no error window. The installer's own check for a running
+     PROMPIT.exe is the fallback, not the plan.
+   - The hooks stay as they are (pause the courier's task, end stray deno.exe, retire old files, resume).
+   - If the start fails: show nothing new; open PROMPIT again as a normal start would. PROMPIT then says the update was
+     not installed and puts the installer in Downloads.
+4. **Linux: open again.** PROMPIT has already installed the `.deb` through the system's password box. With a `restart`
+   marker: start the installed program again (the new binary at the shell's own path) and exit. `install_linux.rs`
+   lays the new files out at that start, as at every start.
+5. **Checks for the desktop project's own tests.**
+   - No marker, a stale one, a wrong `kind`, a name with a path in it, a link, a wrong hash: the shell behaves as today.
+   - The installer's process is not in the job (read back its job membership in a test with a harmless stand-in
+     program, never a real installer).
+   - The server's command line carries the argument on both systems.
+
+At its next start PROMPIT reads the marker once (after its signature check) and removes it. The running version equal
+to `version`: "Updated from <from> to <version>." in UPDATES, and the kept installer is removed. Otherwise: "The update
+to <version> was not installed.", and the kept installer is moved to Downloads (never over another file) with the
+manual line. A marker of another shape, or older than 7 days, is removed with one audit line and nothing said.
 
 ## 6. Platforms
 
@@ -401,10 +458,14 @@ the one place to read; each item names the version that set it.
    - `systemd-run` and `systemctl`, for renders, terminals and DEPLOY, and since v12.52 for the
      memory limit of model scripts (without them a run starts and says it has none).
 5. **What PROMPIT never does there:** run sudo (the butler user's setup is a command the
-   operator runs), download a program, or listen beyond 127.0.0.1. **One exception (v0.1.1):** in the desktop app,
-   on the operator's press, PROMPIT downloads the release's `.deb`, checks it against `SHA256SUMS` signed by the pinned
-   release key, and saves it in `~/Downloads`. It never runs it and never runs sudo: the operator closes PROMPIT and
-   runs `sudo apt install ./prompit_<N.N.N>_amd64.deb` from that folder.
+   operator runs), download a program, or listen beyond 127.0.0.1. **The rule since 8 December 2026:** in the desktop
+   app, on the operator's press, PROMPIT downloads the release's `.deb` and checks it against `SHA256SUMS` signed by the
+   pinned release key. With `--shell-update`, after one confirm, it asks through the system's own password box
+   (`/usr/bin/pkexec`; PROMPIT never sees the password and never runs sudo) to run one fixed script as root that checks
+   the file's SHA-256 again on a root-only copy and installs that copy with `apt-get`; then it closes and the shell opens
+   it again ("Self-install (`--shell-update`)", §5). Without the argument, or where that cannot finish (no `pkexec`, the
+   password box closed, a failed install), the `.deb` is in `~/Downloads` and the operator closes PROMPIT and runs
+   `sudo apt install ./prompit_<N.N.N>_amd64.deb` from that folder.
 6. **Not verified:**
    - any of it inside an AppImage, `.deb` or Flatpak of the shell;
    - WebKitGTK in place of Chromium: xterm, Promport's canvas, WebAudio and file drop
@@ -5466,3 +5527,13 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
     profile is set to 0, the state is stamped `critical_passes_reset: 1`, and one `critical-passes-reset` alert (info)
     and one `critical-passes` audit line say where. A 1 or 0 is kept; a 2 picked afterwards is kept.
   - **For the shell:** nothing to change.
+- **Next version: "Updates: Desktop app installs its own update". One new route (`POST /api/update/repo/install`, the
+  operator's page only, behind the token, Host and Origin checks like `/api/update/close`), one new argument
+  (`--shell-update`), no new port, network destination, file or permission.**
+  - With `--shell-update` the button reads "Update to v…"; the checked installer is kept in
+    `.prompit_update/installer/`; one confirm ("UPDATE TO v…", drawn as "Close PROMPIT now" with its two colours swapped), refused while a run, a Prop
+    task or an image is going. Windows: the marker `shell_update.json`, then PROMPIT closes and the shell starts the
+    installer. Linux: `pkexec /bin/sh -c '<one fixed script>' prompit-update <.deb> <sha256>`, 10-minute limit; exit 0
+    writes a `restart` marker and closes.
+  - **For the shell:** everything under "Self-install (`--shell-update`)" (§5), then pass the argument. Until then
+    nothing changes.

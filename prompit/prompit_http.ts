@@ -30,7 +30,7 @@ import { deployStatusEndpoint, deployDirsEndpoint, deploySignEndpoint, deployShe
 import { libraryCatalogEndpoint, libraryGetEndpoint } from "./prompit_libcatalog.ts";
 import { enginesStatusEndpoint, enginesDownloadEndpoint, enginesCancelEndpoint, enginesUseEndpoint, enginesRemoveEndpoint, enginesMismatchSeenEndpoint } from "./prompit_engines.ts";
 import { updateConnectNotice, updateStatusEndpoint, updateCheckEndpoint, updateBackEndpoint, updateConfirmEndpoint, updateCancelEndpoint, updateCloseEndpoint } from "./prompit_update.ts";
-import { updateRepoStatusEndpoint, updateRepoConsentEndpoint, updateRepoCheckEndpoint, updateRepoDailyEndpoint, updateRepoDownloadEndpoint } from "./prompit_updaterepo.ts";
+import { updateRepoStatusEndpoint, updateRepoConsentEndpoint, updateRepoCheckEndpoint, updateRepoDailyEndpoint, updateRepoDownloadEndpoint, updateRepoInstallEndpoint } from "./prompit_updaterepo.ts";
 import { meterEndpoint } from "./prompit_meter.ts";
 
 /** Controllers of LOOP runs. A loop outlives the page that started it (§4.5l):
@@ -387,6 +387,9 @@ export function handler(req: Request): Response | Promise<Response> {
     if (pathname === "/api/update/repo/check" && method === "POST") return updateRepoCheckEndpoint();
     if (pathname === "/api/update/repo/daily" && method === "POST") return updateRepoDailyEndpoint(req);
     if (pathname === "/api/update/repo/download" && method === "POST") return updateRepoDownloadEndpoint(req);
+    // The desktop app's own update (--shell-update): the operator's page only, behind the token, Host and Origin checks like
+    // Close PROMPIT now above. No model verb, script or preview page reaches it.
+    if (pathname === "/api/update/repo/install" && method === "POST") return updateRepoInstallEndpoint(req);
     // Next version: the engine Download for llama.cpp (prompit_engines.ts). A route that leads outside the machine (Check
     // for updates above is the other), and only through its fetch child, on the operator's press and confirm. Behind the
     // token like every /api route.
