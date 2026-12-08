@@ -50017,7 +50017,9 @@ Deno.test("page v12.69 (P6, U2): a notice is drawn on its own when the screen is
       "return { append: appendSysTurn, count: () => renderedCount, other: () => { renderedTab = 'B'; } };")(
       { createElement: (tag: string) => new ChatEl1269(tag) }, () => host, () => t, () => true, { cancel: () => { cancels++; } },
       () => { scrolled++; }, () => { jumps++; },
-      (b: ChatEl1269, content: string, streaming: boolean) => { b.textContent = content; bodies.push([content, streaming]); },
+      // Re-aimed (Pump: Handoff note drawn like the Compacted card): renderBody answers what it drew, which turnEl reads to
+      // tell a reply that is a handoff note and nothing else; this stand-in drew no card.
+      (b: ChatEl1269, content: string, streaming: boolean) => { b.textContent = content; bodies.push([content, streaming]); return []; },
       (b: ChatEl1269) => { seen.push(b.textContent); }, () => false,
       () => false, () => new ChatEl1269("button"), () => {}, () => new ChatEl1269("button"), () => {},
       // The selection kept through a draw (its own REAL test): no selection in this stand-in page.
@@ -91060,18 +91062,20 @@ Deno.test("HANDOFF NOTE: a reply in the asked shape is one folded card with its 
   const kinds = (sp: Record<string, unknown>[]) => sp.map((s) => String(s.kind));
   const card = (text: string, work = true) => {
     const sp = draw(text, work);
-    return sp.length === 1 && sp[0].kind === "handoff" ? sp[0] as { id: string; key: string; text: string; sum: string; streaming: boolean } : null;
+    return sp.length === 1 && sp[0].kind === "handoff" ? sp[0] as { id: string; key: string; text: string; label: string; sum: string; streaming: boolean } : null;
   };
   const four = card(HANDOFF_NOTE);
   assert(four, "the asked shape is a card: " + kinds(draw(HANDOFF_NOTE, true)).join(","));
-  assertEquals([four.id, four.key, four.sum, four.streaming], ["h0", "A#1:h0", "4 done · 5 next · 1 learned", false], "its counts, and BLOCKED's lone \"nothing\" is not one");
+  // Re-aimed (Pump: Handoff note drawn like the Compacted card): the counts are in the title now, "Handoff note: 4 done, 5 next,
+  // 1 learned", with no separate summary; the card, its shape and its counting are as they were.
+  assertEquals([four.id, four.key, four.label, four.sum, four.streaming], ["h0", "A#1:h0", "Handoff note: 4 done, 5 next, 1 learned", "", false], "its counts, and BLOCKED's lone \"nothing\" is not one");
   assertEquals(four.text, HANDOFF_NOTE, "every line of the reply is inside it");
-  assertEquals(card("### done\n- a\n\n### next\n- b\n- c")?.sum, "1 done · 2 next", "lower case and three hashes");
-  assertEquals(card("## NEXT\n- a\n- b\n\n## BLOCKED\n- the tests time out")?.sum, "2 next · 1 blocked", "only NEXT and BLOCKED");
-  assertEquals(card("## DONE\n- a\n## BLOCKED\n- Nothing.")?.sum, "1 done", "\"Nothing.\" under BLOCKED counts zero");
-  assertEquals(card("\n\n</think>\n## DONE\n* a\n+ b\n1) c")?.sum, "3 done", "blank lines and a lone think tag before it; every bullet and number");
-  assertEquals(card("## DONE\n" + Array.from({ length: 50 }, (_, i) => "- item " + i).join("\n"))?.sum, "50 done", "no cap on the count");
-  assertEquals(card(HANDOFF_NOTE, false)?.sum, "4 done · 5 next · 1 learned", "a Pep reply in the same shape folds too");
+  assertEquals(card("### done\n- a\n\n### next\n- b\n- c")?.label, "Handoff note: 1 done, 2 next", "lower case and three hashes");
+  assertEquals(card("## NEXT\n- a\n- b\n\n## BLOCKED\n- the tests time out")?.label, "Handoff note: 2 next, 1 blocked", "only NEXT and BLOCKED");
+  assertEquals(card("## DONE\n- a\n## BLOCKED\n- Nothing.")?.label, "Handoff note: 1 done", "\"Nothing.\" under BLOCKED counts zero");
+  assertEquals(card("\n\n</think>\n## DONE\n* a\n+ b\n1) c")?.label, "Handoff note: 3 done", "blank lines and a lone think tag before it; every bullet and number");
+  assertEquals(card("## DONE\n" + Array.from({ length: 50 }, (_, i) => "- item " + i).join("\n"))?.label, "Handoff note: 50 done", "no cap on the count");
+  assertEquals(card(HANDOFF_NOTE, false)?.label, "Handoff note: 4 done, 5 next, 1 learned", "a Pep reply in the same shape folds too");
   // Not a note: drawn as before.
   assertEquals(kinds(draw("Here is the note.\n\n## DONE\n- a", true)), ["para", "para"], "a first line of prose");
   assertEquals(kinds(draw("## DONE\n- a\n\n" + NOTES_FENCE + "js\nx\n" + NOTES_FENCE, true)), ["para", "agrp"], "a code block in it");
@@ -91097,7 +91101,8 @@ Deno.test("HANDOFF NOTE: the card knows a note by the headings parseHandoff read
               const sp = draw(text, true);
               const isCard = sp.length === 1 && sp[0].kind === "handoff";
               assertEquals(isCard, parsed[key].length > 0, "the card and parseHandoff agree on " + JSON.stringify(text.split("\n")[0]));
-              if (isCard) assertEquals(sp[0].sum, parsed[key].length + " " + key, "and count the same: " + JSON.stringify(text.split("\n")[0]));
+              // Re-aimed (Pump: Handoff note drawn like the Compacted card): the count is in the title now.
+              if (isCard) assertEquals(sp[0].label, "Handoff note: " + parsed[key].length + " " + key, "and count the same: " + JSON.stringify(text.split("\n")[0]));
               tried++;
             }
           }
@@ -91107,8 +91112,9 @@ Deno.test("HANDOFF NOTE: the card knows a note by the headings parseHandoff read
   }
   assert(tried > 500, "VALIDITY: " + tried + " headings tried");
   // Whole notes: where one section ends and the next begins, for every heading spelling, as parseHandoff counts it.
+  // Re-aimed (Pump: Handoff note drawn like the Compacted card): the counts are in the title, joined by a comma.
   const sumOf = (h: { done: string[]; next: string[]; learned: string[]; blocked: string[] }) =>
-    (["done", "next", "learned", "blocked"] as const).filter((k) => h[k].length).map((k) => h[k].length + " " + k).join(" · ");
+    "Handoff note: " + (["done", "next", "learned", "blocked"] as const).filter((k) => h[k].length).map((k) => h[k].length + " " + k).join(", ");
   let notes = 0;
   for (const hashes of ["#", "##", "###", "######"]) {
     for (const gap of ["", " "]) {
@@ -91117,7 +91123,7 @@ Deno.test("HANDOFF NOTE: the card knows a note by the headings parseHandoff read
         for (const text of [head("DONE") + "\n- a\n" + head("NEXT") + "\n- b",
           head("DONE") + "\n- a\n- b\n\n" + head("NEXT") + "\n1. c\n\n" + head("LEARNED") + "\n- d\n\n" + head("BLOCKED") + "\n- e"]) {
           const sp = draw(text, true);
-          assertEquals(sp.length === 1 && sp[0].kind === "handoff" ? sp[0].sum : "(not a card)", sumOf(parseHandoff(text, 1, 0)), "counted as parseHandoff counts " + JSON.stringify(text));
+          assertEquals(sp.length === 1 && sp[0].kind === "handoff" ? sp[0].label : "(not a card)", sumOf(parseHandoff(text, 1, 0)), "counted as parseHandoff counts " + JSON.stringify(text));
           notes++;
         }
       }
@@ -91126,8 +91132,8 @@ Deno.test("HANDOFF NOTE: the card knows a note by the headings parseHandoff read
   assertEquals(notes, 48, "VALIDITY: every spelling tried");
   // The note as asked: the same counts as the parse that keeps it.
   const p = parseHandoff(HANDOFF_NOTE, 1, 0);
-  assertEquals(draw(HANDOFF_NOTE, true)[0].sum, [["done", p.done], ["next", p.next], ["learned", p.learned], ["blocked", p.blocked]]
-    .filter(([, l]) => (l as string[]).length).map(([k, l]) => (l as string[]).length + " " + k).join(" · "), "the asked note, counted as parseHandoff counts it");
+  assertEquals(draw(HANDOFF_NOTE, true)[0].label, "Handoff note: " + [["done", p.done], ["next", p.next], ["learned", p.learned], ["blocked", p.blocked]]
+    .filter(([, l]) => (l as string[]).length).map(([k, l]) => (l as string[]).length + " " + k).join(", "), "the asked note, counted as parseHandoff counts it");
 });
 
 Deno.test("HANDOFF NOTE: three replies, prose, a note and prose: one card in the middle, the others as before; live, it is folded and streams", () => {
@@ -91143,7 +91149,8 @@ Deno.test("HANDOFF NOTE: three replies, prose, a note and prose: one card in the
     [before, "h1", HANDOFF_NOTE, after], "named by its reply, and the prose either side as it was");
   // Streaming, the note's reply last: a card that streams, once its first line is whole; prose until then.
   const live = draw(before + "## DONE\n- a", true, { parts: [0, before.length], streaming: true });
-  assertEquals([kinds(live), (live[1] as { streaming: boolean }).streaming, (live[1] as { sum: string }).sum], [["para", "handoff"], true, "1 done"], "live: a card, streaming");
+  // Re-aimed (Pump: Handoff note drawn like the Compacted card): while it arrives it is titled "Handoff note", no counts.
+  assertEquals([kinds(live), (live[1] as { streaming: boolean }).streaming, (live[1] as { label: string }).label, (live[1] as { sum: string }).sum], [["para", "handoff"], true, "Handoff note", ""], "live: a card, streaming");
   assertEquals(kinds(draw(before + "## DON", true, { parts: [0, before.length], streaming: true })), ["para", "para"], "its first line still arriving: prose");
   assertEquals(kinds(draw(before + "## DONE", true, { parts: [0, before.length], streaming: true })), ["para", "para"], "its first line not yet ended: prose");
   assertEquals(kinds(draw(before + "## DONE", true, { parts: [0, before.length] })), ["para", "handoff"], "the same reply finished: a card");
@@ -91178,16 +91185,18 @@ Deno.test("HANDOFF NOTE: the card is THINKING's, folded by default and while it 
   const card = kids[1];
   assert(card.className.split(" ").includes("think") && card.className.split(" ").includes("handoff"), "THINKING's card, one class of its own: " + card.className);
   assert(card.classList.contains("fold") && card.classList.contains("live"), "folded while it streams, and live");
+  // Re-aimed (Pump: Handoff note drawn like the Compacted card): titled "Handoff note" while it arrives, no summary.
   assertEquals([(card.__tag as NotesEl).children[1].textContent, (card.__sum as NotesEl).textContent, (card.__body as NotesEl).textContent],
-    ["HANDOFF NOTE", "1 done", "## DONE\n- a"], "its label, its counts, the note as plain text");
+    ["Handoff note", "", "## DONE\n- a"], "its title, no summary, the note as plain text");
   kids = frame("## DONE\n- a\n- b\n\n## NEXT\n- c", true);
   assert(kids[1] === card && card.classList.contains("fold"), "more arrives: the same card, still folded");
-  assertEquals([(card.__sum as NotesEl).textContent, (card.__body as NotesEl).textContent], ["2 done · 1 next", "## DONE\n- a\n- b\n\n## NEXT\n- c"], "its counts and text follow");
+  assertEquals([(card.__tag as NotesEl).children[1].textContent, (card.__sum as NotesEl).textContent, (card.__body as NotesEl).textContent], ["Handoff note", "", "## DONE\n- a\n- b\n\n## NEXT\n- c"], "its text follows; the title waits for the end");
   (card.__tag as NotesEl).onclick!({ target: { closest: () => null }, stopPropagation() {} });
   assert(!card.classList.contains("fold"), "opened by a click");
   assertEquals(jumped, 0, "and it reads from its top: no jump to its end, unlike THINKING");
   kids = frame("## DONE\n- a\n- b\n\n## NEXT\n- c", false);
   assert(kids[1] === card && !card.classList.contains("fold") && !card.classList.contains("live"), "the reply finished: the same card, still open, no longer live");
+  assertEquals((card.__tag as NotesEl).children[1].textContent, "Handoff note: 2 done, 1 next", "and its counts join the title");
   card.onclick!({ target: { closest: () => null }, stopPropagation() {} });
   assert(card.classList.contains("fold"), "closed by a click on the open card");
   // Model text is set as text, never as markup.
@@ -91234,7 +91243,7 @@ Deno.test("HANDOFF NOTE: a note PROMPIT wrote itself is one folded card in place
   const doc = { createElement: (tag: string) => new NotesEl(tag), createTextNode: (s: string) => { const n = new NotesEl("#text"); n.textContent = s; return n; } };
   const drawn: string[] = [];
   const turnOf = new Function("document", "renderBody", "getSelection",
-    "let activeId = 'A', OPEN_FOLD = null, OPEN_NODE = null; const GRP_OPEN = new Map();\n" + oneLine1269(ui, "msgSeq") + v1192Grab(ui, "sysTurnEl") + v1192Grab(ui, "buildHandoff") + v1192Grab(ui, "patchHandoff") +
+    "let activeId = 'A', OPEN_FOLD = null, OPEN_NODE = null; const GRP_OPEN = new Map();\n" + oneLine1269(ui, "msgSeq") + v1192Grab(ui, "sysTurnEl") + v1192Grab(ui, "buildHandoff") + v1192Grab(ui, "patchHandoff") + v1192Grab(ui, "handoffTitleOf") +
     oneLine1269(ui, "pgFolds") + oneLine1269(ui, "pgHeadAt") + oneLine1269(ui, "pgClass") + v1192Grab(ui, "pgBar") + v1192Grab(ui, "inlineText") + v1192Grab(ui, "noteLines") +
     ui.slice(ui.indexOf("const NOTE_TITLE_RE = "), ui.indexOf("\n", ui.indexOf("const NOTE_TITLE_RE = ")) + 1) +
     v1192Grab(ui, "handoffListText") + v1192Grab(ui, "bindFold") + v1192Grab(ui, "applyFoldDefault") + v1192Grab(ui, "setOpenFold") + v1192Grab(ui, "closeOpenFold") +
@@ -91246,7 +91255,9 @@ Deno.test("HANDOFF NOTE: a note PROMPIT wrote itself is one folded card in place
   assertEquals(body.children.length, 1, "one card in the turn");
   const card = body.children[0];
   assert(["think", "handoff", "mech", "fold"].every((c) => card.classList.contains(c)) && !card.classList.contains("live"), "a folded card, PROMPIT's: " + card.className);
-  assertEquals([(card.__tag as NotesEl).children[1].textContent, (card.__sum as NotesEl).textContent], ["HANDOFF NOTE", (said[0][2] as { sum: string }).sum], "its label, the line's words as its summary");
+  // Re-aimed (Pump: Handoff note drawn like the Compacted card): titled as the Compacted card is, its lists' counts in the
+  // title, no summary.
+  assertEquals([(card.__tag as NotesEl).children[1].textContent, (card.__sum as NotesEl).textContent], ["Handoff note: 2 done, 3 next, 1 blocked", ""], "its title with its counts, no summary");
   assertEquals((card.__body as NotesEl).textContent, "DONE\n- wrote cube_logic.js\n- wrote test_logic.js\n\nNEXT\n- a\n- b\n- c\n\nBLOCKED\n- " + mech.blocked[0], "opened: the lists as sent, LEARNED left out because it is empty");
   // Next version: after a red line (an error, folded into its card) PROMPIT's HANDOFF NOTE turn keeps its label, as it does
   // after a green one; after another HANDOFF NOTE turn it is still a continuation, as before.
@@ -91258,6 +91269,143 @@ Deno.test("HANDOFF NOTE: a note PROMPIT wrote itself is one folded card in place
   const other = { role: "system", content: "handoff from cycle 3 · 1 done so far, 1 next", err: false };
   const o = turnOf({ messages: [other] }, other, 0, 9);
   assertEquals([drawn, o.body.children.length], [[other.content], 0], "the model's note's line: drawn as text, no card");
+});
+
+/* ---- Pump: Handoff note drawn like the Compacted card ----
+ *
+ * A handoff note, PROMPIT's own or the model's, is titled as the Compacted card is: one line in the title's own style,
+ * "Handoff note: 2 done, 1 next, 1 learned" (the counts that are not zero, in the note's order), no separate summary;
+ * "Handoff note" while the model's is still arriving, and with no counts. A finished reply that is a model's note and
+ * nothing else is drawn as the Compacted card's turn is, by the same code (sysTurnEl), under PROMPIT's label; a reply that
+ * holds a note beside anything else keeps its place. Folding, its key and the opened text are as they were, and the
+ * Compacted card is unchanged. */
+function handoffTurns() {
+  const ui = pageSource();
+  const start = ui.indexOf("function actionPhrase(");
+  const end = ui.indexOf("\n}", ui.indexOf("default: return null;", start));
+  const src = "let OPEN_FOLD = null; let OPEN_NODE = null; const GRP_OPEN = new Map(); let activeId = 'A';\n" +
+    v1192Grab(ui, "plainPathLine") + v1273LabelDeps(ui, false) + v1192Grab(ui, "nextLineFileAt") + v1192Grab(ui, "scanFences") +
+    v1192Grab(ui, "replyPieces") + ui.slice(start, end + 2) + "\n" + v1192Grab(ui, "shownAct") + v1192Grab(ui, "renderBody") +
+    v1192Grab(ui, "reconcile") + v1192Grab(ui, "setOpenFold") + v1192Grab(ui, "closeOpenFold") + v1192Grab(ui, "bindFold") +
+    v1192Grab(ui, "applyFoldDefault") + v1192Grab(ui, "paintPara") + v1192Grab(ui, "inlineText") + v1192Grab(ui, "buildHandoff") + v1192Grab(ui, "patchHandoff") +
+    v1192Grab(ui, "handoffTitleOf") + v1192Grab(ui, "handoffListText") + oneLine1269(ui, "msgSeq") + v1192Grab(ui, "sysTurnEl") + v1192Grab(ui, "turnEl") +
+    oneLine1269(ui, "pgFolds") + oneLine1269(ui, "pgHeadAt") + oneLine1269(ui, "pgClass") + v1192Grab(ui, "pgBar") + v1192Grab(ui, "noteLines") +
+    ui.slice(ui.indexOf("const NOTE_TITLE_RE = "), ui.indexOf("\n", ui.indexOf("const NOTE_TITLE_RE = ")) + 1) +
+    "const RENDERERS = { handoff: { build: buildHandoff, patch: patchHandoff }," +
+    " para: { build: (s) => { const p = document.createElement('p'); paintPara(p, s); return p; }, patch: (n, s) => { paintPara(n, s); } }," +
+    " think: { build: () => document.createElement('div'), patch: () => {} } };\n" +
+    "return { turnEl, title: handoffTitleOf, open: () => OPEN_FOLD };";
+  const doc = { createElement: (tag: string) => new NotesEl(tag), createTextNode: (s: string) => { const n = new NotesEl("#text"); n.textContent = s; return n; } };
+  return new Function("document", "ensureCaret", "liveToolText", "getSelection", "showThinkEnd", "workView", "makeCopyButton", "selectText", "audSpeaks", "sayButton", src)(
+    doc, () => {}, () => "", () => "", () => {}, () => true, () => new NotesEl("button"), () => {}, () => false, () => new NotesEl("button")) as
+    { turnEl: (t: unknown, i: number, fresh: boolean) => { turn: NotesEl }; title: (h: unknown) => string; open: () => string | null };
+}
+/** A turn's card, the one card of the turn's own .mbody (PROMPIT's turn) or inside its answer (the model's turn). */
+function hoCard(turn: NotesEl): NotesEl {
+  const body = turn.children.find((c) => c.className === "mbody")!;
+  const own = body.children.find((c) => c.classList.contains("handoff"));
+  return own ?? (body.__ans as NotesEl).children.find((c) => c.classList.contains("handoff"))!;
+}
+const hoTitle = (card: NotesEl) => (card.__tag as NotesEl).children[1].textContent;
+/** A model's handoff note holding these lists, in the asked shape. */
+const hoNote = (l: Record<string, string[]>) => ["DONE", "NEXT", "LEARNED", "BLOCKED"].map((h) => "## " + h + "\n" + (l[h.toLowerCase()] ?? []).map((x) => "- " + x).join("\n")).join("\n\n");
+
+Deno.test("Pump: Handoff note drawn like the Compacted card: the title for each count pattern, the same for PROMPIT's note and the model's", () => {
+  const f = handoffTurns();
+  const cases: [Record<string, string[]>, string][] = [
+    [{ done: ["a", "b"], next: ["c"], learned: ["d"], blocked: [] }, "Handoff note: 2 done, 1 next, 1 learned"],
+    [{ done: ["a"], next: ["b", "c"], learned: ["d"], blocked: ["e", "f"] }, "Handoff note: 1 done, 2 next, 1 learned, 2 blocked"],
+    [{ done: [], next: ["a"], learned: [], blocked: ["b"] }, "Handoff note: 1 next, 1 blocked"],
+    [{ done: [], next: [], learned: [], blocked: ["a"] }, "Handoff note: 1 blocked"],
+    [{ done: [], next: [], learned: ["a", "b", "c"], blocked: [] }, "Handoff note: 3 learned"],
+    [{ done: [], next: [], learned: [], blocked: [] }, "Handoff note"],
+  ];
+  for (const [l, want] of cases) {
+    assertEquals(f.title(l), want, "PROMPIT's note: " + JSON.stringify(l));
+    const t = { messages: [{ role: "user", content: "go" }, { role: "assistant", content: hoNote(l) }] };
+    assertEquals(hoTitle(hoCard(f.turnEl(t, 1, false).turn)), want, "the model's note: " + JSON.stringify(l));
+  }
+  // PROMPIT's note: DONE's count is the run's, as its line says it (a carried first item stands for the items it no longer lists).
+  assertEquals(f.title({ done: ["(and 12 earlier item(s) done, not listed)", "x"], next: ["y"], learned: [], blocked: [] }), "Handoff note: 13 done, 1 next", "the carried DONE");
+  assertEquals(f.title({ done: ["(and 0 earlier item(s) done, not listed)"], next: [], learned: [], blocked: [] }), "Handoff note", "a carried zero is no count");
+  assertEquals(f.title({}), "Handoff note", "no lists at all");
+  // The model's: a lone "nothing" under BLOCKED is not one, as before.
+  const t = { messages: [{ role: "assistant", content: hoNote({ done: ["a"], blocked: ["nothing"] }) }] };
+  assertEquals(hoTitle(hoCard(f.turnEl(t, 0, false).turn)), "Handoff note: 1 done", "BLOCKED's \"nothing\"");
+  // One title, no separate summary, on both.
+  const sum = (card: NotesEl) => (card.__sum as NotesEl).textContent;
+  assertEquals(sum(hoCard(f.turnEl(t, 0, false).turn)), "", "the model's: no summary");
+  const mech = { role: "system", content: "handoff from cycle 2 (written by PROMPIT, the model did not produce one) · 1 done so far, 0 next", err: true,
+    handoff: { sum: "written by PROMPIT", done: ["a"], next: [], learned: [], blocked: [] } };
+  const own = hoCard(f.turnEl({ messages: [mech] }, 0, false).turn);
+  assertEquals([hoTitle(own), sum(own)], ["Handoff note: 1 done", ""], "PROMPIT's: its title, no summary");
+});
+
+Deno.test("Pump: Handoff note drawn like the Compacted card: a finished note-only reply is drawn in PROMPIT's turn as the Compacted card's is; a mixed reply is not", () => {
+  const f = handoffTurns();
+  const note = hoNote({ done: ["a", "b"], next: ["c"], learned: ["d"] });
+  const shape = (turn: NotesEl) => [turn.className, turn.children.map((c) => c.className), turn.children[0].textContent];
+  // The Compacted card's turn, as it is drawn.
+  const compact = { role: "note", content: "", compact: { turns: 6, summary: "The board model is in src/app.js." } };
+  const ct = f.turnEl({ messages: [{ role: "user", content: "go" }, compact] }, 1, false).turn;
+  assertEquals(shape(ct), ["turn sys", ["sysfrom", "mbody"], "PROMPIT"], "VALIDITY: the Compacted card's turn");
+  // A note and nothing else, finished: the same turn, the card straight in its body.
+  const msg = { role: "assistant", content: note };
+  const nt = f.turnEl({ messages: [{ role: "user", content: "go" }, msg] }, 1, false).turn;
+  assertEquals(shape(nt), shape(ct), "under PROMPIT's label, in the Compacted card's turn");
+  const nb = nt.children[1], cb = ct.children[1];
+  assertEquals([nb.dataset.foldkey, nb.children.length, nb.__ans], ["A#1", 1, undefined], "one card in PROMPIT's body, keyed by the message, no answer box");
+  assertEquals(nb.children[0].className, cb.children[0].className, "the card's classes are the Compacted card's");
+  assertEquals([nt.dataset.i, nt.__msg === msg, nt.__live], ["1", true, false], "the turn remembers its message, as every turn does");
+  assertEquals([hoTitle(nb.children[0]), (nb.children[0].__body as NotesEl).textContent], ["Handoff note: 2 done, 1 next, 1 learned", note.replace(/\n+$/, "")], "its title, and opened, the note whole as text (its blank ends cut, as before)");
+  // A fresh one gets the entrance, as a fresh Compacted turn does.
+  assert(f.turnEl({ messages: [msg] }, 0, true).turn.classList.contains("fresh"), "a fresh turn's entrance");
+  // Not a note and nothing else: the model's turn, as before, with the title form only.
+  const ai = (m: Record<string, unknown>) => f.turnEl({ messages: [m] }, 0, false).turn;
+  const before = "Context is nearly full.";
+  const mixed = ai({ role: "assistant", content: before + note, parts: [0, before.length] });
+  assertEquals([mixed.className, hoTitle(hoCard(mixed))], ["turn ai", "Handoff note: 2 done, 1 next, 1 learned"], "beside prose: the model's turn, the title form");
+  assertEquals((mixed.children[0].__ans as NotesEl).children.map((c) => c.__kind), ["para", "handoff"], "and the prose beside it");
+  const thought = ai({ role: "assistant", content: note, think: "first, the list" });
+  assertEquals([thought.className, hoTitle(hoCard(thought))], ["turn ai", "Handoff note: 2 done, 1 next, 1 learned"], "with its reasoning: the model's turn");
+  assertEquals(ai({ role: "assistant", content: note, chips: ["x.png"] }).className, "turn ai", "with chips: the model's turn");
+  const live = ai({ role: "assistant", content: note, streaming: true });
+  assertEquals([live.className, hoTitle(hoCard(live)), hoCard(live).classList.contains("live")], ["turn ai", "Handoff note", true], "still arriving: the model's turn, titled Handoff note, live");
+  assertEquals(ai({ role: "assistant", content: "Here is the change." }).className, "turn ai", "any other reply: as before");
+});
+
+Deno.test("Pump: Handoff note drawn like the Compacted card: the fold state survives the move into PROMPIT's turn and every redraw (the same key)", () => {
+  const f = handoffTurns();
+  const msg: Record<string, unknown> = { role: "assistant", content: hoNote({ done: ["a"], next: ["b"] }), streaming: true };
+  const t = { messages: [{ role: "user", content: "go" }, msg] };
+  const live = hoCard(f.turnEl(t, 1, false).turn);
+  assert(live.classList.contains("fold"), "VALIDITY: folded while it arrives");
+  (live.__tag as NotesEl).onclick!({ target: { closest: () => null }, stopPropagation() {} });
+  assertEquals([live.classList.contains("fold"), f.open()], [false, "A#1:h0"], "opened by the reader, under its key");
+  msg.streaming = false;
+  const moved = f.turnEl(t, 1, false).turn;
+  assertEquals([moved.className, hoCard(moved).classList.contains("fold")], ["turn sys", false], "finished: in PROMPIT's turn, still open");
+  assert(!f.turnEl(t, 1, false).turn.children[1].children[0].classList.contains("fold"), "drawn again: still open");
+  // Closed there, it stays closed when drawn again.
+  const card = hoCard(f.turnEl(t, 1, false).turn);
+  card.onclick!({ target: { closest: () => null }, stopPropagation() {} });
+  assertEquals([card.classList.contains("fold"), f.open(), hoCard(f.turnEl(t, 1, false).turn).classList.contains("fold")], [true, null, true], "closed, and drawn again: closed");
+});
+
+Deno.test("Pump: Handoff note drawn like the Compacted card: the Compacted card's title and structure are unchanged", () => {
+  const f = handoffTurns();
+  const compact = { role: "note", content: "", compact: { turns: 6, summary: "The board model is in src/app.js." } };
+  const turn = f.turnEl({ messages: [compact] }, 0, false).turn;
+  const card = hoCard(turn);
+  const tag = card.__tag as NotesEl;
+  assertEquals([turn.className, turn.children.map((c) => c.className), card.className, card.children.map((c) => c.className)],
+    ["turn sys", ["sysfrom", "mbody"], "think handoff mech fold", ["thinktag", ""]], "its turn and card, as on main");
+  assertEquals([tag.children.map((c) => [c.tag, c.className, c.textContent]), tag.title, (card.__body as NotesEl).textContent],
+    [[["span", "foldmark", "▾"], ["#text", "", "Compacted: 6 earlier turn(s)"], ["span", "blocksum", ""]], "Click to expand", compact.compact.summary],
+    "its title, its fold mark, an empty summary, the summary inside");
+  // The source draws it exactly as main did.
+  const ui = pageSource();
+  assert(ui.includes(`label: "Compacted: " + compact.turns + " earlier turn(s)", text: String(compact.summary), sum: "", streaming: false, mech: true }));`), "the Compacted card's spec, as on main");
 });
 
 Deno.test("HANDOFF NOTE: PROMPIT's note is not saved and not sent; when the model was not asked, its card follows no reply", () => {
