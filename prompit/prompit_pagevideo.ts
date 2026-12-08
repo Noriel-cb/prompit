@@ -285,7 +285,7 @@ type EncodeRun = (project: string, job: Pick<EncodeJob, "page" | "csp" | "frames
 const selfTests = new Map<string, Promise<{ ok: true } | { ok: false; error: string }>>();
 
 /** Whether this machine's render browser can encode a recording: asked once a PROMPIT start per browser found, on the
- *  first run that has the tick on. An encode run in probe mode encodes two frames and one silent sound piece of its own
+ *  first Pump or Prop run. An encode run in probe mode encodes two frames and one silent sound piece of its own
  *  and posts them by the same route; the answer must pass parseEncodeResult. A probe the run's stop cut short is not
  *  kept, so the next run asks again. */
 export function encoderSelfTest(project: string, signal?: AbortSignal, run: EncodeRun = runEncodeBrowser): Promise<{ ok: true } | { ok: false; error: string }> {

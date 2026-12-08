@@ -71163,6 +71163,10 @@ Deno.test("record: a run's records are held to 4 videos and 12 pictures, an atte
     record: (_p, _r, _e, spec) => { asked.push(spec.rel); return Promise.resolve({ ok: false, rel: spec.rel, error: "frame 1 failed" }); } };
   const ask = (rel: string, o: Partial<PVACT.RecordRequest> = {}): PVACT.RecordRequest => ({ rel, size: null, seconds: null, page: "a.html", sound: null, fps: null, at: null, ...o });
   assertEquals(await PV.recordForRun(c, ask("a.mp4")), { ok: false, rel: "a.mp4", error: "a.mp4: a recording is written as .webm (a video) or .png (a picture)", form: true });
+  // A bare block (no page: line), through the whole chain: parsed, then answered with the full form (review R17).
+  const bare = PVACT.parseActions("```record:clips/a.webm\n```");
+  assertEquals([bare.records.length, bare.records[0]?.page], [1, null], "a bare block is a record ask with no page");
+  assertEquals(await PV.recordForRun(c, bare.records[0]), { ok: false, rel: "clips/a.webm", error: "no page: line names the page to record", form: true });
   for (let i = 0; i < 5; i++) await PV.recordForRun(c, ask(`v${i}.webm`));
   for (let i = 0; i < 13; i++) await PV.recordForRun(c, ask(`p${i}.png`));
   assertEquals([asked.filter((x) => x.endsWith(".webm")).length, asked.filter((x) => x.endsWith(".png")).length, counts], [4, 12, { videos: 4, pictures: 12 }], "failed attempts count");
