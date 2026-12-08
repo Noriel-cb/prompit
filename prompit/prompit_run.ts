@@ -3326,7 +3326,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               plan.continues.forEach((_, i) => { if (i !== ci || halted) (pieces.continues ??= new Map()).set(i, ["not run", `Not joined: PROMPIT asked for the rest of ${asked.rel} only, in one continue block.`]); });
               if (halted) {
                 pepNotWritten({ ...asked, pieces: [...asked.pieces, ...(ci >= 0 ? [{ reply, ci }] : []), ...(cutContinue ? [{ reply, ci: null }] : [])] },
-                  `Stopped, so ${asked.rel} was NOT written: a stopped run writes nothing.`);
+                  `Stopped, so ${asked.rel} was NOT written: a stopped run writes nothing.`, tell);
               } else if (ci >= 0) {
                 joined = { rel: asked.rel, content: asked.body + "\n" + plan.continues[ci].content, ...(asked.label !== undefined ? { label: asked.label } : {}) };
                 joinedFrom = [...asked.pieces, { reply, ci }];
@@ -3336,7 +3336,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               } else if ([...plan.files, ...plan.labelledFiles].some((f) => f.rel === asked.rel) || (fx.truncated && fx.truncatedVerb === "file" && fx.truncated.rel === asked.rel)) {
                 pepSettle(asked, ["not run", `Not joined: a later reply sent ${asked.rel} again from its start, and that version is the one PROMPIT took.`]);
               } else {
-                pepNotWritten(asked, `${asked.rel} was NOT written: PROMPIT asked for the rest of it, and the answer held no continue block for it.`);
+                pepNotWritten(asked, `${asked.rel} was NOT written: PROMPIT asked for the rest of it, and the answer held no continue block for it.`, tell);
               }
             }
             // A reply cut part-way through a file block, of any path, leaves that file held (one at a time: the newest).

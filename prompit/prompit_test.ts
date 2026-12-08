@@ -87737,6 +87737,18 @@ Deno.test({
       const notices = r.events.map((e, k) => e.event === "NOTICE" && /^(Written to disk|NOT written|NOT applied)/.test(String(e.payload)) ? k : -1).filter((k) => k >= 0);
       assertEquals(notices.length, 3, "VALIDITY: written, not written, not applied: " + r.notices.join(" | "));
       assert(outAt >= 0 && notices.every((k) => k > outAt), "the cards first, then the NOTICEs: " + kinds.join(","));
+      // The review hub's round on 633d9fa: the answer to PROMPIT's ask too. a.txt is cut, PROMPIT asks, and the answer holds
+      // no continue block but a delete of a file that is not there: its cards come before both of its NOTICEs.
+      const r2 = await pep4Run(project, "ask", (n) => n === 0 ? { text: "Here.\n```file:a.txt\nL1\nL2\nL3 half", cut: true } : { text: "Sorry.\n" + peDel("gone.txt") });
+      const k2 = r2.events.map((e) => e.event);
+      const asked = r2.events.findIndex((e) => e.event === "NOTICE" && String(e.payload).startsWith("Asking for the rest of a.txt"));
+      const out2 = k2.lastIndexOf("ACTION_OUTCOMES");
+      const said2 = r2.events.map((e, k) => e.event === "NOTICE" && k > asked && /(held no continue block|NOT applied — delete gone\.txt)/.test(String(e.payload)) ? k : -1).filter((k) => k >= 0);
+      assert(asked >= 0 && said2.length === 2, "VALIDITY: asked, then both NOTICEs: " + r2.notices.join(" | "));
+      assert(out2 > asked && said2.every((k) => k > out2), "the answer's cards first, then its NOTICEs: " + k2.join(","));
+      // A stopped answer that still holds a block cannot be made by this stand-in (its "halt" ends the request with no
+      // text), so the stopped call is pinned: it is told through the reply's `tell` as well.
+      assert(Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url)).includes("`Stopped, so ${asked.rel} was NOT written: a stopped run writes nothing.`, tell);"), "the stopped answer's NOTICE waits for its cards");
     });
   },
 });
@@ -87752,9 +87764,12 @@ Deno.test({
       const r = await peRun(project, "mixed", "Here.\n```file:no.txt\nx\n```\n```file:ok.txt\ny\n```\n" + peDel("missing.txt"));
       const events = r.events.filter((e) => e.event !== "__request");
       const saved = PE_CHATS.chatForPage(loadChat(project));
+      // And the answer to PROMPIT's ask (the review hub's round on 633d9fa): no continue block, a delete of a missing file.
+      const ra = await pep4Run(project, "ask", (n) => n === 0 ? { text: "Here.\n```file:a.txt\nL1\nL2\nL3 half", cut: true } : { text: "Sorry.\n" + peDel("gone.txt") });
+      const askEvents = ra.events.filter((e) => e.event !== "__request");
       const page = await chatPageRun(`
        async function body() {
-        var EVENTS = ${JSON.stringify(events)}, SAVED = ${JSON.stringify(saved)};
+        var EVENTS = ${JSON.stringify(events)}, SAVED = ${JSON.stringify(saved)}, ASK = ${JSON.stringify(askEvents)};
         function cards() { return [].slice.call(document.querySelectorAll("#stream .actgrpsum")).map(function (x) { return x.textContent; }); }
         setup({ alpha: [], keep: 50 });
         ask("mixed");
@@ -87763,6 +87778,10 @@ Deno.test({
         OUT.live = { acts: a.length ? a[a.length - 1].acts || null : null, cards: cards() };
         setup({ alpha: SAVED, keep: 50 });
         OUT.reload = { cards: cards() };
+        setup({ alpha: [], keep: 50 });
+        ask("ask");
+        ASK.forEach(function (e) { route(Object.assign({}, e, { tab_id: "tA" })); });
+        OUT.ask = cards();
        }
       `);
       assertEquals(page.errors, []);
@@ -87770,6 +87789,8 @@ Deno.test({
       assertEquals(live.acts, [r.outcomes[0]], "the live reply holds the outcomes told");
       assertEquals(live.cards, reload.cards, "live as a reload draws");
       assert(/refused/.test(live.cards.join(" ")) && !/3 written|deleted/.test(live.cards.join(" ")), JSON.stringify(live.cards));
+      const askCards = page.ask as string[];
+      assert(askCards.some((c) => /^1 action — 1 refused/.test(c)) && !askCards.some((c) => /deleted/.test(c)), "the answer's delete is refused live: " + JSON.stringify(askCards));
     });
   },
 });
