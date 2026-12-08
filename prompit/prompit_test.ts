@@ -41935,6 +41935,9 @@ Deno.test("page v12.53: a confirm that harms nothing is green, and every one tha
     // Next version (UPDATES): "APPLY AT NEXT START" only makes a checked, newer, signed update wait for the next start; the
     // version now is kept, and Cancel or Go back undoes it. Green on the operator's word, like UPDATE.
     '"APPLY AT NEXT START"',
+    // The desktop app's own update: UPDATE NOW installs a checked, newer, signed release and opens PROMPIT again; it is
+    // refused while anything runs. Green on the operator's word (8 December 2026), Cancel the plain button.
+    '"UPDATE NOW"',
     // Next version (engine Download): the start-up note that the graphics changed. USE THAT BUILD points the engine path at
     // an installed build after every file is checked again (the old one is kept, and Use takes it back); DOWNLOAD… only
     // opens the window, which asks again before anything is fetched. Neither deletes, stops or sends.
@@ -41973,8 +41976,6 @@ Deno.test("page v12.53: a confirm that harms nothing is green, and every one tha
     // Next version (UPDATES; Planning's ruling T3): going back installs the kept older version in place of this one;
     // closing PROMPIT ends the engine, terminals and the page.
     '"GO BACK"', '"CLOSE PROMPIT"',
-    // The desktop app's own update: UPDATE NOW closes PROMPIT, as CLOSE PROMPIT does, and installs the new version.
-    '"UPDATE NOW"',
     // Stop buttons: the second question of Stop everything stops the engine, so it is drawn as Stop everything is.
     '"Stop the engine too"']);
   for (const c of red) assert(RED.has(c.label), `a confirm that is not green must be one known to destroy, stop or send: ${c.label} (${c.title})`);
@@ -79092,7 +79093,7 @@ Deno.test("self-install: the operator's page only; the marker written only by th
   assert(!contract.includes("**One exception (v0.1.1):**") && !contract.includes("**One exception, decided by the operator on 2 December 2026 (v0.1.1):**"), "the two old exceptions are replaced");
 });
 
-Deno.test("self-install: the UPDATES window: Update to v…, Installing…, the one confirm drawn as Close PROMPIT now, the two result lines and the line that names where it is; text only (SOURCE PIN)", () => {
+Deno.test("self-install: the UPDATES window: Update to v…, Installing…, the one confirm with UPDATE NOW green, the two result lines and the line that names where it is; text only (SOURCE PIN)", () => {
   const ui = pageSource();
   const fn = (name: string) => ui.slice(ui.indexOf(name), ui.indexOf("\n}\n", ui.indexOf(name)));
   const paint = fn("function updRepoPaint(");
@@ -79101,10 +79102,8 @@ Deno.test("self-install: the UPDATES window: Update to v…, Installing…, the 
   updInOrder(press, "a kept installer goes to the one question", "if (r.data.installer && r.data.installer.kept) { await updInstallAsk(found); return; }", "if (r.data.installer) return;");
   const ask = fn("async function updInstallAsk(");
   updInOrder(ask, "asked, then installed", 'post("/api/update/repo/install", { version })', "if (!r.data.needs_yes) return;",
-    'prompitConfirm("UPDATE TO " + version, "PROMPIT closes, installs " + version + " and opens again."', '" Your system asks for the administrator password."', '(ends ? "\\n\\nThis ends:\\n" + ends : ""), "UPDATE NOW", true);',
+    'prompitConfirm("UPDATE TO " + version, "PROMPIT closes, installs " + version + " and opens again."', '" Your system asks for the administrator password."', '(ends ? "\\n\\nThis ends:\\n" + ends : ""), "UPDATE NOW", false);',
     "if (!yes) return;", 'updRepoBusy = "install";', 'post("/api/update/repo/install", { version, yes: true })');
-  const close = fn("async function updCloseNow(");
-  assert(close.includes('"CLOSE PROMPIT", true);'), "VALIDITY: Close PROMPIT now asks in red");
   const up = fn("function updPaint(");
   assert(up.includes('lines.push("Updated from " + self.from + " to " + self.to + ".");') && up.includes('bad = true; lines.push("The update to " + self.to + " was not installed.");'), "the two result lines, the failed one red");
   assert(up.includes('const sv = updRepo && (updRepo.saved || updRepo.manual);') && up.includes('"Close PROMPIT, then run " + sv.name + " from " + sv.folder + "."'), "the manual line names where it is");

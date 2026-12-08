@@ -1113,8 +1113,8 @@ async function updAsk(st) {
   if (yes && !r.ok) await prompitAlert("Not taken: " + (r.data.error || "it could not be made ready") + "\n\nNothing was changed.", "NOT AN UPDATE");
 }
 
-/** The desktop app's own update: one question, drawn as Close PROMPIT now asks its own. Refused while a run or a task is
- *  going (the server says which). On yes PROMPIT closes, the installer runs, and PROMPIT opens again. */
+/** The desktop app's own update: one question, in the window Close PROMPIT now asks in, with UPDATE NOW green (VOLKS,
+ *  8 December 2026). Refused while a run or a task is going (the server says which). On yes PROMPIT closes, the installer runs, and PROMPIT opens again. */
 async function updInstallAsk(version) {
   const r = await post("/api/update/repo/install", { version });
   if (!r.ok) { await updRefresh(); await prompitAlert(r.data.error || "PROMPIT was not updated", "NOT CLOSED"); return; }
@@ -1122,7 +1122,7 @@ async function updInstallAsk(version) {
   const ends = (r.data.ends || []).map((x) => "• " + x).join("\n");
   const yes = await prompitConfirm("UPDATE TO " + version, "PROMPIT closes, installs " + version + " and opens again."
     + (r.data.os === "linux" ? " Your system asks for the administrator password." : "")
-    + (ends ? "\n\nThis ends:\n" + ends : ""), "UPDATE NOW", true);
+    + (ends ? "\n\nThis ends:\n" + ends : ""), "UPDATE NOW", false);
   if (!yes) return;
   updRepoBusy = "install";
   updPaint();
