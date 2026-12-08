@@ -66,6 +66,11 @@ export interface ChatMsg {
    *  at the start of its text on that request and every later one (withKeptFigures), as `figures` is. Names and fixed
    *  reasons only, kept only in PEP_UNAPPLIED_SHAPE wherever it is read back, never shown (chatForPage). */
   unapplied?: string;
+  /** Next version ("Pep: Read, search, render and run tests"): the record of what a Pep message's looks showed the model,
+   *  names and counts only (prompit_pep.ts, pepLookedLine). Kept on the message's last reply when it ends, and copied onto
+   *  the next user turn when that turn is first sent, then sent at the start of its text after the not-applied line on
+   *  every later request (withKeptFigures). Kept only in LOOKED_SHAPE wherever it is read back, never shown (chatForPage). */
+  looked?: string;
 }
 
 /** Next version, PEP COMPACT AT: one compaction's record, kept on its note (ChatMsg.compact). */
@@ -132,6 +137,33 @@ export const UNAPPLIED_SHAPE = /^\[PROMPIT: from your last reply, NOT applied: [
 /** The longest such line a turn may keep. */
 export const UNAPPLIED_MAX = 600;
 
+/** Next version: exactly the line pepLookedLine (prompit_pep.ts) writes: one line, PROMPIT's own opening and close, at
+ *  most LOOKED_MAX characters. Anchored at both ends, no g flag. */
+export const LOOKED_SHAPE = /^\[PROMPIT: in your last turn you were shown: [^\r\n]+\. Their text is not kept here: look again if you need it\.\]$/;
+/** The longest such line a turn may keep. */
+export const LOOKED_MAX = 600;
+/** A stored `looked` value, or undefined when it is not one (next version). Data read back from disk. */
+export function cleanLooked(raw: unknown): string | undefined {
+  return typeof raw === "string" && raw.length <= LOOKED_MAX && LOOKED_SHAPE.test(raw) ? raw : undefined;
+}
+/** The looks record a message is sent with, or "" (next version): a user turn's, when it is sound. */
+export function keptLooked(m: ChatMsg): string {
+  return m.role === "user" && typeof m.content === "string" && m.looked !== undefined ? cleanLooked(m.looked) ?? "" : "";
+}
+/** The characters a message's kept looks record adds to what is sent (next version): its length and the two that follow
+ *  it ("\n\n"), or 0. Where a prompt's size is counted, beside keptUnappliedChars. */
+export function keptLookedChars(m: ChatMsg): number {
+  const line = keptLooked(m);
+  return line ? line.length + 2 : 0;
+}
+/** A message with its `looked` kept only when sound, on a user turn or a reply (next version). */
+function withCleanLooked(m: ChatMsg): ChatMsg {
+  if (m.looked === undefined) return m;
+  const looked = m.role === "user" || m.role === "assistant" ? cleanLooked(m.looked) : undefined;
+  const { looked: _drop, ...rest } = m;
+  return looked ? { ...rest, looked } : rest;
+}
+
 /** A stored `unapplied` value, or undefined when it is not one (next version). Data read back from disk. */
 export function cleanUnapplied(raw: unknown): string | undefined {
   return typeof raw === "string" && raw.length <= UNAPPLIED_MAX && UNAPPLIED_SHAPE.test(raw) ? raw : undefined;
@@ -161,8 +193,8 @@ function withCleanUnapplied(m: ChatMsg): ChatMsg {
  *  which are for the model alone. Used wherever a chat's messages leave the server for the page. */
 export function chatForPage(msgs: ChatMsg[]): ChatMsg[] {
   return msgs.map((m) => {
-    if (m.figures === undefined && m.unapplied === undefined) return m;
-    const { figures: _drop, unapplied: _line, ...rest } = m;
+    if (m.figures === undefined && m.unapplied === undefined && m.looked === undefined) return m;
+    const { figures: _drop, unapplied: _line, looked: _looked, ...rest } = m;
     return rest;
   });
 }
@@ -530,6 +562,8 @@ export function loadChat(project: string): ChatMsg[] {
       .map(withCleanFigures)
       // And a turn's not-applied line, likewise (next version, Pep's edits).
       .map(withCleanUnapplied)
+      // And a turn's looks record, likewise (next version, Pep's looks).
+      .map(withCleanLooked)
       // And a note's compaction record, only when sound (next version, PEP COMPACT AT).
       .map(withCleanCompact);
   } catch (e) { return unreadable(redactSecrets(String(e)).slice(0, 160)); }
@@ -542,7 +576,7 @@ export function normalizeTranscript(messages: ChatMsg[], budget = chatBudgetChar
   // once stored it would break every subsequent request in the project.
   // Next version: a turn's budget figures only in the shape PROMPIT writes, only on a user turn (withCleanFigures).
   // Next version, Pep's edits: and its not-applied line likewise (withCleanUnapplied).
-  let msgs = messages.filter((m) => m && typeof m.content === "string" && m.content.trim().length > 0).map(withCleanFigures).map(withCleanUnapplied);
+  let msgs = messages.filter((m) => m && typeof m.content === "string" && m.content.trim().length > 0).map(withCleanFigures).map(withCleanUnapplied).map(withCleanLooked);
   // Two user turns in a row (an aborted run) break strict role alternation.
   const merged: ChatMsg[] = [];
   // v12.75 (review g1 S8): the turn to compare with is the last one the MODEL gets, which a note is not. buildRequest drops
@@ -573,6 +607,8 @@ export function normalizeTranscript(messages: ChatMsg[], budget = chatBudgetChar
         const acts = [...(cleanActs(prev.acts, mine.length) ?? mine.map(() => [])), ...(cleanActs(m.acts, theirs.length) ?? theirs.map(() => []))];
         prev.parts = [...mine, ...theirs.map((p) => p + at)];
         if (acts.some((a) => a.length)) prev.acts = acts; else delete prev.acts;
+        // Next version, Pep's looks: a message's record is on its last reply, so the later reply's stands.
+        if (m.looked !== undefined) prev.looked = m.looked;
       }
       // Next version: two user turns merged keep the later one's figures, or none: the figures always describe the request
       // the merged turn was last sent in, so they are the ones it is sent with again.
@@ -581,6 +617,8 @@ export function normalizeTranscript(messages: ChatMsg[], budget = chatBudgetChar
         // Next version, Pep's edits: the not-applied line is about the reply before the FIRST of them, so the first one's
         // stays; the later one's only when the first had none.
         if (prev.unapplied === undefined && m.unapplied !== undefined) prev.unapplied = m.unapplied;
+        // Next version, Pep's looks: the looks record likewise.
+        if (prev.looked === undefined && m.looked !== undefined) prev.looked = m.looked;
       }
       prev.content += "\n\n" + m.content;
     } else { merged.push({ ...m }); lastTurn = merged.length - 1; }
@@ -620,7 +658,9 @@ export function redactedMessage(m: ChatMsg): ChatMsg {
   const r = redactedContentOf(m);
   const a0 = r.acts ? { ...r, acts: r.acts.map((l) => recleanActOutcomes(l, redactSecrets)) } : r;
   // Next version, Pep's edits: a turn's not-applied line too (it holds only names, but a name can be a secret).
-  const a = a0.unapplied === undefined ? a0 : withCleanUnapplied({ ...a0, unapplied: redactSecrets(a0.unapplied) });
+  const a1 = a0.unapplied === undefined ? a0 : withCleanUnapplied({ ...a0, unapplied: redactSecrets(a0.unapplied) });
+  // Next version, Pep's looks: its looks record too (names only, but a name can be a secret).
+  const a = a1.looked === undefined ? a1 : withCleanLooked({ ...a1, looked: redactSecrets(a1.looked) });
   // Next version, PEP COMPACT AT: a note's summary and file names are redacted again too, on every save.
   if (a.compact === undefined) return a;
   const c = withCleanCompact(a);
@@ -1080,7 +1120,9 @@ export function readSessionRaw(project: string, id: string): SessionFile | null 
       // And a turn's budget figures, as loadChat keeps them (next version).
       .map(withCleanFigures)
       // And its not-applied line (next version, Pep's edits).
-      .map(withCleanUnapplied);
+      .map(withCleanUnapplied)
+      // And its looks record (next version, Pep's looks).
+      .map(withCleanLooked);
     const row = rowFromFile({ ...data, messages }, id);
     if (!row) return null;
     const u = data.usage ?? {};

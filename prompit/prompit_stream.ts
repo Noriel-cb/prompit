@@ -9,7 +9,7 @@ import { type FinishBox, type Usage, type Delta, replyBudget, thinkingBudget, bu
 import { type ThinkMode } from "./prompit_looptypes.ts";
 import { type SamplingPrefs, isEngineProvider, VLLM_PROVIDER } from "./prompit_state.ts";
 import { SAMPLING, slots2Active, dropSlots2, noteReasoningObserved, noteEngineAnswered, llama, llamaPort, VLLM_BUDGET_REFUSED, dropVllmBudget, ENGINE_KIND_NAME, engineKindForProvider, engineUseBegin, engineUseEnd } from "./prompit_engine.ts";
-import { type ChatMsg, CHARS_PER_TOKEN, usageFor, keptFiguresChars, keptUnappliedChars } from "./prompit_chats.ts";
+import { type ChatMsg, CHARS_PER_TOKEN, usageFor, keptFiguresChars, keptUnappliedChars, keptLookedChars } from "./prompit_chats.ts";
 import { thinkCapFor, samplingForMode } from "./prompit_loop.ts";
 import { EngineError, CONNECT_TIMEOUT_LOCAL, CONNECT_TIMEOUT_REMOTE, READ_TIMEOUT } from "./prompit_config.ts";
 import { broadcast } from "./prompit_wire.ts";
@@ -63,7 +63,7 @@ export function requestBudget(
   const images = messages.reduce((n, m) => n + (m.images?.length ?? 0), 0);
   // Next version: kept reasoning (KEEP THINKING) is sent, so it is counted. So are a Pep turn's kept budget figures, with
   // the four characters that go around them (withKeptFigures); a request with none is counted as before.
-  const promptChars = systemContent.length + messages.reduce((n, m) => n + m.content.length + (m.reasoning?.length ?? 0) + keptFiguresChars(m) + keptUnappliedChars(m), 0) + images * IMAGE_PROMPT_TOKENS * CHARS_PER_TOKEN;
+  const promptChars = systemContent.length + messages.reduce((n, m) => n + m.content.length + (m.reasoning?.length ?? 0) + keptFiguresChars(m) + keptUnappliedChars(m) + keptLookedChars(m), 0) + images * IMAGE_PROMPT_TOKENS * CHARS_PER_TOKEN;
   const sized = replyBudget(promptChars, isLocal);
   const budget = capAt > 0 && sized.limitedBy !== "floor" && sized.cap > capAt ? { ...sized, cap: capAt } : sized;
   const replyCap = budget.cap;
