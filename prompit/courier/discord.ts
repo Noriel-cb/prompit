@@ -897,7 +897,8 @@ export async function deliverDiscord(
         // courier's own copy, and PROMPIT left a ticket for exactly this request (images.ts, ruledVideo).
         let ruledVid: { video: FrozenVideo; sha256: string } | null = null;
         if (namesVideo(o)) {
-          const going = work.filter((w) => w.auto && w.ruledVid).length;
+          // Every request this pass that names one counts toward today's limit, approved ones too (they go first).
+          const going = work.filter((w) => namesVideo(w.o)).length;
           ruledVid = p.item.kind === "message" && img ? await ruledVideo(img.dir, conn.discord.videos === true, route.project, e.name, bytes, o, DISCORD_VIDEO_MAX_BYTES, "Discord", (day.videos ?? 0) + going) : null;
           if (!ruledVid) continue;
         }
@@ -912,7 +913,8 @@ export async function deliverDiscord(
         // and PROMPIT left a ticket for exactly this request (images.ts, ruledFile). Never the words alone.
         let ruledDoc: { file: FrozenDoc; sha256: string } | null = null;
         if (namesFile(o)) {
-          const going = work.filter((w) => w.auto && w.ruledDoc).length;
+          // Every request this pass that names one counts toward today's limit, approved ones too (they go first).
+          const going = work.filter((w) => namesFile(w.o)).length;
           ruledDoc = p.item.kind === "message" && img ? await ruledFile(img.dir, conn.discord.files === true, route.project, e.name, bytes, o, FILE_CAP_BYTES.discord, "Discord", (day.files ?? 0) + going) : null;
           if (!ruledDoc) continue;
         }

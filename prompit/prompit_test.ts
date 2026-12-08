@@ -67651,10 +67651,12 @@ Deno.test("hall v12.85: /video takes every line after it, goes to the Prop here 
     try {
       mutateState((m) => { names.forEach((n, i) => { m.projects[n] = roots[i]; }); });
       const members = [{ project: chatKey(names[0]), address: "pip" }, { project: chatKey(names[1]), address: "rex" }];
-      const conn = (videos: boolean) => mutateState((m) => {
+      // Re-aimed (8 December 2026): Telegram's approval is ticked (auto_send false) unless `auto` says otherwise, since a
+      // video now goes the way its reply goes; the approval-off answer is the case after r1.
+      const conn = (videos: boolean, auto = false) => mutateState((m) => {
         m.engine_profiles = sanitizeProfiles([{ name: "fast", engine: { model: "small.gguf" } }]);
         m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
-          telegram: { enabled: true, allow_ids: [ME1250], may_command: [ME1250], members, project: chatKey(names[1]), daily_cap: 5, auto_send: true, ...(videos ? { videos: true } : {}) } })!;
+          telegram: { enabled: true, allow_ids: [ME1250], may_command: [ME1250], members, project: chatKey(names[1]), daily_cap: 5, auto_send: auto, ...(videos ? { videos: true } : {}) } })!;
       });
       conn(true);
       const read = { mode: "telegram", project: chatKey(names[1]), members } as unknown as Cmd[1];
@@ -67668,7 +67670,13 @@ Deno.test("hall v12.85: /video takes every line after it, goes to the Prop here 
       const cmd = (arg: string, member = members[1], named = false) => ({ kind: "command", member, verb: "video", arg, named }) as unknown as Cmd[0];
       const r1 = HALL1285.runHallCommand(cmd("waves\nat dawn"), read, deps, from);
       assert(/^@pip makes the video as task #10\. A video takes many minutes; it comes back here once it is approved in PROMPIT's OUTBOX\.$/.test(r1.answer.replace(/^\*\*PROMPIT:\*\* /, "")) && r1.changed === "@pip queued a video (task #10)" && r1.to === members[0], JSON.stringify(r1));
-      assertEquals(stA.queue, [{ id: 10, goal: "waves\nat dawn", src: "video", at: stA.queue[0]?.at, profile: "Videos", reply: from }], "its words, Videos, and where it goes back: never by the operator's rule, though Telegram's auto_send is on");
+      assertEquals(stA.queue, [{ id: 10, goal: "waves\nat dawn", src: "video", at: stA.queue[0]?.at, profile: "Videos", reply: from }], "its words, Videos, and where it goes back");
+      // 8 December 2026: with Telegram's approval switched off, the answer says it comes back when done, as /image's does.
+      conn(true, true);
+      const r2 = HALL1285.runHallCommand(cmd("rain"), read, deps, from);
+      assert(/^@pip makes the video as task #11, after 1 task ahead of it\. A video takes many minutes; it comes back here when it is done\.$/.test(r2.answer.replace(/^\*\*PROMPIT:\*\* /, "")) && r2.changed === "@pip queued a video (task #11)", JSON.stringify(r2));
+      stA.queue.pop();
+      conn(true);
       const total = () => stA.queue.length + stB.queue.length;
       const base = total();
       const refused = (r: ReturnType<typeof HALL1285.runHallCommand>, re: RegExp, why: string) => {

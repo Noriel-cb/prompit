@@ -2566,7 +2566,7 @@ function depConnEditor(d, mk, act) {
 
     // v12.53: images, off until ticked. In only where the bot reads a channel into a Prop (a Prop channel or a hall).
     right.appendChild(depImagesField(field, mk, draft, "Discord", "images", refresh, " In Discord, incoming images work only in Prop channels and halls (never support channels). Enabling this allows the courier to fetch attachments from cdn.discordapp.com and requires a courier restart."));
-    // v12.85: one video out with a message, off until ticked; each waits for approval.
+    // v12.85: one video out with a message, off until ticked; each goes the way its reply goes (8 December 2026).
     right.appendChild(depVideosField(field, mk, draft, "Discord", "videos", refresh, " In Discord: up to 20 MB per video (Discord's file size limit). It is sent to the chosen destination alongside the message text."));
     // Files out: one text file or locked page, off until ticked. Label only, no sentence under it.
     right.appendChild(depFilesField(field, mk, draft, "Discord", "files", refresh));
@@ -3264,7 +3264,7 @@ function depTgEditor(d, mk, act) {
 
     // v12.53: images, off until ticked.
     right.appendChild(depImagesField(field, mk, draft, "Telegram", "tg-images", refresh, ""));
-    // v12.85: one video out with a reply, off until ticked; each waits for approval.
+    // v12.85: one video out with a reply, off until ticked; each goes the way its reply goes (8 December 2026).
     right.appendChild(depVideosField(field, mk, draft, "Telegram", "tg-videos", refresh, " In Telegram: up to 50 MB per video, and the message text is sent as its caption (950 characters maximum)."));
     // Files out: one text file or locked page, off until ticked. Label only, no sentence under it.
     right.appendChild(depFilesField(field, mk, draft, "Telegram", "tg-files", refresh));
@@ -4389,7 +4389,7 @@ function depEmEditor(d, mk, act) {
 
     // v12.53: images, off until ticked. Only your own mail's, and only to your own addresses.
     right.appendChild(depImagesField(field, mk, draft, "Email", "em-images", refresh, " For email, only images in your own verified emails are accepted (never support emails), and Props can only send images back to your own addresses. Emails with total images over about 3.5 MB are skipped."));
-    // v12.85: one video out with an email to you, off until ticked; each waits for approval.
+    // v12.85: one video out with an email to you, off until ticked; each goes the way its reply goes (8 December 2026).
     right.appendChild(depVideosField(field, mk, draft, "Email", "em-videos", refresh, " For email: up to 18 MB per video so the full email stays under the 25 MB limit used by most providers, and only sent to your own addresses."));
     // Files out: one text file or locked page, off until ticked. Label only, no sentence under it.
     right.appendChild(depFilesField(field, mk, draft, "Email", "em-files", refresh));

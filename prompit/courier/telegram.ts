@@ -614,7 +614,8 @@ export async function telegramPass(
           // left a ticket for exactly this request (images.ts, ruledVideo): then it goes with the video PROMPIT froze.
           let ruledVid: { video: FrozenVideo; sha256: string } | null = null;
           if (namesVideo(o)) {
-            const going = work.filter((w) => w.auto && w.ruledVid).length;
+            // Every request this pass that names one counts toward today's limit, approved ones too (they go first).
+            const going = work.filter((w) => namesVideo(w.o)).length;
             ruledVid = await ruledVideo(dir, settings.videos === true, project, e.name, bytes, o, TELEGRAM_VIDEO_MAX_BYTES, "Telegram", (st.videos ?? 0) + going);
             if (!ruledVid) continue;
           }
@@ -626,7 +627,8 @@ export async function telegramPass(
           // exactly this request (images.ts, ruledFile). Never the words alone.
           let ruledDoc: { file: FrozenDoc; sha256: string } | null = null;
           if (namesFile(o)) {
-            const going = work.filter((w) => w.auto && w.ruledDoc).length;
+            // Every request this pass that names one counts toward today's limit, approved ones too (they go first).
+            const going = work.filter((w) => namesFile(w.o)).length;
             ruledDoc = await ruledFile(dir, settings.files === true, project, e.name, bytes, o, FILE_CAP_BYTES.telegram, "Telegram", (st.files ?? 0) + going);
             if (!ruledDoc) continue;
           }

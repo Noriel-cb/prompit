@@ -1330,7 +1330,8 @@ export async function emailPass(
         // a ticket for exactly this request (images.ts, ruledVideo): then it goes with the video PROMPIT froze.
         let ruledVid: { video: FrozenVideo; sha256: string } | null = null;
         if (namesVideo(o)) {
-          const goingVids = work.filter((w) => w.auto && w.ruledVid).length;
+          // Every request this pass that names one counts toward today's limit, approved ones too (they go first).
+          const goingVids = work.filter((w) => namesVideo(w.o)).length;
           ruledVid = await ruledVideo(dir, settings.videos === true, m.project, name, bytes, o, EMAIL_VIDEO_MAX_BYTES, "Email", (st.videos ?? 0) + goingVids);
           if (!ruledVid) continue;
         }
@@ -1342,7 +1343,8 @@ export async function emailPass(
         // exactly this request (images.ts, ruledFile). Never the words alone.
         let ruledDoc: { file: FrozenDoc; sha256: string } | null = null;
         if (namesFile(o)) {
-          const goingDocs = work.filter((w) => w.auto && w.ruledDoc).length;
+          // Every request this pass that names one counts toward today's limit, approved ones too (they go first).
+          const goingDocs = work.filter((w) => namesFile(w.o)).length;
           ruledDoc = await ruledFile(dir, settings.files === true, m.project, name, bytes, o, FILE_CAP_BYTES.email, "Email", (st.files ?? 0) + goingDocs);
           if (!ruledDoc) continue;
         }

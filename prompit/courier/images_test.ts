@@ -1955,6 +1955,64 @@ async function docTicket(dir: string, project: string, name: string, raw: string
 }
 const PLAN = te.encode("# The plan\n\nStep one, then step two.\n");
 
+Deno.test("telegram (hub review, 8 December 2026): an approved video or file goes first and counts, so one by rule in the same pass never takes today's ten past ten", async () => {
+  const dir = tmp(); const outbox = dir + "pip/outbox";
+  try {
+    // Today's state as a pass with nothing to send leaves it.
+    const st0 = (await telegramPass(dir, tgSettings(dir, {}), TG, undefined, TNOW, tg([]).call, all, { upload: tgUploads().upload })).state;
+    Deno.mkdirSync(outbox + "/approved", { recursive: true });
+    const clip = webm(7000), vsha = await frozenClip(dir, clip);
+    const dsha = await frozenDoc(dir, PLAN, "md");
+    // Approved, one each: sent first in the pass.
+    Deno.writeTextFileSync(`${outbox}/approved/a-vid.json`, tgApproved({ text: "approved video", video_sha256: vsha }));
+    Deno.writeTextFileSync(`${outbox}/approved/a-doc.json`, tgApproved({ text: "approved file", file: "plan.md", file_sha256: dsha, file_ext: "md", file_bytes: PLAN.length }));
+    // By rule, one each, each with PROMPIT's ticket.
+    const vraw = te.encode(JSON.stringify({ kind: "telegram", text: "ruled video", video: "clips/walk.webm" }));
+    Deno.writeFileSync(`${outbox}/r-vid.json`, vraw);
+    await vidTicket(dir, "pip", "r-vid.json", vraw, vsha, clip.length);
+    const draw = JSON.stringify({ kind: "telegram", text: "ruled file", file: "plan.md" });
+    Deno.writeTextFileSync(`${outbox}/r-doc.json`, draw);
+    await docTicket(dir, "pip", "r-doc.json", draw, dsha, "md", PLAN.length);
+    const on = tgSettings(dir, { videos: true, files: true, auto_send: true });
+    // Nine of each already today: the approved ones take the tenth; the ruled ones wait.
+    const t1 = tg([]), u1 = tgUploads();
+    const r1 = await telegramPass(dir, on, TG, { ...st0, videos: VIDEOS_PER_DAY - 1, files: FILES_PER_DAY - 1 }, TNOW, t1.call, all, { upload: u1.upload });
+    assertEquals(u1.calls.map((c) => c.form.get("caption")).sort(), ["@pip: approved file", "@pip: approved video"], "only the approved two went");
+    assertEquals([r1.state.videos, r1.state.files], [VIDEOS_PER_DAY, FILES_PER_DAY], "never past ten");
+    assert(exists(`${outbox}/r-vid.json`) && exists(`${outbox}/r-doc.json`), "the ones by rule wait in OUTBOX");
+    // VALIDITY: with room for both, the ruled ones go in the same kind of pass.
+    Deno.writeTextFileSync(`${outbox}/approved/b-vid.json`, tgApproved({ text: "approved video 2", video_sha256: vsha }));
+    Deno.writeTextFileSync(`${outbox}/approved/b-doc.json`, tgApproved({ text: "approved file 2", file: "plan.md", file_sha256: dsha, file_ext: "md", file_bytes: PLAN.length }));
+    const t2 = tg([]), u2 = tgUploads();
+    const r2 = await telegramPass(dir, on, TG, { ...st0, videos: VIDEOS_PER_DAY - 2, files: FILES_PER_DAY - 2 }, TNOW, t2.call, all, { upload: u2.upload });
+    assertEquals(u2.calls.length, 4, "two of each: room for both");
+    assertEquals([r2.state.videos, r2.state.files], [VIDEOS_PER_DAY, FILES_PER_DAY]);
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("hub review (8 December 2026): Discord, Telegram and Email each count every request of the pass that names a video or a file, approved ones too, before one by rule may go", () => {
+  for (const f of ["discord.ts", "telegram.ts", "email.ts"]) {
+    const src = Deno.readTextFileSync(new URL("./" + f, import.meta.url));
+    assertEquals([src.split("work.filter((w) => namesVideo(w.o)).length").length - 1, src.split("work.filter((w) => namesFile(w.o)).length").length - 1], [1, 1], f);
+    assert(!/w\.auto && w\.ruled(Vid|Doc)\)\.length/.test(src), f + ": never only those by rule");
+  }
+});
+
+Deno.test("hub review (8 December 2026): the phone's words for Images, Videos, the video and recording tools and approval off say a picture or video goes the way its reply goes", () => {
+  const courier = Deno.readTextFileSync(new URL("./courier.ts", import.meta.url));
+  const table = courier.slice(courier.indexOf("const KIND_WORDS: Record<string, KindWords> = {"), courier.indexOf("export function kindLabel("));
+  const line = (k: string) => table.split("\n").find((l) => l.includes(`"${k}": {`)) ?? "";
+  assert(table.length > 1000 && line("files-on").includes("It goes the way the reply goes"), "VALIDITY: the table and its Files line were found");
+  for (const [k, one] of [["images-on", "picture"], ["videos-on", "video"]]) {
+    assert(line(k).includes(`It goes the way the reply goes: where replies wait for your approval, so does the ${one}; where they go without it, so does the ${one}.`), k + ": " + line(k));
+  }
+  for (const k of ["video-tool", "record-tool"]) assert(line(k).includes("sent only with a Prop's reply, and goes the way that reply goes."), k + ": " + line(k));
+  assert(line("approval-off").includes("Pictures, videos and files a reply carries, where you switched them on, go the same way"), line("approval-off"));
+  for (const gone of ["unless you switch that off as well", "nothing sends a video without it", "no video is sent anywhere without your approval", "let a reply's picture"]) {
+    assert(!table.toLowerCase().includes(gone.toLowerCase()), "gone: " + gone);
+  }
+});
+
 Deno.test("files: the courier sends a file only as PROMPIT froze it: by its hash, a plain file of real text, within what the connector takes and today's ten; by rule only with PROMPIT's ticket for exactly that request", async () => {
   // Re-aimed (Part C): a folder's zip.
   assertEquals([FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, [...DOC_EXTS]], [10, "outbox-files", "by-rule", ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx"]]);   // Re-aimed (Part D, then Word and PowerPoint files): a speech file

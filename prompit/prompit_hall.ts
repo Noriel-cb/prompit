@@ -405,8 +405,8 @@ export function runHallCommand(p: Extract<HallParse, { kind: "command" }>, read:
 }
 
 /** v12.85 (review, 31 October 2026): what /image and /video differ by. Everything else is one function (makeCommand), so a
- *  fix to one is a fix to both. `goes` is when its answer says it comes back: a picture by the operator's rule for images
- *  when that sends it, a video only ever once approved. */
+ *  fix to one is a fix to both. `goes` is when its answer says it comes back: a picture or a video (8 December 2026) by
+ *  the operator's rule for its connector when that sends it, otherwise once approved. */
 interface MakeCommandKind {
   kind: "image" | "video";
   /** "pictures", "videos": what a Prop here makes. */
@@ -442,12 +442,13 @@ const IMAGE_COMMAND: MakeCommandKind = {
 };
 
 /** v12.85: /video <description>, as /image: a task for the Prop here on Videos, its video sent back to this chat as a
- *  request in that Prop's outbox/ (videoTaskReply). A video ALWAYS waits for the operator's approval in OUTBOX: no rule
- *  sends one. Refused as /image is, its connector's Videos switch among the reasons. */
+ *  request in that Prop's outbox/ (videoTaskReply). It goes the way its reply goes (8 December 2026): by the operator's
+ *  rule where that sends it, otherwise once approved in OUTBOX. Refused as /image is, its connector's Videos switch among
+ *  the reasons. */
 const VIDEO_COMMAND: MakeCommandKind = {
   kind: "video", plural: "videos", one: "video", none: "No video", profile: VIDEOS, example: "waves on a beach at dawn",
   setUp: "once the video model is set up under VDO in the engine settings", promptRefusal: videoPromptRefusal, setupProblem: videoSetupProblem,
-  probe: { video: "videos/x.webm" }, comesBack: () => "A video takes many minutes; it comes back here once it is approved in PROMPIT's OUTBOX.",
+  probe: { video: "videos/x.webm" }, comesBack: (goes) => `A video takes many minutes; it comes back here ${goes ? "when it is done" : "once it is approved in PROMPIT's OUTBOX"}.`,
 };
 
 function makeCommand(k: MakeCommandKind, p: Extract<HallParse, { kind: "command" }>, members: HallMember[], row: (m: HallMember) => { name: string | null; st: PropState | undefined }, deps: HallDeps, from?: TaskReply): { answer: string; changed: string | null; to?: HallMember } {
