@@ -1037,9 +1037,65 @@ export function parsePatchTarget(raw: string): { rel: string; from: number; to: 
 // a tag after blank lines still opens a line of its own, and that line is the match.
 export const FOREIGN_TOOL_RE = new RegExp("^[^\\S\\r\\n" + String.fromCharCode(0x2028, 0x2029) + "]*<\\/?(?:tool_call|function[=_>]|\\|tool[_▁]?call\\|)", "im");
 
+/** Next version: the tool-call TOKENS of a chat template with a bar in them (Gemma 4 writes `<|tool_call>call:render` and
+ *  closes with `<tool_call|>`). They are special tokens, never prose, so they count anywhere on a line: a one-line call
+ *  glued after a sentence was missed by the line-start rule above, and the message ended with nothing said. */
+export const FOREIGN_TOOL_TOKEN_RE = /<\|tool[_▁]?call\|?>|<tool[_▁]?call\|>/i;
+
 export function usedForeignToolSyntax(text: string): boolean {
   const outsideFences = text.replace(/```[\s\S]*?(?:```|$)/g, "");
-  return FOREIGN_TOOL_RE.test(outsideFences);
+  return FOREIGN_TOOL_RE.test(outsideFences) || FOREIGN_TOOL_TOKEN_RE.test(outsideFences);
+}
+
+/** Next version (Windows check, 8 December 2026): the LOOKS a reply asked for in a chat template's own tool-call tokens,
+ *  as the fenced blocks they stand for. Gemma 4 12B wrote `<|tool_call>call:render` ... `<tool_call|>` in five of nine
+ *  messages when no tool list was sent, in three shapes: the paths on the lines under the name, `call:list{path:"."}`, and
+ *  `call:render:index.html`. Only the six look verbs are read (list, read, outline, search, sandbox, render): they change
+ *  nothing, and each runs through the same look, fences and walls as a block the model had fenced itself. A call by any
+ *  other name, one never closed, and one with nothing usable in it are counted in `unmapped` and run nothing. Calls inside
+ *  a fenced block are text (a file may hold them). The same block twice is given once; at most 8 blocks. PURE. */
+export function nativeLookCallsToText(rawText: string): { text: string; n: number; unmapped: number } {
+  const outside = rawText.replace(/```[\s\S]*?(?:```|$)/g, "");
+  const re = /<\|tool[_▁]?call\|?>\s*call:([A-Za-z_]+)([\s\S]*?)<tool[_▁]?call\|>/g;
+  const blocks: string[] = [];
+  let unmapped = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(outside)) !== null) {
+    const verb = m[1].toLowerCase();
+    if (!/^(?:read|outline|list|search|sandbox|render)$/.test(verb)) { unmapped++; continue; }
+    const rest = m[2].trim();
+    let values: string[];
+    if (rest.startsWith("{")) {
+      values = [];
+      const q = /(?:<\|"\|>|")([^"\n<]*)(?:<\|"\|>|")/g;
+      let v: RegExpExecArray | null;
+      while ((v = q.exec(rest)) !== null) values.push(v[1]);
+    } else if (rest.startsWith(":")) {
+      values = [rest.slice(1).split("{")[0]];
+    } else {
+      values = rest.split("\n");
+    }
+    values = values.map((v) => v.trim()).filter(Boolean);
+    if (!values.length && verb === "list") values = ["."];
+    if (verb === "search" || verb === "render" || verb === "sandbox") values = values.slice(0, 1);
+    if (!values.length || values.some((v) => v.length > 300 || /[`\r\n<>{}]/.test(v))) { unmapped++; continue; }
+    const block = "```" + verb + "\n" + values.join("\n") + "\n```";
+    if (!blocks.includes(block) && blocks.length < 8) blocks.push(block);
+  }
+  return { text: blocks.join("\n"), n: blocks.length, unmapped };
+}
+
+/** Next version: the look verbs whose fence opens in the MIDDLE of a line, after other words ("...I will render it.```render").
+ *  A verb fence counts only when it opens its own line (v11.71), so these run nothing; this names them, so the reply can
+ *  be told. Scanned on the masked text, as every verb is: a file the model writes may hold such a line. Each verb once,
+ *  in the order met. PURE. */
+export function gluedLookFences(rawText: string): string[] {
+  const text = extractFileFences(rawText).masked;
+  const re = /^[^\n]*[^`\s][ \t]*```(read|outline|list|search|sandbox|render)[ \t]*$/gim;
+  const out: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text)) !== null) { const v = m[1].toLowerCase(); if (!out.includes(v)) out.push(v); }
+  return out;
 }
 
 export const FOREIGN_TOOL_NOTE =

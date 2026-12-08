@@ -5726,8 +5726,8 @@ reply may now:
 - **patch** a file by quoting the lines to replace (` ```patch:src/app.js ` with `<<<<`, the
   lines as the file has them, `====`, the new lines, `>>>>`). The quoted lines must be found
   exactly once (or once with their indentation corrected); otherwise nothing changes. A patch
-  with a line range (`patch:src/app.js:12-14`) is refused in Pep: a range needs a read, and Pep
-  has none. The file is read through the reader, after your read fences: a file your rules fence
+  with a line range (`patch:src/app.js:12-14`) is refused in Pep, even now that Pep can read.
+  The file is read through the reader, after your read fences: a file your rules fence
   from reading cannot be patched.
 - **move**, **copy** and **delete** one file each, as in Pump: onto an existing file a move or
   copy is refused unless written `move replace` or `copy replace`. In the PROMPIT Chats folder a
@@ -5747,6 +5747,32 @@ once).]`), never the words of a rule or a file. When the library shelf holds som
 told its names in one sentence, as Pump is. In a folder whose path holds a comma, whole files are
 written as before, by PROMPIT itself, with a NOTICE saying why, and patches, moves, copies and
 deletes are refused.
+
+**Next version: Pep looks before it answers (local engines only).** With a local engine
+(llama.cpp, Pro-Strata or vLLM), a Pep reply may also hold the loop's six looks: `list`, `read`,
+`outline`, `search`, `sandbox` and `render`. Such a reply is a **step**: its files and edits are
+written first, as above, then its looks run through the same code and the same walls as a Pump
+step's (your read fences, the credentials files, links and hard links, the sandbox), and the
+results go back to the model as one PROMPIT turn. The model then replies again. A reply with no
+look ends the message. **At most 8 steps a message**: looks in the reply after the 8th are not
+run, their cards say so, and a NOTICE tells you once. Each look gets its card. STOP ends the
+message at once; what earlier steps wrote stays written (the rollback point covers it in a
+project). If the message's own replies and results no longer fit the context, it ends with a
+NOTICE and nothing is cut out of the middle. The results are not saved: your next message tells
+the model, in one line, what it was shown, by name and count only (`[PROMPIT: in your last turn
+you were shown: read src/app.js 1-80; search "score" (3 hits). ...]`). A look that reaches what
+your rules fence is counted as in a Pump run: three in one message, or one canary, stop the
+message and place `.prompit_halt`, which holds the project's Props until you remove it. Your own
+writes refused by the rules are told, never counted. In the PROMPIT Chats folder every look sees
+that chat's own subfolder only: the home's `PROMPIT.md` judges each path, a `PROMPIT.md` inside a
+chat's folder is never rules, and a render's page cannot load another chat's files (a halt file
+lands in the chat's subfolder there). The sandbox's self-test runs at the first look of a
+message, the render's at its first render. Some models (Gemma 4) ask for a look in their own
+tool-call tokens instead of a fenced block: PROMPIT reads such a call for one of the six looks
+as the block it stands for and adds that block under the reply, so you see what ran. A call
+that is not a look (a write, a delete) is never run from those tokens, and a look block that
+opens in the middle of a line is not read either: the model is told why and gets one more
+turn, and where no step is left you are told with a NOTICE.
 
 **In the PROMPIT Chats folder, paths are relative to that chat's own subfolder** (§5), and
 a path that tries to climb out of it is refused with the same message an escape from a

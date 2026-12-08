@@ -5,7 +5,7 @@
 // from prompit_server.ts: the layering only points DOWN, so module init can
 // never meet a binding in its temporal dead zone.
 
-import { type ChatMsg, CHARS_PER_TOKEN, keptFigures, keptUnapplied } from "./prompit_chats.ts";
+import { type ChatMsg, CHARS_PER_TOKEN, keptFigures, keptUnapplied, keptLooked } from "./prompit_chats.ts";
 import { MAX_TOKENS, EngineError, MAX_LOCAL_REPLY_TOKENS, HIGH_THINK_SHARE, HIGH_THINK_TOKENS, LOOP_MAX_REVIEW_ROUNDS, CRITICAL_PASSES_DEFAULT } from "./prompit_config.ts";
 import { type SamplingPrefs, type ReasoningEffort, isReasoningEffort, roundTo1024, state, isEngineProvider, VLLM_PROVIDER, chatKey } from "./prompit_state.ts";
 import { rememberSecret, redactSecrets } from "./prompit_secrets.ts";
@@ -160,14 +160,16 @@ export function withBudgetNote(messages: ChatMsg[], note: string): ChatMsg[] {
  *  the turn the first time, so they are sent with it again, and the request starts as the one before it did. A turn
  *  without them, and every request with none (Pump's, a Prop's), goes out exactly as before. PURE. */
 export function withKeptFigures(messages: ChatMsg[]): ChatMsg[] {
-  if (!messages.some((m) => keptFigures(m) || keptUnapplied(m))) return messages;
+  if (!messages.some((m) => keptFigures(m) || keptUnapplied(m) || keptLooked(m))) return messages;
   return messages.map((m) => {
     const fig = keptFigures(m);
     // Next version, Pep's edits: a turn's kept not-applied line (ChatMsg.unapplied) at the START of its text, the same way
     // every time, for the same reason.
     const line = keptUnapplied(m);
-    if (!fig && !line) return m;
-    return { ...m, content: `${line ? line + "\n\n" : ""}${m.content}${fig ? `\n\n[${fig}]` : ""}` };
+    // Next version, Pep's looks: its looks record after it, each in its own brackets.
+    const looked = keptLooked(m);
+    if (!fig && !line && !looked) return m;
+    return { ...m, content: `${line ? line + "\n\n" : ""}${looked ? looked + "\n\n" : ""}${m.content}${fig ? `\n\n[${fig}]` : ""}` };
   });
 }
 

@@ -8,7 +8,7 @@
 import { IS_WIN, isFile, joinPath, statSafe, isFilesystemRoot, normAbs, baseName, readTextCapped } from "./prompit_core.ts";
 import { systemRoot, lowTmpDir, loadPty, spawnScoped, RENDER_DIR, renderCapUnavailable } from "./prompit_sandbox.ts";
 import { type EnforceRules, canaryRefusal, denyReadRefusal, parseEnforce, readPrompit, projectRulesPath } from "./prompit_rules.ts";
-import { sensitiveReadReason, safeTarget, isInsideRoot, unsandboxableReason, canonicalRel, isRulesFile, RULES_RAW_REFUSAL, linkedRel } from "./prompit_paths.ts";
+import { sensitiveReadReason, safeTarget, isInsideRoot, unsandboxableReason, canonicalRel, isRulesFile, RULES_RAW_REFUSAL, linkedRel, realPathInsideRoot } from "./prompit_paths.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 import { PORT, APP_ORIGINS, PREVIEW_PORT_BASE, SCRIPT_DIR, PREVIEW_PORT_COUNT, HOST, SANDBOX_JOB_MEMORY_BYTES, RENDER_SCOPE_TASKS } from "./prompit_config.ts";
 import { projectRoot, appendAlert, state } from "./prompit_state.ts";
@@ -206,6 +206,24 @@ export interface RenderLive {
   /** An ENCODE marker (next version, "Pump: Record a page as a video"): this marker loads PROMPIT's encode page, that
    *  recording's frames and sound, and hands back one result (previewListener). It reaches no project file. */
   encode?: EncodeJob;
+  /** A render confined to one folder of the project (next version, "Pep: Read, search, render and run tests"): a PROMPIT
+   *  Chats page, whose project is the chats home. Every request outside this folder, by its spelled path or where a link
+   *  inside the project really leads, is a miss recorded in `refused` (scopeMiss). Absent for every other render. */
+  scope?: string;
+}
+
+/** Whether `rel` (as served, inside `root`) falls outside the render's `scope` folder, by its spelled path or where it
+ *  really is: one rule for the page, its frames, scripts, styles and fetches (next version). A path that does not resolve
+ *  inside the project is outside. */
+export function scopeMiss(root: string, scope: string, rel: string): boolean {
+  const at = safeTarget(root, scope);
+  const abs = safeTarget(root, rel);
+  if (!at || !abs) return true;
+  if (!isInsideRoot(at, abs) || !realPathInsideRoot(at, abs)) return true;
+  const real = linkedRel(root, rel);
+  if (real === null) return false;
+  const realAbs = safeTarget(root, real);
+  return !realAbs || !isInsideRoot(at, realAbs);
 }
 
 /** One encode run (next version, "Pump: Record a page as a video"), as prompit_pagevideo.ts hands it to the preview
@@ -555,14 +573,22 @@ export async function renderPageAt(
     /** One frame of a GIF recording (next version): this window, this much page time, the seeded shim, and the screenshot
      *  copied to `out` (a file beside PROMPIT, never in the project) instead of the render folder. No small window and no
      *  render from disk. Every wall is the same. */
-    frame?: { at: number; out: string; w: number; h: number } } = {},
+    frame?: { at: number; out: string; w: number; h: number };
+    /** Next version: the folder of the project this render is confined to (RenderLive.scope); `rel` is then the page's path
+     *  inside it, the page's address and every fence are built under it, and its PNG lands in that folder. */
+    scope?: string } = {},
 ): Promise<RenderResult> {
   const browser = renderBrowserPath();
   if (!browser) return { ok: false, error: "no Chrome on this machine" };
   if (!/\.html?$/i.test(rel)) return { ok: false, error: `${rel} is not an .html page` };
-  const fence = renderFenceRefusal(enforce, rel, root);
+  // Next version: a confined render's page is judged and served by its path from the project root, under its folder.
+  const scoped = opts.scope !== undefined;
+  const pageRel = scoped ? `${opts.scope}/${rel}` : rel;
+  const fence = renderFenceRefusal(enforce, pageRel, root);
   if (fence) { boundary?.("render", `${rel}: ${fence.why}`, fence.kind === "canary"); return { ok: false, error: fence.why }; }
-  const abs = safeTarget(root, rel);
+  // After the fences, as every request of the page is judged: a page outside its folder is not one of this chat's files.
+  if (scoped && scopeMiss(root, opts.scope!, pageRel)) return { ok: false, error: `${rel} is not a file in the project` };
+  const abs = safeTarget(root, pageRel);
   if (!abs || !isFile(abs)) return { ok: false, error: `${rel} is not a file in the project` };
   const port = ensurePreviewServer(project);
   if (port === null) return { ok: false, error: "no preview port is free for the render" };
@@ -587,9 +613,9 @@ export async function renderPageAt(
   }
   const scratch = joinPath(base, `render-${nonce}`);
   try { Deno.mkdirSync(scratch, { recursive: true }); } catch (e) { return { ok: false, error: `no scratch for the render: ${(e as Error).message}` }; }
-  const live: RenderLive = { project, nonce, enforce, refused: [], canary: [], ...(opts.frame ? { seeded: true as const } : {}) };
+  const live: RenderLive = { project, nonce, enforce, refused: [], canary: [], ...(opts.frame ? { seeded: true as const } : {}), ...(scoped ? { scope: opts.scope } : {}) };
   renderNonces.set(nonce, live);
-  const url = `http://127.0.0.1:${port}/preview/${encodeURIComponent(project)}/${rel.split("/").map(encodeURIComponent).join("/")}`;
+  const url = `http://127.0.0.1:${port}/preview/${encodeURIComponent(project)}/${pageRel.split("/").map(encodeURIComponent).join("/")}`;
   const stem = rel.replace(/\.html?$/i, "").replace(/[\\/]+/g, "-").replace(/[^A-Za-z0-9._-]/g, "_");
   const t0 = Date.now();
   let diskNonce: string | null = null;
@@ -612,9 +638,11 @@ export async function renderPageAt(
         catch (e) { pngNote = `the frame could not be kept (${(e as Error).name})`; }
       } else {
         const relPng = `${RENDER_DIR}/${stem}${suffix}.png`;
-        const dest = safeTarget(root, relPng);
-        if (dest) {
-          try { Deno.mkdirSync(joinPath(root, RENDER_DIR), { recursive: true }); Deno.copyFileSync(shot, dest); png = relPng; }
+        // Next version: a confined render's PNG lands in its folder, and is named from there.
+        const pngRoot = scoped ? safeTarget(root, opts.scope!) : root;
+        const dest = pngRoot ? safeTarget(pngRoot, relPng) : null;
+        if (dest && pngRoot) {
+          try { Deno.mkdirSync(joinPath(pngRoot, RENDER_DIR), { recursive: true }); Deno.copyFileSync(shot, dest); png = relPng; }
           catch (e) { pngNote = `the PNG could not be kept: ${(e as Error).message}`; }
         }
       }
@@ -991,6 +1019,9 @@ export function serveProjectPreview(boundProject: string, pathname: string, isHe
   if (fenced) {
     const f = renderFenceRefusal(fenced.enforce, judged, root);
     if (f) { (f.kind === "canary" ? fenced.canary : fenced.refused).push(judged); return miss(); }
+    // Next version: a confined render's request outside its folder, after the fences (a canary still trips) and before the
+    // file is opened.
+    if (fenced.scope !== undefined && scopeMiss(root, fenced.scope, rel)) { fenced.refused.push(judged); return miss(); }
   } else {
     const f = renderFenceRefusal(previewEnforce(root), judged, root);
     if (f) { notePreviewRefusal(projName, judged, f); return miss(); }

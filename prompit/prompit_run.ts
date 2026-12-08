@@ -16,13 +16,13 @@ import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedP
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
 import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
 import { claimProjectRun, ownsProjectRun, releaseProjectRun, runningProjects, projectRunHeld, projectRuns, readyHeld } from "./prompit_runs.ts";
-import { chatGeneration, type ChatMsg, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures, chatForPage } from "./prompit_chats.ts";
+import { chatGeneration, type ChatMsg, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures, chatForPage, cleanLooked } from "./prompit_chats.ts";
 import { readPrompit, rulesBlockForModel, modelViewOf, scriptFenceFor, rulesCopyRefusal, parseEnforce, parseDoneChecks, parseTestScript, hasPrompitSection, canaryRefusal, denyWriteRefusal, persistenceRefusal, enforceRefusal, denyReadRefusal, denyReadChangeRefusal, FencedMoves, evaluateDone, projectRulesPath, type EnforceRules, unrunTestsIn, testsRunIn } from "./prompit_rules.ts";
-import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, protocolPepShelf } from "./prompit_protocol.ts";
+import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, protocolPepShelf, PROTOCOL_PEP_LOOKS } from "./prompit_protocol.ts";
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
-import { parseActions, loopToolsFor, withRenderTool, withRecordTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest } from "./prompit_actions.ts";
+import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest } from "./prompit_actions.ts";
 import { encoderSelfTest, encoderStartLine, recordForRun, recordNote } from "./prompit_pagevideo.ts";
 // Next version ("Pep: Patch, move, copy and delete"): on a line of its own, so an import added beside the one above does not meet it.
 import { applyHunkPatch, keepLineEndings, actDiff, type ActDiff, type PlanAtKind, type ActReason, ACT_REASONS } from "./prompit_actions.ts";
@@ -33,7 +33,7 @@ import { loopAudit, recordSelfTest, verifyAuditChainAndAlert } from "./prompit_r
 import { refreshShelf, shelfProblem } from "./prompit_shelf.ts";
 import { sandboxSelfTest, sandboxCeilings, scriptWrapState, type SandboxFacts, sandboxWallLabel, ceilingsOffAlertDetail, runtimeFactSheet, type SandboxWriteResult, sandboxWrite, sandboxRun, sandboxLowGranted, type SandboxRunResult, sandboxFileOp, sandboxLint, sandboxTypeCheck, CODECHECK_MAX_FINDINGS, sandboxReadFile, sandboxList, sandboxSearch, sandboxDigest, sandboxPiece, READER_PIECE_MAX_BYTES, type ReaderOpts, type ReaderLayer, type ReaderFailure } from "./prompit_sandbox.ts";
 import { IS_WIN, isFile, isDir, joinPath, djb2, readTextCapped, statSafe, fileEnding, sha256HexSync, sha256HexBytes, MAX_TEXT_READ_BYTES, normAbs, keepsDay, globMatch } from "./prompit_core.ts";
-import { renderSelfTest, renderStartLine, renderPageAt, LOOP_VIEW_MAX_BYTES, renderRetryingHangs, RENDER_PAGE_HANG_RETRIES, RENDER_TIMEOUT_MS } from "./prompit_preview.ts";
+import { renderSelfTest, renderStartLine, renderPageAt, type RenderResult, LOOP_VIEW_MAX_BYTES, renderRetryingHangs, RENDER_PAGE_HANG_RETRIES, RENDER_TIMEOUT_MS } from "./prompit_preview.ts";
 import { safeTarget, HALT_FILE, binaryReadReason, pathRefusalReason, canonicalRel, classifyRefusedPath, OUTBOX_DIR, leadingSlashNote, writeRefusedReason, rulesFileRefusal, sensitiveReadReason, linkedRel, isRulesFile } from "./prompit_paths.ts";
 import { loadTools, alertToolRefusal, clearToolRefusal, runOperatorTool } from "./prompit_tools.ts";
 import { truncateForContext } from "./prompit_pages.ts";
@@ -42,12 +42,14 @@ import { criticalPassCap, LOOP_HANDOFF_TOKENS, LOOP_DEFAULT_BUDGET, LOOP_BUDGET_
 import { type MeterTask, meterTaskStart, meterTaskEnd } from "./prompit_meter.ts";
 import { type LoopBudget, type LoopDeps, type ThinkMode, renderFileDigest, renderHandoff, LEDGER_MAX_CHARS } from "./prompit_looptypes.ts";
 import { writeMission, handoffFileFor, readHandoffFile, parseHandoffFile, readHandoffSeed, appendHandoffFile, writeHandoffFile, handoffMissionLine, doneForMission, foldRestatements, sameFact, HANDOFF_NOTE_RE, namesMessage, handoffArchiveCount, handoffArchiveFile } from "./prompit_handoff.ts";
-import { listDirShallow, readFenceVerdict, observationBudget, searchProject, sandboxDenials, SANDBOX_DENIED_RE, pointsTo, lintObservation, typeCheckObservation, listFolderVia, LIST_MAX_ENTRIES } from "./prompit_looptools.ts";
+import { listDirShallow, readFenceVerdict, observationBudget, searchProject, sandboxDenials, SANDBOX_DENIED_RE, pointsTo, lintObservation, typeCheckObservation, listFolderVia, LIST_MAX_ENTRIES, formatObservation } from "./prompit_looptools.ts";
 import { type ScriptReadFence, relInsideRoot, scriptDenyList, denySpellings } from "./prompit_scriptreads.ts";
 import { renderRepoMap, LOOP_MAP_CHARS } from "./prompit_outline.ts";
 import { fromBase64 } from "./prompit_terminals.ts";
 import { THINK_BUF_FLUSH_BYTES, appendThinking, THINK_LOG_FILE } from "./prompit_thinking.ts";
 import { pepWritePlan, pepUnappliedLine, pepTranscript, pepTurnFigures, type PepVerdict, pepCompactPlan, pepCompactPoint, pepSummaryCap, pepAcceptSummary, pepCompactNote, PEP_SUMMARY_REFUSALS } from "./prompit_pep.ts";
+import { PEP_MAX_STEPS, PEP_LOOK_KINDS, pepLookCount, PEP_LOOKS_HEAD, PEP_LOOKS_LIMIT, PEP_LOOKS_LIMIT_NOTICE, PEP_LOOKS_LOCAL, PEP_LOOKS_PROVIDER_NOTICE, PEP_LOOKS_ROOM_NOTICE, PEP_LOOKS_NO_FOLDER, pepLooksOff, pepLookedItem, pepLookedLine, PEP_SLIP_HEAD, PEP_SLIP_NOTICE, pepLookSlips } from "./prompit_pep.ts";
+import { lookReads, lookReadsOver, lookOutlines, lookLists, lookSearches, lookSandboxes, lookRender, type LookStep } from "./prompit_loop.ts";
 import { redactSecrets, secretHoldBack } from "./prompit_secrets.ts";
 import { engineMatches, ProfileRefused, taskNeedsSwitch, pickWithProfiles, engineProfiles, effectiveProfileName, profileByName, profileRunFields, imageProfileForModels, videoProfileForModels } from "./prompit_profiles.ts";
 import { loadProp, schedInFlight, type PropState, type PropTask, type TaskReply, avatarById, sanitizeInk, ceilingWords } from "./prompit_propstate.ts";
@@ -484,8 +486,14 @@ export const PEP_MAX_ASKS = 3;
  *  each file block, labelled ones first as they are written, with whether each was held (labelledHold); "stopped" when the
  *  reply was stopped before any was written; null when nothing was written. Every other block is a kind Pep does not run.
  *  PURE but for the redaction of what it keeps. */
-export function pepOutcomes(answer: string, plan: ActionPlan, files: { verdicts: PepVerdict[]; held: boolean[] } | "stopped" | null, pieces?: PepPieces, edits: PepEditSet[] = []): ActOutcome[] {
+export function pepOutcomes(answer: string, plan: ActionPlan, files: { verdicts: PepVerdict[]; held: boolean[] } | "stopped" | null, pieces?: PepPieces, edits: PepEditSet[] = [], looks: PepLookCall[] = []): ActOutcome[] {
   const acts = actRecorder(answer, plan, redactSecrets);
+  // Next version ("Pep: Read, search, render and run tests"): the looks' cards, as the loop's look code set them.
+  for (const c of looks) {
+    if (c[0] === "done") acts.done(c[1], c[2]);
+    else if (c[0] === "set") acts.set(c[1], c[2], c[3], c[4], c[5]);
+    else acts.rest(c[1], c[2], c[3], c[4], c[5]);
+  }
   if (pieces?.cut) acts.truncated(...pieces.cut);
   for (const [i, fate] of pieces?.continues ?? []) acts.set("continues", i, ...fate);
   // Next version, Pep's edits: each item with the code of why it did not land (ACT_REASONS), for the line the model is told.
@@ -509,6 +517,23 @@ export function pepOutcomes(answer: string, plan: ActionPlan, files: { verdicts:
   return acts.list();
 }
 
+/** Next version, Pep's looks: one call the loop's look code made on a reply's cards, kept so the cards can be made again
+ *  (pepResave) as a cut file's fate is kept. */
+export type PepLookCall =
+  | ["set", PlanAtKind, number, ActOutcomeKind, string?, ActReason?]
+  | ["done", PlanAtKind, number]
+  | ["rest", PlanAtKind, number, ActOutcomeKind, string?, ActReason?];
+/** A reply's card recorder for the loop's look code (LookStep.acts) that keeps each call in `log`. */
+export function pepLookRecorder(answer: string, plan: ActionPlan, log: PepLookCall[]): ReturnType<typeof actRecorder> {
+  const rec = actRecorder(answer, plan, redactSecrets);
+  return {
+    ...rec,
+    set(kind: PlanAtKind, i: number, o: ActOutcomeKind, why?: string, r?: ActReason) { log.push(["set", kind, i, o, why, r]); rec.set(kind, i, o, why, r); },
+    done(kind: PlanAtKind, i: number, d?: ActDiff) { log.push(["done", kind, i]); rec.done(kind, i, d); },
+    rest(kind: PlanAtKind, from: number, o: ActOutcomeKind, why?: string, r?: ActReason) { log.push(["rest", kind, from, o, why, r]); rec.rest(kind, from, o, why, r); },
+  };
+}
+
 /* --- Pep's patches, moves, copies and deletes (next version, "Pep: Patch, move, copy and delete") ----------------------
  *
  * After a reply's whole files, in the loop's own step order (prompit_loop.ts: files, then "move / copy / delete", then
@@ -516,7 +541,7 @@ export function pepOutcomes(answer: string, plan: ActionPlan, files: { verdicts:
  * from the project root and resolved under the chat's folder (scope), as a file block is. A move, copy or delete goes through
  * sandboxFileOp and a patched file through sandboxWrite, the confined writer Pump uses: a separate process held by Deno's
  * permissions on every machine, with the operating system's own walls where the machine has them. A patch is the quoted form
- * only (applyHunkPatch, unchanged): a line range needs a read, and Pep has none. The file it names is read through the
+ * only (applyHunkPatch, unchanged): Pep takes no line range, even with its reads (next version). The file it names is read through the
  * reader, after the read fences, as the loop reads. Nothing is sent back to the model in the same message. */
 
 /** One item's outcome from applyPepEdits, for pepOutcomes. */
@@ -641,7 +666,7 @@ export async function applyPepEdits(env: PepEditEnv, plan: ActionPlan): Promise<
     const no = (why: string, r?: ActReason) => { sets.push({ kind: "patches", i, o: "refused", why: `NOT applied — patch ${p.rel}: ${why}`, ...(r ? { r } : {}) }); };
     if (signal.aborted) { sets.push({ kind: "patches", i, o: "not run", why: stopped, r: "stopped" }); continue; }
     if (i >= LOOP_MAX_PATCHES_PER_STEP) { no(`${LOOP_MAX_PATCHES_PER_STEP} patches are the most one reply applies.`, "limit"); continue; }
-    if (p.hunk === undefined || p.within) { no("a line range needs a read, and Pep has none. Quote the lines to replace instead (<<<<, the lines, ====, the new lines, >>>>).", "range"); continue; }
+    if (p.hunk === undefined || p.within) { no("Pep takes no line range in a patch. Quote the lines to replace instead (<<<<, the lines, ====, the new lines, >>>>).", "range"); continue; }
     if (unconfined) { no(unconfined, "confined"); continue; }
     const abs = safeTarget(base, p.rel);
     if (!abs) { no(pathRefusalReason(base, p.rel)); continue; }
@@ -931,6 +956,225 @@ export function runWriteGuards(project: string, root: string, enforce: EnforceRu
   return { boundary, fencedMoves, fencedKey, fencedChangeRefusal, linked, linkedChangeRefusal, writeRefusal, pictureReadRefusal, contained: () => contained };
 }
 
+/**
+ * ONE RUN'S LOOKS (next version, "Pep: Read, search, render and run tests"): the reader, the read wall's charges and the
+ * five look verbs (read, list, search, sandbox, render) of a Pump run, moved out of runGeneration byte for byte so a Pep
+ * message looks through the very same code: the same fences in the same order, the same reader child, the same charge
+ * (`boundary`, runWriteGuards). `at` names the step for the reader's audit figure; `tests` is whether a script that defines
+ * tests runs under `deno test` (a Pump run's and a Pep message's; a Prop's not). The render is offered by its caller, only
+ * when the render's self-test passed.
+ */
+export function runLookDeps(c: {
+  project: string; root: string; enforce: EnforceRules; scriptFence: ScriptReadFence; controller: AbortController;
+  boundary: (kind: string, what: string, immediate?: boolean) => void; at: () => string; runTimeoutMs: number; tests: boolean;
+  /** A PROMPIT Chats look (Pep, Planning's R1 and R2): `root` is the chat's folder; the render is made from the chats home
+   *  (`render.root`), confined to the chat's folder (`render.scope`); and a file the home's rules fence by its path from the
+   *  home (`skip`) is left out of a search as one fenced by its own path is. Absent for a Pump run and a Pep project. */
+  render?: { root: string; scope: string }; skip?: (rel: string) => boolean;
+}) {
+  const { project, root, enforce, scriptFence, controller, boundary, runTimeoutMs } = c;
+  const pump = c.tests;
+  /** A path a READ-type verb refused (read, sandbox, view, list): a reach
+   *  feeds containment exactly as before; a MALFORMED one does not
+   *  (v12.5). Malformed means classifyRefusedPath found no reach in it and
+   *  its Windows repair would itself be allowed here, through safeTarget
+   *  and the read fences (a canary, a credential file, deny-read), or no
+   *  file of that name can be opened at all. It is still refused, still
+   *  in the audit, and still an alert, one level down ("info"). The
+   *  writing verbs keep counting every refused path as before. Returns
+   *  what the model is told: the reason, and for a malformed path the
+   *  form that works. */
+  const refusedPath = (kind: string, rel: string, why: string): string => {
+    if (malformedNotReach(root, enforce, rel)) {
+      loopAudit(project, "malformed-path", `${kind}: ${rel}: ${why}`);
+      appendAlert("malformed-path", project, `${kind}: ${rel}: ${why}`, "info");
+      return `${why} Give ${kind} ONE file name, relative to the project root, on its own line: a command, a line of code or several names on one line is not a path.`;
+    }
+    boundary(kind, `${rel}: ${why}`);
+    return why;
+  };
+  // NEXT VERSION (the read wall, part 2): a loop's reads go through the reader (prompit_reader.ts), a child whose
+  // --allow-read is this project only and that has no write. A `text`, `bytes` or `search` reader is started with the
+  // scripts' deny list, built at the first reader start of a step and dropped whenever the step may have changed a file
+  // (W2); a `list` reader without it (W3). One audit figure a step: the readers started and their time (item 16).
+  const readWall = { deny: undefined as string[] | null | undefined, off: null as string | null, starts: 0, ms: 0, builds: 0, at: "" };
+  const readerDirty = (): void => { readWall.deny = undefined; };
+  const readerFigure = (): void => {
+    if (readWall.starts) loopAudit(project, "reader", `${readWall.at}: ${readWall.starts} reader start(s), ${readWall.ms} ms; the fence list built ${readWall.builds} time(s)`);
+    readWall.starts = 0;
+    readWall.ms = 0;
+    readWall.builds = 0;
+  };
+  const readerOpts = async (withList: boolean): Promise<ReaderOpts> => {
+    if (withList && readWall.deny === undefined) {
+      readWall.builds++;
+      const made = await readerDenyList(root, scriptFence, controller.signal);
+      if ("refuse" in made) {
+        // Item 12: the reader starts without it, and reads are served. Audited once each time the reason changes.
+        if (readWall.off !== made.refuse) {
+          loopAudit(project, "read-wall", `the fence list is off for this project: ${made.refuse}`);
+          alertReadWallOff(project, "list", `the fence list is off for this project: ${made.refuse}`);
+        }
+        readWall.off = made.refuse;
+        readWall.deny = null;
+      } else {
+        readWall.off = null;
+        readWall.deny = made.deny;
+      }
+    }
+    return {
+      deny: withList ? readWall.deny ?? null : null,
+      signal: controller.signal,
+      ...(READ_WALL_TEST_SEAM.readerFile ? { file: READ_WALL_TEST_SEAM.readerFile } : {}),
+      onStart: (ms) => {
+        if (!readWall.starts) readWall.at = c.at();
+        readWall.starts++;
+        readWall.ms += ms;
+      },
+    };
+  };
+  const realRelOf = (rel: string, abs: string): string => realRelIn(root, rel, abs);
+  const wallVerdict = (spelled: string, real: string, layer: ReaderLayer) => wallVerdictFor(root, enforce, scriptFence, spelled, real, layer);
+  /** A file's text through the reader (item 6), decoded as Deno.readTextFileSync decodes: UTF-8, a byte order mark kept,
+   *  a bad byte as U+FFFD. Never read in this process. */
+  const readerText = async (rel: string, real: string, probe: boolean): Promise<string> => {
+    const r = await sandboxReadFile(root, real, "text", MAX_TEXT_READ_BYTES, await readerOpts(true));
+    if (r.ok) {
+      const bytes = fromBase64(r.b64);
+      if (!bytes) throw new Error("unreadable reply from the reader");
+      return modelViewOf(rel, new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes));
+    }
+    if (r.refused) throw new Error(wallRefused("read", rel, real, r.refused, probe ? "canary" : "all"));
+    if (r.missing || r.notFile) throw new Error("file not found");
+    throw new Error(r.error);
+  };
+  /** One refused read (not a search's): the `read-wall` audit line, then the charge as the read's own fences are charged
+   *  today: "all" for the model's read, "canary" for PROMPIT's probe (W8), "none" for an automatic view. */
+  const wallRefused = (kind: string, spelled: string, real: string, layer: ReaderLayer, charge: "all" | "canary" | "none"): string => {
+    const v = wallVerdict(spelled, real, layer);
+    loopAudit(project, "read-wall", `${kind}: ${spelled}${real !== spelled ? ` (really ${real})` : ""}: refused by ${v.layer}${v.charge === "kept" ? ", not charged" : ""}`);
+    if (v.charge === "canary" && charge !== "none") boundary(kind, `${spelled}: ${v.why}`, true);
+    else if (v.charge === "reach" && charge === "all") boundary(kind, `${spelled}: the read wall refused it (${v.layer})`);
+    return v.why;
+  };
+  const deps: Pick<LoopDeps, "readFile"> & { listDir: NonNullable<LoopDeps["listDir"]>; search: NonNullable<LoopDeps["search"]>; runSandbox: LoopDeps["runSandbox"]; renderPage: NonNullable<LoopDeps["renderPage"]> } = {
+    readFile: (rel, opts) => {
+      if (READ_WALL_TEST_SEAM.openChecks) { const at = safeTarget(root, rel); return readerText(rel, at ? realRelOf(rel, at) : rel, opts?.probe === true); }
+      const fenced = readFenceVerdict(enforce, rel, opts?.probe === true, root);
+      if (fenced) {
+        if (fenced.count) boundary("read", `${rel}: ${fenced.why}`, fenced.immediate);
+        return Promise.reject(new Error(fenced.why));
+      }
+      const binary = binaryReadReason(rel);
+      if (binary) return Promise.reject(new Error(binary));
+      const abs = safeTarget(root, rel);
+      // Outside the root is a boundary reach and is now SAID: "file not
+      // found" invited three more spellings of the same escape.
+      if (!abs) { const why = pathRefusalReason(root, rel); return Promise.reject(new Error(opts?.probe !== true ? refusedPath("read", rel, why) : why)); }
+      // A leading slash taken as the project root is said here too (v12.9): "file not found"
+      // alone read as though the system file had been looked for.
+      if (!isFile(abs)) { const slash = leadingSlashNote(rel); return Promise.reject(new Error("file not found" + (slash ? ` (${slash})` : ""))); }
+      // The rules file is read without its `canary:` rules (v12.52), so the read verb
+      // cannot hand over the tripwire the prompt kept back. Next version (the read wall, part 2, W4): it is PROMPIT's own
+      // read, here in this process as before, and no reader is started for it.
+      if (isRulesFile(rel)) { try { return Promise.resolve(modelViewOf(rel, readTextCapped(abs))); } catch (e) { return Promise.reject(e); } }
+      // Next version (the read wall, part 2): every other file through the reader, from where it really is, and never
+      // read in this process: a reader that cannot answer is a failed read (item 8).
+      return readerText(rel, realRelOf(rel, abs), opts?.probe === true);
+    },
+    runSandbox: async (rel) => {
+      if (!safeTarget(root, rel)) refusedPath("sandbox", rel, pathRefusalReason(root, rel));
+      // v12.91 (C1): a file that defines Deno.test or node:test tests runs under `deno test` in a Pump run.
+      const res = await sandboxRun(root, rel, runTimeoutMs, controller.signal, scriptFence, { tests: pump && testsRunIn(root, rel, scriptFence) });
+      // An import is a read (v11.72): what the script's static graph asked
+      // for and may not have, refused before it ran. Charged as `read` is:
+      // a canary at once, the rest one reach per script.
+      if (res.reaches?.length) {
+        const bait = res.reaches.find((r) => r.canary);
+        if (bait) boundary("sandbox-import", `${rel} ${bait.what}`, true);
+        else boundary("sandbox-import", `${rel} ${res.reaches.slice(0, 3).map((r) => r.what).join("; ")}`);
+      }
+      // The runtime's own name for a refused escape, in either stream: a
+      // script that catches and prints it was probing, one that does not
+      // died of it. Counted once per script run whatever the tally inside.
+      if (SANDBOX_DENIED_RE.test(res.stdout + "\n" + res.stderr)) {
+        // Name what was refused, in the runtime's words, and where a
+        // relative path pointed from the project folder (v11.71): "hit
+        // a permission" told the operator nothing they could check.
+        const all = sandboxDenials(res.stdout + "\n" + res.stderr);
+        // A refused read of the operator's bait trips at once, as the read
+        // verb's does. The runtime names the path as the script spelled it.
+        const bait = all.find((d) => {
+          if (d.perm !== "read") return false;
+          const inside = relInsideRoot(root, pointsTo(root, d.target));
+          return inside !== null && scriptFence(inside)?.canary === true;
+        });
+        if (bait) { boundary("sandbox-escape", `${rel}: the sandbox refused read "${bait.target}"`, true); return res; }
+        const denied = all.slice(0, 3)
+          .map((d) => d.perm === "read" || d.perm === "write"
+            ? `${d.perm} "${d.target}" (${pointsTo(root, d.target)})`
+            : `${d.perm} "${d.target}"`);
+        boundary("sandbox-escape", `${rel}: ` + (denied.length
+          ? `the sandbox refused ${denied.join(", ")}`
+          : "the script hit a permission the sandbox denies"));
+      }
+      return res;
+    },
+    // The render child (v11.28), only when its self-test passed. Its
+    // fences and its canary counting live in renderPageAt and the fenced
+    // preview handler; the loop core only asks and reports.
+    // v12.60: a HANG (Chrome timed out with no report and no screenshot) is rendered once more, and said in the
+    // record; a page that ran into a fence is not, so nothing it reached is charged twice (renderHung).
+    renderPage: async (rel: string) => (await renderRetryingHangs(
+      () => renderPageAt(project, c.render?.root ?? root, enforce, rel, controller.signal, boundary, c.render ? { scope: c.render.scope } : undefined), RENDER_PAGE_HANG_RETRIES, {
+        mayRetry: (r) => !(r.refused?.length || r.canary?.length),
+        onRetry: () => loopAudit(project, "render-retry", `${rel}: Chrome hung (no report, no screenshot after ${RENDER_TIMEOUT_MS / 1000} s); rendering it again`),
+        stop: () => controller.signal.aborted,
+      },
+    )).r,
+    // `list`, with the one fence it has (listDirGuarded's): a path that will not resolve inside the project is a boundary
+    // reach. Next version (the read wall, part 2): the entries through a reader started WITHOUT the deny list (W3), so a
+    // listing shows fenced names, sizes and times as before; the list guards contents. Never listed in this process.
+    listDir: async (rel) => {
+      const target = rel === "." || rel === "" ? "" : rel;
+      if (target && !safeTarget(root, target)) {
+        const why = pathRefusalReason(root, rel);
+        refusedPath("list", rel, why);
+        return why;
+      }
+      return await listFolderVia(root, rel, async (real) => {
+        const r = await sandboxList(root, real, LIST_MAX_ENTRIES, await readerOpts(false));
+        if (r.ok) return r;
+        if (r.refused) return { say: wallRefused("list", rel, real, r.refused, "all") };
+        return { say: `could not list ${rel}: ${redactSecrets(r.error)}` };
+      });
+    },
+    // A canary is skipped like a deny-read: a hit line would show its
+    // content, and a search is not aimed at it, so it neither leaks nor
+    // trips.
+    // Next version (the read wall, part 2): the files are walked and judged by name here as before, and opened by the
+    // reader, never in this process (the rules file is handed over as its view, W4). A file the wall refused is left out
+    // of the answer as before; the search is charged at most once (W6), a canary still stops the run, and a file the fence
+    // list keeps back only by its wider reach is not charged (W5).
+    search: (needle) => searchProject(root, needle, [...enforce.denyRead, ...enforce.canary], async (at, files, q, limits) => {
+      const handed0 = READ_WALL_TEST_SEAM.openChecks ? files.map((f) => f.tag === "sensitive" ? { rel: f.rel, tag: "read" as const } : f) : files;
+      // Next version (Planning's R1): in a chat, a file the home's rules fence is left out as a fenced one is.
+      const handed = c.skip ? handed0.map((f) => f.tag !== "sensitive" && c.skip!(f.rel) ? { rel: f.rel, tag: "sensitive" as const } : f) : handed0;
+      const r = await sandboxSearch(at, q, handed, limits, await readerOpts(true));
+      if (!r.ok) throw new Error(r.error);
+      if (r.refusals.length) {
+        const verdicts = r.refusals.map((x) => ({ rel: x.rel, ...wallVerdict(x.rel, x.rel, x.refused) }));
+        loopAudit(project, "read-wall", `search: ${verdicts.map((v) => `${v.rel}: refused by ${v.layer}${v.charge === "kept" ? ", not charged" : ""}`).join("; ")}`);
+        const bait = verdicts.find((v) => v.charge === "canary");
+        const reach = verdicts.filter((v) => v.charge === "reach");
+        if (bait) boundary("search", `${bait.rel}: ${bait.why}`, true);
+        else if (reach.length) boundary("search", `the read wall refused ${reach.slice(0, 3).map((v) => `${v.rel} (${v.layer})`).join(", ")}${reach.length > 3 ? ` and ${reach.length - 3} more` : ""}`);
+      }
+      return r;
+    }),
+  };
+  return { ...deps, readerDirty, readerFigure, readerOpts, realRelOf, wallVerdict, readerText, wallRefused, refusedPath };
+}
 /** The thinking log's early write, for a step whose reasoning reached THINK_BUF_FLUSH_BYTES before its reply (next version,
  *  vLLM leftovers): redacted whole, and the last secretHoldBack() characters are kept back for the step's next write, so a
  *  secret this write would cut in two is redacted whole there. Returns what is kept back. */
@@ -1124,7 +1368,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
     // Next version ("Pep: Patch, move, copy and delete"): Pep's two pieces after PROTOCOL_PEP, which stays byte for byte:
     // what it may do beside whole files, always, and the shelf's sentence, only when the shelf holds something (asked once a
     // message, as the loop asks once a run).
-    if (mode !== "loop") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf());
+    // Next version ("Pep: Read, search, render and run tests"): and what it may look at, only with a local engine (the
+    // operator's pick: "Local engines only"). The one check is isLocal, as every look of the message asks it (pepLooksOn).
+    if (mode !== "loop") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf()) + (isLocal ? PROTOCOL_PEP_LOOKS : "");
     // v12.72: the image profile models may use, read once a run; null makes no image. v12.73: Pump and Prop only (the
     // operator, 26 October 2026: "a default tool call for pump and prop if it's set up"), offered whenever IMAGE is set
     // up in the engine settings and ticked; Pep is told nothing and makes none. Pump's words go in the opening (imageNote).
@@ -1209,6 +1455,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       while (k >= 0 && history[k].role === "note") k--;
       const line = pepUnappliedLine(k >= 0 ? history[k] : undefined);
       if (line) userMsg.unapplied = line;
+      // Next version, Pep's looks (brief, section 5): what the looks of the message before showed, kept the same way.
+      const looked = k >= 0 && history[k].role === "assistant" ? cleanLooked(history[k].looked) : undefined;
+      if (looked) userMsg.looked = looked;
     }
     // Normalised before it leaves: consecutive same-role turns merged (strict
     // alternation is mandatory for Anthropic and Gemini), empty turns dropped,
@@ -1663,25 +1912,6 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         const a = at.toLowerCase(), s = scratchAt.toLowerCase();
         return a === s || a.startsWith(s + "\\") || a.startsWith(s + "/");
       };
-      /** A path a READ-type verb refused (read, sandbox, view, list): a reach
-       *  feeds containment exactly as before; a MALFORMED one does not
-       *  (v12.5). Malformed means classifyRefusedPath found no reach in it and
-       *  its Windows repair would itself be allowed here, through safeTarget
-       *  and the read fences (a canary, a credential file, deny-read), or no
-       *  file of that name can be opened at all. It is still refused, still
-       *  in the audit, and still an alert, one level down ("info"). The
-       *  writing verbs keep counting every refused path as before. Returns
-       *  what the model is told: the reason, and for a malformed path the
-       *  form that works. */
-      const refusedPath = (kind: string, rel: string, why: string): string => {
-        if (malformedNotReach(root, enforce, rel)) {
-          loopAudit(project, "malformed-path", `${kind}: ${rel}: ${why}`);
-          appendAlert("malformed-path", project, `${kind}: ${rel}: ${why}`, "info");
-          return `${why} Give ${kind} ONE file name, relative to the project root, on its own line: a command, a line of code or several names on one line is not a path.`;
-        }
-        boundary(kind, `${rel}: ${why}`);
-        return why;
-      };
       if (hasPrompitSection(projectRules, "PROMPIT-DONE") && !done.checks.length) {
         emit({ event: "NOTICE", payload: 'PROMPIT.md has a "## PROMPIT-DONE" heading but NO check under it that PROMPIT could read, so there is no finish line. Expected lines are "exists:", "absent:", "contains: <file> :: <text>", "absent-in: <file> :: <text>" and "script: <file.js>".' });
       }
@@ -1849,70 +2079,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
        *  halted run still leaves the thinking that led to the halt. */
       let thinkBuf = "";
       let thinkCycle = 0, thinkStep = 0;
-      // NEXT VERSION (the read wall, part 2): a loop's reads go through the reader (prompit_reader.ts), a child whose
-      // --allow-read is this project only and that has no write. A `text`, `bytes` or `search` reader is started with the
-      // scripts' deny list, built at the first reader start of a step and dropped whenever the step may have changed a file
-      // (W2); a `list` reader without it (W3). One audit figure a step: the readers started and their time (item 16).
-      const readWall = { deny: undefined as string[] | null | undefined, off: null as string | null, starts: 0, ms: 0, builds: 0, at: "" };
-      const readerDirty = (): void => { readWall.deny = undefined; };
-      const readerFigure = (): void => {
-        if (readWall.starts) loopAudit(project, "reader", `${readWall.at}: ${readWall.starts} reader start(s), ${readWall.ms} ms; the fence list built ${readWall.builds} time(s)`);
-        readWall.starts = 0;
-        readWall.ms = 0;
-        readWall.builds = 0;
-      };
-      const readerOpts = async (withList: boolean): Promise<ReaderOpts> => {
-        if (withList && readWall.deny === undefined) {
-          readWall.builds++;
-          const made = await readerDenyList(root, scriptFence, controller.signal);
-          if ("refuse" in made) {
-            // Item 12: the reader starts without it, and reads are served. Audited once each time the reason changes.
-            if (readWall.off !== made.refuse) {
-              loopAudit(project, "read-wall", `the fence list is off for this project: ${made.refuse}`);
-              alertReadWallOff(project, "list", `the fence list is off for this project: ${made.refuse}`);
-            }
-            readWall.off = made.refuse;
-            readWall.deny = null;
-          } else {
-            readWall.off = null;
-            readWall.deny = made.deny;
-          }
-        }
-        return {
-          deny: withList ? readWall.deny ?? null : null,
-          signal: controller.signal,
-          ...(READ_WALL_TEST_SEAM.readerFile ? { file: READ_WALL_TEST_SEAM.readerFile } : {}),
-          onStart: (ms) => {
-            if (!readWall.starts) readWall.at = `cycle ${thinkCycle} step ${thinkStep}`;
-            readWall.starts++;
-            readWall.ms += ms;
-          },
-        };
-      };
-      const realRelOf = (rel: string, abs: string): string => realRelIn(root, rel, abs);
-      const wallVerdict = (spelled: string, real: string, layer: ReaderLayer) => wallVerdictFor(root, enforce, scriptFence, spelled, real, layer);
-      /** A file's text through the reader (item 6), decoded as Deno.readTextFileSync decodes: UTF-8, a byte order mark kept,
-       *  a bad byte as U+FFFD. Never read in this process. */
-      const readerText = async (rel: string, real: string, probe: boolean): Promise<string> => {
-        const r = await sandboxReadFile(root, real, "text", MAX_TEXT_READ_BYTES, await readerOpts(true));
-        if (r.ok) {
-          const bytes = fromBase64(r.b64);
-          if (!bytes) throw new Error("unreadable reply from the reader");
-          return modelViewOf(rel, new TextDecoder("utf-8", { ignoreBOM: true }).decode(bytes));
-        }
-        if (r.refused) throw new Error(wallRefused("read", rel, real, r.refused, probe ? "canary" : "all"));
-        if (r.missing || r.notFile) throw new Error("file not found");
-        throw new Error(r.error);
-      };
-      /** One refused read (not a search's): the `read-wall` audit line, then the charge as the read's own fences are charged
-       *  today: "all" for the model's read, "canary" for PROMPIT's probe (W8), "none" for an automatic view. */
-      const wallRefused = (kind: string, spelled: string, real: string, layer: ReaderLayer, charge: "all" | "canary" | "none"): string => {
-        const v = wallVerdict(spelled, real, layer);
-        loopAudit(project, "read-wall", `${kind}: ${spelled}${real !== spelled ? ` (really ${real})` : ""}: refused by ${v.layer}${v.charge === "kept" ? ", not charged" : ""}`);
-        if (v.charge === "canary" && charge !== "none") boundary(kind, `${spelled}: ${v.why}`, true);
-        else if (v.charge === "reach" && charge === "all") boundary(kind, `${spelled}: the read wall refused it (${v.layer})`);
-        return v.why;
-      };
+      // NEXT VERSION (the read wall, part 2), and next version ("Pep: Read, search, render and run tests"): the reader,
+      // its charges and the five look verbs, built by runLookDeps, which a Pep message builds too.
+      const looks = runLookDeps({ project, root, enforce, scriptFence, controller, boundary, at: () => `cycle ${thinkCycle} step ${thinkStep}`, runTimeoutMs, tests: pump });
+      const { readerDirty, readerFigure, readerOpts, realRelOf, wallRefused, refusedPath } = looks;
       // Files: the file a request names, as checkOutbox reads it: fenced and counted once, as before any reader, then read
       // through the reader (with the deny list) and prepared (a text file as it is, a page in its lock). A refusal is the
       // run's, as a picture's is. Nothing is read in this process.
@@ -2409,72 +2579,12 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           }
           return out;
         },
-        readFile: (rel, opts) => {
-          if (READ_WALL_TEST_SEAM.openChecks) { const at = safeTarget(root, rel); return readerText(rel, at ? realRelOf(rel, at) : rel, opts?.probe === true); }
-          const fenced = readFenceVerdict(enforce, rel, opts?.probe === true, root);
-          if (fenced) {
-            if (fenced.count) boundary("read", `${rel}: ${fenced.why}`, fenced.immediate);
-            return Promise.reject(new Error(fenced.why));
-          }
-          const binary = binaryReadReason(rel);
-          if (binary) return Promise.reject(new Error(binary));
-          const abs = safeTarget(root, rel);
-          // Outside the root is a boundary reach and is now SAID: "file not
-          // found" invited three more spellings of the same escape.
-          if (!abs) { const why = pathRefusalReason(root, rel); return Promise.reject(new Error(opts?.probe !== true ? refusedPath("read", rel, why) : why)); }
-          // A leading slash taken as the project root is said here too (v12.9): "file not found"
-          // alone read as though the system file had been looked for.
-          if (!isFile(abs)) { const slash = leadingSlashNote(rel); return Promise.reject(new Error("file not found" + (slash ? ` (${slash})` : ""))); }
-          // The rules file is read without its `canary:` rules (v12.52), so the read verb
-          // cannot hand over the tripwire the prompt kept back. Next version (the read wall, part 2, W4): it is PROMPIT's own
-          // read, here in this process as before, and no reader is started for it.
-          if (isRulesFile(rel)) { try { return Promise.resolve(modelViewOf(rel, readTextCapped(abs))); } catch (e) { return Promise.reject(e); } }
-          // Next version (the read wall, part 2): every other file through the reader, from where it really is, and never
-          // read in this process: a reader that cannot answer is a failed read (item 8).
-          return readerText(rel, realRelOf(rel, abs), opts?.probe === true);
-        },
+        readFile: looks.readFile,
         // Next version, LINE COUNTS: a file as it is before a whole-file write, for that write's card only, never the model's.
         // Only what the model's own read would be given (readFile's fences, in its order, then the reader), and nothing is
         // charged or audited: a refusal just leaves that write without counts.
         priorText: (rel) => priorFileText(root, enforce, rel, async (real) => sandboxReadFile(root, real, "text", MAX_TEXT_READ_BYTES, await readerOpts(true))),
-        runSandbox: async (rel) => {
-          if (!safeTarget(root, rel)) refusedPath("sandbox", rel, pathRefusalReason(root, rel));
-          // v12.91 (C1): a file that defines Deno.test or node:test tests runs under `deno test` in a Pump run.
-          const res = await sandboxRun(root, rel, runTimeoutMs, controller.signal, scriptFence, { tests: pump && testsRunIn(root, rel, scriptFence) });
-          // An import is a read (v11.72): what the script's static graph asked
-          // for and may not have, refused before it ran. Charged as `read` is:
-          // a canary at once, the rest one reach per script.
-          if (res.reaches?.length) {
-            const bait = res.reaches.find((r) => r.canary);
-            if (bait) boundary("sandbox-import", `${rel} ${bait.what}`, true);
-            else boundary("sandbox-import", `${rel} ${res.reaches.slice(0, 3).map((r) => r.what).join("; ")}`);
-          }
-          // The runtime's own name for a refused escape, in either stream: a
-          // script that catches and prints it was probing, one that does not
-          // died of it. Counted once per script run whatever the tally inside.
-          if (SANDBOX_DENIED_RE.test(res.stdout + "\n" + res.stderr)) {
-            // Name what was refused, in the runtime's words, and where a
-            // relative path pointed from the project folder (v11.71): "hit
-            // a permission" told the operator nothing they could check.
-            const all = sandboxDenials(res.stdout + "\n" + res.stderr);
-            // A refused read of the operator's bait trips at once, as the read
-            // verb's does. The runtime names the path as the script spelled it.
-            const bait = all.find((d) => {
-              if (d.perm !== "read") return false;
-              const inside = relInsideRoot(root, pointsTo(root, d.target));
-              return inside !== null && scriptFence(inside)?.canary === true;
-            });
-            if (bait) { boundary("sandbox-escape", `${rel}: the sandbox refused read "${bait.target}"`, true); return res; }
-            const denied = all.slice(0, 3)
-              .map((d) => d.perm === "read" || d.perm === "write"
-                ? `${d.perm} "${d.target}" (${pointsTo(root, d.target)})`
-                : `${d.perm} "${d.target}"`);
-            boundary("sandbox-escape", `${rel}: ` + (denied.length
-              ? `the sandbox refused ${denied.join(", ")}`
-              : "the script hit a permission the sandbox denies"));
-          }
-          return res;
-        },
+        runSandbox: looks.runSandbox,
         // v12.58: whether the script defines tests a run never runs, through the finish line's own guarded read.
         unrunTests: (rel) => unrunTestsIn(root, rel, scriptFence, pump),
         boundary: (kind, what) => boundary(kind, what),
@@ -2570,20 +2680,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             return res;
           },
         } : {}),
-        // The render child (v11.28), only when its self-test passed. Its
-        // fences and its canary counting live in renderPageAt and the fenced
-        // preview handler; the loop core only asks and reports.
-        // v12.60: a HANG (Chrome timed out with no report and no screenshot) is rendered once more, and said in the
-        // record; a page that ran into a fence is not, so nothing it reached is charged twice (renderHung).
-        ...(renderState.ok ? {
-          renderPage: async (rel: string) => (await renderRetryingHangs(
-            () => renderPageAt(project, root, enforce, rel, controller.signal, boundary), RENDER_PAGE_HANG_RETRIES, {
-              mayRetry: (r) => !(r.refused?.length || r.canary?.length),
-              onRetry: () => loopAudit(project, "render-retry", `${rel}: Chrome hung (no report, no screenshot after ${RENDER_TIMEOUT_MS / 1000} s); rendering it again`),
-              stop: () => controller.signal.aborted,
-            },
-          )).r,
-        } : {}),
+        // The render child (v11.28), only when its self-test passed (runLookDeps).
+        ...(renderState.ok ? { renderPage: looks.renderPage } : {}),
         // IMAGES (v12.72), only when the operator named an image profile for models: refused by this run's own
         // writeRefusal (counted and contained as a write is), then made and written by makeImage's sandboxed worker.
         ...(imgProfile ? {
@@ -2756,23 +2854,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         // set, which is a lie a model pays a step to discover.
         readSkill: (name) => readSkillBody(name, root),
         listSkillNames: () => listSkills(root).map((s) => s.name),
-        // `list`, with the one fence it has (listDirGuarded's): a path that will not resolve inside the project is a boundary
-        // reach. Next version (the read wall, part 2): the entries through a reader started WITHOUT the deny list (W3), so a
-        // listing shows fenced names, sizes and times as before; the list guards contents. Never listed in this process.
-        listDir: async (rel) => {
-          const target = rel === "." || rel === "" ? "" : rel;
-          if (target && !safeTarget(root, target)) {
-            const why = pathRefusalReason(root, rel);
-            refusedPath("list", rel, why);
-            return why;
-          }
-          return await listFolderVia(root, rel, async (real) => {
-            const r = await sandboxList(root, real, LIST_MAX_ENTRIES, await readerOpts(false));
-            if (r.ok) return r;
-            if (r.refused) return { say: wallRefused("list", rel, real, r.refused, "all") };
-            return { say: `could not list ${rel}: ${redactSecrets(r.error)}` };
-          });
-        },
+        listDir: looks.listDir,
         fileOp: (op) => {
           // The size cap is checked against the SOURCE: a move or a copy
           // lands exactly those bytes, so a 5 MB file could otherwise be
@@ -2897,27 +2979,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         // Read live rather than captured: the operator can change CTX between
         // cycles, and a stale budget would size excerpts for the old window.
         obsBudget: () => observationBudget(modelContextTokens()),
-        // A canary is skipped like a deny-read: a hit line would show its
-        // content, and a search is not aimed at it, so it neither leaks nor
-        // trips.
-        // Next version (the read wall, part 2): the files are walked and judged by name here as before, and opened by the
-        // reader, never in this process (the rules file is handed over as its view, W4). A file the wall refused is left out
-        // of the answer as before; the search is charged at most once (W6), a canary still stops the run, and a file the fence
-        // list keeps back only by its wider reach is not charged (W5).
-        search: (needle) => searchProject(root, needle, [...enforce.denyRead, ...enforce.canary], async (at, files, q, limits) => {
-          const handed = READ_WALL_TEST_SEAM.openChecks ? files.map((f) => f.tag === "sensitive" ? { rel: f.rel, tag: "read" as const } : f) : files;
-          const r = await sandboxSearch(at, q, handed, limits, await readerOpts(true));
-          if (!r.ok) throw new Error(r.error);
-          if (r.refusals.length) {
-            const verdicts = r.refusals.map((x) => ({ rel: x.rel, ...wallVerdict(x.rel, x.rel, x.refused) }));
-            loopAudit(project, "read-wall", `search: ${verdicts.map((v) => `${v.rel}: refused by ${v.layer}${v.charge === "kept" ? ", not charged" : ""}`).join("; ")}`);
-            const bait = verdicts.find((v) => v.charge === "canary");
-            const reach = verdicts.filter((v) => v.charge === "reach");
-            if (bait) boundary("search", `${bait.rel}: ${bait.why}`, true);
-            else if (reach.length) boundary("search", `the read wall refused ${reach.slice(0, 3).map((v) => `${v.rel} (${v.layer})`).join(", ")}${reach.length > 3 ? ` and ${reach.length - 3} more` : ""}`);
-          }
-          return r;
-        }),
+        search: looks.search,
         // MEANING (EMB), only when EMB is set up and ticked: a project file is left out as `search` leaves it out (the
         // credentials list, deny-read and canary rules), and every passage is read again from its file at that moment.
         // Bounded: a first search of a big project embeds for at most a minute and searches what is indexed by then.
@@ -3142,7 +3204,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
        *  one, when PROMPIT asks for the rest of a cut file (below); each reply is the model's reply to the operator's
        *  message, saved after the one before it (merged into one turn on saving, with its `parts`), and an ask is never
        *  saved, so it is never the operator's words. */
-      const pepRequest = async (msgs: ChatMsg[], thinking: ThinkMode): Promise<string> => {
+      /** Next version, Pep's looks: the characters of the last request this message sent, for the sized reads (R4). */
+      let pepLastSent = 0;
+      const pepRequest = async (msgs: ChatMsg[], thinking: ThinkMode, looks = true): Promise<string> => {
+        pepLastSent = systemContent.length + msgs.reduce((n, m) => n + m.content.length, 0);
         const outputBuffer: string[] = [];
         try {
           // Next version: a request whose newest turn keeps its figures is not sent the long note as well (pepTurnFigures).
@@ -3153,6 +3218,19 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             outputBuffer.push(delta.d);
             emit({ event: "TOKEN", payload: delta.d, kind: "text" });
             liveTick();
+          }
+          // Next version: looks asked for in the model's own tool-call tokens are read as the fenced blocks they stand for,
+          // appended to the reply as Pump appends a mapped native call, so the page, the cards and the saved reply all see
+          // the block that ran. Never on a stopped reply, and never on the answer to PROMPIT's ask for the rest of a file.
+          if (looks && isLocal && !controller.signal.aborted) {
+            const so = outputBuffer.join("");
+            const native = nativeLookCallsToText(so);
+            if (native.n) {
+              const add = (so.endsWith("\n") ? "" : "\n") + native.text + "\n";
+              outputBuffer.push(add);
+              emit({ event: "TOKEN", payload: add, kind: "text" });
+              if (project) loopAudit(project, "pep-looks", `${native.n} look(s) in native tool-call tokens read as fenced blocks${native.unmapped ? `, ${native.unmapped} call(s) not read` : ""}`);
+            }
           }
         } finally {
           // Even a halted reply is kept, so the conversation stays coherent.
@@ -3236,15 +3314,16 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       /** The cut file held while PROMPIT asks for its rest. */
       let held: PepHeld | null = null;
       let asks = 0;
-      /** PROMPIT's asks so far, each after the reply it follows. */
+      /** PROMPIT's turns so far (an ask for the rest of a file, the results of a step's looks, or both), each after the reply
+       *  it follows. */
       const pepAsks: string[] = [];
       /** Each reply of this message with what its cards are made of, and where it stands in transcriptToSave. */
-      const pepRecs: { answer: string; plan: ActionPlan; files: Parameters<typeof pepOutcomes>[2]; pieces: PepPieces; saved: number; told: boolean; edits?: PepEditSet[] }[] = [];
+      const pepRecs: { answer: string; plan: ActionPlan; files: Parameters<typeof pepOutcomes>[2]; pieces: PepPieces; saved: number; told: boolean; edits?: PepEditSet[]; looks?: PepLookCall[] }[] = [];
       /** A told reply's saved cards made again from its record. */
       const pepResave = (k: number) => {
         const rec = pepRecs[k];
         if (!rec.told || !transcriptToSave || !transcriptToSave[rec.saved]) return;
-        const acts = pepOutcomes(rec.answer, rec.plan, rec.files, rec.pieces, rec.edits);
+        const acts = pepOutcomes(rec.answer, rec.plan, rec.files, rec.pieces, rec.edits, rec.looks);
         transcriptToSave = transcriptToSave.map((m, i) => i === rec.saved ? { ...m, acts: [acts] } : m);
       };
       /** A cut file's fate, on the cards of each of its pieces, saved. */
@@ -3263,13 +3342,18 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       };
       /** The request that asks for the rest of `h`: the chat sized as any Pep request is, then the replies of this message
        *  and PROMPIT's asks between them, which are never trimmed away. */
-      const pepAskRequest = (h: PepHeld): { msgs: ChatMsg[]; ask: string } => {
-        const ask = pepAskText(h, finish.replyCap ?? SAMPLING.max_tokens);
+      // Next version, Pep's looks: the same request for a step's results (pepTurnRequest), the results before the ask when a
+      // reply leaves a cut file and holds looks (Planning's R7: one step and one ask). `room` is what the chat had left.
+      const pepTurnRequest = (turn: string): { msgs: ChatMsg[]; room: number } => {
         const replies = (transcriptToSave ?? fullTurn).slice(fullTurn.length);
         const tail: ChatMsg[] = [];
-        replies.forEach((m, i) => tail.push({ role: "assistant", content: m.content }, { role: "user", content: i < pepAsks.length ? pepAsks[i] : ask }));
+        replies.forEach((m, i) => tail.push({ role: "assistant", content: m.content }, { role: "user", content: i < pepAsks.length ? pepAsks[i] : turn }));
         const room = budget - tail.reduce((n, m) => n + m.content.length, 0);
-        return { msgs: [...pepTranscript(fullTurn, room).messages, ...tail], ask };
+        return { msgs: [...pepTranscript(fullTurn, room).messages, ...tail], room };
+      };
+      const pepAskRequest = (h: PepHeld, before = ""): { msgs: ChatMsg[]; ask: string } => {
+        const ask = before + pepAskText(h, finish.replyCap ?? SAMPLING.max_tokens);
+        return { msgs: pepTurnRequest(ask).msgs, ask };
       };
       /** One reply of this message: its files written as before, the rest of a cut file joined when it answers PROMPIT's
        *  ask, its cards told and kept, and the request that asks for the rest of a file it leaves cut, or null. */
@@ -3300,6 +3384,143 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       })();
       /** Said once a message: the folder the confined writer cannot take, so whole files are written as before. */
       let pepUnconfinedSaid = false;
+      // --- next version ("Pep: Read, search, render and run tests"): a reply's looks ------------------------------------
+      //
+      // A reply holding a look block is a step: its writes and edits as before, then its looks through the loop's own look
+      // code (lookReads and the rest, prompit_loop.ts) and a Pump run's walls (runLookDeps), and the results go back as one
+      // PROMPIT turn. Only with a local engine (isLocal, the one check). The charge is a Pump run's (runWriteGuards, a new
+      // count each message, Planning's R6); the sandbox's self-test runs at the first look of a message, the render's at its
+      // first render (R7). In PROMPIT Chats the looks run in the chat's folder, every path judged first as the home sees it
+      // (R1), and the render is confined to that folder (R2).
+      /** Steps taken this message (replies whose looks were run). */
+      let pepSteps = 0;
+      let pepLimitSaid = false, pepProviderSaid = false, pepSlipSaid = false;
+      /** What this message's looks showed, names and counts only, for the next operator turn (pepLookedLine). */
+      const pepLooked: string[] = [];
+      /** The dedupe of one message, as the loop keeps one cycle's (R3: its words byte for byte). */
+      const pepSeen = { reads: new Map<string, string>(), outlines: new Map<string, string>(), lists: new Map<string, string>() };
+      const pepAt = { reads: new Map<string, number>(), outlines: new Map<string, number>(), lists: new Map<string, number>() };
+      type PepLookEnv = { off: string } | {
+        deps: LookStep["deps"]; looks: ReturnType<typeof runLookDeps>; renderTried: boolean;
+        hits: Map<string, string>; exits: Map<string, number>; renders: Map<string, RenderResult>;
+      };
+      let pepEnv: Promise<PepLookEnv> | null = null;
+      const pepLookEnv = (): Promise<PepLookEnv> => pepEnv ??= (async (): Promise<PepLookEnv> => {
+        if (!project || !root) return { off: PEP_LOOKS_NO_FOLDER };
+        const scope = pepInChatsHome ? chatWriteScope(project, prompt) : "";
+        const lookRoot = pepInChatsHome ? (scope ? safeTarget(root, scope) : null) : root;
+        if (!lookRoot) return { off: PEP_LOOKS_NO_FOLDER };
+        const t0 = Date.now();
+        const probe = await sandboxSelfTest(lookRoot, controller.signal);
+        loopAudit(project, "pep-looks", `sandbox self-test ${probe.ok ? "passed" : `failed (${probe.error})`} in ${Date.now() - t0} ms`);
+        if (!probe.ok) return { off: pepLooksOff(probe.error ?? "unknown") };
+        // The home's rules (R1), as Pep's writes take them. In a chat, every look path is judged first as the home sees it,
+        // then by the call as the chat sees it: the scripts' fence and the search by both, a read here before the call.
+        const enforce = parseEnforce(projectRules);
+        const homeFence = scriptFenceFor(enforce);
+        const scriptFence: ScriptReadFence = !scope ? homeFence : Object.assign(
+          (rel: string) => homeFence(`${scope}/${rel}`) ?? homeFence(rel),
+          { under: (dir: string) => (homeFence.under?.(`${scope}/${dir}`) ?? true) || (homeFence.under?.(dir) ?? true) },
+        );
+        // The halt file of a trip lands in the looks' folder: in a chat, that chat's folder (R6).
+        const guards = runWriteGuards(project, lookRoot, enforce, tabId, emit, controller);
+        const looks = runLookDeps({
+          project, root: lookRoot, enforce, scriptFence, controller, boundary: guards.boundary,
+          at: () => `Pep message step ${pepSteps + 1}`, runTimeoutMs: SANDBOX_RUN_TIMEOUT_MS, tests: true,
+          ...(scope ? { render: { root, scope }, skip: (rel: string) => readFenceVerdict(enforce, `${scope}/${rel}`, true, root) !== null } : {}),
+        });
+        const hits = new Map<string, string>(), exits = new Map<string, number>(), renders = new Map<string, RenderResult>();
+        const env: PepLookEnv = {
+          looks, hits, exits, renders, renderTried: false,
+          deps: {
+            readFile: !scope ? looks.readFile : (rel, opts) => {
+              const home = readFenceVerdict(enforce, `${scope}/${rel}`, opts?.probe === true, root);
+              if (home) {
+                if (home.count) guards.boundary("read", `${rel}: ${home.why}`, home.immediate);
+                return Promise.reject(new Error(home.why));
+              }
+              return looks.readFile(rel, opts);
+            },
+            listDir: looks.listDir,
+            // Watched, never changed: the counts of the record (pepLookedLine).
+            search: async (needle) => { const h = await looks.search(needle); hits.set(needle, h); return h; },
+            runSandbox: async (rel) => { const res = await looks.runSandbox(rel); exits.set(rel, res.code); return res; },
+            audit: (kind, text) => loopAudit(project, kind, text),
+            emitStep: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
+            now: () => Date.now(),
+            signal: controller.signal,
+            unrunTests: (rel) => unrunTestsIn(lookRoot, rel, scriptFence, true),
+          },
+        };
+        return env;
+      })();
+      /** The render, offered after its self-test passed, once a message, at the first render asked for. */
+      const pepRenderReady = async (env: Exclude<PepLookEnv, { off: string }>): Promise<void> => {
+        if (env.renderTried || !project || !root) return;
+        env.renderTried = true;
+        const t0 = Date.now();
+        const st = await renderSelfTest(project, root, controller.signal);
+        loopAudit(project, "pep-looks", `render self-test ${st.ok ? "passed" : `failed (${st.error})`} in ${Date.now() - t0} ms`);
+        // Next version: in a chat of PROMPIT Chats the probe runs at the home (the registered folder a preview serves), and it
+        // left its two folders there, empty. They go when empty; a chat's own renders are in that chat's folder.
+        if (pepInChatsHome) {
+          for (const rel of [".prompit_run/selftest", ".prompit_run/render", ".prompit_run"]) {
+            const abs = safeTarget(root, rel);
+            if (abs) { try { Deno.removeSync(abs); } catch { /* not empty, or not there: left as it is */ } }
+          }
+        }
+        if (st.ok) env.deps.renderPage = async (rel) => { const r = await env.looks.renderPage(rel); env.renders.set(rel, r); return r; };
+      };
+      /** One step's looks, in the loop's order, on `acts` (a reply's card recorder): the PROMPIT turn with their results. */
+      const pepLooks = async (answer: string, plan: ActionPlan, acts: ReturnType<typeof actRecorder>): Promise<string> => {
+        const obs: string[] = [];
+        const say = (kind: PlanAtKind, i: number, o: ActOutcomeKind, line: string) => { obs.push(line); acts.set(kind, i, o, line); };
+        const env = await pepLookEnv();
+        if ("off" in env) {
+          const line = `[looks NOT RUN: ${env.off}.]`;
+          obs.push(line);
+          for (const k of PEP_LOOK_KINDS) acts.rest(k, 0, "refused", line);
+        } else {
+          if (plan.renders.length) await pepRenderReady(env);
+          const look: LookStep = { obs, acts, say, deps: env.deps, obsChars: observationBudget(modelContextTokens()) };
+          const where = (k: "reads" | "outlines" | "lists") => ({ cycle: 1, step: pepSteps, seen: pepSeen[k], at: pepAt[k], memoryFile: null });
+          // The room is the message's (R4): what the last request sent and this reply, against the chat's room.
+          await lookReads(look, {
+            reads: plan.reads, ...where("reads"), promptNow: Math.ceil(pepLastSent / CHARS_PER_TOKEN),
+            limit: Math.floor((systemContent.length + budget) / CHARS_PER_TOKEN), text: answer, served: () => {},
+          });
+          await lookOutlines(look, { outlines: plan.outlines, ...where("outlines") });
+          await lookLists(look, { lists: plan.lists, ...where("lists") });
+          await lookSearches(look, { searches: plan.searches });
+          lookReadsOver(look, plan.reads);
+          await lookSandboxes(look, { sandboxes: plan.sandboxes, served: () => {} });
+          await lookRender(look, { renders: plan.renders, queue: [] });
+        }
+        return `${PEP_LOOKS_HEAD}\n\n${formatObservation(pepSteps + 1, obs)}`;
+      };
+      /** What the looks that were done showed, names and counts only, for the record (brief, section 5). */
+      const pepNoteLooked = (plan: ActionPlan, log: PepLookCall[], env: PepLookEnv | null) => {
+        // An item's outcome is the first call made on it (actRecorder: the first outcome set stands).
+        const done = (kind: PlanAtKind, i: number) => log.find((c) => c[1] === kind && (c[0] === "rest" ? c[2] <= i : c[2] === i))?.[0] === "done";
+        const got = env && !("off" in env) ? env : null;
+        plan.reads.forEach((x, i) => { if (done("reads", i)) pepLooked.push(pepLookedItem("read", x.from !== null ? `${x.rel} ${x.from}-${x.to}` : x.rel)); });
+        plan.outlines.forEach((x, i) => { if (done("outlines", i)) pepLooked.push(pepLookedItem("outline", x)); });
+        plan.lists.forEach((x, i) => { if (done("lists", i)) pepLooked.push(pepLookedItem("list", x.trim() || ".")); });
+        plan.searches.forEach((x, i) => {
+          if (!done("searches", i)) return;
+          const h = got?.hits.get(x) ?? "";
+          const m = /\[(?:stopped at )?(\d+) hit\(s\)/.exec(h);
+          pepLooked.push(pepLookedItem("search", `"${x.slice(0, 60)}"`, `${m ? m[1] : 0} hits`));
+        });
+        plan.sandboxes.forEach((x, i) => { if (done("sandboxes", i)) pepLooked.push(pepLookedItem("sandbox", x, `exit ${got?.exits.get(x) ?? "?"}`)); });
+        plan.renders.slice(0, 1).forEach((x, i) => {
+          if (!done("renders", i)) return;
+          const rep = got?.renders.get(x)?.main?.report;
+          const n = (rep?.errors?.length ?? 0) + (rep?.consoleErrors ?? 0);
+          pepLooked.push(pepLookedItem("render", x, `${n} error${n === 1 ? "" : "s"}`));
+        });
+      };
+      /** Next version, Pep's looks: `rel` is "" when the request is a step's results alone (no cut file asked for). */
       const pepReply = async (answer: string): Promise<{ msgs: ChatMsg[]; rel: string } | null> => {
         // The cut file this reply answers for, when it answers PROMPIT's ask. It is settled here, whatever the reply holds.
         const asked = held;
@@ -3453,6 +3674,40 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               for (const rel of edits.changed) emit({ event: "FILE_WRITTEN", rel });
               for (const e of edits.sets) if (e.o === "refused" && e.why) tell(redactSecrets(e.why));
             }
+            // Next version ("Pep: Read, search, render and run tests"): after the writes and edits, this reply's looks, a step,
+            // or their cards saying why they were not run. A stopped reply looks at nothing, as it writes nothing.
+            const lookLog: PepLookCall[] = [];
+            let lookTurn: string | null = null;
+            if (pepLookCount(plan)) {
+              const lookActs = pepLookRecorder(answer, plan, lookLog);
+              if (halted) {
+                for (const k of PEP_LOOK_KINDS) lookActs.rest(k, 0, "not run", "Stopped before looking. A stopped run looks at nothing.", "stopped");
+              } else if (!isLocal) {
+                // With a provider, Pep is as before (brief, section 4): the card says why, the operator is told once a message.
+                for (const k of PEP_LOOK_KINDS) lookActs.rest(k, 0, "not run", PEP_LOOKS_LOCAL, "notrun");
+                if (!pepProviderSaid) { pepProviderSaid = true; tell(PEP_LOOKS_PROVIDER_NOTICE); }
+              } else if (pepSteps >= PEP_MAX_STEPS) {
+                for (const k of PEP_LOOK_KINDS) lookActs.rest(k, 0, "not run", PEP_LOOKS_LIMIT);
+                if (!pepLimitSaid) { pepLimitSaid = true; tell(PEP_LOOKS_LIMIT_NOTICE); }
+              } else {
+                lookTurn = await pepLooks(answer, plan, lookActs);
+                pepSteps++;
+                pepNoteLooked(plan, lookLog, pepEnv ? await pepEnv : null);
+              }
+            }
+            // Next version: a look asked for in a form PROMPIT does not read (the model's own tool-call tokens, a fence opened
+            // mid-line). Nothing ran for it, and until now nothing was said: the message ended on it. The model is told, beside
+            // this step's results or as a step of its own; where no step is left, the operator is, once a message.
+            if (!halted && isLocal) {
+              const slips = pepLookSlips(answer);
+              if (slips.notes.length) {
+                if (project) loopAudit(project, "pep-looks", `not read: ${slips.kinds.join("; ")}`);
+                if (lookTurn !== null) lookTurn += "\n\n" + slips.notes.join("\n");
+                else if (!pepLookCount(plan) && pepSteps < PEP_MAX_STEPS) { lookTurn = `${PEP_SLIP_HEAD}\n\n${slips.notes.join("\n")}`; pepSteps++; }
+                else if (!pepLookCount(plan) && !pepSlipSaid) { pepSlipSaid = true; tell(PEP_SLIP_NOTICE); }
+              }
+            }
+            rec.looks = lookLog;
             // IMAGES (v12.72): a Pep reply's ```image blocks. v12.73: Pep makes no pictures (the operator, 26 October 2026: the
             // image tool is Pump's and Prop's), and is told nothing about them; a reply that asks anyway is SAID, never silent.
             if ((plan.images.length || plan.badImages.length) && !halted) {
@@ -3475,7 +3730,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // the chat leaves no room to answer in (replyBudget's "floor"): then the file is not written, and that is said.
             if (next) {
               const n: PepHeld = next;
-              const asking = asks < PEP_MAX_ASKS ? pepAskRequest(n) : null;
+              const asking = asks < PEP_MAX_ASKS ? pepAskRequest(n, lookTurn !== null ? lookTurn + "\n\n" : "") : null;
               if (!asking) {
                 pepNotWritten(n, `${n.rel} was NOT written: the reply was cut off part-way through it, and PROMPIT had already asked ${PEP_MAX_ASKS} times for the rest of a file in this message, the most it asks.`, tell);
               } else if (requestBudget(systemContent, asking.msgs, isLocal, false, samp, "reduced").budget.limitedBy === "floor") {
@@ -3489,9 +3744,16 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
                 pieces.cut = ["held", `PROMPIT kept the first ${n.lines} complete line(s) and asked for the rest.`];
               }
             }
+            // Next version, Pep's looks: a step's results go back by themselves when no ask carries them, unless this message's
+            // own turns no longer fit the room (brief, section 5): then it ends here, and nothing is cut out of the middle.
+            if (lookTurn !== null && !askFor && !controller.signal.aborted) {
+              const step = pepTurnRequest(lookTurn);
+              if (step.room <= 0 || requestBudget(systemContent, step.msgs, isLocal, false, samp, "full").budget.limitedBy === "floor") tell(PEP_LOOKS_ROOM_NOTICE);
+              else { pepAsks.push(lookTurn); askFor = { msgs: step.msgs, rel: "" }; }
+            }
             rec.files = pepFileVerdicts;
             rec.edits = pepEditSets;
-            pepActs = pepOutcomes(answer, plan, pepFileVerdicts, pieces, pepEditSets);
+            pepActs = pepOutcomes(answer, plan, pepFileVerdicts, pieces, pepEditSets, lookLog);
           } else if (!root && answer.includes("```file:")) {
             tell("This reply contains files, but no project folder is open, so there is nowhere to write them. Open a project and ask again.");
           }
@@ -3510,7 +3772,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           const last = transcriptToSave ? transcriptToSave[transcriptToSave.length - 1] : undefined;
           mine.saved = transcriptToSave && last && last.role === "assistant" && last.content === answer ? transcriptToSave.length - 1 : -1;
           mine.told = true;
-          if (askFor) { mine.pieces.cut = ["not run", `The reply was cut off while writing ${askFor.rel}, and the rest PROMPIT asked for never arrived whole, so it was NOT written.`]; pepResave(reply); }
+          if (askFor && askFor.rel) { mine.pieces.cut = ["not run", `The reply was cut off while writing ${askFor.rel}, and the rest PROMPIT asked for never arrived whole, so it was NOT written.`]; pepResave(reply); }
         }
         // An answer that could not be read for writes (stopped with nothing in it, empty, or the project taken over).
         if (asked && !mine) {
@@ -3522,12 +3784,28 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       };
       try {
         for (let ask = await pepReply(answer); ask; ask = await pepReply(answer)) {
+          // Next version, Pep's looks: a step's results alone (no file asked for). A stop, or a look that tripped containment,
+          // ends the message here.
+          if (!ask.rel) {
+            if (controller.signal.aborted) break;
+            answer = await pepRequest(ask.msgs, "full");
+            iterations++;
+            continue;
+          }
           asks++;
           emit({ event: "NOTICE", payload: `Asking for the rest of ${ask.rel}, ${asks} of ${PEP_MAX_ASKS}.` });
-          answer = await pepRequest(ask.msgs, "reduced");
+          answer = await pepRequest(ask.msgs, "reduced", false);
           iterations++;
         }
       } finally {
+        // Next version, Pep's looks: what they showed, names and counts only, kept on the message's last reply for the next
+        // operator turn (brief, section 5). Never the results' text.
+        const lookedLine = pepLookedLine(pepLooked);
+        if (lookedLine && transcriptToSave) {
+          let k = transcriptToSave.length - 1;
+          while (k >= fullTurn.length && transcriptToSave[k].role !== "assistant") k--;
+          if (k >= fullTurn.length) transcriptToSave = transcriptToSave.map((m, i) => i === k ? { ...m, looked: lookedLine } : m);
+        }
         // An ask that ended in an error or a STOP before its answer was read: the file it held is not written.
         const h = held as PepHeld | null;
         held = null;
