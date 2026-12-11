@@ -9459,6 +9459,10 @@ Each destination's line says where it stands, from the courier's own report:
 everywhere, as the form and the steps say it),
 **not a Discord webhook address**, **not saved yet**, or that the courier has not
 reported yet.
+Since the next version the courier writes its report on every check even when a connector before
+Discord (mail, Telegram, Slack, Email) is slow, stuck or failing: right after the alerts go to your
+phone and after each connector, with Discord's last report, until Discord's own step writes it.
+Before, the report was written only by Discord's step, so a stuck connector left an old one.
 
 **Why an address is refused (v12.28).** The courier accepts exactly one form,
 `https://discord.com/api/webhooks/` followed by the number, a `/` and the code, with

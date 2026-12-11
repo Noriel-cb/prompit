@@ -1005,6 +1005,23 @@ Deno.test("v12.64: gotifyReport starts empty, save sets waiting to the pending c
   assert(!loop.slice(loop.indexOf("startup_error: problem") - 120, loop.indexOf("startup_error: problem")).includes("gotify: gotifyReport"), "VALIDITY: the start-up write is the other one, and has none");
 });
 
+Deno.test("audit M6.3: the status file is written after the alerts went to Gotify and after each connector until Discord's pass writes it, with Discord's last report (SOURCE PIN: the loop needs a running courier)", () => {
+  const src = Deno.readTextFileSync(new URL("./courier.ts", import.meta.url));
+  const loop = src.slice(src.indexOf("export async function main()"));
+  const at = loop.indexOf("const pending = await passInOrder({");
+  const save = loop.slice(loop.indexOf("save: (p) => {", at), loop.indexOf("\n      },\n", loop.indexOf("save: (p) => {", at)));
+  assert(save.includes("if (!discordWrote) {") && save.includes("writeStatus(statusPath, {") && save.includes("gotify: gotifyReport, ...(lastDiscordStatus ? { discord: lastDiscordStatus } : {}),"), save);
+  for (const k of ["telegram: tgStatus", "slack: slStatus", "email: emStatus", "courier_json: cfgIssue", "resets: resetsDone"]) assert(save.includes(k), k);
+  const disc = loop.indexOf("discord: d.status");
+  assert(loop.slice(disc - 200, disc).includes("lastDiscordStatus = d.status;\n          discordWrote = true;"), "Discord's pass takes the file over for the rest of the poll");
+  assert(loop.indexOf("let discordWrote = false;") > loop.indexOf("for (;;) {") && loop.indexOf("let lastDiscordStatus") < loop.indexOf("for (;;) {"), "per poll, and the report kept across polls");
+  // passInOrder saves after the alerts and after each connector: the moments the file is written.
+  const order: string[] = [];
+  const run = passInOrder({ pending: [], alerts: [{ title: "a", message: "m", priority: 5 }], deliver: () => { order.push("gotify"); return Promise.resolve(true); },
+    connectors: [() => { order.push("c1"); return Promise.resolve([]); }, () => { order.push("c2"); return Promise.reject(new Error("x")); }], save: () => { order.push("save"); } });
+  return run.then(() => assertEquals(order, ["gotify", "save", "c1", "save", "c2", "save", "save"]));
+});
+
 Deno.test("courier v12.69 (B22, B26): the two alerts PROMPIT now raises are worded, not shown as an unknown kind", () => {
   const when = new Date("2026-10-23T09:00:00.000Z");
   const base: Alert = { seq: 7, prev: GENESIS, ts: "2026-10-23T08:59:00.000Z", project: "", kind: "server-error", severity: "warn", detail: "", audit_head: "" };

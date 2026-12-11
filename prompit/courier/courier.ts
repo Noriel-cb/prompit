@@ -1469,6 +1469,8 @@ export async function main(): Promise<void> {
   let tgWoke: number | null = null;
   // v12.75: the resets done since this courier started, by connector, for courier.status.json (DEPLOY shows them).
   const resetsDone: Record<string, { at: string; problem?: string }> = {};
+  // Audit M6.3: Discord's last report, kept for the status file written before Discord's pass of each poll.
+  let lastDiscordStatus: Record<string, unknown> | null = null;
   for (;;) {
     const slow = Date.now() - slowAt >= cfg.poll_seconds * 1000 - 1_000;
     if (slow) slowAt = Date.now();
@@ -1543,6 +1545,10 @@ export async function main(): Promise<void> {
     let tgStatus: Record<string, unknown> | null = null;
     let slStatus: Record<string, unknown> | null = null;
     let emStatus: Record<string, unknown> | null = null;
+    // Audit M6.3: whether Discord's pass wrote this poll's status file. Until it does, each save writes it (after the
+    // alerts went to Gotify, and after each connector), so a connector that is slow, stuck or failing before Discord
+    // never leaves PROMPIT reading an old report.
+    let discordWrote = false;
     // v12.50 (scope-1250-hardening A3, B10): the connectors, each in its own try, in this order. passInOrder sends the
     // alerts to the phone BEFORE any of them runs and saves the state at once, then saves it again after each one, so a
     // connector that is slow or stuck holds neither the one alarm that leaves the machine nor what was already read.
@@ -1676,6 +1682,8 @@ export async function main(): Promise<void> {
             botAdded = b.added;
             if (b.added) console.log(`[courier] added the discord_bot_token line to courier.json: paste the bot's token over its PASTE- text`);
           }
+          lastDiscordStatus = d.status;
+          discordWrote = true;
           writeStatus(statusPath, {
             at: new Date().toISOString(), code_sha: codeSha, gotify: gotifyReport, discord: d.status, ...(tgStatus ? { telegram: tgStatus } : {}), ...(slStatus ? { slack: slStatus } : {}), ...(emStatus ? { email: emStatus } : {}),
             ...(cfgIssue ? { courier_json: cfgIssue } : {}),
@@ -1708,7 +1716,15 @@ export async function main(): Promise<void> {
         return ok;
       },
       connectors,
-      save: (p) => { gotifyReport = { ...gotifyReport, waiting: p.length }; const kept: CourierState = { ...state, pending: p }; saveState(kept); },
+      save: (p) => { gotifyReport = { ...gotifyReport, waiting: p.length }; const kept: CourierState = { ...state, pending: p }; saveState(kept);
+        if (!discordWrote) {
+          writeStatus(statusPath, {
+            at: new Date().toISOString(), code_sha: codeSha, gotify: gotifyReport, ...(lastDiscordStatus ? { discord: lastDiscordStatus } : {}),
+            ...(tgStatus ? { telegram: tgStatus } : {}), ...(slStatus ? { slack: slStatus } : {}), ...(emStatus ? { email: emStatus } : {}),
+            ...(cfgIssue ? { courier_json: cfgIssue } : {}), ...(Object.keys(resetsDone).length ? { resets: resetsDone } : {}),
+          });
+        }
+      },
     });
     state = { ...state, pending };
     // v12.70: the wait (passIntervalMs), as a Telegram long poll while Telegram can be asked (telegramWait), so a message
