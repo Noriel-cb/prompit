@@ -2624,6 +2624,11 @@ which checks them again before sending: Telegram up to 50 MB, Discord up to 20 M
 refuses to approve a request with a video, and a courier sending by your rule may send such a
 request's words without its video. A courier whose code is older than 8 December 2026 knows no
 video ticket: until you press **update code**, a video that would go by your rule waits for you.
+Since the next version a request may name one `.mp4` video the same way (`"video": "clips/walk.mp4"`),
+an MP4 by its own first bytes, under the same sizes and daily count, and it goes the same way as a
+`.webm` (with its reply, or after your approval). A courier older than this version cannot send an
+`.mp4`: until you press **update code**, PROMPIT refuses to approve a request with one, and one that
+would go by your rule waits for you.
 
 **The card, and your text model.** A video model never shares the card with the text model.
 PROMPIT's own text model is stopped for each video. After a Pump run's own video it is
@@ -2666,6 +2671,10 @@ catch grey fog; the frame cap above is what prevents that.
 **Watching one.** A `.webm` opens in **PREVIEW**, with sound in PROMPIT's desktop app and in
 Chromium browsers; Firefox plays such a video without its sound (sd-cli writes the sound as
 PCM). The file view says it is a video rather than showing it as text.
+Since the next version an `.mp4` in the project opens in **PREVIEW** the same way (known by its
+own first bytes, its `ftyp` box, and offered only under an `.mp4` name), and can be scrubbed. It
+plays where the browser plays H.264 or the video codec the file holds: PROMPIT's desktop app,
+Chrome and Edge do; a Chromium build without H.264 says it cannot play it.
 
 The audit log records each video (`video`, `video-refused`), the tool closed after the same
 failure twice (`video-closed`), and each change under VDO (`video-settings`). Alerts are raised
@@ -2690,7 +2699,12 @@ sound: clips/voice.wav
 ````
 
 A `.webm` path makes a video (VP9, with Opus sound when `sound:` names a `.wav`), a `.png`
-path one picture. Sizes: 1280x720 (the default), 640x360, 720x1280, 360x640. A video lasts 1
+path one picture. Since the next version an `.mp4` path makes an MP4 video (H.264, with AAC
+sound when `sound:` names a `.wav`), where this machine's browser can encode them (PROMPIT asks
+it once a start). Chrome on Linux has been seen with H.264 but no AAC encoder: there an `.mp4`
+is made only without `sound:`. Where it cannot, the block is refused before
+a frame is recorded, saying to record a `.webm` instead, and the task's opening mentions the
+`.mp4` only where one can be made. The Shell pane's encoder line says which. Sizes: 1280x720 (the default), 640x360, 720x1280, 360x640. A video lasts 1
 to 20 seconds (5 when left out) at 24 frames a second, or 12 with `fps: 12`. `page:` is a
 `.html` page in the project, read under the project's read rules as the render reads one.
 `sound:` is a plain 16-bit `.wav` in the project (as `speech:` writes them), 32 MB at most,
@@ -2719,13 +2733,14 @@ few times per load, and CSS animations recorded unevenly on some systems (see th
 page under 9f), so a page that counts frames instead of reading the clock hardly moves.
 
 **When it is not offered.** Once a PROMPIT start, on the first Pump or Prop run, PROMPIT asks
-the browser to encode two small frames of its own. If it cannot, no run is offered the verb,
+the browser to encode two small frames of its own (and, for an `.mp4`, two H.264 frames and a
+little AAC silence). If it cannot, no run is offered the verb,
 the reason is one line in the Shell pane and one audit line (`record-selftest`), and a record
 block is refused, saying this machine's browser cannot render or encode.
 
 **Sending one.** A recorded `.webm` is a video and a recorded `.png` a picture: a Prop sends
 them as any video or picture, under each connector's switches, and each goes the way its reply
-goes.
+goes. A recorded `.mp4` goes the same way.
 
 The audit log records each recording (`record`: the page, the size, the length, the frames
 and rate, sound or silent, bytes, seconds) or why there is none (`record-refused`).

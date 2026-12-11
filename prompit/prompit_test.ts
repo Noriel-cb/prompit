@@ -41181,9 +41181,9 @@ Deno.test("outbox v12.85: a request may name ONE video (.webm) by a path inside 
   assertEquals(parse({ kind: "message", to: "team", text: "hi", video: "./clips\\walk.webm" }), { item: { kind: "message", to: "team", text: "hi", video: "clips/walk.webm" } }, "written the one way PROMPIT writes a path");
   assertEquals(parse({ kind: "email", to: [OWNER1250], subject: "s", body: "b", video: "a.webm" }), { item: { kind: "email", to: [OWNER1250], subject: "s", body: "b", video: "a.webm" } });
   for (const none of [undefined, null, ""]) assertEquals("video" in (parse({ kind: "telegram", text: "t", video: none }) as unknown as { item: Record<string, unknown> }).item, false, "no video named: none");
-  for (const bad of ["../outside.webm", "a/../../b.webm", "clips/walk.mp4", "walk.webm.png", "walk", 7, ["a.webm"], { path: "a.webm" }, "a\u0000.webm", "x".repeat(301) + ".webm", true]) {
+  for (const bad of ["../outside.webm", "a/../../b.webm", "clips/walk.mov", "walk.webm.png", "walk", 7, ["a.webm"], { path: "a.webm" }, "a\u0000.webm", "x".repeat(301) + ".webm", true]) {
     const r = parse({ kind: "telegram", text: "t", video: bad });
-    assert("error" in r && /video must be the path of one WebM video file \(\.webm\) in this project/.test(r.error), JSON.stringify([bad, r]).slice(0, 200));
+    assert("error" in r && /video must be the path of one WebM \(\.webm\) or MP4 \(\.mp4\) video file in this project/.test(r.error), JSON.stringify([bad, r]).slice(0, 200));
   }
   for (const kind of ["telegram", "message", "email"]) {
     const both = parse({ kind, to: kind === "message" ? "team" : [OWNER1250], text: "t", subject: "s", body: "b", image: "a.png", video: "a.webm" });
@@ -41281,7 +41281,7 @@ Deno.test("outbox v12.85: the video a request names is read through the project'
     const late = new Uint8Array(300); late.set([0x1a, 0x45, 0xdf, 0xa3]); late.set(new TextEncoder().encode("webm"), 80);
     Deno.writeFileSync(joinPath(root, "clips/late.webm"), late);
     Deno.writeFileSync(joinPath(root, "clips/empty.webm"), new Uint8Array(0));
-    Deno.writeFileSync(joinPath(root, "clips/walk.mp4"), good);
+    Deno.writeFileSync(joinPath(root, "clips/walk.mov"), good);
     bigWebm1285(joinPath(root, "clips/big.webm"), IMG1253.VIDEO_OUT_MAX_BYTES + 1);
     bigWebm1285(joinPath(root, "clips/max.webm"), IMG1253.VIDEO_OUT_MAX_BYTES);
     Deno.writeFileSync(joinPath(outside, "secret.webm"), webm1285(999));
@@ -41297,7 +41297,7 @@ Deno.test("outbox v12.85: the video a request names is read through the project'
     assertEquals(why("clips/odd.webm"), "it is not a WebM video (by its content, whatever its name)", "the magic with another DocType");
     assertEquals(why("clips/late.webm"), "it is not a WebM video (by its content, whatever its name)", "the DocType past the first 64 bytes");
     assertEquals(why("clips/empty.webm"), "it is empty");
-    assertEquals(why("clips/walk.mp4"), "its name does not end in .webm", "a WebM's bytes under another name");
+    assertEquals(why("clips/walk.mov"), "its name does not end in .webm", "a WebM's bytes under another name");
     assertEquals(why("clips/big.webm"), "it is 50.0 MB; a video may be 50.0 MB at most");
     assertEquals(why("clips/none.webm"), "it is not there");
     assertEquals(why("dir.webm"), "it is not a plain file", "a folder is not a video");
@@ -41342,7 +41342,7 @@ Deno.test("outbox v12.85: what the model is told when it writes a request with a
   assert(/3\.0 MB, waiting for the operator's approval\./.test(ok.note) && !/always/.test(ok.note) && /3\.0 MB/.test(ok.note) && !/will NOT be sent/.test(ok.note), ok.note);
   assertEquals(ok.audit, "r.json: Telegram message (8 chars) with the video clips/walk.webm, 3.0 MB, sha256 abababababababab: waits for approval", "the record names the file, its size and its bytes");
   const bad = OUT1253.outboxRequestCheck("outbox/r.json", req({}), g, 5, false, undefined, undefined, () => ({ error: "it is not a WebM video (by its content, whatever its name)" }));
-  assert(/will NOT be sent: its video clips\/walk\.webm: it is not a WebM video/.test(bad.note) && /Name one WebM video file \(\.webm\) in this project, 50\.0 MB at most for Telegram, or leave "video" out/.test(bad.note), "said, with the way out: " + bad.note);
+  assert(/will NOT be sent: its video clips\/walk\.webm: it is not a WebM video/.test(bad.note) && /Name one WebM \(\.webm\) or MP4 \(\.mp4\) video file in this project, 50\.0 MB at most for Telegram, or leave "video" out/.test(bad.note), "said, with the way out: " + bad.note);
   assertEquals(bad.audit, "r.json: video refused: clips/walk.webm: it is not a WebM video (by its content, whatever its name)");
   // Larger than Discord takes: refused for a message, while the same file goes by Telegram.
   const big = { rel: "clips/walk.webm", bytes: new Uint8Array(IMG1253.VIDEO_CAP_BYTES.discord + 1), sha256: "ef".repeat(32) };
@@ -70844,8 +70844,8 @@ Deno.test("record: a record block is judged before anything is made: the path's 
   const j = (o: Partial<PVACT.RecordRequest>) => PV.judgeRecordAsk(ask(o));
   const err = (o: Partial<PVACT.RecordRequest>) => { const r = j(o); return "error" in r ? r.error : "made"; };
   assertEquals(j({}), { rel: "clips/a.webm", kind: "webm", w: 1280, h: 720, page: "charts/a.html", seconds: 5, fps: 24, frames: 120, sound: null, atMs: 0 }, "the defaults: 1280x720, 5 s, 24 a second");
-  assertEquals(err({ rel: "clips/a.mp4" }), "clips/a.mp4: a recording is written as .webm (a video) or .png (a picture)");
-  assertEquals(err({ rel: "clips/a.gif" }), "clips/a.gif: a recording is written as .webm (a video) or .png (a picture)");
+  assertEquals(err({ rel: "clips/a.mov" }), "clips/a.mov: a recording is written as .webm or .mp4 (a video) or .png (a picture)");
+  assertEquals(err({ rel: "clips/a.gif" }), "clips/a.gif: a recording is written as .webm or .mp4 (a video) or .png (a picture)");
   for (const s of ["1280x720", "640x360", "720x1280", "360x640", "640×360", "640*360"]) assert(!("error" in j({ size: s })), s);
   assertEquals(err({ size: "1920x1080" }), "1920x1080 is not a size a recording is made at: 1280x720, 640x360, 720x1280, 360x640");
   assertEquals([j({ seconds: 1 }), j({ seconds: 20 }), j({ seconds: 2.5, fps: "12" })].map((r) => "error" in r ? r.error : [r.seconds, r.frames]), [[1, 24], [20, 480], [2.5, 30]], "1 and 20 s are the edges; frames = seconds x fps");
@@ -70860,7 +70860,7 @@ Deno.test("record: a record block is judged before anything is made: the path's 
   assertEquals(pic({ seconds: 9 }), { rel: "shots/a.png", kind: "png", w: 1280, h: 720, page: "charts/a.html", seconds: 0, fps: 0, frames: 1, sound: null, atMs: 4000 }, "the length is not used for a picture");
   assertEquals([pic({ at: "0" }), pic({ at: "2s" }), pic({ at: "2.5 seconds" }), pic({ at: "20" })].map((r) => "error" in r ? r.error : r.atMs), [1, 2000, 2500, 20000], "0 is the page's first millisecond");
   assertEquals([pic({ at: "21s" }), pic({ at: "soon" })].map((r) => "error" in r ? r.error : "made"), ["at: 21s is not a page time from 0 to 20 seconds, such as at: 2s", "at: soon is not a page time from 0 to 20 seconds, such as at: 2s"]);
-  assertEquals([pic({ sound: "a.wav" }), pic({ fps: "12" })].map((r) => "error" in r ? r.error : "made"), ["sound: is for a video (.webm), not a picture", "fps: is for a video (.webm), not a picture"]);
+  assertEquals([pic({ sound: "a.wav" }), pic({ fps: "12" })].map((r) => "error" in r ? r.error : "made"), ["sound: is for a video (.webm or .mp4), not a picture", "fps: is for a video (.webm or .mp4), not a picture"]);
   // What one run records: 4 videos and 12 pictures.
   assertEquals([PV.recordCountRefusal("webm", 3, 0), PV.recordCountRefusal("webm", 4, 0), PV.recordCountRefusal("png", 4, 11), PV.recordCountRefusal("png", 0, 12)],
     [null, "this run already recorded 4 videos, the most one run records", null, "this run already recorded 12 pictures, the most one run records"]);
@@ -71267,7 +71267,7 @@ Deno.test("record: a run's records are held to 4 videos and 12 pictures, an atte
   const c: PV.RecordRunContext = { project: "p", root: "/r", enforce: parseEnforce(""), counts, deps: { refuse: () => null, readRefuse: () => null },
     record: (_p, _r, _e, spec) => { asked.push(spec.rel); return Promise.resolve({ ok: false, rel: spec.rel, error: "frame 1 failed" }); } };
   const ask = (rel: string, o: Partial<PVACT.RecordRequest> = {}): PVACT.RecordRequest => ({ rel, size: null, seconds: null, page: "a.html", sound: null, fps: null, at: null, ...o });
-  assertEquals(await PV.recordForRun(c, ask("a.mp4")), { ok: false, rel: "a.mp4", error: "a.mp4: a recording is written as .webm (a video) or .png (a picture)", form: true });
+  assertEquals(await PV.recordForRun(c, ask("a.mov")), { ok: false, rel: "a.mov", error: "a.mov: a recording is written as .webm or .mp4 (a video) or .png (a picture)", form: true });
   // A bare block (no page: line), through the whole chain: parsed, then answered with the full form (review R17).
   const bare = PVACT.parseActions("```record:clips/a.webm\n```");
   assertEquals([bare.records.length, bare.records[0]?.page], [1, null], "a bare block is a record ask with no page");
@@ -71327,8 +71327,8 @@ Deno.test("record: the loop records one page a step through recordPage, names it
   }
 });
 
-Deno.test("record: the PAGE RECORDINGS note is short (500 alone, 750 with both sentences), sits right after VIDEOS and only where the verb is offered, its example parses, and a wrong ask is answered with the full form; the protocol prompt and the other notes never read it", () => {
-  assertEquals(PV.RECORD_NOTE_ROOM, 750);
+Deno.test("record: the PAGE RECORDINGS note is short (500 alone, 840 with every sentence), sits right after VIDEOS and only where the verb is offered, its example parses, and a wrong ask is answered with the full form; the protocol prompt and the other notes never read it", () => {
+  assertEquals(PV.RECORD_NOTE_ROOM, 840);
   const all = PV.recordNote(true, true), none = PV.recordNote(false, false);
   assert(none.length <= 500, `${none.length} of 500 for the note alone`);
   assert(all.length <= PV.RECORD_NOTE_ROOM, `${all.length} of ${PV.RECORD_NOTE_ROOM}`);
@@ -71354,7 +71354,7 @@ Deno.test("record: the PAGE RECORDINGS note is short (500 alone, 750 with both s
   const head = "--- PAGE RECORDINGS ---";
   assertEquals(run.split(head).length - 1, 1, "one place");
   const vids = run.indexOf("...(videoNote ? [`--- VIDEOS (made by PROMPIT");
-  const mine = run.indexOf("...(recordOffered ? [`" + head + "`, recordNote(!!vidProfile, !!imgProfile), ``] : []),");
+  const mine = run.indexOf("...(recordOffered ? [`" + head + "`, recordNote(!!vidProfile, !!imgProfile, encoderState?.ok ? encoderState.mp4 ?? null : null), ``] : []),");
   assert(vids > 0 && mine > vids && !run.slice(run.indexOf("\n", vids) + 1, mine).includes("..."), "directly after the VIDEOS block");
   // The protocol prompt and the IMAGES, VIDEOS, AUDIO and SPEECH notes are built from nothing the tick or the verb touches.
   const proto = Deno.readTextFileSync(new URL("./prompit_protocol.ts", import.meta.url));
@@ -71426,8 +71426,8 @@ Deno.test("record: the encoder's self-test is asked once a PROMPIT start per bro
     return Promise.resolve(bytes ? { ok: true as const, bytes } : { ok: false as const, error: "the browser exited 1 before it handed the result back" });
   };
   try {
-    assertEquals(await PV.encoderSelfTest("p", undefined, run(good())), { ok: true });
-    assertEquals(await PV.encoderSelfTest("p", undefined, run(null)), { ok: true }, "kept for the process");
+    assertEquals(await PV.encoderSelfTest("p", undefined, run(good())), { ok: true, mp4: { h264: false, aac: false } }, "a page that says nothing of the .mp4 makes none");
+    assertEquals(await PV.encoderSelfTest("p", undefined, run(null)), { ok: true, mp4: { h264: false, aac: false } }, "kept for the process");
     assertEquals(runs, 1);
     PV.forgetEncoderSelfTests();
     assertEquals(await PV.encoderSelfTest("p", undefined, run(encResult1300({ ok: false, error: "no VP9" }))), { ok: false, error: "the browser's encoder said: no VP9" });
@@ -71444,7 +71444,7 @@ Deno.test("record: the encoder's self-test is asked once a PROMPIT start per bro
     const stop = new AbortController(); stop.abort();
     await PV.encoderSelfTest("p", stop.signal, run(null));
     await new Promise((r) => setTimeout(r, 0));
-    assertEquals(await PV.encoderSelfTest("p", undefined, run(good())), { ok: true }, "a stopped probe was not kept");
+    assertEquals(await PV.encoderSelfTest("p", undefined, run(good())), { ok: true, mp4: { h264: false, aac: false } }, "a stopped probe was not kept");
   } finally { PV.forgetEncoderSelfTests(); }
 });
 
@@ -71455,10 +71455,10 @@ Deno.test("record: the encode page is PROMPIT's fixed text: its one script by it
   assertEquals(page.split("<script>").length - 1, 1, "one script");
   assert(page.includes(`<script>${PV.ENCODE_SCRIPT}</script>`), "the script the hash is of");
   const cfg = JSON.parse(/<script type="application\/json" id="cfg">([^<]*)<\/script>/.exec(page)![1]);
-  assertEquals(cfg, { w: 1280, h: 720, fps: 24, n: 120, seconds: 5, ch: 2, bitrate: PV.recordBitrate(1280, 720, 24), probe: false });
+  assertEquals(cfg, { w: 1280, h: 720, fps: 24, n: 120, seconds: 5, ch: 2, bitrate: PV.recordBitrate(1280, 720, 24), probe: false, vc: "vp09.00.10.08", ac: "opus" });
   assert(!/fetch\("\/(preview|_shelf)/.test(PV.ENCODE_SCRIPT) && PV.ENCODE_SCRIPT.includes('fetch("/_encode/frame/"+i)') && PV.ENCODE_SCRIPT.includes('fetch("/_encode/sound")') && PV.ENCODE_SCRIPT.includes('fetch("/_encode/result",{method:"POST"'), "it asks for nothing but its own");
   assert(PV.ENCODE_SCRIPT.includes('new VideoFrame(Y,{format:"I420",') && PV.ENCODE_SCRIPT.includes('colorSpace:{primaries:"bt709",transfer:"bt709",matrix:"bt709",fullRange:false}') && PV.ENCODE_SCRIPT.includes("var f=yuv(bm,i);") && !PV.ENCODE_SCRIPT.includes("new VideoFrame(bm"), "the encoder is handed limited-range BT.709 I420 frames, never the picture itself (full range, which hardware decoders refuse)");
-  assert(PV.ENCODE_SCRIPT.includes("keyFrame:i%C.fps===0") && PV.ENCODE_SCRIPT.includes('codec:"vp09.00.10.08"') && PV.ENCODE_SCRIPT.includes('codec:"opus",sampleRate:48000'), "VP9 with a key frame a second; Opus at 48 kHz");
+  assert(PV.ENCODE_SCRIPT.includes("keyFrame:i%C.fps===0") && PV.ENCODE_SCRIPT.includes('var vc={codec:C.vc,') && PV.ENCODE_SCRIPT.includes('{codec:C.ac,sampleRate:48000,'), "VP9 with a key frame a second; Opus at 48 kHz");
   // Numbers only ever: even a string forced in is escaped.
   const forced = PV.encodePage({ w: "</script><script>alert(1)" as unknown as number, h: 1, fps: 1, n: 1, seconds: 1, ch: 0 });
   assertEquals(forced.split("</script>").length - 1, 2, "the JSON block and the script close where they should");
@@ -71891,6 +71891,242 @@ Deno.test({
     }
   },
 });
+// --- The media plan, Wave 1: MP4 (Preview and the file view, record: to an .mp4) --------------------------------------
+
+/** An .mp4 recording's result as the encode page posts it: H.264 pieces in decode order (frame 0, then 2 before 1, ...),
+ *  its avcC and, with sound, AAC's configuration; `x` a probe's answer. */
+function w1Enc(n: number, fps: number, sound: 0 | 1 | 2, o: { vd?: unknown; ad?: unknown; x?: unknown; order?: number[] } = {}) {
+  const order = o.order ?? Array.from({ length: n }, (_, i) => i % 2 ? (i + 1 < n ? i + 1 : i) : i ? i - 1 : 0);
+  const v = order.map((f) => [PV.frameVideoUs(f, fps), f % fps === 0 ? 1 : 0, 6]);
+  const a = sound ? Array.from({ length: Math.ceil(n * 48000 / 1024 / fps) }, (_, i) => [Math.round(i * 1024 * 1e6 / 48000), 4]) : [];
+  const parts = [...v.map((_, i) => new Uint8Array([0, 0, 0, 2, i ? 0x41 : 0x65, i])), ...a.map(() => new Uint8Array([0x21, 0, 0, 0]))];
+  const b64 = (u: number[]) => btoa(String.fromCharCode(...u));
+  const head = { ok: true, v, a, ch: sound, pre: null, vd: o.vd !== undefined ? o.vd : b64([1, 0x64, 0, 0x28, 0xff, 0xe1, 0, 4, 0x67, 0x64, 0, 0x28, 1, 0, 2, 0x68, 0xee]), ad: o.ad !== undefined ? o.ad : (sound ? b64([0x11, sound === 2 ? 0x90 : 0x88]) : null), x: o.x ?? null };
+  return encResult1300(head, parts);
+}
+
+Deno.test("mp4 (media plan W1): a .mp4 in the project opens in PREVIEW as a video that answers byte ranges, the file view calls it one by its own bytes, and offers it only under its own name", async () => {
+  assertEquals(PREV1285.PREVIEW_MIME.mp4, "video/mp4");
+  await withProject1237(async ({ root, name }) => {
+    const clip = w0Mp4();
+    Deno.writeFileSync(joinPath(root, "clip.mp4"), clip);
+    Deno.writeFileSync(joinPath(root, "clip.txt"), clip);
+    Deno.writeFileSync(joinPath(root, "webm.mp4"), clip1285(300));
+    const get = (rel: string, range?: string) => PREV1285.previewHandlerFor(name, 8001, new Request("http://127.0.0.1:8001/preview/" + encodeURIComponent(name) + "/" + rel, { headers: { host: "127.0.0.1:8001", ...(range ? { range } : {}) } }));
+    const full = get("clip.mp4");
+    assertEquals([full.status, full.headers.get("content-type"), full.headers.get("accept-ranges"), full.headers.get("content-length"), full.headers.get("content-security-policy")], [200, "video/mp4", "bytes", String(clip.length), PREV1285.PREVIEW_CSP]);
+    assertEquals(new Uint8Array(await full.arrayBuffer()), clip);
+    const part = get("clip.mp4", "bytes=8-15");
+    assertEquals([part.status, part.headers.get("content-range"), Array.from(new Uint8Array(await part.arrayBuffer()))], [206, `bytes 8-15/${clip.length}`, Array.from(clip.subarray(8, 16))]);
+    const past = get("clip.mp4", `bytes=${clip.length}-`);
+    assertEquals(past.status, 416);
+    await past.body?.cancel();
+    const rd = async (rel: string) => await (await PROJ1285.readFileEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ project: name, rel }) }))).json();
+    assertEquals(await rd("clip.mp4"), { binary: true, image: null, video: "mp4", bytes: clip.length, preview: true });
+    assertEquals(await rd("clip.txt"), { binary: true, image: null, video: "mp4", bytes: clip.length, preview: false }, "PREVIEW serves it by its name, so a .txt is not offered");
+    assertEquals((await rd("webm.mp4")).preview, false, "a WebM under an .mp4 name is not offered: the type PREVIEW would send is not what the bytes are");
+    // The editor never writes text over an .mp4: its head always holds a NUL (the ftyp box's size is at most 4 KB).
+    const bare = new Uint8Array([0, 0, 0, 0x18, ...new TextEncoder().encode("ftypisom"), 0, 0, 2, 0, ...new TextEncoder().encode("isomiso2 words and words")]);
+    Deno.writeFileSync(joinPath(root, "bare.mp4"), bare);
+    assertEquals(PROJ1285.binaryOnDisk(joinPath(root, "bare.mp4")), true);
+    assertEquals(PROJ1285.binaryOnDisk(joinPath(root, "clip.txt")), true, "VALIDITY: the clip itself");
+  });
+});
+
+Deno.test("mp4 (media plan W1): record: takes an .mp4 path as a video, with sound, fps and the run's video count; the note, the form and the start line say an .mp4 only where this browser can make one", () => {
+  const ask = (o: Partial<PVACT.RecordRequest>): PVACT.RecordRequest => ({ rel: "clips/a.mp4", size: null, seconds: null, page: "charts/a.html", sound: null, fps: null, at: null, ...o });
+  assertEquals(PV.judgeRecordAsk(ask({ sound: "v.wav", fps: "12", seconds: 2 })), { rel: "clips/a.mp4", kind: "mp4", w: 1280, h: 720, page: "charts/a.html", seconds: 2, fps: 12, frames: 24, sound: "v.wav", atMs: 0 });
+  assertEquals("error" in PV.judgeRecordAsk(ask({ rel: "A.MP4" })), false, "the name's case does not matter");
+  assertEquals(PV.judgeRecordAsk(ask({ at: "2s" })), { error: "at: is for a picture (.png); a video records from its start" });
+  assertEquals([PV.recordCountRefusal("mp4", 3, 12), PV.recordCountRefusal("mp4", 4, 0)], [null, "this run already recorded 4 videos, the most one run records"], "an .mp4 counts as a video");
+  // What this browser can make.
+  assertEquals([PV.mp4RecordRefusal(null, false), PV.mp4RecordRefusal({ h264: false, aac: true }, false), PV.mp4RecordRefusal({ h264: true, aac: false }, true), PV.mp4RecordRefusal({ h264: true, aac: false }, false), PV.mp4RecordRefusal({ h264: true, aac: true }, true)], [
+    "this machine's browser cannot encode H.264, so it makes no .mp4; record a .webm instead",
+    "this machine's browser cannot encode H.264, so it makes no .mp4; record a .webm instead",
+    "this machine's browser cannot encode AAC sound, so it makes no .mp4 with sound; record a .webm (VP9 and Opus sound) instead, or leave sound: out",
+    null, null]);
+  // The note: one sentence more, and only where an .mp4 can be made; the room holds the longest.
+  const none = PV.recordNote(true, true);
+  assertEquals([PV.recordNote(true, true, null), PV.recordNote(true, true, { h264: false, aac: true })], [none, none], "no word of .mp4 where none can be made");
+  assertEquals(PV.recordNote(true, true, { h264: true, aac: true }), none + "\nA path ending in .mp4 makes an MP4 video instead, where one is asked for.");
+  const silent = PV.recordNote(true, true, { h264: true, aac: false });
+  assertEquals(silent, none + "\nA path ending in .mp4 makes a silent MP4 video instead, where one is asked for (no sound: line).");
+  assert(silent.length <= PV.RECORD_NOTE_ROOM && PV.recordNote(false, false, { h264: true, aac: false }).length <= 600, `${silent.length} of ${PV.RECORD_NOTE_ROOM}`);
+  assert(PVACT.RECORD_FORM.includes(".mp4 a video too (H.264, where this machine's browser can make one)") && JSON.stringify(PVACT.RECORD_TOOL).includes("as a video (.webm or .mp4) or a picture (.png)"), "the full form and the tool");
+  assertEquals([PV.encoderStartLine({ ok: true }), PV.encoderStartLine({ ok: true, mp4: { h264: true, aac: true } }), PV.encoderStartLine({ ok: true, mp4: { h264: true, aac: false } }), PV.encoderStartLine({ ok: true, mp4: { h264: false, aac: false } })], [
+    "● recording pages: the browser's encoder answered", "● recording pages: the browser's encoder answered; .mp4 too",
+    "● recording pages: the browser's encoder answered; .mp4 without sound (no AAC encoder here)", "● recording pages: the browser's encoder answered; no .mp4 (no H.264 encoder here)"]);
+  // The encode page is told H.264 and AAC for an .mp4, VP9 and Opus otherwise, and nothing else changes.
+  const cfg = (mp4: boolean) => JSON.parse(/id="cfg">([^<]*)</.exec(PV.encodePage({ w: 640, h: 360, fps: 24, n: 24, seconds: 1, ch: 2, ...(mp4 ? { mp4 } : {}) }))![1]);
+  assertEquals([cfg(true).vc, cfg(true).ac, cfg(false).vc, cfg(false).ac, PV.RECORD_H264], ["avc1.640028", "mp4a.40.2", "vp09.00.10.08", "opus", "avc1.640028"]);
+  assert(PV.ENCODE_SCRIPT.includes('if(avc)vc.avc={format:"avc"};') && PV.ENCODE_SCRIPT.includes("if(C.probe)X=await mp4caps();") && PV.ENCODE_SCRIPT.includes('codec:"avc1.640028"') && PV.ENCODE_SCRIPT.includes('codec:"mp4a.40.2",sampleRate:48000'), "H.264 in its avc form (the avcC apart); the probe asks the .mp4 by the same codecs");
+});
+
+Deno.test("mp4 (media plan W1): an .mp4 recording's result is taken with its pieces in decode order, each frame's time once, and only with its H.264 configuration (and AAC's, with sound); a probe's answer is read", () => {
+  const want = { frames: 24, fps: 24, sound: 2 as const, mp4: true };
+  const ok = PV.parseEncodeResult(w1Enc(24, 24, 2), want);
+  assert(!("error" in ok), JSON.stringify(ok));
+  assertEquals([ok.video.length, ok.video[1].t, ok.video[2].t, ok.avcC?.[0], ok.avcC?.length, Array.from(ok.sound?.asc ?? []), ok.sound?.preSkip, ok.sound?.channels, ok.caps], [24, PV.frameVideoUs(2, 24), PV.frameVideoUs(1, 24), 1, 17, [0x11, 0x90], 0, 2, undefined]);
+  const e = (b: Uint8Array, w: { frames: number; fps: number; sound: 0 | 1 | 2; mp4?: boolean } = want) => { const r = PV.parseEncodeResult(b, w); return "error" in r ? r.error : "taken"; };
+  assertEquals(e(w1Enc(24, 24, 2), { ...want, mp4: false }), "the encode result gives video piece 2 the time 83333 µs, not its frame's 41667 µs", "a WebM's pieces stay in show order");
+  assertEquals(e(w1Enc(3, 24, 0, { order: [0, 1, 1] }), { frames: 3, fps: 24, sound: 0, mp4: true }), "the encode result gives video piece 3 the time 41667 µs, which is no frame's or is given twice");
+  assertEquals(e(w1Enc(24, 24, 2, { vd: null })), "the encode result gives no H.264 configuration");
+  assertEquals(e(w1Enc(24, 24, 2, { vd: btoa("\x02abcdefgh") })), "the encode result gives no H.264 configuration", "an avcC opens on version 1");
+  assertEquals(e(w1Enc(24, 24, 2, { vd: "not base64!" })), "the encode result gives no H.264 configuration");
+  assertEquals(e(w1Enc(24, 24, 2, { vd: btoa("\x01".padEnd(4097, "a")) })), "the encode result gives no H.264 configuration", "4 KB at most");
+  assertEquals(e(w1Enc(24, 24, 2, { ad: null })), "the encode result gives no AAC configuration");
+  assertEquals(e(w1Enc(24, 24, 2, { ad: btoa("\x08\x90") })), "the encode result gives no AAC configuration", "AAC-LC (object type 2) only");
+  assertEquals(e(w1Enc(24, 24, 0), { ...want, sound: 0 }), "taken", "a silent .mp4 needs no AAC");
+  // A probe's answer: two booleans, or nothing.
+  const probe = (x: unknown) => { const r = PV.parseEncodeResult(w1Enc(2, 24, 0, { order: [0, 1], x }), { frames: 2, fps: 24, sound: 0 }); return "error" in r ? r.error : r.caps; };
+  assertEquals([probe({ h264: true, aac: false }), probe({ h264: "yes", aac: true }), probe([true, true]), probe(null)], [{ h264: true, aac: false }, undefined, undefined, undefined]);
+});
+
+Deno.test("mp4 (media plan W1): an .mp4 recording is its frames, PROMPIT's encode page told H.264 and AAC, its own MP4 and one place as an mp4; where this browser cannot make it, it is refused before a frame", async () => {
+  await withProject1237(async ({ root, name }) => {
+    Deno.mkdirSync(joinPath(root, "clips"), { recursive: true });
+    Deno.writeFileSync(joinPath(root, "clips/voice.wav"), plainWav1300(1, 2));
+    const spec = (o: Partial<PVACT.RecordRequest> = {}) => PV.judgeRecordAsk({ rel: "out/c.mp4", size: "640x360", seconds: 1, page: "c.html", sound: null, fps: "12", at: null, ...o }) as PV.RecordSpec;
+    const run = async (sp: PV.RecordSpec, caps: PV.Mp4Caps | null, enc?: (page: string) => { ok: true; bytes: Uint8Array } | { ok: false; error: string }) => {
+      const s = recordStubs1300(root, { enc: enc ?? ((page) => { const c = JSON.parse(/id="cfg">([^<]*)</.exec(page)![1]); return { ok: true, bytes: w1Enc(c.n, c.fps, c.ch) }; }) });
+      const r = await PV.recordPage(name, root, parseEnforce(""), sp, { refuse: () => null, readRefuse: () => null, render: s.render, encode: s.encode, place: s.place, mp4Caps: () => Promise.resolve(caps) });
+      return { r, s };
+    };
+    const a = await run(spec({ sound: "clips/voice.wav" }), { h264: true, aac: true });
+    assert(a.r.ok, JSON.stringify(a.r));
+    assertEquals([a.r.kind, a.r.frames, a.r.sound, a.s.renders.length, a.s.placed], ["mp4", 12, true, 12, [{ rel: "out/c.mp4", kind: "mp4", cap: 250_000_000 }]]);
+    const page = a.s.encodes[0].page;
+    assert(page.includes('"vc":"avc1.640028"') && page.includes('"ac":"mp4a.40.2"') && page.includes('"ch":2'), "the page is told H.264 and AAC");
+    const file = Deno.readFileSync(joinPath(root, "out/c.mp4"));
+    const info = W0_MP4.parseMp4(file);
+    assert(W0_MP4.isMp4(file.subarray(0, W0_MP4.MP4_HEAD_BYTES)) && !("error" in info), JSON.stringify(info));
+    assertEquals([info.video?.codec.startsWith("avc1."), info.video?.width, info.video?.height, info.video?.samples.length, info.audio?.codec, info.audio?.channels], [true, 640, 360, 12, "mp4a.40.2", 2], "PROMPIT's own MP4, its frames and its sound");
+    assertEquals([...Deno.readDirSync(PV.recordDirFor(name))].length, 0, "the frames' folder went");
+    const silent = await run(spec({ rel: "out/s.mp4" }), { h264: true, aac: false });
+    assert(silent.r.ok && W0_MP4.isMp4(Deno.readFileSync(joinPath(root, "out/s.mp4")).subarray(0, 4096)), "silent: no AAC needed");
+    // Refused before a frame is rendered, by what this browser cannot do.
+    for (const [caps, sp, why] of [
+      [null, spec(), "this machine's browser cannot encode H.264, so it makes no .mp4; record a .webm instead"],
+      [{ h264: false, aac: true }, spec(), "this machine's browser cannot encode H.264, so it makes no .mp4; record a .webm instead"],
+      [{ h264: true, aac: false }, spec({ sound: "clips/voice.wav" }), "this machine's browser cannot encode AAC sound, so it makes no .mp4 with sound; record a .webm (VP9 and Opus sound) instead, or leave sound: out"],
+    ] as const) {
+      const x = await run(sp, caps);
+      assertEquals([x.r.ok ? "recorded" : x.r.error, x.s.renders.length, x.s.encodes.length], [why, 0, 0]);
+    }
+    // A WebM result where an MP4 was asked is refused by the result's own check; the place is never reached.
+    const wrong = await run(spec({ rel: "out/w.mp4" }), { h264: true, aac: true }, (pg) => { const c = JSON.parse(/id="cfg">([^<]*)</.exec(pg)![1]); const g = goodEnc1300(c.n, c.fps, c.ch); return { ok: true, bytes: encResult1300(g.head, g.parts) }; });
+    assertEquals([wrong.r.ok ? "recorded" : wrong.r.error, wrong.s.placed.length], ["the encode result gives no H.264 configuration", 0]);
+    // A .webm never asks what an .mp4 needs.
+    let asked = 0;
+    const s = recordStubs1300(root);
+    const w = await PV.recordPage(name, root, parseEnforce(""), spec({ rel: "out/v.webm" }), { refuse: () => null, readRefuse: () => null, render: s.render, encode: s.encode, place: s.place, mp4Caps: () => { asked++; return Promise.resolve(null); } });
+    assert(w.ok && asked === 0 && s.encodes[0].page.includes('"vc":"vp09.00.10.08"'), JSON.stringify(w));
+  });
+});
+Deno.test("mp4 (media plan W1): a request may name one .mp4: read as an MP4 by its own bytes under its own name, frozen as <sha256>.mp4, swept as a .webm is; it goes the way a .webm goes, and is approved or ticketed only for a courier that can send one", async () => {
+  const root = tmp1253("w1out"), courier = tmp1253("w1cour");
+  try {
+    Deno.mkdirSync(joinPath(root, "clips"));
+    const mp4 = w0Mp4(), webm = webm1285(3000);
+    Deno.writeFileSync(joinPath(root, "clips/walk.mp4"), mp4);
+    Deno.writeFileSync(joinPath(root, "clips/webm.mp4"), webm);
+    Deno.writeFileSync(joinPath(root, "clips/mp4.webm"), mp4);
+    assertEquals([IMG1253.requestVideoPath("clips/walk.mp4"), IMG1253.requestVideoPath("clips/WALK.MP4"), IMG1253.requestVideoPath("clips/walk.mov"), IMG1253.requestVideoPath("clips/walk.webm")], ["clips/walk.mp4", "clips/WALK.MP4", null, "clips/walk.webm"]);
+    const open = () => null;
+    const ok = IMG1253.readOutVideo(root, "clips/walk.mp4", open);
+    assert(!("error" in ok) && same1253(ok.bytes, mp4) && ok.sha256 === sha256HexBytes(mp4), JSON.stringify(ok));
+    const why = (rel: string) => { const r = IMG1253.readOutVideo(root, rel, open); return "error" in r ? r.error : "READ"; };
+    assertEquals([why("clips/webm.mp4"), why("clips/mp4.webm"), why("clips/none.mp4")], ["it is not an MP4 video (by its content, whatever its name)", "it is not a WebM video (by its content, whatever its name)", "it is not there"], "the name and the bytes must agree");
+    // The reader's 64 first bytes are enough to know one.
+    const dg = (head: Uint8Array) => () => Promise.resolve({ size: mp4.length, sha256: sha256HexBytes(mp4), head });
+    IMG1253.forgetListedVideosForTest();
+    assertEquals(await IMG1253.listOutVideoWith(root, "clips/walk.mp4", dg(mp4.subarray(0, 64))), { rel: "clips/walk.mp4", size: mp4.length, sha256: sha256HexBytes(mp4) });
+    IMG1253.forgetListedVideosForTest();
+    assertEquals(await IMG1253.listOutVideoWith(root, "clips/walk.mp4", dg(webm.subarray(0, 64))), { error: "it is not an MP4 video (by its content, whatever its name)" });
+    IMG1253.forgetListedVideosForTest();
+    assertEquals((IMG1253.listOutVideo(root, "clips/walk.mov", open) as { error: string }).error, "its name does not end in .webm");
+    // Frozen under the kind its bytes are; swept as a .webm is once nothing names it.
+    assertEquals(IMG1253.freezeVideo(courier, ok), { ok: true });
+    const frozen = joinPath(joinPath(courier, IMG1253.OUTBOX_VIDEOS_DIR), ok.sha256 + ".mp4");
+    assert(same1253(Deno.readFileSync(frozen), mp4), "frozen as <sha256>.mp4");
+    const old = new Date(Date.now() - 2 * IMG1253.FROZEN_KEEP_MS);
+    Deno.utimeSync(frozen, old, old);
+    assertEquals([IMG1253.sweepFrozenVideos(courier, new Set([ok.sha256])), has1253(frozen)], [0, true], "kept while a request names it");
+    assertEquals([IMG1253.sweepFrozenVideos(courier, new Set()), has1253(frozen)], [1, false], "and swept after");
+    // The way a .webm goes: by the rule where its connector's Videos are on and the reply goes by itself.
+    const g = OUT1253.connectorGrantsFor(allConn1285({ videos: true, auto_send: true }), "K1");
+    const item = (video: string) => (OUT1253.parseOutboxItem(JSON.stringify({ kind: "telegram", text: "the walk", video })) as { item: OUT1253.OutboxItem }).item;
+    assertEquals([OUT1253.videoGoesByRule(item("clips/walk.webm"), g), OUT1253.videoGoesByRule(item("clips/walk.mp4"), g), OUT1253.outboxAutoSends(item("clips/walk.mp4"), g)], [true, true, true]);
+    const reader = (rel: string) => IMG1253.readOutVideo(root, rel, open);
+    const note = OUT1253.outboxRequestCheck("outbox/r.json", JSON.stringify({ kind: "telegram", text: "the walk", video: "clips/walk.mp4" }), g, 5, false, undefined, undefined, reader, undefined, undefined, undefined, undefined, () => null);
+    assert(/the courier sends it shortly with its video without waiting for the operator's approval/.test(note.note), note.note);
+    const bad = OUT1253.outboxRequestCheck("outbox/r.json", JSON.stringify({ kind: "telegram", text: "the walk", video: "clips/webm.mp4" }), g, 5, false, undefined, undefined, reader);
+    assert(/will NOT be sent: its video clips\/webm\.mp4: it is not an MP4 video/.test(bad.note) && /Name one WebM \(\.webm\) or MP4 \(\.mp4\) video file in this project/.test(bad.note), bad.note);
+    // An approval keeps an .mp4, and the rule tickets one, only for a courier whose code can send one.
+    const code = Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url));
+    Deno.writeTextFileSync(joinPath(courier, "images.ts"), code.replace('export const MP4_MIME = "video/mp4";', ""));
+    assertEquals([IMG1253.courierKnowsVideos(courier), IMG1253.courierKnowsMp4(courier)], [true, false]);
+    assertEquals(IMG1253.keepVideoForCourier(courier, ok, {}), { ok: false, error: "the courier's code is older than this PROMPIT's and cannot send an .mp4. Press update code first (DEPLOY, Courier), then approve" });
+    const request = new TextEncoder().encode(JSON.stringify({ kind: "telegram", text: "the walk", video: "clips/walk.mp4" }));
+    assertEquals(IMG1253.writeVideoTicket(courier, { project: "pip", name: "r.json", request, video: ok }), { ok: false, error: "the courier's code is older than this PROMPIT's and cannot send an .mp4: press update code under DEPLOY, Courier" });
+    assertEquals(IMG1253.hasVideoTicket(courier, "pip", "r.json", request), false, "no ticket: the request waits for a person");
+    Deno.writeFileSync(joinPath(root, "clips/walk.webm"), webm);
+    assertEquals(IMG1253.keepVideoForCourier(courier, IMG1253.readOutVideo(root, "clips/walk.webm", open) as IMG1253.OutVideo, {}), { ok: true }, "a .webm still goes to that courier");
+    Deno.writeTextFileSync(joinPath(courier, "images.ts"), code);
+    assertEquals([IMG1253.courierKnowsMp4(courier), IMG1253.keepVideoForCourier(courier, ok, {})], [true, { ok: true }]);
+    assertEquals([IMG1253.writeVideoTicket(courier, { project: "pip", name: "r.json", request, video: ok }), IMG1253.hasVideoTicket(courier, "pip", "r.json", request)], [{ ok: true }, true], "ticketed for today's courier");
+  } finally {
+    for (const d of [root, courier]) Deno.removeSync(d, { recursive: true });
+  }
+});
+
+Deno.test("mp4 (media plan W1): the courier sends an .mp4, approved or by PROMPIT's ticket, as video/mp4 only when the frozen file is still those bytes and an MP4 by them; its MP4 check is PROMPIT's to the byte", async () => {
+  assertEquals(w0Block("courier/images.ts", "MP4 HEAD"), w0Block("prompit_mp4.ts", "MP4 HEAD"), "the courier's copy of the MP4 check");
+  const courier = tmp1253("w1cimg");
+  try {
+    const cdir = courier.replaceAll("\\", "/") + "/";
+    const mp4 = w0Mp4(), sha = sha256HexBytes(mp4), webm = webm1285(3000);
+    Deno.mkdirSync(joinPath(courier, CIMG1253.OUTBOX_VIDEOS_DIR));
+    Deno.writeFileSync(joinPath(joinPath(courier, CIMG1253.OUTBOX_VIDEOS_DIR), sha + ".mp4"), mp4);
+    const rec = { kind: "telegram", text: "the walk", video: "clips/walk.mp4", video_sha256: sha, video_bytes: mp4.length };
+    const sent = await CIMG1253.approvedVideo(cdir, rec, true, "Telegram", CIMG1253.TELEGRAM_VIDEO_MAX_BYTES, 0);
+    assert(sent && "video" in sent && same1253(sent.video.bytes, mp4), JSON.stringify(sent));
+    assertEquals([sent.video.ext, sent.video.name, CIMG1253.fileMime(sent.video), CIMG1253.MP4_MIME], ["mp4", "video.mp4", "video/mp4", "video/mp4"]);
+    assertEquals([CIMG1253.isMp4(mp4), CIMG1253.isMp4(webm), CIMG1253.isMp4(mp4.subarray(0, 15))], [true, false, false]);
+    // The same hash under a .webm name: the request says .mp4, so the .mp4 is looked for, and a .webm's request the .webm.
+    const webmRec = { ...rec, video: "clips/walk.webm" };
+    assertEquals(await CIMG1253.approvedVideo(cdir, webmRec, true, "Telegram", CIMG1253.TELEGRAM_VIDEO_MAX_BYTES, 0), { error: "the video PROMPIT kept for this request is not there (approve it again)" });
+    // Bytes that are not an MP4 under an .mp4 name, whose hash is still their name: refused by their first bytes.
+    const wsha = sha256HexBytes(webm);
+    Deno.writeFileSync(joinPath(joinPath(courier, CIMG1253.OUTBOX_VIDEOS_DIR), wsha + ".mp4"), webm);
+    assertEquals(await CIMG1253.approvedVideo(cdir, { ...rec, video_sha256: wsha }, true, "Telegram", CIMG1253.TELEGRAM_VIDEO_MAX_BYTES, 0), { error: "the video is not an MP4 file (by its first bytes)" });
+    // Changed after it was frozen: not the one approved.
+    const changed = mp4.slice(); changed[changed.length - 1] ^= 1;
+    Deno.writeFileSync(joinPath(joinPath(courier, CIMG1253.OUTBOX_VIDEOS_DIR), sha + ".mp4"), changed);
+    assertEquals(await CIMG1253.approvedVideo(cdir, rec, true, "Telegram", CIMG1253.TELEGRAM_VIDEO_MAX_BYTES, 0), { error: "the video is not the one that was approved" });
+    Deno.writeFileSync(joinPath(joinPath(courier, CIMG1253.OUTBOX_VIDEOS_DIR), sha + ".mp4"), mp4);
+    // By the rule: PROMPIT's ticket for an .mp4 request, with its frozen .mp4.
+    const raw = JSON.stringify({ kind: "message", to: "me", text: "look", video: "clips/walk.mp4" });
+    const tdir = joinPath(joinPath(courier, CIMG1253.OUTBOX_VIDEOS_DIR), CIMG1253.VIDEO_TICKETS_DIR);
+    Deno.mkdirSync(tdir);
+    const ticket = (video: string, vsha: string) => {
+      const req = new TextEncoder().encode(JSON.stringify({ kind: "message", to: "me", text: "look", video }));
+      Deno.writeTextFileSync(joinPath(tdir, OBWIMG.videoTicketName("pip", "r.json", sha256HexBytes(req))), JSON.stringify({ v: 1, project: "pip", name: "r.json", request_sha256: sha256HexBytes(req), video_sha256: vsha, video_bytes: 1, at: "2026-12-11T00:00:00Z" }));
+      return req;
+    };
+    const rgot = await CIMG1253.ruledVideo(cdir, true, "pip", "r.json", ticket("clips/walk.mp4", sha), JSON.parse(raw), CIMG1253.DISCORD_VIDEO_MAX_BYTES, "Discord", 0);
+    assert(rgot && rgot.video.ext === "mp4" && rgot.video.name === "video.mp4" && same1253(rgot.video.bytes, mp4) && rgot.sha256 === sha, JSON.stringify(rgot?.video.ext));
+    // A ticket naming a WebM's bytes (frozen as a .webm) for an .mp4 request: the .mp4 is looked for, and is not there.
+    Deno.writeFileSync(joinPath(joinPath(courier, CIMG1253.OUTBOX_VIDEOS_DIR), wsha + ".webm"), webm);
+    Deno.removeSync(joinPath(joinPath(courier, CIMG1253.OUTBOX_VIDEOS_DIR), wsha + ".mp4"));
+    assertEquals(await CIMG1253.ruledVideo(cdir, true, "pip", "r.json", ticket("clips/walk.mp4", wsha), JSON.parse(raw), CIMG1253.DISCORD_VIDEO_MAX_BYTES, "Discord", 0), null);
+    const wreq = ticket("clips/walk.webm", wsha);
+    const wgot = await CIMG1253.ruledVideo(cdir, true, "pip", "r.json", wreq, JSON.parse(new TextDecoder().decode(wreq)), CIMG1253.DISCORD_VIDEO_MAX_BYTES, "Discord", 0);
+    assert(wgot && wgot.video.ext === "webm", "VALIDITY: the same ticket for a .webm is honoured");
+  } finally {
+    Deno.removeSync(courier, { recursive: true });
+  }
+});
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
   assertEquals(SUP1285.GIF_HOWTO_ROOM, 220);
@@ -72059,7 +72295,7 @@ Deno.test("v12.85 review: Wan is written at its 16 frames a second; a copy cut s
   assert(writer.includes('const token = /^[0-9a-f]{8}$/.test(String(req.part ?? "")) ? String(req.part) : crypto.randomUUID().slice(0, 8);'), "the worker takes the server's name, and only one of eight hex digits");
   // The preview: the length of the file it opened, never one read before the open.
   const prev = Deno.readTextFileSync(new URL("./prompit_preview.ts", import.meta.url));
-  const vid = prev.slice(prev.indexOf('if (ct === "video/webm" || ct.startsWith("audio/")) {'), prev.indexOf("// HEAD must not open the file"));
+  const vid = prev.slice(prev.indexOf('if (ct === "video/webm" || ct === "video/mp4" || ct.startsWith("audio/")) {'), prev.indexOf("// HEAD must not open the file"));
   assert(vid.indexOf("const file = Deno.openSync(target, { read: true });") < vid.indexOf("size = file.statSync().size;") && vid.indexOf("size = file.statSync().size;") < vid.indexOf("const r = parseByteRange(range, size);"), "opened, then measured, then the range");
   assert(vid.indexOf("if (isHead)") < vid.indexOf("Deno.openSync"), "HEAD opens nothing");
   // CHECK BEFORE LEAVING: a Prop on Videos is checked as Pictures is (its program and its files), never loaded as an engine.

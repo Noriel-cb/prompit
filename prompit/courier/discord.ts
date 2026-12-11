@@ -761,7 +761,7 @@ export const discordUpload: DiscordUpload = async (target, body, img) => {
   const token = "token" in target ? target.token : "";
   const scrub = (s: string) => scrubAddresses(token.length >= 20 ? s.split(token).join("<token withheld>") : s);
   // v12.85: what the refusals call the file.
-  const what = img.ext === "webm" ? "video" : isDocExt(img.ext) ? "file" : "image";
+  const what = img.ext === "webm" || img.ext === "mp4" ? "video" : isDocExt(img.ext) ? "file" : "image";
   try {
     const form = imageForm({ payload_json: JSON.stringify({ ...body, attachments: [{ id: 0, filename: img.name }] }) }, "files[0]", img);
     const r = "url" in target

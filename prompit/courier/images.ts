@@ -543,14 +543,35 @@ export function isWebm(b: Uint8Array): boolean {
   return head.includes("webm") || head.includes("matroska");
 }
 
+/** The media plan's Wave 1: an .mp4 goes out too, the way a .webm does. PROMPIT's courierKnowsMp4 looks for this line
+ *  before it approves one or leaves a ticket for one. */
+export const MP4_MIME = "video/mp4";
+// >>> MP4 HEAD (PROMPIT's prompit_mp4.ts; a test holds the copies byte-identical)
+/** Brands a file's ftyp must name (as its major brand or a compatible one) to be taken as an MP4. */
+const MP4_HEAD_BRANDS = ["isom", "iso2", "iso3", "iso4", "iso5", "iso6", "iso7", "iso8", "iso9", "mp41", "mp42", "avc1", "av01", "M4V "];
+/** True when `b` begins like an MP4: an ftyp box first, of a sane size inside the bytes, naming a known brand. */
+function mp4Head(b: Uint8Array): boolean {
+  if (!(b instanceof Uint8Array) || b.length < 16) return false;
+  const cc = (at: number) => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3]);
+  if (cc(4) !== "ftyp") return false;
+  const size = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+  if (size < 16 || size > 4096 || size > b.length || (size - 16) % 4 !== 0) return false;
+  const brands = [cc(8)];
+  for (let at = 16; at + 4 <= size; at += 4) brands.push(cc(at));
+  return brands.some((x) => MP4_HEAD_BRANDS.includes(x));
+}
+// <<< MP4 HEAD
+/** Whether a file is an MP4 by its first bytes (PROMPIT's isMp4): an ftyp box first, naming a known brand. */
+export const isMp4 = mp4Head;
+
 /** A video as it is sent: the frozen bytes, under the courier's own name for them. */
-export type FrozenVideo = { bytes: Uint8Array; ext: "webm"; name: string };
+export type FrozenVideo = { bytes: Uint8Array; ext: "webm" | "mp4"; name: string };
 /** What an upload carries: one image, or one video (v12.85), or one file (Files). */
 export type FrozenFile = FrozenImage | FrozenVideo | FrozenDoc;
 
 /** The type a file is sent as: decided by what the courier checked it to be, never by a request. */
 export function fileMime(f: FrozenFile): string {
-  return f.ext === "webm" ? VIDEO_MIME : isDocExt(f.ext) ? DOC_MIME[f.ext] : IMAGE_MIME[f.ext];
+  return f.ext === "webm" ? VIDEO_MIME : f.ext === "mp4" ? MP4_MIME : isDocExt(f.ext) ? DOC_MIME[f.ext] : IMAGE_MIME[f.ext];
 }
 
 /** Whether a request, pending or approved, names a video: the path a model wrote (`video`), or what PROMPIT put beside it
@@ -560,11 +581,12 @@ export function namesVideo(o: Record<string, unknown>): boolean {
 }
 
 /** The video an approved request names, from this courier's own folder: the file PROMPIT froze at the approval, and only
- *  if it is still exactly that (its hash), still a WebM, and within `cap`, what the connector it goes through takes
- *  (`label`). The size is read before the bytes are: a file over the cap is never read at all. */
-export async function frozenVideo(dir: string, sha: unknown, cap: number, label: string): Promise<FrozenVideo | { error: string }> {
+ *  if it is still exactly that (its hash), still a WebM (or, `ext` "mp4", an MP4: the media plan's Wave 1), and within
+ *  `cap`, what the connector it goes through takes (`label`). The size is read before the bytes are: a file over the cap
+ *  is never read at all. */
+export async function frozenVideo(dir: string, sha: unknown, cap: number, label: string, ext: "webm" | "mp4" = "webm"): Promise<FrozenVideo | { error: string }> {
   if (typeof sha !== "string" || !IMAGE_SHA_RE.test(sha)) return { error: "the request's video is not named the way PROMPIT names one" };
-  const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_VIDEOS_DIR}/${sha}.webm`;
+  const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_VIDEOS_DIR}/${sha}.${ext}`;
   let bytes: Uint8Array;
   try {
     const st = Deno.lstatSync(path);
@@ -576,6 +598,7 @@ export async function frozenVideo(dir: string, sha: unknown, cap: number, label:
   // Read again just now: the size checked above is the size of what is sent, whatever happened in between.
   if (bytes.length > cap) return { error: `the video is ${mb(bytes.length)}; ${label} takes ${mb(cap)} at most` };
   if (await sha256Hex(bytes) !== sha) return { error: "the video is not the one that was approved" };
+  if (ext === "mp4") return isMp4(bytes) ? { bytes, ext, name: "video.mp4" } : { error: "the video is not an MP4 file (by its first bytes)" };
   if (!isWebm(bytes)) return { error: "the video is not a WebM file (by its first bytes)" };
   return { bytes, ext: "webm", name: "video.webm" };
 }
@@ -590,7 +613,9 @@ export async function approvedVideo(dir: string, o: Record<string, unknown>, on:
   if (!on) return { error: `videos are switched off for ${label} (DEPLOY, ${label})` };
   if (o.video_sha256 === undefined) return { error: "its video was not approved in PROMPIT's OUTBOX" };
   if (sentToday >= VIDEOS_PER_DAY) return { error: `today's limit of ${VIDEOS_PER_DAY} videos through ${label} is reached, so it was not sent` };
-  const f = await frozenVideo(dir, o.video_sha256, cap, label);
+  // The media plan's Wave 1: which file PROMPIT froze is said by the request's own path (PROMPIT approved it only when its
+  // bytes were what that name says); the frozen bytes must be that kind again here.
+  const f = await frozenVideo(dir, o.video_sha256, cap, label, typeof o.video === "string" && /\.mp4$/i.test(o.video) ? "mp4" : "webm");
   return "error" in f ? f : { video: f };
 }
 
@@ -622,7 +647,8 @@ export async function ruledVideo(dir: string, on: boolean, project: string, name
     t = x;
   } catch { return null; }
   if (t.v !== 1 || t.project !== project.slice(0, RULE_PROJECT_MAX) || t.name !== name || t.request_sha256 !== requestSha) return null;
-  const f = await frozenVideo(dir, t.video_sha256, cap, label);
+  // The media plan's Wave 1: the kind the request's own path names, its frozen bytes that kind again here.
+  const f = await frozenVideo(dir, t.video_sha256, cap, label, /\.mp4$/i.test(o.video) ? "mp4" : "webm");
   return "error" in f ? null : { video: f, sha256: String(t.video_sha256) };
 }
 

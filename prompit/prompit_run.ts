@@ -1810,7 +1810,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       const encoderState = mode === "loop" && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;
       if (encoderState) {
         if (!encoderState.ok) emit({ event: "SHELL_OUTPUT", payload: redactSecrets(encoderStartLine(encoderState)), is_error: false });
-        loopAudit(project, "record-selftest", encoderState.ok ? "on: the browser's encoder answered" : `off: ${encoderState.error}`);
+        loopAudit(project, "record-selftest", encoderState.ok ? `on: the browser's encoder answered; .mp4: ${encoderState.mp4?.h264 ? (encoderState.mp4.aac ? "with sound" : "silent only") : "no"}` : `off: ${encoderState.error}`);
       }
       const recordOffered = encoderState?.ok === true;
       withRecordTool(offeredTools, recordOffered);
@@ -2451,7 +2451,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // v12.85: likewise, only where models may make videos.
             ...(videoNote ? [`--- VIDEOS (made by PROMPIT and written into the project through the same refusals as a write) ---`, videoNote, ``] : []),
             // Next version ("Pump: Record a page as a video"): here and nowhere else, only where the record verb is offered.
-            ...(recordOffered ? [`--- PAGE RECORDINGS ---`, recordNote(!!vidProfile, !!imgProfile), ``] : []),
+            ...(recordOffered ? [`--- PAGE RECORDINGS ---`, recordNote(!!vidProfile, !!imgProfile, encoderState?.ok ? encoderState.mp4 ?? null : null), ``] : []),
             // AUD: likewise, only where models may transcribe.
             ...(audioSetup ? [`--- AUDIO (transcribed by PROMPIT and written into the project through the same refusals as a write) ---`,
               "Transcribe ONE audio file per step: ```transcribe / <path of a .wav, .mp3 or .flac in the project> ```. PROMPIT's audio model writes the transcript beside it as <name>.transcript.txt and shows it to you; " +

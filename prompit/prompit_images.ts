@@ -30,6 +30,7 @@
 
 import { joinPath, sha256HexBytes, isDir } from "./prompit_core.ts";
 import { safeTarget, canonicalRel } from "./prompit_paths.ts";
+import { isMp4 } from "./prompit_mp4.ts";
 import { CONNECTOR_IMAGE_MAX_BYTES, CONNECTOR_IMAGES_PER_MESSAGE, CONNECTOR_FILE_IN_MAX_BYTES, CONNECTOR_FILES_IN_PER_MESSAGE } from "./prompit_state.ts";
 
 export const IMAGE_EXTS = ["png", "jpg", "gif", "webp"] as const;
@@ -549,12 +550,18 @@ export function isWebm(b: Uint8Array): boolean {
   return head.includes("webm") || head.includes("matroska");
 }
 
-/** The path a request gives for its video: an image's path rules (requestImagePath), and a name ending in .webm. "" when it
- *  names none; null when what it names is not one PROMPIT will read. */
+/** The path a request gives for its video: an image's path rules (requestImagePath), and a name ending in .webm (or, the
+ *  media plan's Wave 1, .mp4). "" when it names none; null when what it names is not one PROMPIT will read. */
 export function requestVideoPath(v: unknown): string | null {
   const rel = requestImagePath(v);
   if (rel === null || rel === "") return rel;
-  return /\.webm$/i.test(rel) ? rel : null;
+  return /\.(webm|mp4)$/i.test(rel) ? rel : null;
+}
+
+/** The media plan's Wave 1: whether a video a request names is an .mp4, by its name (its bytes must then be an MP4:
+ *  MP4_MEDIA). It goes the way a .webm does (VOLKS, 11 December 2026: "Same as .webm"). */
+export function isMp4Rel(rel: string): boolean {
+  return /\.mp4$/i.test(rel);
 }
 
 export interface OutVideo { rel: string; bytes: Uint8Array; sha256: string }
@@ -574,7 +581,7 @@ export function requestGifPath(v: unknown): string | null {
  *  read through the handle that was opened and only if that is the very file lstat saw: a link swapped in between would be
  *  followed by the open, and is refused instead. A file that grew while it was read is refused too. */
 export function readOutVideo(root: string, rel: string, fenced: (rel: string) => string | null): OutVideo | { error: string } {
-  return readOutMedia(root, rel, fenced, WEBM_MEDIA);
+  return readOutMedia(root, rel, fenced, videoMediaFor(rel));
 }
 
 /** What one kind of large file sent from a request is (a video; a speech file, prompit_outfiles.ts WAV_MEDIA): its name,
@@ -585,6 +592,16 @@ export const WEBM_MEDIA: OutMedia = {
   nameRe: /\.webm$/i, nameWords: "its name does not end in .webm", headOk: (b) => isWebm(b),
   headWords: "it is not a WebM video (by its content, whatever its name)", max: VIDEO_OUT_MAX_BYTES, capWords: "a video",
 };
+/** The media plan's Wave 1: an .mp4, by its own first bytes (an ftyp box naming a known brand, within the reader digest's
+ *  64 bytes), under the same cap. */
+export const MP4_MEDIA: OutMedia = {
+  nameRe: /\.mp4$/i, nameWords: "its name does not end in .mp4", headOk: (b) => isMp4(b),
+  headWords: "it is not an MP4 video (by its content, whatever its name)", max: VIDEO_OUT_MAX_BYTES, capWords: "a video",
+};
+/** Which video a name is: an .mp4 is MP4_MEDIA, anything else WEBM_MEDIA (whose name check then refuses it). */
+export function videoMediaFor(rel: string): OutMedia {
+  return isMp4Rel(rel) ? MP4_MEDIA : WEBM_MEDIA;
+}
 
 /** readOutVideo's read, for any OutMedia: the read rules, the name, inside the project, a plain file and no link, the size
  *  before a byte is read, the very file lstat saw, read to its end, then its first bytes. */
@@ -654,7 +671,7 @@ function rememberListedVideo(abs: string, st: Deno.FileInfo, sha256: string): vo
 export function listOutVideo(root: string, rel: string, fenced: (rel: string) => string | null): { rel: string; size: number; sha256: string } | { error: string } {
   const why = fenced(rel);
   if (why) return { error: why };
-  if (!/\.webm$/i.test(rel)) return { error: "its name does not end in .webm" };
+  if (!videoMediaFor(rel).nameRe.test(rel)) return { error: videoMediaFor(rel).nameWords };
   const abs = safeTarget(root, rel);
   if (!abs) return { error: "it is not a file inside this project" };
   let st: Deno.FileInfo;
@@ -679,7 +696,7 @@ export async function listOutVideoWith(
   rel: string,
   digest: (abs: string) => Promise<{ size: number; sha256: string; head: Uint8Array } | { error: string }>,
 ): Promise<{ rel: string; size: number; sha256: string } | { error: string }> {
-  return await listOutMediaWith(root, rel, digest, WEBM_MEDIA);
+  return await listOutMediaWith(root, rel, digest, videoMediaFor(rel));
 }
 
 /** listOutVideoWith's check, for any OutMedia. */
@@ -716,12 +733,12 @@ export function forgetListedVideosForTest(): void { listedVideos.clear(); }
 /** Where an approved request's video is frozen, in the courier's own folder (courier/images.ts OUTBOX_VIDEOS_DIR; pinned). */
 export const OUTBOX_VIDEOS_DIR = "outbox-videos";
 
-/** Freeze the bytes the operator approved: <courier>/outbox-videos/<sha256>.webm, written once (the name IS the content, so
- *  one already there is the same video), as freezeImage freezes a picture. */
+/** Freeze the bytes the operator approved: <courier>/outbox-videos/<sha256>.webm (or .mp4, by the bytes themselves),
+ *  written once (the name IS the content, so one already there is the same video), as freezeImage freezes a picture. */
 export function freezeVideo(courierDir: string, video: OutVideo): { ok: true } | { ok: false; error: string } {
   if (!IMAGE_SHA_RE.test(video.sha256)) return { ok: false, error: "the video has no hash to be kept under" };
   const dir = joinPath(courierDir, OUTBOX_VIDEOS_DIR);
-  const dst = joinPath(dir, `${video.sha256}.webm`);
+  const dst = joinPath(dir, `${video.sha256}.${isMp4(video.bytes) ? "mp4" : "webm"}`);
   try {
     Deno.mkdirSync(dir, { recursive: true });
     try {
@@ -766,7 +783,7 @@ export function sweepFrozenVideos(courierDir: string, named: Set<string>, now = 
   try { entries = [...Deno.readDirSync(dir)]; } catch { return 0; }
   for (const e of entries) {
     if (!e.isFile) continue;
-    const m = /^([0-9a-f]{64})\.webm$/.exec(e.name);
+    const m = /^([0-9a-f]{64})\.(?:webm|mp4)$/.exec(e.name);
     const p = joinPath(dir, e.name);
     try {
       const age = now - (Deno.statSync(p).mtime?.getTime() ?? now);
@@ -789,6 +806,16 @@ export function courierKnowsVideos(courierDir: string): boolean {
   } catch { return false; }
 }
 
+/** Whether the courier installed in `courierDir` sends an .mp4 (the media plan's Wave 1): its images.ts has MP4_MIME. The
+ *  file is the courier's CODE, never its settings or its secrets. */
+export function courierKnowsMp4(courierDir: string): boolean {
+  try {
+    const p = joinPath(courierDir, "images.ts");
+    const st = Deno.statSync(p);
+    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes('export const MP4_MIME = "video/mp4";');
+  } catch { return false; }
+}
+
 /** Where the tickets for videos that go by the operator's rule are kept, under OUTBOX_VIDEOS_DIR (courier/images.ts
  *  VIDEO_TICKETS_DIR; pinned by a test). */
 export const VIDEO_TICKETS_DIR = RULE_TICKETS_DIR;
@@ -803,6 +830,8 @@ export function videoTicketName(project: string, name: string, requestSha: strin
  *  2026), as writeRuleTicket does for an image: freeze the video's bytes where the courier sends them from, then write the
  *  ticket. The video first, so a ticket never names bytes that are not there. */
 export function writeVideoTicket(courierDir: string, t: { project: string; name: string; request: Uint8Array; video: OutVideo }, now = Date.now()): { ok: true } | { ok: false; error: string } {
+  // The media plan's Wave 1: a courier from before it looks for a .webm only, and would leave this request waiting.
+  if (isMp4(t.video.bytes) && !courierKnowsMp4(courierDir)) return { ok: false, error: "the courier's code is older than this PROMPIT's and cannot send an .mp4: press update code under DEPLOY, Courier" };
   const kept = freezeVideo(courierDir, t.video);
   if (!kept.ok) return kept;
   const requestSha = sha256HexBytes(t.request);
@@ -850,6 +879,8 @@ export function courierFollowsReplies(courierDir: string): boolean {
 export function keepVideoForCourier(courierDir: string, video: OutVideo, projects: Record<string, string>): { ok: true } | { ok: false; error: string } {
   if (!courierDir || !isDir(courierDir)) return { ok: false, error: "the courier is not installed, so there is nowhere to keep the video for it (DEPLOY, Courier)" };
   if (!courierKnowsVideos(courierDir)) return { ok: false, error: "the courier's code is older than this PROMPIT's and would send this without its video. Press update code first (DEPLOY, Courier), then approve" };
+  // The media plan's Wave 1: a courier from before it looks for a .webm only, and would refuse this as gone.
+  if (isMp4(video.bytes) && !courierKnowsMp4(courierDir)) return { ok: false, error: "the courier's code is older than this PROMPIT's and cannot send an .mp4. Press update code first (DEPLOY, Courier), then approve" };
   try { sweepCourierImages(courierDir, projects); } catch { /* a sweep that fails keeps files, never loses one */ }
   return freezeVideo(courierDir, video);
 }

@@ -41,6 +41,7 @@ export const OUTBOX_CHAT_TEXT_MAX = 3_900;
  *  What is approved, or frozen for the courier where the reply goes without approval, is what is sent.
  *  v12.85: `video`, on the same three kinds: the path of ONE WebM video (.webm) in the project, instead of an image, never
  *  beside one. Since 8 December 2026 it goes the way its reply goes, as an image does (videoGoesByRule).
+ *  The media plan's Wave 1: or ONE MP4 video (.mp4), the same way.
  *  Next version: `gif`, on the same three kinds: the path of ONE page (.html, .htm) in the project, which PROMPIT records
  *  as a GIF when a step writes the request (prompit_gif.ts), instead of an image or a video. From then on it is a request
  *  with an image everywhere: the recording is its picture.
@@ -96,7 +97,7 @@ function outboxImage(v: unknown): { image?: string } | { error: string } {
  *  both are named (one request, one file: the courier attaches one). */
 function outboxVideo(v: unknown, img: { image?: string }): { video?: string } | { error: string } {
   const rel = requestVideoPath(v);
-  if (rel === null) return { error: "video must be the path of one WebM video file (.webm) in this project, such as clips/walk.webm" };
+  if (rel === null) return { error: "video must be the path of one WebM (.webm) or MP4 (.mp4) video file in this project, such as clips/walk.webm" };
   if (rel && img.image) return { error: "a request carries one image or one video, never both: send the other in a request of its own" };
   return rel ? { video: rel } : {};
 }
@@ -516,7 +517,8 @@ export function imageGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
 }
 
 /** v12.85: whether the video a request names may go the way its reply goes: whenever the operator switched Videos on for
- *  the request's own connector (VOLKS, 8 December 2026, as for images and files; until then a video always waited). */
+ *  the request's own connector (VOLKS, 8 December 2026, as for images and files; until then a video always waited).
+ *  An .mp4 the same way (the media plan's Wave 1; VOLKS, 11 December 2026: "Same as .webm"). */
 export function videoGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
   if (item.kind === "notify" || !item.video || hasPicture(item) || docOf(item)) return false;
   return item.kind === "telegram" ? !!g.videos?.telegram : item.kind === "email" ? !!g.videos?.email : !!g.videos?.discord;
@@ -690,7 +692,7 @@ export function outboxRequestCheck(
   if (parsed.item.kind !== "notify" && parsed.item.video) {
     const clip = parsed.item.video;
     const cap = videoCapOf(parsed.item);
-    const way = `Name one WebM video file (.webm) in this project, ${mbWords(cap.bytes)} at most for ${cap.label}, or leave "video" out and write the request again.`;
+    const way = `Name one WebM (.webm) or MP4 (.mp4) video file in this project, ${mbWords(cap.bytes)} at most for ${cap.label}, or leave "video" out and write the request again.`;
     if (!video) {
       return {
         note: `[OUTBOX ${rel}: ${s}. Its video could not be checked here: it is checked when OUTBOX lists it, and it waits for the operator's approval. Nothing more to do for it.]`,

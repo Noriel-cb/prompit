@@ -18,6 +18,7 @@ import { PORT, PREVIEW_PORT_BASE, PREVIEW_PORT_COUNT, SCRIPT_DIR, PROMPIT_VERSIO
 import { isDir, isAbsolutePath, isFilesystemRoot, normAbs, joinPath, IS_WIN, parentDir, isFile, readTextCapped, ensureParentDir, sha256HexSync, statSafe, writeFileAtomic } from "./prompit_core.ts";
 import { previewOriginFor, refusesAsProjectRoot, projectRootRefusal, releasePreviewServer, renderFenceRefusal, previewEnforce, PREVIEW_MIME } from "./prompit_preview.ts";
 import { isWebmHead } from "./prompit_videogen.ts";
+import { isMp4 } from "./prompit_mp4.ts";
 import { audioHeadKind } from "./prompit_audio.ts";
 import { redactSecrets, envGranted } from "./prompit_secrets.ts";
 import { scaffoldEnvironment, buildTree, readPrompit, parseEnforce, projectRulesPath } from "./prompit_rules.ts";
@@ -792,15 +793,16 @@ export async function readFileEndpoint(req: Request): Promise<Response> {
   {
     const head = fileHead(path);
     const pic = head ? imageKind(head) : null;
-    // v12.85: a video, by its header (a WebM), played in PREVIEW under the same fences a picture meets there.
-    const vid = !pic && isWebmHead(head) ? "webm" : null;
+    // v12.85: a video, by its header (a WebM), played in PREVIEW under the same fences a picture meets there. The media
+    // plan's Wave 1: an MP4 by its header (its ftyp box) the same way.
+    const vid = pic ? null : isWebmHead(head) ? "webm" : head && isMp4(head) ? "mp4" : null;
     // AUD: an audio file (WAV, FLAC or MP3), by its header, played in PREVIEW under the same fences.
     const aud = !pic && !vid ? audioHeadKind(head) : null;
     if (pic || vid || aud || (head && head.includes(0))) {
       const bytes = statSafe(path)?.size ?? 0;
       const ext = (body.rel.split(".").pop() ?? "").toLowerCase();
       const fence = pic || vid || aud ? renderFenceRefusal(previewEnforce(root), canonicalRel(body.rel), root) : null;
-      const preview = ((!!pic && (PREVIEW_MIME[ext] ?? "").startsWith("image/")) || (!!vid && PREVIEW_MIME[ext] === "video/webm") || (!!aud && (PREVIEW_MIME[ext] ?? "").startsWith("audio/"))) && !fence;
+      const preview = ((!!pic && (PREVIEW_MIME[ext] ?? "").startsWith("image/")) || (!!vid && PREVIEW_MIME[ext] === `video/${vid}`) || (!!aud && (PREVIEW_MIME[ext] ?? "").startsWith("audio/"))) && !fence;
       return json({ binary: true, image: pic, ...(vid ? { video: vid } : {}), ...(aud ? { audio: aud } : {}), bytes, preview, ...(fence ? { preview_refused: fence.kind === "canary" ? "it is a canary: Preview never shows one" : fence.why } : {}) });
     }
   }

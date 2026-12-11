@@ -1,7 +1,7 @@
 // prompit_pagevideo.ts
 // A page as a video or a picture (next version, "Pump: Record a page as a video"). A model names a page in the project
-// with ```record:<path.webm|path.png>; PROMPIT records it and writes the .webm (VP9, with Opus sound when a .wav is given)
-// or one .png into the project. Pump and Props both, built in ("Pump: Recording a page is built in"): wherever the
+// with ```record:<path.webm|path.mp4|path.png>; PROMPIT records it and writes the .webm (VP9, with Opus sound when a .wav
+// is given), the .mp4 (the media plan's Wave 1: H.264, with AAC sound) or one .png into the project. Pump and Props both, built in ("Pump: Recording a page is built in"): wherever the
 // render's self-test passed and the browser's encoder answered its own self-test (encoderSelfTest).
 //
 // How a video is made, and what holds:
@@ -15,7 +15,8 @@
 //      and the sound by number, never by path, encodes them with the browser's own VideoEncoder and AudioEncoder in real
 //      time, and posts the pieces back once. PROMPIT never decodes a piece: parseEncodeResult checks their count, times,
 //      order and sizes, and nothing else.
-//   3. The container. prompit_webm.ts writes the WebM; isWebm and the size cap judge it before it is placed.
+//   3. The container. prompit_webm.ts writes the WebM, prompit_mp4.ts the MP4; isWebm or isMp4 and the size cap judge it
+//      before it is placed.
 //   4. Placed through the run's write refusals and the sandboxed writer (sandboxPlaceMedia), as a made video is.
 // A picture is step 1 with one frame, placed as a .png.
 //
@@ -32,6 +33,7 @@ import { plainWav, PLAIN_WAV_WORDS } from "./prompit_outfiles.ts";
 import { renderPageAt, renderBrowserPath, runEncodeBrowser, RENDER_VIRTUAL_TIME_MS, LOOP_VIEW_MAX_BYTES, type RenderResult, type EncodeJob } from "./prompit_preview.ts";
 import { type EnforceRules } from "./prompit_rules.ts";
 import { writeWebm, type WebmPiece } from "./prompit_webm.ts";
+import { writeMp4, isMp4 } from "./prompit_mp4.ts";
 import { type RecordRequest } from "./prompit_actions.ts";
 
 /** The sizes a recording is made at, the first the default. */
@@ -57,9 +59,9 @@ export const RECORD_DIR = "rec";
 
 /** What a ```record: block (or the record_page call) asked, as written (prompit_actions.ts): judged by judgeRecordAsk. */
 export type RecordAsk = RecordRequest;
-/** A judged ask. `kind` "webm" is a video, "png" a picture. */
+/** A judged ask. `kind` "webm" and "mp4" are videos, "png" a picture. */
 export interface RecordSpec {
-  rel: string; kind: "webm" | "png"; w: number; h: number; page: string;
+  rel: string; kind: "webm" | "mp4" | "png"; w: number; h: number; page: string;
   seconds: number; fps: number; frames: number; sound: string | null; atMs: number;
 }
 
@@ -68,8 +70,8 @@ export function judgeRecordAsk(ask: RecordAsk): RecordSpec | { error: string } {
   const rel = String(ask.rel ?? "").trim();
   if (!rel) return { error: "no path on the fence line" };
   if (ask.stray !== undefined) return { error: `"${String(ask.stray).slice(0, 60)}" is not a line a record block takes (page:, sound:, fps:, at:)` };
-  const kind = /\.webm$/i.test(rel) ? "webm" : /\.png$/i.test(rel) ? "png" : null;
-  if (!kind) return { error: `${rel}: a recording is written as .webm (a video) or .png (a picture)` };
+  const kind = /\.webm$/i.test(rel) ? "webm" : /\.mp4$/i.test(rel) ? "mp4" : /\.png$/i.test(rel) ? "png" : null;
+  if (!kind) return { error: `${rel}: a recording is written as .webm or .mp4 (a video) or .png (a picture)` };
   const size = ask.size === null ? RECORD_SIZES[0] : String(ask.size).trim().toLowerCase().replace(/[×*]/g, "x").replace(/\s+/g, "");
   if (!(RECORD_SIZES as readonly string[]).includes(size)) return { error: `${String(ask.size)} is not a size a recording is made at: ${RECORD_SIZES.join(", ")}` };
   const [w, h] = size.split("x").map(Number);
@@ -77,8 +79,8 @@ export function judgeRecordAsk(ask: RecordAsk): RecordSpec | { error: string } {
   if (!page) return { error: "no page: line names the page to record" };
   if (!/\.html?$/i.test(page)) return { error: `page: ${page} is not an .html page` };
   if (kind === "png") {
-    if (ask.sound !== null) return { error: "sound: is for a video (.webm), not a picture" };
-    if (ask.fps !== null) return { error: "fps: is for a video (.webm), not a picture" };
+    if (ask.sound !== null) return { error: "sound: is for a video (.webm or .mp4), not a picture" };
+    if (ask.fps !== null) return { error: "fps: is for a video (.webm or .mp4), not a picture" };
     let atMs = RENDER_VIRTUAL_TIME_MS;
     if (ask.at !== null) {
       const m = /^(\d{1,2}(?:\.\d{1,3})?)\s*(?:s|sec|secs|seconds?)?$/i.exec(String(ask.at).trim());
@@ -115,8 +117,8 @@ export function frameVideoUs(i: number, fps: number): number {
 
 /** Why a run may not record now, or null: what one step and one run record. `steps` holds the steps that recorded,
  *  `videos` and `pictures` what this run recorded. PURE. */
-export function recordCountRefusal(kind: "webm" | "png", videos: number, pictures: number): string | null {
-  if (kind === "webm" && videos >= RECORD_VIDEOS_PER_RUN) return `this run already recorded ${RECORD_VIDEOS_PER_RUN} videos, the most one run records`;
+export function recordCountRefusal(kind: "webm" | "mp4" | "png", videos: number, pictures: number): string | null {
+  if (kind !== "png" && videos >= RECORD_VIDEOS_PER_RUN) return `this run already recorded ${RECORD_VIDEOS_PER_RUN} videos, the most one run records`;
   if (kind === "png" && pictures >= RECORD_PICTURES_PER_RUN) return `this run already recorded ${RECORD_PICTURES_PER_RUN} pictures, the most one run records`;
   return null;
 }
@@ -124,32 +126,49 @@ export function recordCountRefusal(kind: "webm" | "png", videos: number, picture
 /* ---- The encode page (PROMPIT's own, never a project file) ---- */
 
 /** The encode page's script. It reads its settings from the page's JSON block, fetches the frames by number and the
- *  sound, encodes them with the browser's own encoders (VP9, a key frame every second; Opus in 20 ms pieces at 48 kHz),
- *  and posts one result: "PRV1", the length of a JSON header (4 bytes, big-endian), the header (each video piece's time,
- *  key flag and length, each sound piece's time and length, the channels and Opus's pre-skip), then the pieces' bytes,
- *  video then sound. A probe (encoderSelfTest) draws two frames of its own and one silent sound piece. */
+ *  sound, encodes them with the browser's own encoders (VP9, a key frame every second; Opus in 20 ms pieces at 48 kHz;
+ *  for an .mp4, H.264 in its avc form and AAC), and posts one result: "PRV1", the length of a JSON header (4 bytes,
+ *  big-endian), the header (each video piece's time, key flag and length, each sound piece's time and length, the
+ *  channels and Opus's pre-skip; for an .mp4 the H.264 configuration and the AAC one, in base64), then the pieces' bytes,
+ *  video then sound. A probe (encoderSelfTest) draws two frames of its own and one silent sound piece, and then asks
+ *  whether this browser can make an .mp4 (`x`: two H.264 frames and AAC silence, each with its configuration). */
 export const ENCODE_SCRIPT = `(async function(){
-var C=JSON.parse(document.getElementById("cfg").textContent),V=[],VD=[],A=[],AD=[],E=null,pre=null;
+var C=JSON.parse(document.getElementById("cfg").textContent),V=[],VD=[],A=[],AD=[],E=null,pre=null,vds=null,ads=null,X=null;
 function fail(e){if(!E)E=String(e&&e.message||e).slice(0,200);}
 function wait(ms){return new Promise(function(r){setTimeout(r,ms);});}
+function view(x){return ArrayBuffer.isView(x)?new Uint8Array(x.buffer,x.byteOffset,x.byteLength):new Uint8Array(x);}
+function b64(u){var s="",i;for(i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s);}
+function desc(m){return m&&m.decoderConfig&&m.decoderConfig.description?view(m.decoderConfig.description).slice():null;}
 var CV=new OffscreenCanvas(C.w,C.h),G=CV.getContext("2d",{willReadFrequently:true}),Y=new Uint8Array(C.w*C.h*3/2);
 function yuv(bm,i){G.drawImage(bm,0,0);var d=G.getImageData(0,0,C.w,C.h).data,w=C.w,h=C.h,u=w*h,v=u+u/4,k=219/255,m=224/1020,x,y,p,q,r,g,b;
 for(p=0,q=0;p<u;p++,q+=4)Y[p]=(16+(0.2126*d[q]+0.7152*d[q+1]+0.0722*d[q+2])*k+0.5)|0;
 for(y=0;y<h;y+=2)for(x=0;x<w;x+=2){q=(y*w+x)*4;p=(y/2)*(w/2)+x/2;r=d[q]+d[q+4]+d[q+w*4]+d[q+w*4+4];g=d[q+1]+d[q+5]+d[q+w*4+1]+d[q+w*4+5];b=d[q+2]+d[q+6]+d[q+w*4+2]+d[q+w*4+6];
 Y[u+p]=(128+(-0.1146*r-0.3854*g+0.5*b)*m+0.5)|0;Y[v+p]=(128+(0.5*r-0.4542*g-0.0458*b)*m+0.5)|0;}
 return new VideoFrame(Y,{format:"I420",codedWidth:w,codedHeight:h,timestamp:Math.round(i*1e6/C.fps),duration:Math.round(1e6/C.fps),colorSpace:{primaries:"bt709",transfer:"bt709",matrix:"bt709",fullRange:false}});}
+function drawn(i){var cv=new OffscreenCanvas(C.w,C.h),g=cv.getContext("2d");g.fillStyle=i?"#1fe86a":"#000000";g.fillRect(0,0,C.w,C.h);return cv.transferToImageBitmap();}
 async function send(head,parts){var h=new TextEncoder().encode(JSON.stringify(head)),b=new Uint8Array(8);b.set([80,82,86,49]);new DataView(b.buffer).setUint32(4,h.length);await fetch("/_encode/result",{method:"POST",body:new Blob([b,h].concat(parts))});}
+async function mp4caps(){var h=false,a=false,x,n,e2;
+try{var hc={codec:"avc1.640028",width:C.w,height:C.h,bitrate:C.bitrate,framerate:C.fps,avc:{format:"avc"}},s=await VideoEncoder.isConfigSupported(hc);
+if(s&&s.supported){x=null;n=0;e2=null;var he=new VideoEncoder({output:function(c,m){n++;if(!x)x=desc(m);},error:function(e){e2=e;}});he.configure(hc);
+for(var i=0;i<2;i++){var bm=drawn(i),f=yuv(bm,i);he.encode(f,{keyFrame:i===0});f.close();bm.close();}
+await he.flush();he.close();h=!e2&&n===2&&!!x&&x.length>=7&&x[0]===1;}}catch(e){}
+try{var acf={codec:"mp4a.40.2",sampleRate:48000,numberOfChannels:2,bitrate:128000},t=await AudioEncoder.isConfigSupported(acf);
+if(t&&t.supported){x=null;n=0;e2=null;var ae2=new AudioEncoder({output:function(k,m){n++;if(!x)x=desc(m);},error:function(e){e2=e;}});ae2.configure(acf);
+for(var j=0;j<4;j++){var ad2=new AudioData({format:"f32-planar",sampleRate:48000,numberOfFrames:1024,numberOfChannels:2,timestamp:Math.round(j*1024*1e6/48000),data:new Float32Array(2048)});ae2.encode(ad2);ad2.close();}
+await ae2.flush();ae2.close();a=!e2&&n>0&&!!x&&x.length>=2;}}catch(e){}
+return {h264:h,aac:a};}
 try{
-var vc={codec:"vp09.00.10.08",width:C.w,height:C.h,bitrate:C.bitrate,framerate:C.fps};
+var avc=C.vc!=="vp09.00.10.08",vn=avc?"H.264":"VP9",aac=C.ac==="mp4a.40.2";
+var vc={codec:C.vc,width:C.w,height:C.h,bitrate:C.bitrate,framerate:C.fps};if(avc)vc.avc={format:"avc"};
 var s=await VideoEncoder.isConfigSupported(vc);
-if(!s||!s.supported)throw new Error("this browser cannot encode VP9 at "+C.w+"x"+C.h);
-var ac=C.ch?{codec:"opus",sampleRate:48000,numberOfChannels:C.ch,bitrate:C.ch*48000}:null;
-if(ac){var t=await AudioEncoder.isConfigSupported(ac);if(!t||!t.supported)throw new Error("this browser cannot encode Opus sound");}
-var ve=new VideoEncoder({output:function(c){var d=new Uint8Array(c.byteLength);c.copyTo(d);V.push([c.timestamp,c.type==="key"?1:0,d.length]);VD.push(d);},error:fail});
+if(!s||!s.supported)throw new Error("this browser cannot encode "+vn+" at "+C.w+"x"+C.h);
+var ac=C.ch?{codec:C.ac,sampleRate:48000,numberOfChannels:C.ch,bitrate:C.ch*(aac?64000:48000)}:null;
+if(ac){var t=await AudioEncoder.isConfigSupported(ac);if(!t||!t.supported)throw new Error("this browser cannot encode "+(aac?"AAC":"Opus")+" sound");}
+var ve=new VideoEncoder({output:function(c,m){var d=new Uint8Array(c.byteLength);c.copyTo(d);V.push([c.timestamp,c.type==="key"?1:0,d.length]);VD.push(d);if(vds===null)vds=desc(m);},error:fail});
 ve.configure(vc);
 for(var i=0;i<C.n;i++){
 var bm;
-if(C.probe){var cv=new OffscreenCanvas(C.w,C.h),g=cv.getContext("2d");g.fillStyle=i?"#1fe86a":"#000000";g.fillRect(0,0,C.w,C.h);bm=cv.transferToImageBitmap();}
+if(C.probe)bm=drawn(i);
 else{var r=await fetch("/_encode/frame/"+i);if(!r.ok)throw new Error("frame "+(i+1)+" could not be fetched");bm=await createImageBitmap(await r.blob());}
 if(bm.width!==C.w||bm.height!==C.h){var ww=bm.width,hh=bm.height;bm.close();throw new Error("frame "+(i+1)+" is "+ww+"x"+hh+", not "+C.w+"x"+C.h);}
 var f=yuv(bm,i);
@@ -169,8 +188,7 @@ var oc=new OfflineAudioContext(C.ch,len,48000),src=oc.createBufferSource();src.b
 var out=await oc.startRendering();for(c=0;c<C.ch;c++)pcm.push(out.getChannelData(c));
 }
 var ae=new AudioEncoder({output:function(k,m){var d=new Uint8Array(k.byteLength);k.copyTo(d);A.push([k.timestamp,d.length]);AD.push(d);
-var x=m&&m.decoderConfig&&m.decoderConfig.description;if(pre===null&&x){x=ArrayBuffer.isView(x)?new Uint8Array(x.buffer,x.byteOffset,x.byteLength):new Uint8Array(x);
-if(x.length>=12&&String.fromCharCode.apply(null,x.subarray(0,8))==="OpusHead")pre=x[10]|(x[11]<<8);}},error:fail});
+var x=desc(m);if(x&&ads===null)ads=x;if(pre===null&&x&&x.length>=12&&String.fromCharCode.apply(null,x.subarray(0,8))==="OpusHead")pre=x[10]|(x[11]<<8);},error:fail});
 ae.configure(ac);
 for(var at=0;at<len;at+=960){
 var n=Math.min(960,len-at),p=new Float32Array(960*C.ch);
@@ -183,7 +201,8 @@ if(E)throw new Error(E);
 await ae.flush();ae.close();
 }
 if(E)throw new Error(E);
-await send({ok:true,v:V,a:A,ch:C.ch||0,pre:pre},VD.concat(AD));
+if(C.probe)X=await mp4caps();
+await send({ok:true,v:V,a:A,ch:C.ch||0,pre:pre,vd:avc&&vds?b64(vds):null,ad:aac&&ads?b64(ads):null,x:X},VD.concat(AD));
 }catch(e){fail(e);await send({ok:false,error:E},[]);}
 })();`;
 
@@ -196,8 +215,11 @@ function hexToBase64(hex: string): string {
 export const ENCODE_CSP = `default-src 'none'; script-src 'sha256-${hexToBase64(sha256HexBytes(new TextEncoder().encode(ENCODE_SCRIPT)))}'; ` +
   "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-/** What one encode run is told. `ch` is the sound's channels (0: silent). */
-export interface EncodeSettings { w: number; h: number; fps: number; n: number; seconds: number; ch: 0 | 1 | 2; probe?: boolean }
+/** What one encode run is told. `ch` is the sound's channels (0: silent). `mp4`: H.264 and AAC (the media plan's Wave 1),
+ *  else VP9 and Opus. */
+export interface EncodeSettings { w: number; h: number; fps: number; n: number; seconds: number; ch: 0 | 1 | 2; probe?: boolean; mp4?: boolean }
+/** The H.264 an .mp4 recording is made with: High profile, level 4.0 (every recording size fits it). */
+export const RECORD_H264 = "avc1.640028";
 
 /** The bitrate a recording is encoded at: a tenth of a bit a pixel a frame. */
 export function recordBitrate(w: number, h: number, fps: number): number {
@@ -206,20 +228,37 @@ export function recordBitrate(w: number, h: number, fps: number): number {
 
 /** PROMPIT's encode page for `cfg`: fixed text; the settings are numbers in a JSON block a script never runs as code. */
 export function encodePage(cfg: EncodeSettings): string {
-  const settings = JSON.stringify({ w: cfg.w, h: cfg.h, fps: cfg.fps, n: cfg.n, seconds: cfg.seconds, ch: cfg.ch, bitrate: recordBitrate(cfg.w, cfg.h, cfg.fps), probe: cfg.probe === true })
+  const settings = JSON.stringify({ w: cfg.w, h: cfg.h, fps: cfg.fps, n: cfg.n, seconds: cfg.seconds, ch: cfg.ch, bitrate: recordBitrate(cfg.w, cfg.h, cfg.fps), probe: cfg.probe === true,
+    vc: cfg.mp4 ? RECORD_H264 : "vp09.00.10.08", ac: cfg.mp4 ? "mp4a.40.2" : "opus" })
     .replace(/</g, "\\u003c");
   return `<!doctype html><meta charset="utf-8"><title>PROMPIT encode</title><script type="application/json" id="cfg">${settings}</script><script>${ENCODE_SCRIPT}</script>`;
 }
 
-/** The pieces a result carries, as parseEncodeResult hands them on. */
-export interface EncodePieces { video: WebmPiece[]; sound?: { channels: 1 | 2; preSkip: number; pieces: WebmPiece[] } }
+/** The pieces a result carries, as parseEncodeResult hands them on. For an .mp4: `avcC`, the H.264 configuration, and the
+ *  sound's `asc` (AAC's), where a WebM's sound has Opus's pre-skip. `caps`: a probe's answer, whether this browser can
+ *  make an .mp4. */
+export interface EncodePieces {
+  video: WebmPiece[]; avcC?: Uint8Array;
+  sound?: { channels: 1 | 2; preSkip: number; pieces: WebmPiece[]; asc?: Uint8Array };
+  caps?: Mp4Caps;
+}
+/** Whether this machine's browser can make an .mp4: H.264 video, and AAC sound. */
+export interface Mp4Caps { h264: boolean; aac: boolean }
+/** Base64 in a result's header, as bytes: at most `max` of them, else null. */
+function fromB64(x: unknown, max: number): Uint8Array | null {
+  if (typeof x !== "string" || !x || x.length > Math.ceil(max / 3) * 4 || !/^[A-Za-z0-9+/]+={0,2}$/.test(x)) return null;
+  try { const bin = atob(x); return bin.length <= max ? Uint8Array.from(bin, (c) => c.charCodeAt(0)) : null; } catch { return null; }
+}
 
 const say = (s: unknown) => redactSecrets(String(s ?? "")).replace(/[\u0000-\u001f\u007f]/g, " ").slice(0, 200);
 
 /** The result an encode run posted, judged: the number of video pieces is the frames asked, their times are the frames'
  *  times in order, the first is a key frame, no piece is empty, the sound pieces are in time order, and the lengths add
- *  up to the bytes sent. Anything else is why there is no recording. PROMPIT never decodes a piece. PURE. */
-export function parseEncodeResult(bytes: Uint8Array, want: { frames: number; fps: number; sound: 0 | 1 | 2 }): EncodePieces | { error: string } {
+ *  up to the bytes sent. Anything else is why there is no recording. PROMPIT never decodes a piece. PURE.
+ *  `mp4` (the media plan's Wave 1): H.264 pieces may come in decode order (an encoder that reorders frames hands some
+ *  back before an earlier one), so their times need only be the frames' times, each once; the result must carry the
+ *  H.264 configuration (an avcC) and, with sound, AAC's (an AudioSpecificConfig) in place of Opus's pre-skip. */
+export function parseEncodeResult(bytes: Uint8Array, want: { frames: number; fps: number; sound: 0 | 1 | 2; mp4?: boolean }): EncodePieces | { error: string } {
   const bad = (why: string) => ({ error: `the encode result ${why}` });
   if (bytes.length < 8 || bytes[0] !== 80 || bytes[1] !== 82 || bytes[2] !== 86 || bytes[3] !== 49) return bad("is not one PROMPIT's encode page writes");
   const hl = new DataView(bytes.buffer, bytes.byteOffset, 8).getUint32(4);
@@ -237,19 +276,32 @@ export function parseEncodeResult(bytes: Uint8Array, want: { frames: number; fps
   const whole = (x: unknown, max: number) => typeof x === "number" && Number.isSafeInteger(x) && x >= 0 && x <= max;
   let at = 8 + hl;
   const video: WebmPiece[] = [];
+  // An .mp4's pieces in decode order: each frame's time once.
+  const times = want.mp4 ? new Set(Array.from({ length: want.frames }, (_, i) => frameVideoUs(i, want.fps))) : null;
   for (const [i, p] of v.entries()) {
     if (!Array.isArray(p) || p.length !== 3 || !whole(p[0], 1e12) || (p[1] !== 0 && p[1] !== 1) || !whole(p[2], RECORD_RESULT_MAX_BYTES)) return bad(`lists video piece ${i + 1} in a form it does not take`);
-    if (p[0] !== frameVideoUs(i, want.fps)) return bad(`gives video piece ${i + 1} the time ${p[0]} µs, not its frame's ${frameVideoUs(i, want.fps)} µs`);
+    if (times) { if (!times.delete(p[0] as number)) return bad(`gives video piece ${i + 1} the time ${p[0]} µs, which is no frame's or is given twice`); }
+    else if (p[0] !== frameVideoUs(i, want.fps)) return bad(`gives video piece ${i + 1} the time ${p[0]} µs, not its frame's ${frameVideoUs(i, want.fps)} µs`);
     if (p[2] === 0) return bad(`holds an empty video piece (${i + 1})`);
     if (i === 0 && p[1] !== 1) return bad("does not open on a key frame");
     if (at + (p[2] as number) > bytes.length) return bad("is shorter than its pieces");
     video.push({ t: p[0] as number, key: p[1] === 1, data: bytes.slice(at, at + (p[2] as number)) });
     at += p[2] as number;
   }
+  let avcC: Uint8Array | undefined, asc: Uint8Array | undefined;
+  if (want.mp4) {
+    const c = fromB64(head.vd, 4096);
+    if (!c || c.length < 7 || c[0] !== 1) return bad("gives no H.264 configuration");
+    avcC = c;
+  }
   let sound: EncodePieces["sound"];
   if (want.sound) {
     if (head.ch !== want.sound) return bad(`gives the sound ${String(head.ch)} channel(s), not ${want.sound}`);
-    if (!whole(head.pre, 65535)) return bad("gives no Opus pre-skip");
+    if (want.mp4) {
+      const c = fromB64(head.ad, 64);
+      if (!c || c.length < 2 || (c[0] >> 3) !== 2) return bad("gives no AAC configuration");
+      asc = c;
+    } else if (!whole(head.pre, 65535)) return bad("gives no Opus pre-skip");
     if (!a.length) return bad("holds no sound pieces");
     const pieces: WebmPiece[] = [];
     let last = -1;
@@ -262,10 +314,13 @@ export function parseEncodeResult(bytes: Uint8Array, want: { frames: number; fps
       pieces.push({ t: last, data: bytes.slice(at, at + (p[1] as number)) });
       at += p[1] as number;
     }
-    sound = { channels: want.sound, preSkip: head.pre as number, pieces };
+    sound = { channels: want.sound, preSkip: want.mp4 ? 0 : head.pre as number, pieces, ...(asc ? { asc } : {}) };
   } else if (a.length) return bad("holds sound for a silent video");
   if (at !== bytes.length) return bad("holds more bytes than its pieces");
-  return sound ? { video, sound } : { video };
+  // A probe's answer on the .mp4 (absent from a recording's result, and from an older page's).
+  const x = head.x as Record<string, unknown> | null | undefined;
+  const caps = x && typeof x === "object" && typeof x.h264 === "boolean" && typeof x.aac === "boolean" ? { h264: x.h264, aac: x.aac } : undefined;
+  return { video, ...(avcC ? { avcC } : {}), ...(sound ? { sound } : {}), ...(caps ? { caps } : {}) };
 }
 
 /* ---- The encoder's self-test ---- */
@@ -282,24 +337,25 @@ export function vp9FullRange(b: Uint8Array): boolean | null {
 }
 type EncodeRun = (project: string, job: Pick<EncodeJob, "page" | "csp" | "frames" | "sound" | "cap">, signal?: AbortSignal) => Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }>;
 /** Each browser's answer, once a PROMPIT start: kept for the process, never on disk. */
-const selfTests = new Map<string, Promise<{ ok: true } | { ok: false; error: string }>>();
+const selfTests = new Map<string, Promise<{ ok: true; mp4?: Mp4Caps } | { ok: false; error: string }>>();
 
 /** Whether this machine's render browser can encode a recording: asked once a PROMPIT start per browser found, on the
  *  first Pump or Prop run. An encode run in probe mode encodes two frames and one silent sound piece of its own
  *  and posts them by the same route; the answer must pass parseEncodeResult. A probe the run's stop cut short is not
  *  kept, so the next run asks again. */
-export function encoderSelfTest(project: string, signal?: AbortSignal, run: EncodeRun = runEncodeBrowser): Promise<{ ok: true } | { ok: false; error: string }> {
+export function encoderSelfTest(project: string, signal?: AbortSignal, run: EncodeRun = runEncodeBrowser): Promise<{ ok: true; mp4?: Mp4Caps } | { ok: false; error: string }> {
   const browser = renderBrowserPath();
   if (!browser) return Promise.resolve({ ok: false, error: "no Chrome on this machine" });
   const had = selfTests.get(browser);
   if (had) return had;
-  const asked = (async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+  const asked = (async (): Promise<{ ok: true; mp4?: Mp4Caps } | { ok: false; error: string }> => {
     const r = await run(project, { page: encodePage({ ...PROBE, seconds: 1, ch: 1, probe: true }), csp: ENCODE_CSP, frames: [], sound: null, cap: RECORD_RESULT_MAX_BYTES }, signal);
     if (!r.ok) return r;
     const got = parseEncodeResult(r.bytes, { frames: PROBE.n, fps: PROBE.fps, sound: 1 });
     if ("error" in got) return { ok: false, error: got.error };
     if (vp9FullRange(got.video[0].data) !== false) return { ok: false, error: "the browser's encoder made full-range video, which hardware video decoders refuse" };
-    return { ok: true };
+    // The media plan's Wave 1: whether an .mp4 can be made here (no answer from the page: it cannot).
+    return { ok: true, mp4: got.caps ?? { h264: false, aac: false } };
   })();
   selfTests.set(browser, asked);
   asked.then(() => { if (signal?.aborted) selfTests.delete(browser); }, () => selfTests.delete(browser));
@@ -309,8 +365,16 @@ export function encoderSelfTest(project: string, signal?: AbortSignal, run: Enco
 export function forgetEncoderSelfTests(): void { selfTests.clear(); }
 
 /** The line the operator sees where the render's self-test line is shown, and the audit's. */
-export function encoderStartLine(r: { ok: true } | { ok: false; error: string }): string {
-  return r.ok ? "● recording pages: the browser's encoder answered" : `● recording pages is off for this run: the browser's encoder did not answer (${say(r.error)})`;
+export function encoderStartLine(r: { ok: true; mp4?: Mp4Caps } | { ok: false; error: string }): string {
+  if (!r.ok) return `● recording pages is off for this run: the browser's encoder did not answer (${say(r.error)})`;
+  const m = r.mp4;
+  return "● recording pages: the browser's encoder answered" + (!m ? "" : m.h264 && m.aac ? "; .mp4 too" : m.h264 ? "; .mp4 without sound (no AAC encoder here)" : "; no .mp4 (no H.264 encoder here)");
+}
+/** Why `spec` (an .mp4) cannot be made with this browser's encoders, or null: H.264 always, AAC when it has sound. PURE. */
+export function mp4RecordRefusal(caps: Mp4Caps | null, sound: boolean): string | null {
+  if (!caps?.h264) return "this machine's browser cannot encode H.264, so it makes no .mp4; record a .webm instead";
+  if (sound && !caps.aac) return "this machine's browser cannot encode AAC sound, so it makes no .mp4 with sound; record a .webm (VP9 and Opus sound) instead, or leave sound: out";
+  return null;
 }
 
 /* ---- One recording ---- */
@@ -326,9 +390,11 @@ export interface RecordDeps {
   render?: typeof renderPageAt;
   encode?: EncodeRun;
   place?: typeof sandboxPlaceMedia;
+  /** What this browser can make for an .mp4 (encoderSelfTest's answer, asked once a start; the suite's stand-in). */
+  mp4Caps?: () => Promise<Mp4Caps | null>;
 }
 export type RecordResult =
-  | { ok: true; rel: string; kind: "webm" | "png"; page: string; size: string; seconds: number; fps: number; frames: number; atMs: number; sound: boolean; bytes: number; ms: number }
+  | { ok: true; rel: string; kind: "webm" | "mp4" | "png"; page: string; size: string; seconds: number; fps: number; frames: number; atMs: number; sound: boolean; bytes: number; ms: number }
   | { ok: false; rel: string; error: string; boundary?: boolean; form?: true };
 
 export function recordDirFor(project: string): string {
@@ -342,6 +408,15 @@ export async function recordPage(project: string, root: string, enforce: Enforce
   const fail = (error: string, boundary = false): RecordResult => ({ ok: false, rel, error, ...(boundary ? { boundary: true } : {}) });
   const early = deps.refuse(rel, 0);
   if (early) return fail(early);
+  // The media plan's Wave 1: an .mp4 only where this browser can encode it, said before a frame is rendered.
+  if (spec.kind === "mp4") {
+    let caps: Mp4Caps | null;
+    try {
+      caps = deps.mp4Caps ? await deps.mp4Caps() : await encoderSelfTest(project, deps.signal).then((r) => r.ok ? r.mp4 ?? null : null);
+    } catch { caps = null; }
+    const why = mp4RecordRefusal(caps, spec.sound !== null);
+    if (why) return fail(why);
+  }
   const dir = recordDirFor(project);
   if (isInsideRoot(root, dir)) return fail("PROMPIT's loop folder is inside the project, so a recording would be too");
   const work = joinPath(dir, `frames-${crypto.randomUUID()}`);
@@ -397,19 +472,27 @@ export async function recordPage(project: string, root: string, enforce: Enforce
       if (imageKind(head) !== "png") return fail("the browser's picture is not a PNG");
     } else {
       // 2. The encode run, in real time, under its own marker.
-      const cfg: EncodeSettings = { w: spec.w, h: spec.h, fps: spec.fps, n: spec.frames, seconds: spec.seconds, ch: channels };
+      const mp4 = spec.kind === "mp4";
+      const cfg: EncodeSettings = { w: spec.w, h: spec.h, fps: spec.fps, n: spec.frames, seconds: spec.seconds, ch: channels, ...(mp4 ? { mp4 } : {}) };
       const enc = await (deps.encode ?? runEncodeBrowser)(project, { page: encodePage(cfg), csp: ENCODE_CSP, frames, sound, cap: RECORD_RESULT_MAX_BYTES }, deps.signal);
       if (deps.signal?.aborted) return fail("the run was stopped");
       if (!enc.ok) return fail(`the video could not be encoded: ${say(enc.error)}`);
-      const pieces = parseEncodeResult(enc.bytes, { frames: spec.frames, fps: spec.fps, sound: channels });
+      const pieces = parseEncodeResult(enc.bytes, { frames: spec.frames, fps: spec.fps, sound: channels, ...(mp4 ? { mp4 } : {}) });
       if ("error" in pieces) return fail(pieces.error);
       // 3. The container.
       let file: Uint8Array;
-      try { file = writeWebm({ w: spec.w, h: spec.h, fps: spec.fps, video: pieces.video, ...(pieces.sound ? { sound: pieces.sound } : {}) }); }
-      catch (e) { return fail(`the video could not be written (${say((e as Error).message)})`); }
+      try {
+        file = !mp4
+          ? writeWebm({ w: spec.w, h: spec.h, fps: spec.fps, video: pieces.video, ...(pieces.sound ? { sound: pieces.sound } : {}) })
+          : writeMp4({
+            w: spec.w, h: spec.h, fps: spec.fps,
+            video: { codec: "avc1", avcC: pieces.avcC!, pieces: pieces.video.map((p) => ({ t: p.t, data: p.data, key: p.key === true })) },
+            ...(pieces.sound ? { sound: { codec: "mp4a" as const, asc: pieces.sound.asc!, rate: 48000, channels: pieces.sound.channels, pieces: pieces.sound.pieces.map((p) => ({ t: p.t, data: p.data })) } } : {}),
+          });
+      } catch (e) { return fail(`the video could not be written (${say((e as Error).message)})`); }
       cap = VIDEO_MAX_FILE_BYTES;
-      if (!isWebm(file) || file.length > cap) return fail("the written file is not a WebM within the size a video may be");
-      made = joinPath(work, "out.webm");
+      if (!(mp4 ? isMp4(file.subarray(0, 4096)) : isWebm(file)) || file.length > cap) return fail(`the written file is not ${mp4 ? "an MP4" : "a WebM"} within the size a video may be`);
+      made = joinPath(work, mp4 ? "out.mp4" : "out.webm");
       try { Deno.writeFileSync(made, file); } catch (e) { return fail(`the video could not be kept (${(e as Error).name})`); }
     }
     // 4. Placed through the run's write refusals, asked again with the size, and the sandboxed writer.
@@ -444,16 +527,17 @@ export async function recordForRun(c: RecordRunContext, ask: RecordAsk): Promise
   if ("error" in spec) return { ok: false, rel: String(ask.rel ?? ""), error: spec.error, form: true };
   const count = recordCountRefusal(spec.kind, c.counts.videos, c.counts.pictures);
   if (count) return { ok: false, rel: spec.rel, error: count };
-  if (spec.kind === "webm") c.counts.videos++; else c.counts.pictures++;
+  if (spec.kind !== "png") c.counts.videos++; else c.counts.pictures++;
   return await (c.record ?? recordPage)(c.project, c.root, c.enforce, spec, c.deps);
 }
 
 /** The room of the PAGE RECORDINGS note, with every optional sentence on (held by a test; 500 for the note alone). */
-export const RECORD_NOTE_ROOM = 750;
+export const RECORD_NOTE_ROOM = 840;
 /** What the task's opening tells a model about the record verb (prompit_run.ts, directly after VIDEOS), only where it is
  *  offered. One sentence more when the video model (`video`) or the image model (`image`) is offered in the same run, so
- *  a model knows which verb is for what. */
-export function recordNote(video: boolean, image: boolean): string {
+ *  a model knows which verb is for what; and one (the media plan's Wave 1) when this browser can make an .mp4 (`mp4`,
+ *  encoderSelfTest's answer), saying whether it can with sound. */
+export function recordNote(video: boolean, image: boolean, mp4: Mp4Caps | null = null): string {
   return [
     "Record a page as a video or a picture, ONE per step:",
     "```record:clips/chart.webm",
@@ -462,5 +546,6 @@ export function recordNote(video: boolean, image: boolean): string {
     "(your own path; .webm is a video, .png a picture. A size and a length may follow the path, such as 1280x720 8s: write the ones asked for, or leave them out). PROMPIT plays the page with no network; a video takes minutes. Move things by the clock (performance.now()), never by counting frames. A record: block with no page: line is answered with the full form (sizes, lengths, sound, fps, at).",
     ...(video ? ["Use record: for charts, slides, text, captions and diagrams you can draw in a page; use video: for footage described in words."] : []),
     ...(image ? ["Use record: with a .png for a picture you can draw in a page; use image: for a picture described in words."] : []),
+    ...(mp4?.h264 ? [mp4.aac ? "A path ending in .mp4 makes an MP4 video instead, where one is asked for." : "A path ending in .mp4 makes a silent MP4 video instead, where one is asked for (no sound: line)."] : []),
   ].join("\n");
 }

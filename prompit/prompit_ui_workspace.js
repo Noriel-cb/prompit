@@ -4555,7 +4555,7 @@ function depImagesField(field, mk, draft, label, key, refresh, extra) {
  *  connector adds (its size). What it does is the server's and the courier's to decide; this is only the draft. */
 function depVideosField(field, mk, draft, label, key, refresh, extra) {
   const f = field("Videos", [
-    "Allows sending WebM (.webm) videos up to 50 MB at most (or less where this connector sets a lower limit), verified by actual file contents and never by its name.",
+    "Allows sending WebM (.webm) and MP4 (.mp4) videos up to 50 MB at most (or less where this connector sets a lower limit), verified by actual file contents and never by its name.",
     "Out only: lets a Prop attach one video to a reply instead of an image. Incoming videos sent to a Prop are never taken in.",
     "It goes the way the reply goes: where the reply waits in OUTBOX, you see the file and size first; where approval is off (no web links, within the daily limit), it goes without you seeing it. PROMPIT locks its exact bytes, and the courier sends those exact bytes or nothing." + (extra || ""),
     "At most 10 videos a day through this connector; any beyond that are blocked and reported to you. Off until you tick it.",

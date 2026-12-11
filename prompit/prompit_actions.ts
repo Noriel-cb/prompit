@@ -93,7 +93,7 @@ export function withRenderTool(tools: unknown[] | undefined, render: boolean): v
 /** Next version ("Pump: Record a page as a video"): `record_page` as a native call, offered only where the record verb is
  *  (withRecordTool, once the run knows the tick is on and both self-tests passed). It maps to the very fence a model types
  *  (toolCallToFence), so it reaches nothing that fence does not. */
-export const RECORD_TOOL: unknown = { type: "function", function: { name: "record_page", description: "Record one .html page of the project as a video (.webm) or a picture (.png) and write it at path. Size, length and the optional lines from the PAGE RECORDINGS note in the opening. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, page: { type: "string" }, size: { type: "string" }, seconds: { type: "number" }, sound: { type: "string" }, fps: { type: "number" }, at: { type: "string" } }, required: ["path", "page"] } } };
+export const RECORD_TOOL: unknown = { type: "function", function: { name: "record_page", description: "Record one .html page of the project as a video (.webm or .mp4) or a picture (.png) and write it at path. Size, length and the optional lines from the PAGE RECORDINGS note in the opening. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, page: { type: "string" }, size: { type: "string" }, seconds: { type: "number" }, sound: { type: "string" }, fps: { type: "number" }, at: { type: "string" } }, required: ["path", "page"] } } };
 
 /** The run's tool list with `record_page` added, when `on` and the list is sent at all; in place, as withRenderTool. */
 export function withRecordTool(tools: unknown[] | undefined, on: boolean): void {
@@ -983,7 +983,7 @@ export interface RecordRequest {
  *  RECORDINGS note leaves out. Its numbers are prompit_pagevideo.ts's (RECORD_SIZES, the seconds, RECORD_FPS, the counts
  *  per run), held equal to them by a test: this module sits below that one and imports nothing from it. */
 export const RECORD_FORM = "```record:clips/chart.webm 1280x720 8s, a line page: charts/sales.html below it, then close the fence. " +
-  ".webm is a video, .png a picture. Sizes: 1280x720 (the default), 640x360, 720x1280, 360x640. Length: 1 to 20 seconds " +
+  ".webm is a video, .png a picture, .mp4 a video too (H.264, where this machine's browser can make one). Sizes: 1280x720 (the default), 640x360, 720x1280, 360x640. Length: 1 to 20 seconds " +
   "(default 5). Optional lines: sound: clips/voice.wav (a .wav in the project, for a video), fps: 12 or 24 (default 24), " +
   "and for a picture at: 2s (a page time from 0 to 20 seconds). At most 4 videos and 12 pictures a run";
 
