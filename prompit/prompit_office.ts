@@ -13,11 +13,16 @@
 
 /** What a request may ask a Markdown file to be sent as. The media plan's Wave 2 adds "pdf": prompit_pdfwriter.ts
  *  markdownToPdf writes that one, and the parts below are only a Word file's and a deck's. */
-export const OFFICE_KINDS = ["docx", "pptx", "pdf"] as const;
+export const OFFICE_KINDS = ["docx", "pptx", "pdf", "xlsx"] as const;
 export type OfficeKind = typeof OFFICE_KINDS[number];
-export const isOfficeKind = (x: unknown): x is OfficeKind => x === "docx" || x === "pptx" || x === "pdf";
-/** What a kind is called in words: "Word", "PowerPoint" or "PDF". */
-export const officeWord = (k: OfficeKind): string => k === "docx" ? "Word" : k === "pptx" ? "PowerPoint" : "PDF";
+export const isOfficeKind = (x: unknown): x is OfficeKind => x === "docx" || x === "pptx" || x === "pdf" || x === "xlsx";
+/** What a kind is called in words: "Word", "PowerPoint", "PDF" or "Excel". */
+export const officeWord = (k: OfficeKind): string => k === "docx" ? "Word" : k === "pptx" ? "PowerPoint" : k === "xlsx" ? "Excel" : "PDF";
+/** "a Word file", "a PDF file", "an Excel file". */
+export const anOfficeFile = (k: OfficeKind): string => `${k === "xlsx" ? "an" : "a"} ${officeWord(k)} file`;
+/** The media plan's Wave 3 (3A): what a file sent `as` a kind is written from: a .csv or .tsv for an Excel file, a .md or
+ *  .txt for the rest. */
+export const officeSourceRe = (k: OfficeKind): RegExp => k === "xlsx" ? /\.(csv|tsv)$/i : /\.(md|txt)$/i;
 /** The most slides a deck may have, and the most bullets on one slide before it continues on the next. */
 export const PPTX_MAX_SLIDES = 200;
 export const PPTX_BULLETS_PER_SLIDE = 8;
@@ -40,9 +45,17 @@ export const OFFICE_PPTX_PARTS = ["[Content_Types].xml", "_rels/.rels", "ppt/pre
   "ppt/slideMasters/slideMaster1.xml", "ppt/slideMasters/_rels/slideMaster1.xml.rels", "ppt/slideLayouts/slideLayout1.xml",
   "ppt/slideLayouts/_rels/slideLayout1.xml.rels", "ppt/theme/theme1.xml"] as const;
 
+/** An Excel file's parts, in the order they are written (courier/images.ts officePartsOk holds the same list; pinned). One
+ *  sheet; every text cell inline (no shared strings), so nothing in the file refers to anything but its own parts. */
+export const OFFICE_XLSX_PARTS = ["[Content_Types].xml", "_rels/.rels", "xl/workbook.xml", "xl/_rels/workbook.xml.rels", "xl/styles.xml", "xl/worksheets/sheet1.xml"] as const;
+/** The most rows and columns an Excel file PROMPIT writes holds (Excel's own limits). */
+export const XLSX_MAX_ROWS = 1_048_576;
+export const XLSX_MAX_COLUMNS = 16_384;
+
 /** The parts a file of `kind` with `slides` slides (a deck) has, exactly. */
-export function officePartNames(kind: "docx" | "pptx", slides = 0): string[] {
+export function officePartNames(kind: "docx" | "pptx" | "xlsx", slides = 0): string[] {
   if (kind === "docx") return [...OFFICE_DOCX_PARTS];
+  if (kind === "xlsx") return [...OFFICE_XLSX_PARTS];
   const out: string[] = [...OFFICE_PPTX_PARTS];
   for (let i = 1; i <= slides; i++) out.push(`ppt/slides/slide${i}.xml`, `ppt/slides/_rels/slide${i}.xml.rels`);
   return out;
@@ -249,4 +262,89 @@ export function pptxParts(src: string, firstTitle: string): { path: string; byte
     parts.set(`ppt/slides/_rels/slide${i + 1}.xml.rels`, rels([["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"]]));
   });
   return sized(officePartNames("pptx", n).map((p) => ({ path: p, text: parts.get(p)! })));
+}
+
+/* ---- Excel (the media plan's Wave 3, 3A) ---------------------------------------------------------------------------- */
+
+const SS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+/** A CSV's (or with `tab`, a TSV's) rows, RFC 4180: quotes, "" inside them, CRLF, LF or CR, a BOM taken off. A quote that
+ *  never closes takes the rest as its field, as a spreadsheet would. An empty line inside stays an empty row; empty lines
+ *  at the end are dropped. Null when it passes the caps. */
+export function delimitedRows(src: string, tab: boolean): string[][] | null {
+  const d = tab ? "\t" : ",";
+  const rows: string[][] = [];
+  // Empty lines are counted, and become rows only when a line with words follows them.
+  let row: string[] = [], f = "", q = false, blanks = 0, i = src.charCodeAt(0) === 0xfeff ? 1 : 0;
+  const end = (): boolean => {
+    row.push(f); f = "";
+    if (row.every((v) => v === "")) blanks++;
+    else {
+      if (rows.length + blanks + 1 > XLSX_MAX_ROWS) return false;
+      for (; blanks > 0; blanks--) rows.push([""]);
+      rows.push(row);
+    }
+    row = [];
+    return true;
+  };
+  for (; i < src.length; i++) {
+    const c = src[i];
+    if (q) {
+      if (c === '"') { if (src[i + 1] === '"') { f += '"'; i++; } else q = false; }
+      else f += c;
+      continue;
+    }
+    if (c === '"' && f === "") { q = true; continue; }
+    if (c === d) { row.push(f); f = ""; if (row.length >= XLSX_MAX_COLUMNS) return null; continue; }
+    if (c === "\r" || c === "\n") {
+      if (c === "\r" && src[i + 1] === "\n") i++;
+      if (!end()) return null;
+      continue;
+    }
+    f += c;
+  }
+  if ((f !== "" || row.length || q) && !end()) return null;
+  return rows;
+}
+/** A column's letters from its number from 0: A, B, …, Z, AA. */
+const colName = (n: number): string => { let s = ""; for (n++; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s; return s; };
+/** A cell that is a plain number (no leading zero but "0", at most 15 digits, so a code such as 007 or a long ID stays
+ *  text as it was written), or null. */
+function plainNumber(s: string): string | null {
+  if (!/^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d{1,3})?$/.test(s) || s.replace(/[^0-9]/g, "").length > 15) return null;
+  const n = Number(s);
+  return Number.isFinite(n) && !(n === 0 && s.startsWith("-")) ? s : null;   // "-0" stays text, as written
+}
+/** A sheet's name from the file's: what Excel allows (31 characters, none of []:*?/\), or "Sheet1". */
+export const sheetNameOf = (title: string): string => title.replace(/[\[\]:*?/\\]/g, " ").replace(XML_FORBIDDEN, "").trim().replace(/^'+|'+$/g, "").slice(0, 31).trim() || "Sheet1";
+
+/** An Excel file's parts from a CSV or TSV: one sheet, a plain number as a number, every other cell as text. A text cell
+ *  that starts as a formula would (=, +, -, @, or a tab or carriage return) is marked text by its style (quotePrefix), so
+ *  Excel never reads it as a formula when it is edited; nothing in the file is a formula. */
+export function xlsxParts(src: string, tab: boolean, title: string): { path: string; bytes: Uint8Array }[] | { error: string } {
+  if (!src.replace(XML_FORBIDDEN, "").trim()) return { error: "it holds no words to write" };
+  const rows = delimitedRows(src, tab);
+  if (!rows) return { error: `it has more than ${XLSX_MAX_ROWS.toLocaleString("en-US")} rows or ${XLSX_MAX_COLUMNS.toLocaleString("en-US")} columns, the most an Excel sheet holds` };
+  let sheet = "", cols = 0;
+  for (let r = 0; r < rows.length; r++) {
+    let line = `<row r="${r + 1}">`;
+    for (let c = 0; c < rows[r].length; c++) {
+      const v = rows[r][c];
+      if (v === "") continue;
+      if (c + 1 > cols) cols = c + 1;
+      const ref = `${colName(c)}${r + 1}`, n = plainNumber(v);
+      line += n !== null ? `<c r="${ref}"><v>${n}</v></c>`
+        : `<c r="${ref}" t="inlineStr"${/^[=+\-@\t\r]/.test(v) ? ' s="1"' : ""}><is><t xml:space="preserve">${xmlText(v)}</t></is></c>`;
+    }
+    sheet += line + "</row>";
+    if (sheet.length > OFFICE_PART_MAX_BYTES) return partTooBig();
+  }
+  const dim = rows.length && cols ? `A1:${colName(cols - 1)}${rows.length}` : "A1";
+  return sized([
+    { path: "[Content_Types].xml", text: types([["xl/workbook.xml", "spreadsheetml.sheet.main+xml"], ["xl/styles.xml", "spreadsheetml.styles+xml"], ["xl/worksheets/sheet1.xml", "spreadsheetml.worksheet+xml"]]) },
+    { path: "_rels/.rels", text: rels([["rId1", "officeDocument", "xl/workbook.xml"]]) },
+    { path: "xl/workbook.xml", text: X + `<workbook xmlns="${SS}" xmlns:r="${REL}"><sheets><sheet name="${xmlText(sheetNameOf(title))}" sheetId="1" r:id="rId1"/></sheets></workbook>` },
+    { path: "xl/_rels/workbook.xml.rels", text: rels([["rId1", "worksheet", "worksheets/sheet1.xml"], ["rId2", "styles", "styles.xml"]]) },
+    { path: "xl/styles.xml", text: X + `<styleSheet xmlns="${SS}"><fonts count="1"><font><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" quotePrefix="1" applyAlignment="0"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>` },
+    { path: "xl/worksheets/sheet1.xml", text: X + `<worksheet xmlns="${SS}" xmlns:r="${REL}"><dimension ref="${dim}"/><sheetData>${sheet}</sheetData></worksheet>` },
+  ]);
 }

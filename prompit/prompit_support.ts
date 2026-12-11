@@ -1316,11 +1316,11 @@ export function filesHowTo(request: string, capBytes: number): string {
 }
 
 /** "Prop: Send Word and PowerPoint files": what a channel's goal says, right after filesHowTo while Files is on: how to send
- *  a Markdown file as a Word or a PowerPoint file. One sentence; OFFICE_HOWTO_ROOM is its room, taken from the quotes' share
+ *  a Markdown file as a Word or a PowerPoint file (the media plan: a PDF; Wave 3, 3A: a .csv or .tsv as an Excel file). One sentence; OFFICE_HOWTO_ROOM is its room, taken from the quotes' share
  *  as the files' is (a test holds the words to it). */
 export const OFFICE_HOWTO_ROOM = 200;
 export function officeHowTo(): string {
-  return 'Word, PowerPoint or PDF: add "as": "docx", "as": "pptx" or "as": "pdf" beside a .md or .txt "file" to send it as one; in a deck each "# " line starts a slide and the lines under it are its bullets.';
+  return 'Word, PowerPoint, PDF or Excel: add "as": "docx", "as": "pptx" or "pdf" beside a .md or .txt "file", or "xlsx" beside a .csv or .tsv; in a deck each "# " line starts a slide, lines below are bullets.';
 }
 
 /** The channel read in Prop mode into this project, while Discord is on, or null. v12.44: or the hall this project is a

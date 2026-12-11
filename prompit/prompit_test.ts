@@ -68990,7 +68990,9 @@ Deno.test("office in: no new sentence anywhere: the protocol and every channel g
   // what it did before (14736d0d..., 40ae2408..., 7c7f6c5f...).
   // Re-measured (the media plan's Wave 2, part 4): filesHowTo says "or a .wav or .pdf"; with the old words put back, each
   // goal hashes to what it did before (5b43c28d..., fad3294c..., 1fe9131c...).
-  assertEquals(await Promise.all(goals.map(hex)), ["e60b0d4b0e6ef3bb48cf9319fd1c7e311a4700245dbed57cb2a1321c944a9da0", "781cd146131ec1e608e516884e7a818c4529fc90afd918a7f17cdb228c33967d", "a9277fed136d0a7c3b7d2fd0aa4bddbbf7b5a7557863758096af00a6423fe7d1"], "the goals, every switch on");
+  // Re-measured (the media plan's Wave 3, 3A): officeHowTo names an Excel file too; with the old sentence put back, each
+  // goal hashes to what it did before (e60b0d4b..., 781cd146..., a9277fed...).
+  assertEquals(await Promise.all(goals.map(hex)), ["617018da8b48984285b9063f9f71a121ec59de0ff4198e19ecee0af31a4bad8f", "5e6520a1c499e19ab41a68618a65b7858f5a5491b5ca276a6164fa9d4c1a6d38", "db38c345fc4e466ba45ffdac96273bc0fc41d03e550cac0f889f99ea871fb11c"], "the goals, every switch on");
   // Re-aimed (Prop: Send Word and PowerPoint files): its one sentence (officeHowTo) names them; nothing else does.
   for (const g of goals) assertEquals(g.split(SUP.officeHowTo()).length - 1, 1);
   for (const t of [...protos, ...goals.map((g) => g.replace(SUP.officeHowTo(), ""))]) assert(!/Word|PowerPoint|docx|pptx/.test(t), t);
@@ -69789,7 +69791,8 @@ Deno.test("files (office): \"as\" is docx or pptx, only beside a file that ends 
     }
   }
   // Re-aimed (the media plan's Wave 2): "pdf" is a kind now (held by the W2 tests), and the words name it.
-  for (const bad of ["doc", "DOCX", "PDF", "xlsx", 5, true, ["docx"]]) assertEquals(err({ kind: "telegram", text: "t", file: "a.md", as: bad }), 'as must be "docx" (a Word file), "pptx" (a PowerPoint file) or "pdf" (a PDF)', String(bad));
+  // Re-aimed (the media plan's Wave 3, 3A): "xlsx" is a kind now (held by the 3A tests), and the words name it.
+  for (const bad of ["doc", "DOCX", "PDF", "XLSX", "xls", 5, true, ["docx"]]) assertEquals(err({ kind: "telegram", text: "t", file: "a.md", as: bad }), 'as must be "docx" (a Word file), "pptx" (a PowerPoint file), "pdf" (a PDF) or "xlsx" (an Excel file)', String(bad));
   const beside = 'as goes only beside a "file" that ends in .md or .txt: PROMPIT writes the Word file from it';
   for (const file of ["a.csv", "a.json", "a.html", "a.htm", "s.wav"]) assertEquals(err({ kind: "telegram", text: "t", file, as: "docx" }), beside, file);
   assertEquals(err({ kind: "telegram", text: "t", folder: "rep", as: "pptx" }), beside.replace("Word", "PowerPoint"));
@@ -69999,8 +70002,10 @@ Deno.test("files (office): the Prop is told what happens to its request (waits, 
   // The page's words (text only).
   const ui = pageSource();
   // Re-aimed (the media plan's Wave 2): and a PDF.
-  assert(v1192Grab(ui, "fileRowWords").includes('if (f.kind === "office") return "with a " + (f.as === "pptx" ? "PowerPoint" : f.as === "pdf" ? "PDF" : "Word") + " file ("'), "the row");
-  assert(ui.includes('f.kind === "office" ? "a " + (item.as === "pptx" ? "PowerPoint" : item.as === "pdf" ? "PDF" : "Word") + " file PROMPIT writes from " + item.file'), "the approve window");
+  // Re-aimed (the media plan's Wave 3, 3A): "an Excel file" too, so the article goes with each word.
+  assert(v1192Grab(ui, "fileRowWords").includes('if (f.kind === "office") return "with " + (f.as === "pptx" ? "a PowerPoint" : f.as === "pdf" ? "a PDF" : f.as === "xlsx" ? "an Excel" : "a Word") + " file ("'), "the row");
+  // Re-aimed (the media plan's Wave 3, 3A): "an Excel file" too, so the article goes with each word.
+  assert(ui.includes('f.kind === "office" ? (item.as === "pptx" ? "a PowerPoint" : item.as === "pdf" ? "a PDF" : item.as === "xlsx" ? "an Excel" : "a Word") + " file PROMPIT writes from " + item.file'), "the approve window");
 });
 
 Deno.test("files (office): end to end through the reader: a fenced or a missing source is refused; the window shows the source and the hash of the file written from it; a change refuses the approval; a held reply goes by the rule with its ticket; one copied in waits; an older courier gets none", async () => {
@@ -74523,6 +74528,137 @@ Deno.test("3A (media plan W3): doc-read parses into the inspect family, maps fro
   assertEquals([phrase("doc-read:a.docx", ""), phrase("doc-read:a.docx", "from: 24000")], [{ verb: "read", target: "a.docx" }, { verb: "read", target: "a.docx", meta: "from character 24000" }]);
   assert(src.includes('doc_read: "reading"') && verbWords1273.includes("doc-read"));
   assertEquals(LOOP1247.inventedAfterReadAt("```read\na.txt\n```\n```doc-read:a.docx\n```\n"), null);
+});
+
+/* ---- The media plan's Wave 3, 3A part 2: a .csv or .tsv sent as an Excel file ---- */
+/** The names in a zip's directory, in order (the test's own reader). */
+function zipNames3A(b: Uint8Array): string[] {
+  const dv = new DataView(b.buffer, b.byteOffset, b.length);
+  const e = b.length - 22;
+  assertEquals(dv.getUint32(e, true), 0x06054b50, "VALIDITY: an end record with no comment");
+  const out: string[] = [];
+  let at = dv.getUint32(e + 16, true);
+  for (let i = 0; i < dv.getUint16(e + 10, true); i++) {
+    const nl = dv.getUint16(at + 28, true), xl = dv.getUint16(at + 30, true), cl = dv.getUint16(at + 32, true);
+    out.push(new TextDecoder().decode(b.subarray(at + 46, at + 46 + nl)));
+    at += 46 + nl + xl + cl;
+  }
+  return out;
+}
+
+Deno.test("3A (media plan W3): a CSV's rows are read as RFC 4180 says: quotes, doubled quotes, commas and line breaks inside them, CRLF, LF or CR, a BOM; an empty line inside stays a row, empty lines at the end go; a TSV by tabs; past Excel's caps it is refused", () => {
+  assertEquals(OFC.delimitedRows('\uFEFFa,"b, c","say ""hi"""\r\n"two\nlines",,x\n\nlast,1\r\n\r\n\n', false),
+    [["a", "b, c", 'say "hi"'], ["two\nlines", "", "x"], [""], ["last", "1"]]);
+  assertEquals(OFC.delimitedRows("a\tb,c\r\"q\tq\"\t2", true), [["a", "b,c"], ["q\tq", "2"]]);
+  assertEquals(OFC.delimitedRows('a,"open\nto the end', false), [["a", "open\nto the end"]], "a quote that never closes takes the rest");
+  assertEquals(OFC.delimitedRows("a,", false), [["a", ""]]);
+  assertEquals(OFC.delimitedRows('a"b,c "d"', false), [['a"b', 'c "d"']], "a quote inside a field is a character");
+  assertEquals(OFC.delimitedRows("\n\n", false), []);
+  assertEquals([OFC.XLSX_MAX_ROWS, OFC.XLSX_MAX_COLUMNS], [1_048_576, 16_384]);
+  assertEquals(OFC.delimitedRows("x" + ",".repeat(OFC.XLSX_MAX_COLUMNS - 1), false)?.[0].length, OFC.XLSX_MAX_COLUMNS, "the most columns");
+  assertEquals(OFC.delimitedRows("x" + ",".repeat(OFC.XLSX_MAX_COLUMNS), false), null, "one column more");
+  assertEquals(OFC.delimitedRows("x\n".repeat(OFC.XLSX_MAX_ROWS), false)?.length, OFC.XLSX_MAX_ROWS, "the most rows");
+  assertEquals(OFC.delimitedRows("x\n".repeat(OFC.XLSX_MAX_ROWS) + "x", false), null, "one row more");
+  assertEquals(OFC.delimitedRows("x\n".repeat(OFC.XLSX_MAX_ROWS) + "\n\n", false)?.length, OFC.XLSX_MAX_ROWS, "empty lines at the end are not rows");
+});
+
+Deno.test("3A (media plan W3): an Excel file from a CSV holds one sheet named after the file, its fixed parts and nothing else; a plain number is a number, everything else text as written; no cell is a formula, and a text cell that starts as one is marked text", async () => {
+  const csv = '\uFEFFname,amount,code,note\r\nAlice,12.5,007,"has, comma"\r\n\r\nBob,-3,12345678901234567,"=CMD|\' /C calc\'!A0"\r\n"a & <b>",1e3,+44,@SUM(A1)\r\n-cmd|x,0,-0,"\tt"\r\n';
+  const got = await OF7.prepareOffice("data/Sales [Q1].csv", "xlsx", te7.encode(csv));
+  assert(!("error" in got), JSON.stringify(got));
+  assertEquals([got.kind, got.ext, got.name, got.rel, got.text, got.link, got.sha256], ["office", "xlsx", "Sales__Q1_.xlsx", "data/Sales [Q1].csv", csv.slice(1), false, sha256HexBytes(got.bytes)]);
+  assertEquals(zipNames3A(got.bytes).sort(), [...OFC.OFFICE_XLSX_PARTS].sort(), "its parts, exactly");
+  assertEquals(OFC.officePartNames("xlsx"), [...OFC.OFFICE_XLSX_PARTS]);
+  const parts = OFC.xlsxParts(csv, false, "Sales [Q1]");
+  assert(!("error" in parts));
+  const text = (p: string) => new TextDecoder().decode(parts.find((x) => x.path === p)!.bytes);
+  const sheet = text("xl/worksheets/sheet1.xml");
+  assert(text("xl/workbook.xml").includes('<sheet name="Sales  Q1" sheetId="1" r:id="rId1"/>'), text("xl/workbook.xml"));
+  assert(sheet.includes('<dimension ref="A1:D6"/>'), "four columns, six rows (the empty one kept)");
+  assert(sheet.includes('<row r="3"></row>'), "the empty line is an empty row");
+  // Numbers.
+  for (const [ref, v] of [["B2", "12.5"], ["B4", "-3"], ["B5", "1e3"], ["B6", "0"]]) assert(sheet.includes(`<c r="${ref}"><v>${v}</v></c>`), ref);
+  // Text as written: a leading zero, more than 15 digits, "-0".
+  for (const [ref, v] of [["C2", "007"], ["C4", "12345678901234567"]]) assert(sheet.includes(`<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${v}</t></is></c>`), ref);
+  // Text that starts as a formula would: style 1 (quotePrefix), still inline text.
+  for (const [ref, v] of [["D4", "=CMD|' /C calc'!A0"], ["C5", "+44"], ["D5", "@SUM(A1)"], ["A6", "-cmd|x"], ["C6", "-0"], ["D6", "\tt"]]) assert(sheet.includes(`<c r="${ref}" t="inlineStr" s="1"><is><t xml:space="preserve">${v}</t></is></c>`), ref);
+  assert(sheet.includes('<c r="A5" t="inlineStr"><is><t xml:space="preserve">a &amp; &lt;b&gt;</t></is></c>'), "escaped");
+  assert(!/<f[ >]|<f\/>/.test(sheet) && !sheet.includes("sharedStrings"), "no formula, no shared strings");
+  assert(text("xl/styles.xml").includes('<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" quotePrefix="1" applyAlignment="0"/></cellXfs>'), "style 1 marks text");
+  assert(!parts.some((p) => /TargetMode|vbaProject|externalLink|https?:\/\/(?!schemas\.openxmlformats\.org)/.test(new TextDecoder().decode(p.bytes))), "nothing outside its own parts");
+  // A TSV, by tabs; a link in it makes it wait as any file's does.
+  const tsv = await OF7.prepareOffice("t.TSV", "xlsx", te7.encode("a,b\t=1+1\nsee https://example.com\t2\n"));
+  assert(!("error" in tsv) && tsv.name === "t.xlsx" && tsv.link === true, JSON.stringify(tsv).slice(0, 200));
+  assertEquals(tsv.sha256, sha256HexBytes(await OF7.zipFiles("", OFC.xlsxParts("a,b\t=1+1\nsee https://example.com\t2\n", true, "t") as { path: string; bytes: Uint8Array }[])), "split by tabs");
+  const tsvSheet = new TextDecoder().decode((OFC.xlsxParts("a,b\t=1+1\n", true, "t") as { path: string; bytes: Uint8Array }[])[5].bytes);
+  assert(tsvSheet.includes('<c r="A1" t="inlineStr"><is><t xml:space="preserve">a,b</t></is></c><c r="B1" t="inlineStr" s="1">'), tsvSheet);
+  // Refusals.
+  assertEquals(await OF7.prepareOffice("n/r.md", "xlsx", te7.encode("a")), { error: "only a .csv or a .tsv file is sent as an Excel file" });
+  assertEquals(await OF7.prepareOffice("n/r.csv", "docx", te7.encode("a")), { error: "only a .md or a .txt file is sent as a Word file" });
+  assertEquals(await OF7.prepareOffice("n/r.csv", "xlsx", te7.encode(" \n\u0001")), { error: "it holds no words to write" });
+  assertEquals(OFC.xlsxParts("x" + ",".repeat(OFC.XLSX_MAX_COLUMNS), false, "x"), { error: "it has more than 1,048,576 rows or 16,384 columns, the most an Excel sheet holds" });
+  assertEquals([OFC.sheetNameOf("a/b:c*d?e[f]g\\h"), OFC.sheetNameOf("'quoted'"), OFC.sheetNameOf("   "), OFC.sheetNameOf("x".repeat(40)).length], ["a b c d e f g h", "quoted", "Sheet1", 31]);
+  assertEquals([OFC.officeWord("xlsx"), OFC.anOfficeFile("xlsx"), OFC.anOfficeFile("docx"), OFC.anOfficeFile("pdf")], ["Excel", "an Excel file", "a Word file", "a PDF file"]);
+});
+
+Deno.test("3A (media plan W3): \"as\": \"xlsx\" goes only beside a .csv or .tsv file; one reference names both; the courier sends only the Excel file PROMPIT wrote, by its hash, named by \"as\", with exactly its parts; a project's own .xlsx never goes; a courier from before Excel files keeps none", async () => {
+  // The request.
+  assert(OFC.isOfficeKind("xlsx") && OFC.OFFICE_KINDS.includes("xlsx") && !OFC.isOfficeKind("XLSX"));
+  const p = (o: Record<string, unknown>) => OB7.parseOutboxItem(JSON.stringify(o));
+  for (const file of ["data/s.csv", "s.TSV"]) {
+    const got = p({ kind: "telegram", text: "t", file, as: "xlsx" });
+    assert("item" in got && got.item.kind === "telegram" && got.item.as === "xlsx", JSON.stringify(got));
+    assertEquals(OB7.docOf((got as { item: OB7.OutboxItem }).item), `${file}>xlsx`);
+  }
+  const beside = 'as goes only beside a "file" that ends in .csv or .tsv: PROMPIT writes the Excel file from it';
+  assertEquals((p({ kind: "telegram", text: "t", file: "a.xlsx", as: "xlsx" }) as { error: string }).error, "file must be the path of one .txt, .md, .csv, .json, .html, .htm, .wav or .pdf file in this project, such as notes/report.md", "an .xlsx is no file a request names");
+  assertEquals((p({ kind: "telegram", text: "t", file: "a.tsv" }) as { error: string }).error, "file must be the path of one .txt, .md, .csv, .json, .html, .htm, .wav or .pdf file in this project, such as notes/report.md", "a .tsv goes only as an Excel file");
+  for (const file of ["a.md", "a.txt", "a.json"]) assertEquals((p({ kind: "telegram", text: "t", file, as: "xlsx" }) as { error: string }).error, beside, file);
+  assertEquals((p({ kind: "telegram", text: "t", file: "a.csv", as: "docx" }) as { error: string }).error, 'as goes only beside a "file" that ends in .md or .txt: PROMPIT writes the Word file from it');
+  assertEquals([OF7.officeOf("d/s.csv>xlsx"), OF7.officeOf("d/s.tsv>xlsx"), OF7.officeOf("d/s.md>xlsx"), OF7.officeOf("d/s.csv>docx"), OF7.docSource("d/s.csv>xlsx")], [{ rel: "d/s.csv", as: "xlsx" }, { rel: "d/s.tsv", as: "xlsx" }, null, null, "d/s.csv"]);
+  assertEquals(OB7.docWords("d/s.csv>xlsx"), "its file d/s.csv (as an Excel file)");
+  // PROMPIT's and the courier's halves agree.
+  assertEquals([...CIMG7.OFFICE_XLSX_PARTS], [...OFC.OFFICE_XLSX_PARTS]);
+  assertEquals([...CIMG7.DOC_EXTS], [...OF7.SENT_EXTS]);
+  assertEquals([CIMG7.DOC_MIME.xlsx, CIMG7.XLSX_MIME], ["application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"]);
+  assertEquals([CIMG7.docRefOf({ file: "d/s.csv", as: "xlsx" }), CIMG7.docRefOf({ file: "d/s.TSV", as: "xlsx" }), CIMG7.docRefOf({ file: "d/s.md", as: "xlsx" }), CIMG7.docRefOf({ file: "d/s.csv", as: "pdf" }), CIMG7.docRefOf({ file: "d/s.xlsx" }), CIMG7.docRefOf({ file: "d/s.csv" })],
+    ["d/s.xlsx", "d/s.xlsx", null, null, null, "d/s.csv"]);
+  const got = await OF7.prepareOffice("d/Sales.csv", "xlsx", te7.encode("a,b\n1,2\n"));
+  assert(!("error" in got));
+  assert(CIMG7.officePartsOk(got.bytes, "xlsx") && !CIMG7.officePartsOk(got.bytes, "docx") && !CIMG7.officePartsOk(got.bytes, "pptx"), "its parts and no other kind's");
+  const docx = await OF7.prepareOffice("d/r.md", "docx", te7.encode("# r"));
+  assert(!("error" in docx) && !CIMG7.officePartsOk(docx.bytes, "xlsx"), "a Word file is not an Excel file");
+  // One part more (a shared-strings part) and it is not one PROMPIT wrote.
+  const extra = await OF7.zipFiles("", [...(OFC.xlsxParts("a\n", false, "s") as { path: string; bytes: Uint8Array }[]), { path: "xl/sharedStrings.xml", bytes: te7.encode("<sst/>") }]);
+  assert(!CIMG7.officePartsOk(extra, "xlsx"), "an extra part");
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_3a_x_" }).replaceAll("\\", "/") + "/";
+  try {
+    Deno.mkdirSync(dir + "outbox-files");
+    const keep = (b: Uint8Array, ext: string) => { const sha = sha256HexBytes(b); Deno.writeFileSync(`${dir}outbox-files/${sha}.${ext}`, b); return sha; };
+    const o = { kind: "telegram", text: "x", file: "d/Sales.csv", as: "xlsx", file_sha256: keep(got.bytes, "xlsx"), file_ext: "xlsx", file_bytes: got.bytes.length };
+    const ok = await CIMG7.approvedFile(dir, o, true, "Telegram", CIMG7.FILE_CAP_BYTES.telegram, 0);
+    assert(ok && "file" in ok && ok.file.name === "Sales.xlsx" && ok.file.ext === "xlsx" && ok.file.bytes.length === got.bytes.length, JSON.stringify(ok).slice(0, 200));
+    const refused = async (over: Record<string, unknown>) => { const r = await CIMG7.approvedFile(dir, { ...o, ...over }, true, "Telegram", CIMG7.FILE_CAP_BYTES.telegram, 0); return r && "error" in r ? r.error : JSON.stringify(r).slice(0, 120); };
+    const notNamed = "the request's file is not named the way PROMPIT names one";
+    assertEquals(await refused({ as: undefined }), notNamed, "an Excel file without \"as\"");
+    assertEquals(await refused({ file: "d/Sales.md" }), notNamed, "beside a Markdown file");
+    assertEquals(await refused({ file: "d/own.xlsx", as: undefined }), notNamed, "a project's own .xlsx");
+    assertEquals(await refused({ file_sha256: keep(extra, "xlsx"), file_bytes: extra.length }), "the file is not the kind its name says", "parts PROMPIT does not write");
+    assertEquals(await refused({ file_sha256: keep(docx.bytes, "xlsx"), file_bytes: docx.bytes.length }), "the file is not the kind its name says", "a Word file's parts");
+    // PROMPIT keeps an Excel file only for a courier that sends one.
+    const kept = { bytes: got.bytes, sha256: got.sha256, ext: "xlsx" as const };
+    Deno.writeTextFileSync(dir + "images.ts", 'export function officePartsOk(\nexport const PDF_MIME = "application/pdf";\n');
+    assertEquals(OF7.freezeFile(dir, kept), { ok: false, error: OF7.XLSX_OLD_COURIER }, "an older courier");
+    assertEquals(OF7.writeFileTicket(dir, { project: "p", name: "a.json", request: te7.encode("{}"), f: kept }), { ok: false, error: OF7.XLSX_OLD_COURIER }, "and no ticket either");
+    Deno.writeTextFileSync(dir + "images.ts", 'export function officePartsOk(\nexport const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";\n');
+    assertEquals(OF7.freezeFile(dir, kept), { ok: true });
+    assert(OF7.courierKnowsXlsx(dir) && Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)).includes('export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";'), "the courier's own code has the line PROMPIT asks for");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+  // The words: the channel goal's one sentence names it within its room; OUTBOX and APPROVE say "an Excel file".
+  const s = SUP.officeHowTo();
+  assert(s.length <= SUP.OFFICE_HOWTO_ROOM && s.includes('"xlsx" beside a .csv or .tsv') && s.includes('"as": "docx"') && s.includes('"as": "pptx"') && s.includes('"pdf"'), `${s.length}: ${s}`);
+  const ws = Deno.readTextFileSync(new URL("./prompit_ui_workspace.js", import.meta.url));
+  assert(ws.includes('f.as === "xlsx" ? "an Excel"') && ws.includes('item.as === "xlsx" ? "an Excel"'), "the workspace's words");
 });
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {

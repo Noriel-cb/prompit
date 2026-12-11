@@ -9104,6 +9104,17 @@ checks the file it wrote as it checks every PDF it places, and the courier check
 it sends it. It goes as a Word file goes, and OUTBOX says **with a PDF file**. A courier whose code
 is older than this cannot send one: press **update code** under DEPLOY, Courier.
 
+**Sending a table as an Excel file** (next version). `"as": "xlsx"` beside a `file` that ends in
+`.csv` or `.tsv` (`"file": "data/sales.csv", "as": "xlsx"`) makes PROMPIT write an Excel file from
+it: one sheet named after the file, one cell for each value. A plain number (no leading zero, 15
+digits at most) goes in as a number; everything else, a code such as `007` or a long ID included,
+stays text exactly as written. Nothing in the file is a formula: a text value that starts with `=`, `+`,
+`-`, `@`, a tab or a carriage return is kept as text and marked so Excel never runs it when the cell
+is edited. It holds no macro, no link and no other part, up to 1,048,576 rows and 16,384 columns (an
+Excel sheet's own limits). It goes as a Word file goes, and OUTBOX says **with an Excel file**. A
+project's own `.xlsx` is not sent. A courier whose code is older than this cannot send one: press
+**update code** under DEPLOY, Courier.
+
 **Sending a PDF of the project** (next version). A `file` that ends in `.pdf` sends that PDF as it
 is, up to what the connector takes (the same limit as a speech file). PROMPIT never opens it
 itself: its reader, walled off like every read, checks the very bytes it hashed and refuses a PDF

@@ -19,14 +19,14 @@ import { joinPath, sha256HexBytes, isDir } from "./prompit_core.ts";
 import { safeTarget, WIN_RESERVED_RE } from "./prompit_paths.ts";
 import { requestImagePath, IMAGE_SHA_RE, RULE_PROJECT_MAX, FROZEN_KEEP_MS, imageKind, isWebm, VIDEO_OUT_MAX_BYTES, type OutMedia } from "./prompit_images.ts";
 import { audioHeadKind } from "./prompit_audio.ts";
-import { docxParts, pptxParts, isOfficeKind, officeWord, type OfficeKind } from "./prompit_office.ts";
+import { docxParts, pptxParts, xlsxParts, isOfficeKind, officeWord, anOfficeFile, officeSourceRe, type OfficeKind } from "./prompit_office.ts";
 import { markdownToPdf, pdfActiveContentRefusal } from "./prompit_pdfwriter.ts";
 
 /** The names a `file` may have: a text document, a page, (Part D) a speech file, or (the media plan's Wave 2) a PDF. */
 export const FILE_EXTS = ["txt", "md", "csv", "json", "html", "htm", "wav", "pdf"] as const;
 /** What a frozen file is kept and sent as (a `.htm` page goes as `.html`, the locked page PROMPIT wrote; a Word or a
  *  PowerPoint file is the one PROMPIT wrote from a Markdown file, prompit_office.ts). */
-export const SENT_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx", "pdf"] as const;
+export const SENT_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx", "pdf", "xlsx"] as const;
 export type SentExt = typeof SENT_EXTS[number];
 /** The largest file read for a request: the reader's own text cap (prompit_core.ts MAX_TEXT_READ_BYTES; pinned by a test). */
 export const FILE_READ_MAX_BYTES = 5_000_000;
@@ -45,6 +45,12 @@ export function requestFilePath(v: unknown): string | null {
   const rel = requestImagePath(v);
   if (rel === null || rel === "") return rel;
   return fileExtOf(rel) ? rel : null;
+}
+/** The media plan's Wave 3 (3A): the path of a .tsv a request sends `as` an Excel file (a .tsv goes no other way):
+ *  requestImagePath's rules; null when it is not one. */
+export function requestTsvPath(v: unknown): string | null {
+  const rel = requestImagePath(v);
+  return rel && /\.tsv$/i.test(rel) ? rel : null;
 }
 
 /** Part C: the path a request gives for its folder: requestImagePath's rules, never the project itself, never outbox,
@@ -455,15 +461,15 @@ export function prepareFile(rel: string, bytes: Uint8Array): PreparedOut | { err
  * build's zip writer. It goes as a text file goes (by the reply's rule, a link in the source makes it wait); it is not a
  * page. One reference names both (prompit_outbox.ts docOf): the Markdown file's path, ">", the kind. */
 
-/** The names a Markdown file sent as a Word or a PowerPoint file may have. */
+/** The names a Markdown file sent as a Word or a PowerPoint file may have (an Excel file's source: officeSourceRe). */
 export const OFFICE_SOURCE_RE = /\.(md|txt)$/i;
 /** The one reference a request's Markdown file and its kind make (no path ends in ">docx" or ">pptx": a `file` ends in one
  *  of FILE_EXTS). */
 export const officeRef = (rel: string, as: OfficeKind): string => `${rel}>${as}`;
 /** The Markdown file and the kind a reference names, or null when it names none. */
 export function officeOf(ref: string): { rel: string; as: OfficeKind } | null {
-  const m = /^(.+)>(docx|pptx|pdf)$/.exec(ref);
-  return m && OFFICE_SOURCE_RE.test(m[1]) && isOfficeKind(m[2]) ? { rel: m[1], as: m[2] } : null;
+  const m = /^(.+)>(docx|pptx|pdf|xlsx)$/.exec(ref);
+  return m && isOfficeKind(m[2]) && officeSourceRe(m[2]).test(m[1]) ? { rel: m[1], as: m[2] } : null;
 }
 /** The path of the project's own file or folder a reference names: a folder's without its "/", a Markdown file's without
  *  its kind. What the read rules are asked of. */
@@ -475,13 +481,14 @@ export const OFFICE_SENT_MAX_BYTES = PAGE_SENT_MAX_BYTES;
  *  parts, zipped; or (the media plan's Wave 2) the PDF prompit_pdfwriter.ts writes from it, held to the check every PDF
  *  PROMPIT places meets. Sent under the Markdown file's name with the new ending. */
 export async function prepareOffice(rel: string, as: OfficeKind, bytes: Uint8Array): Promise<PreparedOut | { error: string }> {
-  if (!OFFICE_SOURCE_RE.test(rel)) return { error: `only a .md or a .txt file is sent as a ${officeWord(as)} file` };
+  const srcRe = officeSourceRe(as);
+  if (!srcRe.test(rel)) return { error: `only a ${as === "xlsx" ? ".csv or a .tsv" : ".md or a .txt"} file is sent as ${anOfficeFile(as)}` };
   if (bytes.length === 0) return { error: "it is empty" };
   if (bytes.length > FILE_READ_MAX_BYTES) return { error: `it is ${mbOf(bytes.length)}; a file may be ${mbOf(FILE_READ_MAX_BYTES)} at most` };
   const t = textOf(bytes);
   if ("error" in t) return t;
-  const named = rel.replace(OFFICE_SOURCE_RE, `.${as}`);
-  const title = (rel.split("/").pop() ?? "").replace(OFFICE_SOURCE_RE, "");
+  const named = rel.replace(srcRe, `.${as}`);
+  const title = (rel.split("/").pop() ?? "").replace(srcRe, "");
   let out: Uint8Array;
   if (as === "pdf") {
     const pdf = await markdownToPdf(t.text, title);
@@ -489,6 +496,11 @@ export async function prepareOffice(rel: string, as: OfficeKind, bytes: Uint8Arr
     const bad = await pdfActiveContentRefusal(pdf.bytes);
     if (bad) return { error: `the PDF PROMPIT wrote failed its own check (${bad})` };
     out = pdf.bytes;
+  } else if (as === "xlsx") {
+    // The media plan's Wave 3 (3A): one sheet from a CSV or a TSV; no cell is a formula.
+    const parts = xlsxParts(t.text, /\.tsv$/i.test(rel), title);
+    if ("error" in parts) return parts;
+    out = await zipFiles("", parts);
   } else {
     const parts = as === "docx" ? docxParts(t.text) : pptxParts(t.text, title);
     if ("error" in parts) return parts;
@@ -933,6 +945,8 @@ export function freezeFile(courierDir: string, f: { bytes: Uint8Array; sha256: s
   // The media plan's Wave 2: a courier from before PDFs would refuse the request at its send; said here, before anything
   // is kept or approved.
   if (f.ext === "pdf" && !courierKnowsPdf(courierDir)) return { ok: false, error: PDF_OLD_COURIER };
+  // The media plan's Wave 3 (3A): and one from before Excel files.
+  if (f.ext === "xlsx" && !courierKnowsXlsx(courierDir)) return { ok: false, error: XLSX_OLD_COURIER };
   const dir = joinPath(courierDir, OUTBOX_FILES_DIR);
   const dst = joinPath(dir, `${f.sha256}.${f.ext}`);
   try {
@@ -974,6 +988,18 @@ export function courierKnowsPdf(courierDir: string): boolean {
   } catch { return false; }
 }
 export const PDF_OLD_COURIER = "the courier's code is older than this PROMPIT's and cannot send a PDF: press update code under DEPLOY, Courier, then approve";
+
+/** Whether the courier installed in `courierDir` sends an Excel file (the media plan's Wave 3, 3A): its images.ts has
+ *  XLSX_MIME (and with it the Excel part list its officePartsOk checks). The file is the courier's CODE, never its settings
+ *  or its secrets. */
+export function courierKnowsXlsx(courierDir: string): boolean {
+  try {
+    const p = joinPath(courierDir, "images.ts");
+    const st = Deno.statSync(p);
+    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes('export const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";');
+  } catch { return false; }
+}
+export const XLSX_OLD_COURIER = "the courier's code is older than this PROMPIT's and cannot send an Excel file: press update code under DEPLOY, Courier, then approve";
 
 /** The words for a courier too old to know a request's file. */
 export const FILE_OLD_COURIER = "the courier's code is older than this PROMPIT's and would send this request's words without its file or folder: the operator presses update code first (DEPLOY, Courier)";

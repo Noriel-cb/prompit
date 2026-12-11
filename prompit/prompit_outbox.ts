@@ -9,8 +9,8 @@ import { safeTarget, OUTBOX_DIR, OUTBOX_DECIDED } from "./prompit_paths.ts";
 import { isDir, joinPath, statSafe, isFile, exists, sha256HexSync, writeFileAtomic, parentDir } from "./prompit_core.ts";
 import { CONNECTOR_NAME_RE, DISCORD_ID_RE, loopDirFor, CONNECTOR_IMAGE_MAX_BYTES, type ConnectorsState } from "./prompit_state.ts";
 import { requestImagePath, requestVideoPath, requestGifPath, VIDEO_CAP_BYTES, type OutImage, type OutVideo } from "./prompit_images.ts";
-import { requestFilePath, requestFolderPath, officeRef, officeOf, OFFICE_SOURCE_RE, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, isPdfRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
-import { isOfficeKind, officeWord, PPTX_MAX_SLIDES, type OfficeKind } from "./prompit_office.ts";
+import { requestFilePath, requestTsvPath, requestFolderPath, officeRef, officeOf, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, isPdfRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
+import { isOfficeKind, officeWord, anOfficeFile, officeSourceRe, PPTX_MAX_SLIDES, type OfficeKind } from "./prompit_office.ts";
 import { PROP_GOAL_MAX } from "./prompit_propstate.ts";
 
 export const OUTBOX_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,118}\.json$/;
@@ -50,7 +50,8 @@ export const OUTBOX_CHAT_TEXT_MAX = 3_900;
  *  `folder` (Files, Part C): the path of ONE folder in the project, sent as a zip of its documents, pictures and sound,
  *  instead of any of those, under the same switch.
  *  `as` (Files): beside a `file` that ends in .md or .txt, "docx" or "pptx": what goes is the Word or PowerPoint file
- *  PROMPIT writes from that Markdown (prompit_office.ts), the same way the file would go. */
+ *  PROMPIT writes from that Markdown (prompit_office.ts), the same way the file would go. The media plan's Wave 3 (3A):
+ *  beside a .csv or .tsv, "xlsx": the Excel file written from it (one sheet, no formulas). */
 export interface EmailItem { kind: "email"; to: string[]; subject: string; body: string; reply_to?: string; in_reply_to?: string; image?: string; video?: string; gif?: string; file?: string; folder?: string; as?: OfficeKind }
 /** v12.6: a Discord message to a destination NICKNAME; the webhook address is
  *  the courier's secret and never in a project. */
@@ -122,17 +123,19 @@ const named = (v: unknown): boolean => v !== undefined && v !== null && v !== ""
 /** The `file` of a request, as outboxImage reads an image's: the path, absent when it names none, or why it is not one.
  *  With the image, the video and the GIF already read, refused when any is named too: one request carries ONE of them. */
 function outboxFile(v: unknown, img: { image?: string }, vid: { video?: string }, gif: { gif?: string }, dir?: unknown, kind?: unknown): { file?: string; folder?: string; as?: OfficeKind } | { error: string } {
-  const rel = requestFilePath(v);
+  // The media plan's Wave 3 (3A): a .tsv is a file only beside "as": "xlsx".
+  const rel = requestFilePath(v) ?? (kind === "xlsx" ? requestTsvPath(v) : null);
   if (rel === null) return { error: "file must be the path of one .txt, .md, .csv, .json, .html, .htm, .wav or .pdf file in this project, such as notes/report.md" };
   if (rel && (img.image || vid.video || gif.gif)) return { error: oneOfWords };
   // Part C: a folder, read the same way, refused beside any of the others.
   const fol = requestFolderPath(dir);
   if (fol === null) return { error: 'folder must be the path of one folder in this project, such as reports (not the project itself, nor outbox, inbox, support or issues, nor a name that starts with ".")' };
   if (fol && (img.image || vid.video || gif.gif || rel)) return { error: oneOfWords };
-  // A Markdown file sent as a Word or a PowerPoint file: "as" only beside a `file` that ends in .md or .txt.
+  // A Markdown file sent as a Word or a PowerPoint file: "as" only beside a `file` that ends in .md or .txt; a table sent
+  // as an Excel file (Wave 3, 3A): "xlsx" only beside a .csv or .tsv.
   if (named(kind)) {
-    if (!isOfficeKind(kind)) return { error: 'as must be "docx" (a Word file), "pptx" (a PowerPoint file) or "pdf" (a PDF)' };
-    if (!rel || !OFFICE_SOURCE_RE.test(rel)) return { error: `as goes only beside a "file" that ends in .md or .txt: PROMPIT writes the ${officeWord(kind)} file from it` };
+    if (!isOfficeKind(kind)) return { error: 'as must be "docx" (a Word file), "pptx" (a PowerPoint file), "pdf" (a PDF) or "xlsx" (an Excel file)' };
+    if (!rel || !officeSourceRe(kind).test(rel)) return { error: `as goes only beside a "file" that ends in ${kind === "xlsx" ? ".csv or .tsv" : ".md or .txt"}: PROMPIT writes the ${officeWord(kind)} file from it` };
     return { file: rel, as: kind };
   }
   return rel ? { file: rel } : fol ? { folder: fol } : {};
@@ -150,7 +153,7 @@ export function docOf(item: OutboxItem): string | undefined {
 /** Files: how a reference from docOf is named to the Prop and in the audit. */
 export const docWords = (ref: string): string => {
   const office = officeOf(ref);
-  return office ? `its file ${office.rel} (as a ${officeWord(office.as)} file)` : ref.endsWith("/") ? `its folder ${ref.slice(0, -1)}` : `its file ${ref}`;
+  return office ? `its file ${office.rel} (as ${anOfficeFile(office.as)})` : ref.endsWith("/") ? `its folder ${ref.slice(0, -1)}` : `its file ${ref}`;
 };
 
 /** Files: what a prepared file is called to the Prop, in the audit and in an approval's refusal. */
@@ -737,7 +740,9 @@ export function outboxRequestCheck(
     if ("error" in got || over) {
       const why = "error" in got ? got.error : over;
       const office = officeOf(fr);
-      const way = office
+      const way = office?.as === "xlsx"
+        ? `Name one .csv or .tsv file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most, or leave "file" and "as" out and write the request again.`
+        : office
         ? `Name one .md or .txt file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most${office.as === "pptx" ? `, that makes ${PPTX_MAX_SLIDES} slides at most` : ""}, or leave "file" and "as" out and write the request again.`
         : isSoundRel(fr)
         ? `Name one WAV sound file (.wav) in this project, ${mbWords(videoCapOf(parsed.item).bytes)} at most for ${videoCapOf(parsed.item).label}, or leave "file" out and write the request again.`
@@ -836,7 +841,7 @@ export function outboxSummary(item: OutboxItem): string {
   // v12.53: which file goes with it, when one does. A path, never content. v12.85: an image's, or a video's.
   const pic = item.kind !== "notify" && item.image ? ` with the image ${item.image}` : item.kind !== "notify" && item.video ? ` with the video ${item.video}`
     : item.kind !== "notify" && item.gif ? ` with a GIF of ${item.gif}`
-    : item.kind !== "notify" && item.kind !== "slack" && item.file ? ` with the file ${item.file}${item.as ? ` as a ${officeWord(item.as)} file` : ""}` : item.kind !== "notify" && item.kind !== "slack" && item.folder ? ` with the folder ${item.folder}` : "";
+    : item.kind !== "notify" && item.kind !== "slack" && item.file ? ` with the file ${item.file}${item.as ? ` as ${anOfficeFile(item.as)}` : ""}` : item.kind !== "notify" && item.kind !== "slack" && item.folder ? ` with the folder ${item.folder}` : "";
   if (item.kind === "email") return `email to ${item.to.length ? item.to.join(", ") : "the operator"} · ${item.subject}${pic}`;
   if (item.kind === "message") return `Discord message to ${item.to} (${item.text.length} chars)${pic}`;
   if (item.kind === "telegram") return `Telegram message (${item.text.length} chars)${pic}`;
