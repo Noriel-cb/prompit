@@ -17,6 +17,58 @@ export const OUTLINE_MAX_CHARS = 2_400;
 
 export const OUTLINE_MAX_ROWS = 60;
 
+/* ---- the wider outline (media plan Wave 3, T6) ------------------------------
+ *
+ * Only the `outline` ACTION uses it: the model asked for the shape, so it gets
+ * more of it. The project map and the too-large attachment keep the narrow
+ * extractor and its caps above, unchanged.
+ *
+ * What it adds to HEAD_RE, still language-agnostic and still crude on purpose:
+ * methods at any depth (JS/TS class bodies, with modifiers, a type parameter
+ * and a return type), class fields and object keys holding a function or an
+ * arrow, `export default`, enums and namespaces, Python's nested def/class,
+ * Rust's pub items, impl blocks and traits, Go's func with a receiver, and
+ * Java/C#/Kotlin members behind their modifiers. Lines over
+ * OUTLINE_WIDE_LINE_MAX are not tried against these (declarations are short;
+ * a minified line is not one). Each is a plain linear pattern, no g flag. */
+export const OUTLINE_WIDE_MAX_ROWS = 120;
+
+export const OUTLINE_WIDE_MAX_CHARS = 4_000;
+
+export const OUTLINE_WIDE_LINE_MAX = 300;
+
+/** A statement that looks like `name(...) {` but is not a declaration. */
+const NOT_A_DECL = String.raw`(?!(?:if|for|foreach|while|switch|catch|return|else|elif|elseif|do|try|with|using|lock|fixed|synchronized|when|new|typeof|await|yield|throw|super|this|function|case|delete|void|in|of)\b)`;
+
+const JAVA_MODS = String.raw`(?:public|private|protected|internal|static|final|abstract|sealed|override|virtual|async|partial|synchronized|readonly|extern|unsafe|open|suspend|inline|data|const)`;
+
+export const OUTLINE_WIDE_RES: readonly RegExp[] = [
+  // A method in a class body at any depth: `  async get<T>(id: string): Promise<T> {`, `  *items() {`, `  #secret() {`.
+  new RegExp(String.raw`^\s+(?:(?:public|private|protected|static|readonly|override|abstract|async|get|set|declare)\s+)*\*?\s*${NOT_A_DECL}#?[A-Za-z_$][\w$]*\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^={};]*)?\{\s*$`),
+  // A class field holding a function or an arrow, at any depth, typed or not: `  handle = (e: Event): void => {`,
+  // `  private run: Fn = async () =>`. Then an object key holding one: `  onClick: (e) => {`. No two pieces of either
+  // can take the same characters (each run stops at the character the next piece needs), so a long line costs one pass.
+  new RegExp(String.raw`^\s*(?:(?:public|private|protected|static|readonly|override)\s+)*${NOT_A_DECL}#?[A-Za-z_$][\w$]*\s*(?::[^=]*)?=(?![=>])\s*(?:async\b\s*)?(?:function\b|(?:<[^>]*>\s*)?\([^)]*\)[^=;{]*=>|[A-Za-z_$][\w$]*\s*=>)`),
+  new RegExp(String.raw`^\s*${NOT_A_DECL}#?[A-Za-z_$][\w$]*\s*:\s*(?:async\b\s*)?(?:function\b|\([^)]*\)[^=;{]*=>|[A-Za-z_$][\w$]*\s*=>)`),
+  // `export default`, and JS/TS declarations at any depth, enums and namespaces among them.
+  /^\s*export\s+default\b/,
+  /^\s*(?:export\s+)?(?:declare\s+)?(?:abstract\s+)?(?:const\s+)?(?:enum|namespace|class|interface)\s+[A-Za-z_$][\w$]*/,
+  /^\s*(?:export\s+)?(?:async\s+)?function\*?\s*[A-Za-z_$][\w$]*\s*\(/,
+  // Python's def and class at any depth.
+  /^\s*(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*/,
+  // Rust: pub items (a bare `const`/`static`/`type` deep in a body is too often a JS local to count), fn and the item
+  // kinds no other language spells, traits, impl blocks (`impl<T> Foo for Bar`), macros.
+  /^\s*pub(?:\([^)]*\))?\s+(?:(?:async|const|unsafe|default|extern(?:\s+"[^"]*")?)\s+)*(?:fn|struct|enum|trait|union|mod|type|static|const)\s+[A-Za-z_]\w*/,
+  /^\s*(?:(?:async|const|unsafe|default|extern(?:\s+"[^"]*")?)\s+)*(?:fn|struct|trait|union|mod)\s+[A-Za-z_]\w*/,
+  /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?impl\b/,
+  /^\s*macro_rules!\s*[A-Za-z_]\w*/,
+  // Go: func with or without a receiver.
+  /^func\s*(?:\([^)]*\)\s*)?[A-Za-z_]\w*/,
+  // Java, C#, Kotlin: a type or a member behind one or more modifiers.
+  new RegExp(String.raw`^\s*(?:@\w+(?:\([^)]*\))?\s+)*(?:${JAVA_MODS}\s+)+(?:class|interface|record|enum|struct|object|fun)\s+[A-Za-z_]\w*`),
+  new RegExp(String.raw`^\s*(?:${JAVA_MODS}\s+)+[\w<>\[\],.?]+(?:\s*<[^>]*>)?\s+[A-Za-z_]\w*\s*\(`),
+];
+
 /**
  * What to send instead of a file that will not fit.
  *
@@ -36,17 +88,19 @@ export const OUTLINE_MAX_ROWS = 60;
  *  "has deliberately NOT been pasted", which is true of an oversized
  *  attachment and false of an outline the model asked for. One extractor, two
  *  framings; duplicating it would let them drift. */
-export function outlineRows(content: string): { rows: string[]; lines: number; truncated: boolean } {
+export function outlineRows(content: string, wide = false): { rows: string[]; lines: number; truncated: boolean } {
   const lines = content.replace(/\n$/, "").split("\n");
   const rows: string[] = [];
+  const maxRows = wide ? OUTLINE_WIDE_MAX_ROWS : OUTLINE_MAX_ROWS;
+  const maxChars = wide ? OUTLINE_WIDE_MAX_CHARS : OUTLINE_MAX_CHARS;
   const HEAD_RE = /^\s{0,4}(?:export\s+)?(?:async\s+)?(?:function|class|const|let|var|def|fn|type|interface|struct|impl|module|package)\s+[A-Za-z_$][\w$]*|^\s{0,4}#{1,6}\s+\S|^\s{0,4}<(?:section|main|nav|header|footer|script|style|canvas|body|head)\b|^\s{0,4}[.#][A-Za-z_][\w-]*\s*\{|^\s{0,4}[A-Za-z_$][\w$]*\s*[:=]\s*(?:async\s*)?(?:function|\()/;
   let truncated = false;
   for (let i = 0; i < lines.length; i++) {
-    if (rows.length >= OUTLINE_MAX_ROWS) { truncated = true; break; }
+    if (rows.length >= maxRows) { truncated = true; break; }
     const l = lines[i];
-    if (!HEAD_RE.test(l)) continue;
+    if (!HEAD_RE.test(l) && !(wide && l.length <= OUTLINE_WIDE_LINE_MAX && OUTLINE_WIDE_RES.some((re) => re.test(l)))) continue;
     const row = `  ${String(i + 1).padStart(6)}  ${l.trim().slice(0, 110)}`;
-    if (rows.join("\n").length + row.length > OUTLINE_MAX_CHARS) { truncated = true; break; }
+    if (rows.join("\n").length + row.length > maxChars) { truncated = true; break; }
     rows.push(row);
   }
   return { rows, lines: lines.length, truncated };
@@ -170,7 +224,8 @@ export function outlineForPrompt(content: string, label: string): string {
  * what this exists to reduce.
  */
 export function outlineObservation(content: string, label: string): string {
-  const { rows, lines, truncated } = outlineRows(content);
+  // T6 (media plan Wave 3): the wider extractor and caps; the map and attachments keep the narrow ones.
+  const { rows, lines, truncated } = outlineRows(content, true);
   if (!rows.length) {
     return `[outline ${label}: ${lines.toLocaleString()} line(s), no declarations recognised. ` +
       `It may be data rather than code — read a range if you need the contents.]`;

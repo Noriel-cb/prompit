@@ -7390,7 +7390,8 @@ Deno.test("an outline gives declarations with the line numbers patches need", ()
   const big = Array.from({ length: 20_000 }, (_, i) =>
     i % 40 === 0 ? `export function fn${i}(a, b) {` : `  const v${i} = a * ${i} + b;`).join("\n");
   const bigOut = outlineObservation(big, "src/big.js");
-  assert(bigOut.length < 3_000,
+  // Re-aimed in the media plan's Wave 3 (T6): the outline action's ceiling is now 4,000 characters of rows (was 2,400).
+  assert(bigOut.length < 4_500,
     `an outline must stay bounded whatever the file size: ${bigOut.length} chars for ${big.length}`);
   assert(bigOut.length < big.length / 100, "and on a large file it is a tiny fraction of it");
   assert(/truncated/.test(bigOut), "and it must SAY when it stopped listing, not look complete");
@@ -73770,6 +73771,70 @@ Deno.test({
       assertEquals(await looks.findFiles("*.ts"), "src/a.ts\n[1 file(s) matching *.ts; 1 more kept back by the project's read fences, not shown]");
     });
   },
+});
+
+Deno.test("T6 (media plan W3): the outline action sees methods, arrows, enums, Rust, Go and Java/C# members at any depth, up to 120 rows; statements stay out; the map and attachments keep the narrow outline", async () => {
+  const OL = await import("./prompit_outline.ts");
+  const src = [
+    "export default class Store {",          // 1
+    "  #items = [];",                          // 2
+    "  async get<T>(id: string): Promise<T> {", // 3
+    "    if (!id) {",                          // 4
+    "      for (const x of this.#items) {",    // 5
+    "      }",                                 // 6
+    "    }",                                   // 7
+    "    while (true) {",                      // 8
+    "    }",                                   // 9
+    "  }",                                     // 10
+    "  handle = (e: Event): void => {",        // 11
+    "  };",                                    // 12
+    "  *keys() {",                             // 13
+    "  }",                                     // 14
+    "}",                                       // 15
+    "export enum Colour { Red, Green }",       // 16
+    "const api = {",                           // 17
+    "  onClick: (e) => {",                     // 18
+    "    catch (e) {",                         // 19
+    "    foreach (var x in y) {",              // 20
+    "    doThing(a, b) ;",                     // 21
+    "  },",                                    // 22
+    "};",                                      // 23
+    "pub fn parse(s: &str) -> u8 {",           // 24
+    "impl<T: Clone> Stack<T> {",               // 25
+    "    pub(crate) fn push(&mut self) {",     // 26
+    "trait Shape {",                           // 27
+    "func (s *Server) Serve(w http.ResponseWriter) {", // 28
+    "public static int Main(String[] args) {", // 29
+    "    private async Task<int> LoadAsync(int id) {", // 30
+    "class Outer:",                            // 31
+    "    class Inner:",                        // 32
+    "        def method(self):",               // 33
+    "        const local = 1;",                // 34
+  ].join("\n");
+  const out = OL.outlineObservation(src, "src/x.ts");
+  const nums = [...out.matchAll(/^\s+(\d+)\s{2}/gm)].map((m) => Number(m[1]));
+  assertEquals(nums, [1, 3, 11, 13, 16, 17, 18, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33], "the declarations, and no if/for/while/catch/foreach/call or deep local: " + out);
+  // VALIDITY: the narrow extractor (the map's and the attachment's) saw much less of the same file.
+  const narrow = OL.outlineRows(src).rows.map((r) => Number(/^\s*(\d+)/.exec(r)![1]));
+  assertEquals(narrow, [11, 17, 18, 31, 32], "the narrow rows, unchanged by T6: " + narrow.join(","));
+  assertEquals(OL.repoMapLine("src/x.ts", src), "src/x.ts (34): api@17 Outer@31 Inner@32", "the project map keeps its narrow line");
+  assert(OL.outlineForPrompt(src, "x.ts").split("\n").filter((l) => /^\s+\d+\s{2}/.test(l)).length === narrow.length, "the too-large attachment keeps the narrow rows");
+  // The caps: 120 rows and 4,000 characters of rows, and it says when it stopped.
+  const many = Array.from({ length: 300 }, (_, i) => `  m${i}() {\n  }`).join("\n");
+  const r = OL.outlineRows(many, true);
+  assertEquals([r.rows.length, r.truncated, OL.OUTLINE_WIDE_MAX_ROWS, OL.OUTLINE_WIDE_MAX_CHARS], [120, true, 120, 4000]);
+  assertEquals(OL.outlineRows(many).rows.length, 0, "VALIDITY: indented methods are new to the wide extractor");
+  const long = Array.from({ length: 300 }, (_, i) => `  method${"x".repeat(60)}${i}(aaaa, bbbb) {`).join("\n");
+  const rl = OL.outlineRows(long, true);
+  assert(rl.truncated && rl.rows.join("\n").length <= 4000 && rl.rows.length > 40 && rl.rows.length < 120, "the character cap binds before the row cap: " + rl.rows.length);
+  // A line over the wide length cap is not tried against the wide patterns (a minified line is not a declaration).
+  const wideLine = "  run(" + "a".repeat(OL.OUTLINE_WIDE_LINE_MAX) + ") {";
+  assertEquals([OL.outlineRows(wideLine, true).rows.length, OL.outlineRows("  run(" + "a".repeat(10) + ") {", true).rows.length], [0, 1]);
+  // Linear on hostile lines: 20,000 lines built to make a backtracking pattern stall finish quickly.
+  const hostile = Array.from({ length: 20_000 }, () => " a:" + "\t\t ".repeat(98) + "{").join("\n");
+  const t0 = performance.now();
+  assertEquals(OL.outlineRows(hostile, true).rows.length, 0);
+  assert(performance.now() - t0 < 5_000, "hostile lines took " + Math.round(performance.now() - t0) + " ms");
 });
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {

@@ -949,6 +949,15 @@ it is still refused until the file is genuinely read — line numbers you have
 seen listed are not the same as lines you have read, and patching on the
 difference deletes working code.
 
+The outline the model asks for sees more than the project map does: methods at
+any depth in a class, class fields and object keys that hold a function or an
+arrow, `export default`, enums and namespaces, Python's nested `def` and
+`class`, Rust's `pub` items, `impl` blocks and traits, Go's `func` with a
+receiver, and Java, C# and Kotlin members behind their modifiers. It lists up to
+120 declarations and 4,000 characters of them (the map and a too-large
+attachment keep their 60 and 2,400). Lines over 300 characters are not tried
+against the wider patterns, so a minified file costs one quick pass.
+
 **Cycles that are not producing anything.** Halfway through a cycle with nothing written,
 PROMPIT records it (`barren-early` in the audit) and shows you a line. Since v12.20 the model
 is not told: across 93 real runs, the cycle after that message spent 18% of its window on
