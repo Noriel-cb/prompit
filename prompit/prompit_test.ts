@@ -74219,6 +74219,175 @@ Deno.test("3E (media plan W3): data-query and archive-info parse, map from their
   assert(!/data-query|archive-info/.test(Deno.readTextFileSync(new URL("./prompit_protocol.ts", import.meta.url))), "the protocol prompt knows nothing of it");
 });
 
+Deno.test("3D (media plan W3): render-svg parses beside render (never as one), maps from its tool, is judged by its lines, is drawn on the chat's card, and is taught only by the task's opening", async () => {
+  const SV = await import("./prompit_svgrender.ts");
+  const forms = await import("./prompit_actions.ts");
+  const p = parseActions("```render-svg:img/a b.png\nsrc: d/x.svg\nwidth: 800\n```\n\n```render-svg:\nsrc: a.svg\n```\n\n```render\nindex.html\n```");
+  assertEquals([p.svgs, p.badSvgs, p.renders, p.actionCount], [[{ rel: "img/a b.png", body: "src: d/x.svg\nwidth: 800\n" }], ["render-svg: (no path on the fence line)"], ["index.html"], 3], "a render-svg block is never a render of a page named src:");
+  assertEquals(parseActions("```render-svg:a.png\nsrc: a.svg\n```").renders, []);
+  // Its tool: the very block a model types.
+  assertEquals((toolCallToFence("render_svg", JSON.stringify({ path: "img/c.pdf", src: "img/c.svg", width: 640 })) as { text: string }).text, "```render-svg:img/c.pdf\nsrc: img/c.svg\nwidth: 640\n```");
+  assertEquals((toolCallToFence("render_svg", JSON.stringify({ path: "c.png", src: "c.svg" })) as { text: string }).text, "```render-svg:c.png\nsrc: c.svg\n```");
+  for (const a of [{ path: "c.png" }, { path: "c.png", src: "c.svg", width: "640" }, { path: "c.png", src: "c`.svg" }, { path: "c\n.png", src: "c.svg" }, { path: "c.png", src: "c.svg", width: 6.5 }]) {
+    assert("error" in toolCallToFence("render_svg", JSON.stringify(a)), JSON.stringify(a));
+  }
+  // Judged by its lines.
+  const j = (rel: string, body: string) => SV.judgeSvg({ rel, body });
+  assertEquals(j("img/a.PNG", "src: d/x.svg\n width : 800 \n"), { out: "img/a.PNG", src: "d/x.svg", kind: "png", width: 800 });
+  assertEquals(j("a.pdf", "SRC: a.SVG"), { out: "a.pdf", src: "a.SVG", kind: "pdf", width: null });
+  const err = (x: ReturnType<typeof j>) => "error" in x ? x.error : "";
+  assert(/not a .png or a .pdf/.test(err(j("a.jpg", "src: a.svg"))) && /a src: line names/.test(err(j("a.png", "width: 100"))) && /is not a .svg/.test(err(j("a.png", "src: a.html"))));
+  for (const w of ["15", "4097", "12px", "1e3", "-20"]) assert(/width: is a number of pixels from 16 to 4096/.test(err(j("a.png", `src: a.svg\nwidth: ${w}`))), w);
+  assert(/src: is given twice/.test(err(j("a.png", "src: a.svg\nsrc: b.svg"))) && /width: is given twice/.test(err(j("a.png", "src: a.svg\nwidth: 20\nwidth: 30"))) && /not a line a render-svg takes/.test(err(j("a.png", "src: a.svg\nscript: x"))));
+  assert(forms.SVG_FORM.includes(`${SV.SVG_MIN_SIDE} to ${SV.SVG_MAX_SIDE}`), "the form's numbers are the module's");
+  // The note: short, its example parses and is judged a drawing.
+  const note = SV.svgNote();
+  assert(note.length < 240, "short: " + note.length);
+  const np = parseActions(note);
+  assertEquals(np.svgs.length, 1, "its example parses");
+  assert(!("error" in SV.judgeSvg(np.svgs[0])), "and is judged a drawing");
+  // The chat's card words, its tool's live word, and the server's verb list.
+  const src = pageSource();
+  const i = src.indexOf("function actionPhrase(");
+  const phrase = new Function(v1273LabelDeps(src, true) + src.slice(i, src.indexOf("\n}", src.indexOf("default: return null;", i)) + 2) + "; return actionPhrase;")() as (i: string, b: string) => { verb: string; target: string; meta?: string } | null;
+  assertEquals([phrase("render-svg:img/a.png", "src: d/x.svg\nwidth: 20"), phrase("render-svg:img/a.pdf", ""), phrase("render-svg:", "src: a.svg")], [
+    { verb: "drew", target: "img/a.png", meta: "from d/x.svg", media: true }, { verb: "drew", target: "img/a.pdf", media: true }, { verb: "not run (the path goes on the fence line)", target: "" }]);
+  assert(src.includes('archive_info: "looking inside", render_svg: "drawing",') && verbWords1273.includes("render-svg"));
+  assertEquals(LOOP1247.inventedAfterReadAt("```read\na.txt\n```\n```render-svg:a.png\nsrc: a.svg\n```\n"), null);
+  // The wire: offered where the PDFs are (the render's browser), its own walls, and the protocol prompt untouched.
+  const runSrc = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(runSrc.includes("withSvgTool(offeredTools, pdfOffered);") && runSrc.includes("...(pdfOffered ? [`--- SVG DRAWINGS ---`, svgNote(), ``] : []),") &&
+    runSrc.includes('deps: { refuse: (rel, bytes) => writeRefusal(rel, bytes), readRefuse: guards.pictureReadRefusal("render-svg"), reader: () => looks.readerOpts(true), signal: controller.signal },') &&
+    runSrc.includes("if (!r.ok && r.boundary) boundary(r.boundary, `${r.boundary === \"write\" ? r.out : r.src}: ${r.error}`);"), "the wire");
+  assert(!/render-svg|render_svg/.test(Deno.readTextFileSync(new URL("./prompit_protocol.ts", import.meta.url))), "the protocol prompt knows nothing of it");
+});
+
+Deno.test("3D (media plan W3): PROMPIT's SVG page draws the drawing only as an image under a policy that fetches nothing else; its result is taken only in its shape; a PDF is laid around the pixels as given; the job keeps the write refusals, the read fences and the stage in order", async () => {
+  const SV = await import("./prompit_svgrender.ts");
+  const PW = await import("./prompit_pdfwriter.ts");
+  const te = new TextEncoder();
+  // The page and its policy.
+  const hash = btoa(String.fromCharCode(...(sha256HexBytes(te.encode(SV.SVG_SCRIPT)).match(/../g) ?? []).map((h) => parseInt(h, 16))));
+  assertEquals(SV.SVG_CSP, `default-src 'none'; script-src 'sha256-${hash}'; connect-src 'self'; img-src blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`);
+  const page = SV.svgPage("png", null);
+  assertEquals(page.split(`<script>${SV.SVG_SCRIPT}</script>`).length, 2, "its one script, by the hash");
+  assert(page.includes('"kind":"png","width":null,"min":16,"max":4096,"dflt":1024'));
+  assert(SV.SVG_SCRIPT.includes('GONE={script:1,foreignobject:1,iframe:1,object:1,embed:1,audio:1,video:1,handler:1,listener:1}') && SV.SVG_SCRIPT.includes('n.indexOf("on")===0||((n==="href"||n==="src")&&!own(at.value))') &&
+    SV.SVG_SCRIPT.includes('new DOMParser().parseFromString(text,"image/svg+xml")') && SV.SVG_SCRIPT.includes('{type:"image/svg+xml"})),img=new Image();'), "parsed as data, cleaned, drawn as an image");
+  // The result, in its shape only.
+  const mk = (head: Record<string, unknown>, data = new Uint8Array(0)) => {
+    const h = te.encode(JSON.stringify(head)), b = new Uint8Array(8 + h.length + data.length);
+    b.set([80, 82, 86, 49]); new DataView(b.buffer).setUint32(4, h.length); b.set(h, 8); b.set(data, 8 + h.length);
+    return b;
+  };
+  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]);
+  const good = SV.parseSvgResult(mk({ ok: true, kind: "png", w: 20, h: 10, removed: 3, n: png.length }, png), "png");
+  assert(!("error" in good) && good.w === 20 && good.removed === 3 && good.data.length === 10, JSON.stringify(good));
+  const e = (b: Uint8Array, k: "png" | "pdf" = "png") => { const r = SV.parseSvgResult(b, k); return "error" in r ? r.error : ""; };
+  assert(/not one PROMPIT's SVG page writes/.test(e(png)));
+  assert(/not the kind that was asked/.test(e(mk({ ok: true, kind: "png", w: 20, h: 10, removed: 0, n: 10 }, png), "pdf")));
+  assert(/a size it does not take/.test(e(mk({ ok: true, kind: "png", w: 4097, h: 10, removed: 0, n: 10 }, png))));
+  assert(/another length than it says/.test(e(mk({ ok: true, kind: "png", w: 20, h: 10, removed: 0, n: 9 }, png))));
+  assert(/not a PNG/.test(e(mk({ ok: true, kind: "png", w: 20, h: 10, removed: 0, n: 3 }, new Uint8Array([1, 2, 3])))));
+  assert(/no count of the parts/.test(e(mk({ ok: true, kind: "png", w: 20, h: 10, n: 10 }, png))));
+  assertEquals(e(mk({ ok: false, error: "it is not\nwell-formed SVG\u2028" })), "it is not well-formed SVG ");
+  // A PDF around the pixels: whole, its xref true, nothing the PDF SCAN refuses.
+  const z = new Uint8Array(await new Response(new Blob([new Uint8Array([255, 0, 0, 0, 0, 255])]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+  const pdf = PW.pictureToPdf(2, 1, z);
+  assert(!("error" in pdf));
+  const text = new TextDecoder("latin1").decode(pdf);
+  assert(text.startsWith("%PDF-1.7\n") && text.includes("/Width 2 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode") && text.includes("/MediaBox [0 0 1.5 0.75]"), text.slice(0, 400));
+  const xref = Number(/startxref\n(\d+)\n%%EOF\n$/.exec(text)![1]);
+  assert(text.slice(xref).startsWith("xref\n0 6\n"));
+  const offs = text.slice(xref).split("\n").slice(3, 8).map((l) => Number(l.slice(0, 10)));
+  offs.forEach((o, k) => assert(text.slice(o).startsWith(`${k + 1} 0 obj\n`), `object ${k + 1} at ${o}`));
+  assertEquals(await PW.pdfActiveContentRefusal(pdf), null);
+  assert("error" in PW.pictureToPdf(0, 1, z) && "error" in PW.pictureToPdf(4097, 1, z) && "error" in PW.pictureToPdf(2, 1, new Uint8Array([1, 2, 3])) && "error" in PW.pictureToPdf(2, 1, new Uint8Array([0x78, 0x00, 1])), "its own checks: a zlib header's own check too");
+  // The job, with stand-ins for the reader, the browser and the writer.
+  const root = Deno.makeTempDirSync({ prefix: "prompit_d3job_" }).replaceAll("\\", "/");
+  const project = "zzd3_" + Math.random().toString(36).slice(2, 8);
+  const order: string[] = [];
+  let encodeResult: Uint8Array = mk({ ok: true, kind: "png", w: 20, h: 10, removed: 2, n: png.length }, png);
+  let placedHead = "";
+  const deps = {
+    refuse: (rel: string, bytes: number) => { order.push(`refuse ${rel} ${bytes}`); return rel === "no.png" ? "write-refused: no.png" : null; },
+    readRefuse: (rel: string) => { order.push(`fence ${rel}`); return rel === "fenced.svg" ? "deny-read: fenced.svg" : null; },
+    reader: () => Promise.resolve({} as never),
+    stage: ((_r: string, rel: string, dir: string, out: string) => {
+      order.push(`stage ${rel} ${out}`);
+      Deno.writeTextFileSync(joinPath(dir, out), "<svg/>");
+      return Promise.resolve({ ok: true as const, path: joinPath(dir, out), size: 6, sha256: "a".repeat(64) });
+    }) as unknown as NonNullable<Parameters<typeof SV.svgJob>[3]["stage"]>,
+    encode: (_p: string, job: { page: string; csp: string; cap: number; assets?: readonly string[]; libs?: boolean }) => {
+      order.push(`encode ${job.csp === SV.SVG_CSP} ${job.cap} ${job.assets?.length} ${job.libs === undefined} ${job.page.includes('"kind":"pdf"') ? "pdf" : "png"}`);
+      return Promise.resolve({ ok: true as const, bytes: encodeResult });
+    },
+    place: ((_r: string, rel: string, made: string, cap: number, _s: AbortSignal | undefined, kind: string) => {
+      const b = Deno.readFileSync(made);
+      placedHead = new TextDecoder("latin1").decode(b.subarray(0, 8));
+      order.push(`place ${rel} ${kind} ${cap} ${b.length}`);
+      return Promise.resolve({ rel, ok: true, bytes: b.length });
+    }) as unknown as NonNullable<Parameters<typeof SV.svgJob>[3]["place"]>,
+  };
+  const counts = { svg: 0 };
+  const go = (rel: string, body: string) => SV.svgForRun({ project, root, counts, deps }, { rel, body });
+  try {
+    const a = await go("img/d.png", "src: d.svg");
+    assert(a.ok && a.note === "[render-svg img/d.png: d.svg drawn 20x10, 10 bytes. 2 part(s) that could run or reach out were left out (scripts, foreign objects, handlers, outside links). Look at it with view.]", JSON.stringify(a));
+    assertEquals(order, ["refuse img/d.png 0", "fence d.svg", "stage d.svg in.svg", "encode true 50331648 1 true png", "refuse img/d.png 10", "place img/d.png png 8388608 10"]);
+    order.length = 0;
+    encodeResult = mk({ ok: true, kind: "rgbz", w: 2, h: 1, removed: 0, n: z.length }, z);
+    const b = await go("img/d.pdf", "src: d.svg\nwidth: 300");
+    assert(b.ok && b.note.includes("drawn 2x1 as a one-page PDF") && placedHead === "%PDF-1.7", JSON.stringify(b));
+    assert(order[3].endsWith(" pdf") && /^place img\/d\.pdf pdf 26214400 \d+$/.test(order[5]), order.join(" | "));
+    order.length = 0;
+    const no = await go("no.png", "src: d.svg");
+    assert(!no.ok && no.error === "write-refused: no.png" && order.length === 1, "a refused write is refused before anything is read: " + order.join(" | "));
+    order.length = 0;
+    const fenced = await go("ok.png", "src: fenced.svg");
+    assert(!fenced.ok && fenced.error === "deny-read: fenced.svg" && !order.some((x) => x.startsWith("stage")), "the read fences come before the stage");
+    encodeResult = mk({ ok: false, error: "its root is not an <svg> element" });
+    const notSvg = await go("ok.png", "src: d.svg");
+    assert(!notSvg.ok && notSvg.error === "d.svg: its root is not an <svg> element", JSON.stringify(notSvg));
+    const form = await go("ok.gif", "src: d.svg");
+    assert(!form.ok && form.form === true);
+    assertEquals([...Deno.readDirSync(SV.svgDirFor(project))].length, 0, "every job's folder is removed");
+    counts.svg = SV.SVG_RENDER_PER_RUN;
+    const over = await go("ok.png", "src: d.svg");
+    assert(!over.ok && /at most 12 render-svg blocks a run/.test(over.error));
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+    try { Deno.removeSync(SV.svgDirFor(project), { recursive: true }); } catch { /* none */ }
+  }
+});
+
+Deno.test("3D (media plan W3): the loop draws one render-svg a step, counts the file it wrote, answers a wrong block with the form, and refuses by name where nothing draws", async () => {
+  const asked: string[] = [];
+  const written: string[] = [];
+  let told = "";
+  const { deps, rec } = harness((n, msgs) => {
+    if (n === 0) return "```render-svg:img/a.png\nsrc: a.svg\n```\n```render-svg:img/b.png\nsrc: b.svg\n```\n```render-svg:\nsrc: c.svg\n```";
+    if (n === 1) { told = JSON.stringify(msgs[msgs.length - 1]); return "```render-svg:img/c.gif\nsrc: c.svg\n```"; }
+    if (n === 2) told += JSON.stringify(msgs[msgs.length - 1]);
+    return "[TASK_COMPLETE]";
+  }, {
+    onFileWritten: (rel: string) => { written.push(rel); },
+    svg: (ask) => {
+      asked.push(ask.rel);
+      return Promise.resolve(ask.rel === "img/c.gif" ? { ok: false as const, out: ask.rel, src: "", error: "img/c.gif is not a .png or a .pdf", form: true as const }
+        : { ok: true as const, out: ask.rel, src: "a.svg", note: "[render-svg img/a.png: DRAWN]", bytes: 10, audit: "img/a.png: from a.svg" });
+    },
+  });
+  await runLoopCore(deps);
+  assertEquals([asked, written], [["img/a.png", "img/c.gif"], ["img/a.png"]]);
+  assert(told.includes("[render-svg img/a.png: DRAWN]") && told.includes("render-svg: one per step; not drawn this step: img/b.png") && told.includes("render-svg REFUSED: render-svg: (no path on the fence line)"), told);
+  assert(told.includes("[render-svg NOT done: img/c.gif: img/c.gif is not a .png or a .pdf. The form: ```render-svg:img/diagram.png"), told);
+  assert(rec.audit.includes("svg: img/a.png: from a.svg") && rec.audit.some((x) => x.startsWith("svg-refused: img/c.gif")), rec.audit.join(" | "));
+  const { deps: d2 } = harness((n, msgs) => { if (n === 1) told = JSON.stringify(msgs[msgs.length - 1]); return n === 0 ? "```render-svg:a.png\nsrc: a.svg\n```" : "[TASK_COMPLETE]"; });
+  await runLoopCore(d2);
+  assert(told.includes("[render-svg REFUSED: PROMPIT draws no SVGs in this run (this machine's browser cannot render).]"), told);
+});
+
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
   assertEquals(SUP1285.GIF_HOWTO_ROOM, 220);
   for (const kind of ['"message"', '"telegram"', '"email"']) {
@@ -86961,6 +87130,7 @@ const SIX_VERB_BLOCKS: Record<string, string[]> = {
   "html-to-pdf": ["```html-to-pdf:docs/a report.pdf\nsrc: site/a.html\n```"],   // Re-aimed (html-to-pdf): its case
   "edit-pdf": ["```edit-pdf:docs/a new.pdf\nsrc: docs/a.pdf\nstamp: DRAFT top\n```"],   // Re-aimed (edit-pdf): its case
   "data-query": ["```data-query:data/a sales.csv\ngroup: region\n```"], "archive-info": ["```archive-info:files/a pack.zip\nread: docs/a.txt\n```"],   // Re-aimed (the media plan's Wave 3, 3E): their cases
+  "render-svg": ["```render-svg:img/a chart.png\nsrc: img/a.svg\n```"],   // Re-aimed (the media plan's Wave 3, 3D): its case
   run: ["```run this\nnode t.js\n```", "```runner\nnode t.js\n```"], read: ["```read these\na.js\nb.js:1-20\n```", "```readme\na.md\n```"],
   outline: ["```outline please\nc.js\n```"], view: ["```view it\np.png\n```", "```viewer\np.png\n```"],
   tool: ["```tool call\nfmt\n--all\n```", "```toolbox\nfmt\n```"], list: ["```list all of it\nsrc\n```", "```listing\n```"],

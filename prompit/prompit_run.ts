@@ -22,9 +22,10 @@ import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, p
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
-import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withPdfTools, withInspectTools, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type PdfRequest, type InspectRequest } from "./prompit_actions.ts";
+import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withPdfTools, withInspectTools, withSvgTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type PdfRequest, type InspectRequest, type SvgRequest } from "./prompit_actions.ts";
 import { pdfForRun, pdfNote } from "./prompit_pdf.ts";
 import { inspectForRun, inspectNote, INSPECT_FILE_RE } from "./prompit_inspect.ts";
+import { svgForRun, svgNote } from "./prompit_svgrender.ts";
 import { encoderSelfTest, encoderStartLine, recordForRun, recordNote } from "./prompit_pagevideo.ts";
 // Next version ("Pep: Patch, move, copy and delete"): on a line of its own, so an import added beside the one above does not meet it.
 import { applyHunkPatch, PATCH_MAX_HUNKS, keepLineEndings, actDiff, type ActDiff, type PlanAtKind, type ActReason, ACT_REASONS } from "./prompit_actions.ts";
@@ -1834,6 +1835,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       const inspectOffered = mode === "loop";
       withInspectTools(offeredTools, inspectOffered);
       const inspectNoted = inspectOffered && !!root && listDirShallow(root, 200).some((f) => INSPECT_FILE_RE.test(f));
+      // SVG DRAWINGS (the media plan's Wave 3, 3D): drawn by the render's browser, so offered exactly where the PDFs are.
+      withSvgTool(offeredTools, pdfOffered);
       // The library shelf (v11.81), checked once per run so the fact sheet
       // stays byte-stable for the prompt cache. Said only when there is one.
       const shelfNames = await refreshShelf();
@@ -2314,6 +2317,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       const pdfCounts = { info: 0, read: 0, render: 0, print: 0 };
       /** The media plan's Wave 3 (3E): this run's data-query and archive-info blocks so far. */
       const inspectCounts: Record<string, number> = {};
+      const svgCounts = { svg: 0 };
       // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
       // step, at most GIF_PER_RUN a run, only where this run's render works (prompit_gif.ts recordForRequest).
       const recordGifFor = (rel: string, content: string, page: string, step?: string): Promise<GifImage | { error: string }> =>
@@ -2501,6 +2505,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             ...(pdfOffered ? [`--- PDFS ---`, pdfNote(), ``] : []),
             // The media plan's Wave 3 (3E): only where the project held a data file or an archive when the run began.
             ...(inspectNoted ? [`--- DATA FILES AND ARCHIVES ---`, inspectNote(), ``] : []),
+            ...(pdfOffered ? [`--- SVG DRAWINGS ---`, svgNote(), ``] : []),
             // AUD: likewise, only where models may transcribe.
             ...(audioSetup ? [`--- AUDIO (transcribed by PROMPIT and written into the project through the same refusals as a write) ---`,
               "Transcribe ONE audio file per step: ```transcribe / <path of a .wav, .mp3 or .flac in the project> ```. PROMPIT's audio model writes the transcript beside it as <name>.transcript.txt and shows it to you; " +
@@ -2938,6 +2943,19 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               deps: { readRefuse: guards.pictureReadRefusal(word), reader: () => looks.readerOpts(true), signal: controller.signal },
             }, ask);
             if (!r.ok && r.boundary) boundary(r.boundary, `${r.src}: ${r.error}`);
+            return r;
+          },
+        } : {}),
+        // SVG DRAWINGS (the media plan's Wave 3, 3D), where the PDFs are offered: judged, held to this run's count, the .svg
+        // read under this run's read fences and staged by the reader, drawn by PROMPIT's SVG page, placed through this run's
+        // own writeRefusal and the sandboxed writer (prompit_svgrender.ts).
+        ...(pdfOffered ? {
+          svg: async (ask: SvgRequest) => {
+            const r = await svgForRun({
+              project, root, counts: svgCounts,
+              deps: { refuse: (rel, bytes) => writeRefusal(rel, bytes), readRefuse: guards.pictureReadRefusal("render-svg"), reader: () => looks.readerOpts(true), signal: controller.signal },
+            }, ask);
+            if (!r.ok && r.boundary) boundary(r.boundary, `${r.boundary === "write" ? r.out : r.src}: ${r.error}`);
             return r;
           },
         } : {}),

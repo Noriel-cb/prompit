@@ -9,7 +9,7 @@ import { djb2 } from "./prompit_core.ts";
 import { type ChatMsg, type ChatImage } from "./prompit_chats.ts";
 import { type Delta } from "./prompit_request.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
-import { type ActOutcome, type FileOpRequest, type RecordRequest, type PdfRequest, type InspectRequest } from "./prompit_actions.ts";
+import { type ActOutcome, type FileOpRequest, type RecordRequest, type PdfRequest, type InspectRequest, type SvgRequest } from "./prompit_actions.ts";
 import { type RenderResult, type RenderStep } from "./prompit_preview.ts";
 import { type DoneOutcome } from "./prompit_rules.ts";
 
@@ -370,6 +370,9 @@ export interface LoopDeps {
   /** The media plan's Wave 3 (3E): one data-query or archive-info block (prompit_inspect.ts inspectForRun), in Pump and
    *  Prop runs. Absent: the block is refused. Its `note` is the file's contents as data. */
   inspect?: (ask: InspectRequest) => Promise<{ ok: true; verb: InspectRequest["verb"]; src: string; note: string; audit: string } | { ok: false; verb: InspectRequest["verb"]; src: string; error: string; boundary?: "data-query" | "archive-info"; form?: true }>;
+  /** The media plan's Wave 3 (3D): one render-svg block drawn by PROMPIT's own SVG page in the render's browser and placed
+   *  through this run's write refusals and the sandboxed writer (prompit_svgrender.ts svgForRun). Absent: refused by name. */
+  svg?: (ask: SvgRequest) => Promise<{ ok: true; out: string; src: string; note: string; bytes: number; audit: string } | { ok: false; out: string; src: string; error: string; boundary?: "render-svg" | "write"; form?: true }>;
   pdf?: (ask: PdfRequest) => Promise<{ ok: true; verb: PdfRequest["verb"]; src: string; out: string | null; note: string; bytes?: number; audit: string } | { ok: false; src: string; out: string | null; error: string; boundary?: "pdf-read" | "write"; form?: true }>;
   /** Next version ("Pump: Record a page as a video"): record one page as a video or a picture (prompit_pagevideo.ts
    *  recordForRun), built in wherever both self-tests passed. Absent: a record block is refused (the browser cannot

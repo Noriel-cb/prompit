@@ -326,6 +326,13 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
       }
       return { text: `\`\`\`${name === "data_query" ? "data-query" : "archive-info"}:${p}\n${(raw as string[]).map((x) => x.trim() + "\n").join("")}\`\`\`` };
     }
+    case "render_svg": {
+      // The media plan's Wave 3 (3D): the very block a model types.
+      const p = path("path"), src = path("src");
+      if (!p || !src) return { error: "render_svg needs path and src" };
+      if (a.width !== undefined && a.width !== null && !(typeof a.width === "number" && Number.isInteger(a.width))) return { error: "render_svg: width is a whole number of pixels" };
+      return { text: `\`\`\`render-svg:${p}\nsrc: ${src}\n${typeof a.width === "number" ? `width: ${a.width}\n` : ""}\`\`\`` };
+    }
     case "task_complete": return { text: "[TASK_COMPLETE]" };
     default: return { error: `${name}: not a PROMPIT tool` };
   }
@@ -1061,6 +1068,11 @@ export interface ActionPlan {
   inspects: InspectRequest[];
   /** data-query and archive-info blocks with no path on the fence line. */
   badInspects: string[];
+  /** The media plan's Wave 3 (3D): render-svg blocks, as written (SvgRequest: the picture or PDF to write, and the body's
+   *  lines), judged where they run (prompit_svgrender.ts judgeSvg). Parsed in every mode; done only where the browser renders. */
+  svgs: SvgRequest[];
+  /** render-svg blocks with no path on the fence line. */
+  badSvgs: string[];
   /** `transcribe` (AUD): audio files to transcribe, one path per line, as `view` takes them. Parsed in every mode so the
    *  count is honest; transcribed only where the operator lets models transcribe, one per step. */
   transcribes: string[];
@@ -1133,6 +1145,8 @@ export interface RecordRequest {
 /** The media plan's Wave 3 (3E): a data-query (verb "data") or archive-info (verb "archive") block: the path on its fence
  *  line and its body as written. */
 export interface InspectRequest { verb: "data" | "archive"; rel: string; body: string }
+/** The media plan's Wave 3 (3D): one render-svg block, `rel` the .png or .pdf to write and `body` its lines as written. */
+export interface SvgRequest { rel: string; body: string }
 
 export interface PdfRequest {
   /** "print" is an html-to-pdf block: a page of the project printed to a PDF by the render's browser. "edit" is an
@@ -1176,6 +1190,10 @@ export const DATA_FORM = "```data-query:data/sales.csv, then lines (all optional
   `sort: amount desc, rows: 20 (up to 50), then close the fence on its own line`;
 export const ARCHIVE_FORM = "```archive-info:files/pack.zip (or .tar, .tar.gz, .tgz), then optionally read: docs/readme.txt (one entry's exact name, " +
   "as the list shows it), then close the fence on its own line";
+/** The media plan's Wave 3 (3D): the full form a refused render-svg block is answered with. Its numbers are
+ *  prompit_svgrender.ts's (SVG_MIN_SIDE, SVG_MAX_SIDE), held equal by a test. */
+export const SVG_FORM = "```render-svg:img/diagram.png (or a .pdf), then a line src: img/diagram.svg and optionally width: 1200 (16 to 4096 " +
+  "pixels; the default is the drawing's own width), then close the fence on its own line";
 
 /** The media plan's Wave 3 (3E): `data_query` and `archive_info` as native calls, offered in Pump and Prop runs. Each maps
  *  to the very fence a model types (toolCallToFence). */
@@ -1183,6 +1201,16 @@ export const INSPECT_TOOLS: unknown[] = [
   { type: "function", function: { name: "data_query", description: "Ask one .csv, .tsv or .jsonl file of the project a question: no lines gives its columns and first rows; lines such as where: region = North, group: product, sum: amount (or avg, min, max), columns: a, b, sort: amount desc, rows: 20. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, lines: { type: "array", items: { type: "string" } } }, required: ["path"] } } },
   { type: "function", function: { name: "archive_info", description: "List what is in one .zip, .tar, .tar.gz or .tgz of the project, or read one text entry of it (read: its exact name). Nothing is extracted. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, read: { type: "string" } }, required: ["path"] } } },
 ];
+/** The media plan's Wave 3 (3D): `render_svg` as a native call, offered where the browser renders. It maps to the very
+ *  fence a model types (toolCallToFence). */
+export const SVG_TOOL = { type: "function", function: { name: "render_svg", description: "Draw one .svg of the project (src) as a .png or a one-page .pdf at path, optionally width pixels wide (16 to 4096). Its scripts and outside links are never run or fetched. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, src: { type: "string" }, width: { type: "integer" } }, required: ["path", "src"] } } };
+/** The run's tool list with render_svg added, when `on` and the list is sent at all; in place, as withPdfTools. */
+export function withSvgTool(tools: unknown[] | undefined, on: boolean): void {
+  if (!tools || !on || tools.includes(SVG_TOOL)) return;
+  const at = tools.findIndex((x) => (x as { function?: { name?: string } }).function?.name === "task_complete");
+  if (at < 0) tools.push(SVG_TOOL); else tools.splice(at, 0, SVG_TOOL);
+}
+
 /** The run's tool list with the inspect tools added, when `on` and the list is sent at all; in place, as withPdfTools. */
 export function withInspectTools(tools: unknown[] | undefined, on: boolean): void {
   if (!tools || !on) return;
@@ -1213,7 +1241,7 @@ export const RECORD_FORM = "```record:clips/chart.webm 1280x720 8s, a line page:
 
 /** Next version: the lists of an ActionPlan that hold items, each with its block lines (ActionPlan.at). */
 export type PlanAtKind = "files" | "continues" | "labelledFiles" | "patches" | "badPatches" | "searches" | "finds" | "meanings" | "runs" |
-  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "records" | "badRecords" | "pdfs" | "badPdfs" | "inspects" | "badInspects" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
+  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "records" | "badRecords" | "pdfs" | "badPdfs" | "inspects" | "badInspects" | "svgs" | "badSvgs" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
   "skills" | "lists" | "fileOps" | "badFileOps" | "sandboxes" | "rejectedRuns";
 export type PlanAt = Record<PlanAtKind, number[]>;
 
@@ -1431,7 +1459,7 @@ export function nextLineFileAt(lines: string[], i: number): string | null {
 /** The words PROMPIT's verbs are read by (v12.73). Each verb's regex matches its word as the START of a fence's label
  *  (```runner is read as run), so none of them is ever a language label. A test reads the verb regexes in this file and
  *  fails on a word missing here. */
-export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "data-query", "archive-info", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
+export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "data-query", "archive-info", "render-svg", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
 /** v12.74: tags that OPEN a line outside every fence and are named after a PROMPIT verb (`<render index.html>`,
  *  `<read a.js>`): an action in a form PROMPIT does not read, so nothing ran from it. Gemma 4 26B wrote `<render
  *  index.html>` after each page of a Pump run on the Windows VM (27 October 2026) and a made-up result under it, as if
@@ -1738,7 +1766,7 @@ export function parseActions(rawText: string): ActionPlan {
   const at: PlanAt = {
     files: [...longs.fileAt], continues: [...longs.continueAt], labelledFiles: [...longs.labelledAt], patches: [], badPatches: [],
     searches: [], finds: [], meanings: [], runs: [], reads: [], checks: [], outlines: [], views: [], renders: [], images: [], badImages: [],
-    videos: [], badVideos: [], records: [], badRecords: [], pdfs: [], badPdfs: [], inspects: [], badInspects: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
+    videos: [], badVideos: [], records: [], badRecords: [], pdfs: [], badPdfs: [], inspects: [], badInspects: [], svgs: [], badSvgs: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
   };
   const lineStarts: number[] = [0];
   for (let k = 0; k < text.length; k++) if (text.charCodeAt(k) === 10) lineStarts.push(k + 1);
@@ -1976,7 +2004,8 @@ export function parseActions(rawText: string): ActionPlan {
   const renders: string[] = [];
   /** T5: each render's later lines, beside it until the slip check below has kept or dropped it. */
   const renderStepsAll: string[] = [];
-  const renderRe = /^[ \t]*`{3,}render[^`\n]*\n([\s\S]*?)```/gm;
+  // (Not `render-svg:`, the media plan's 3D verb, which has its own parse below.)
+  const renderRe = /^[ \t]*`{3,}render(?!-svg)[^`\n]*\n([\s\S]*?)```/gm;
   while ((m = renderRe.exec(text)) !== null) {
     const lines = m[1].trim().split(/\r?\n/);
     const c = lines[0].trim();
@@ -2082,6 +2111,16 @@ export function parseActions(rawText: string): ActionPlan {
     const head = m[2].trim();
     if (head) { inspects.push({ verb: m[1] === "data-query" ? "data" : "archive", rel: head, body: m[3] }); at.inspects.push(lineOf(m.index)); }
     else { badInspects.push(`${m[1]}: (no path on the fence line)`); at.badInspects.push(lineOf(m.index)); }
+  }
+  // `render-svg:<out.png|out.pdf>` (the media plan's Wave 3, 3D): the file to write on the fence line, as pdf-render's;
+  // the body's lines (src:, width:) kept as written and judged where the block runs (prompit_svgrender.ts).
+  const svgs: SvgRequest[] = [];
+  const badSvgs: string[] = [];
+  const svgRe = /^[ \t]*`{3,}render-svg:([^`\n]*)\n([\s\S]*?)```/gm;
+  while ((m = svgRe.exec(text)) !== null) {
+    const head = m[1].trim();
+    if (head) { svgs.push({ rel: head, body: m[2] }); at.svgs.push(lineOf(m.index)); }
+    else { badSvgs.push("render-svg: (no path on the fence line)"); at.badSvgs.push(lineOf(m.index)); }
   }
   // `speech:<path.wav> [female|male] [lang]` (AUD): coherent with `image:` and `video:`. Optional voice and language
   // trailing tokens in either order, optional `from: <script.txt|md>` directive at top of body, else inline words.
@@ -2235,10 +2274,10 @@ export function parseActions(rawText: string): ActionPlan {
   const actionCount = files.length + continues.length + patches.length + badPatches.length + searches.length + finds.length +
     runs.length + reads.length + outlines.length + skillReqs.length + checks.length + sandboxes.length +
     rejectedRuns.length + lists.length + fileOps.length + badFileOps.length + renders.length + images.length + badImages.length +
-    videos.length + badVideos.length + records.length + badRecords.length + pdfs.length + badPdfs.length + inspects.length + badInspects.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
+    videos.length + badVideos.length + records.length + badRecords.length + pdfs.length + badPdfs.length + inspects.length + badInspects.length + svgs.length + badSvgs.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
   return {
     files, patches, badPatches, badPatchKinds, looseActions, malformed, searches, searchOpts, finds, meanings, runs, reads, outlines, views, tools: toolReqs, skills: skillReqs, checks, sandboxes,
-    renders, renderSteps, images, badImages, videos, badVideos, records, badRecords, pdfs, badPdfs, inspects, badInspects, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
+    renders, renderSteps, images, badImages, videos, badVideos, records, badRecords, pdfs, badPdfs, inspects, badInspects, svgs, badSvgs, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
     truncatedFile, truncatedBody, continues, taskComplete, actionCount, rejectedRuns, mappedRuns,
     nextLinePaths: longs.nextLine, labelledFiles, at, truncatedAt: longs.truncatedAt,
   };

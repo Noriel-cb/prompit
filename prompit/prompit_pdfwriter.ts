@@ -552,6 +552,40 @@ function pdfTextString(s: string): string {
 
 /** A PDF of the Markdown `src`, titled `title` (the source's file name), with its page count and how many characters it
  *  drew as "?"; or why there is none: no words, more than PDF_WRITE_MAX_PAGES pages, or more than PDF_WRITE_MAX_BYTES. */
+/** The media plan's Wave 3 (3D): a one-page PDF of one picture, `w` x `h` pixels of 8-bit RGB already deflated (zlib,
+ *  as FlateDecode reads it), drawn at 96 pixels an inch (0.75 pt a pixel). PROMPIT never inflates the picture here: it is
+ *  laid in as given, and the sandboxed writer's PDF SCAN checks the file whole before it is placed. PURE. */
+export function pictureToPdf(w: number, h: number, zlibRgb: Uint8Array): Uint8Array | { error: string } {
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1 || w > 4096 || h > 4096) return { error: "the picture's size is not one PROMPIT writes" };
+  if (zlibRgb.length < 2 || (zlibRgb[0] & 0x0f) !== 8 || ((zlibRgb[0] << 8) | zlibRgb[1]) % 31 !== 0) return { error: "the picture's data is not zlib" };
+  const te = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const offsets: number[] = [];
+  const add = (b: Uint8Array) => { chunks.push(b); size += b.length; };
+  const obj = (id: number, body: string) => { offsets[id] = size; add(te.encode(`${id} 0 obj\n${body}\nendobj\n`)); };
+  const pw = num(w * 0.75), ph = num(h * 0.75);
+  add(new Uint8Array([...te.encode("%PDF-1.7\n%"), 0xe2, 0xe3, 0xcf, 0xd3, 0x0a]));
+  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+  obj(3, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${pw} ${ph}] /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>`);
+  offsets[4] = size;
+  add(te.encode(`4 0 obj\n<< /Type /XObject /Subtype /Image /Width ${w} /Height ${h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length ${zlibRgb.length} >>\nstream\n`));
+  add(zlibRgb);
+  add(te.encode("\nendstream\nendobj\n"));
+  const draw = `q ${pw} 0 0 ${ph} 0 0 cm /Im0 Do Q`;
+  offsets[5] = size;
+  add(te.encode(`5 0 obj\n<< /Length ${draw.length} >>\nstream\n${draw}\nendstream\nendobj\n`));
+  const xref = size;
+  let table = "xref\n0 6\n0000000000 65535 f \n";
+  for (let id = 1; id < 6; id++) table += `${String(offsets[id]).padStart(10, "0")} 00000 n \n`;
+  add(te.encode(`${table}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`));
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { out.set(c, at); at += c.length; }
+  return out;
+}
+
 export async function markdownToPdf(src: string, title: string): Promise<{ bytes: Uint8Array; pages: number; replaced: number } | { error: string }> {
   // deno-lint-ignore no-control-regex
   if (!src.replace(/[\u0000-\u0020\u007f]/g, "").trim()) return { error: "it holds no words to write" };

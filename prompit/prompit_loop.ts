@@ -11,7 +11,7 @@ import { type SamplingPrefs } from "./prompit_state.ts";
 import { llama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, engineAskUrl } from "./prompit_engine.ts";
 import { truncateForContext, PAGECHECK_MAX_FILES_PER_STEP, pageParseObservations, pageSmokeObservation } from "./prompit_pages.ts";
 import { type DoneOutcome, unrunTestsWhy, UNRUN_TESTS_FIX } from "./prompit_rules.ts";
-import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, type HunkPatchResult, PATCH_MAX_HUNKS, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent,usedForeignToolSyntax, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM, PDF_FORM, DATA_FORM, ARCHIVE_FORM, pdfVerbWord } from "./prompit_actions.ts";
+import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, type HunkPatchResult, PATCH_MAX_HUNKS, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent,usedForeignToolSyntax, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM, PDF_FORM, DATA_FORM, ARCHIVE_FORM, SVG_FORM, pdfVerbWord } from "./prompit_actions.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
 import { leadingSlashNote, canonicalRel, binaryReadReason } from "./prompit_paths.ts";
@@ -737,7 +737,7 @@ const CODE_FILE_RE = /\.(js|mjs|ts|mts)$/i;
 const CODECHECK_MAX_FILES_PER_STEP = 3;
 
 // The media plan's Wave 3 (T3): `find`; and the record:/PDF openers, which a block right after a read was cut as before.
-const ACTION_FENCE_RE = /^(file|patch|continue|image|video|speech|record|pdf-info|pdf-read|pdf-render|html-to-pdf|edit-pdf|data-query|archive-info):|^(read|search|find|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|speak|meaning)/i;
+const ACTION_FENCE_RE = /^(file|patch|continue|image|video|speech|record|pdf-info|pdf-read|pdf-render|html-to-pdf|edit-pdf|data-query|archive-info|render-svg):|^(read|search|find|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|speak|meaning)/i;
 /** ACTION_FENCE_RE, or a ```<language>:<path> block (v12.73), which parseActions reads as a file block too. */
 const isActionFence = (info: string): boolean => ACTION_FENCE_RE.test(info) || labelledFileInfo(info) !== null;
 /** A fence line that may open a block whose path is on the NEXT line (v12.101): ```file, ```file:, ```write_file, or a
@@ -3114,6 +3114,33 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           } else {
             deps.audit("inspect-refused", `${word}: ${r.src}: ${r.error}`);
             say("inspects", 0, "refused", `[${word} NOT done: ${r.src}: ${redactSecrets(r.error)}${r.form ? `. The form: ${ask.verb === "data" ? DATA_FORM : ARCHIVE_FORM}` : ""}]`);
+          }
+        }
+      }
+
+      // SVG DRAWINGS (the media plan's Wave 3, 3D): ONE render-svg a step, drawn by PROMPIT's own SVG page in the render's
+      // browser (deps.svg: judged, held to the run's count, the .svg read under this run's read rules and staged by the
+      // reader, the file placed through this run's write refusals and the sandboxed writer). A file written, counted as one.
+      for (const [bi, b] of plan.badSvgs.entries()) say("badSvgs", bi, "refused", `[render-svg REFUSED: ${b}. The form: ${SVG_FORM}.]`);
+      if (plan.svgs.length) {
+        const ask = plan.svgs[0];
+        if (!deps.svg) {
+          obs.push("[render-svg REFUSED: PROMPIT draws no SVGs in this run (this machine's browser cannot render).]");
+          acts.rest("svgs", 0, "refused", obs[obs.length - 1]);
+        } else {
+          if (plan.svgs.length > 1) { obs.push(`[render-svg: one per step; not drawn this step: ${plan.svgs.slice(1).map((x) => x.rel).join(", ")}.]`); acts.rest("svgs", 1, "not run", obs[obs.length - 1]); }
+          let r: Awaited<ReturnType<NonNullable<LoopDeps["svg"]>>>;
+          try { r = await deps.svg(ask); } catch (e) { r = { ok: false, out: ask.rel, src: "", error: (e as Error).message }; }
+          if (r.ok) {
+            filesWritten++; wroteThisStep++; noteWritten(r.out); deps.onFileWritten(r.out);
+            ledger.delete(r.out);
+            placedThisRun.add(fileOpKey(r.out));
+            acts.done("svgs", 0);
+            deps.audit("svg", r.audit);
+            obs.push(r.note);
+          } else {
+            deps.audit("svg-refused", `${r.out}${r.src ? ` from ${r.src}` : ""}: ${r.error}`);
+            say("svgs", 0, "refused", `[render-svg NOT done: ${r.out}: ${redactSecrets(r.error)}${r.form ? `. The form: ${SVG_FORM}` : ""}]`);
           }
         }
       }
