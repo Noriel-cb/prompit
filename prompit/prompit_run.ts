@@ -22,7 +22,8 @@ import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, p
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
-import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest } from "./prompit_actions.ts";
+import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withPdfTools, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type PdfRequest } from "./prompit_actions.ts";
+import { pdfForRun, pdfNote } from "./prompit_pdf.ts";
 import { encoderSelfTest, encoderStartLine, recordForRun, recordNote } from "./prompit_pagevideo.ts";
 // Next version ("Pep: Patch, move, copy and delete"): on a line of its own, so an import added beside the one above does not meet it.
 import { applyHunkPatch, keepLineEndings, actDiff, type ActDiff, type PlanAtKind, type ActReason, ACT_REASONS } from "./prompit_actions.ts";
@@ -1814,6 +1815,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       }
       const recordOffered = encoderState?.ok === true;
       withRecordTool(offeredTools, recordOffered);
+      // PDFS (the media plan's Wave 2): offered to every Pump and Prop run where the render's self-test passed, as render is.
+      const pdfOffered = mode === "loop" && renderState.ok;
+      withPdfTools(offeredTools, pdfOffered);
       // The library shelf (v11.81), checked once per run so the fact sheet
       // stays byte-stable for the prompt cache. Said only when there is one.
       const shelfNames = await refreshShelf();
@@ -2269,6 +2273,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       const gifSteps = new Set<string>();
       // Next version: what this run recorded as pages (RECORD_VIDEOS_PER_RUN and RECORD_PICTURES_PER_RUN a run).
       const recordCounts = { videos: 0, pictures: 0 };
+      // The media plan's Wave 2: what this run asked of PDFs (PDF_INFO_PER_RUN, PDF_READ_PER_RUN, PDF_RENDER_PER_RUN).
+      const pdfCounts = { info: 0, read: 0, render: 0 };
       // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
       // step, at most GIF_PER_RUN a run, only where this run's render works (prompit_gif.ts recordForRequest).
       const recordGifFor = (rel: string, content: string, page: string, step?: string): Promise<GifImage | { error: string }> =>
@@ -2452,6 +2458,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             ...(videoNote ? [`--- VIDEOS (made by PROMPIT and written into the project through the same refusals as a write) ---`, videoNote, ``] : []),
             // Next version ("Pump: Record a page as a video"): here and nowhere else, only where the record verb is offered.
             ...(recordOffered ? [`--- PAGE RECORDINGS ---`, recordNote(!!vidProfile, !!imgProfile, encoderState?.ok ? encoderState.mp4 ?? null : null), ``] : []),
+            // The media plan's Wave 2: only where the pdf verbs are offered.
+            ...(pdfOffered ? [`--- PDFS ---`, pdfNote(), ``] : []),
             // AUD: likewise, only where models may transcribe.
             ...(audioSetup ? [`--- AUDIO (transcribed by PROMPIT and written into the project through the same refusals as a write) ---`,
               "Transcribe ONE audio file per step: ```transcribe / <path of a .wav, .mp3 or .flac in the project> ```. PROMPIT's audio model writes the transcript beside it as <name>.transcript.txt and shows it to you; " +
@@ -2777,6 +2785,24 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               appendAlert("video-failed", project, `the same video failure twice in one run, so the video tool is closed for the rest of it: ${closing}`, "warn");
               return { ...r, error: `${r.error}. That is the second time this failed the same way, so the video tool is closed for the rest of this run: go on without the video` };
             }
+            return r;
+          },
+        } : {}),
+        // PDFS (the media plan's Wave 2), only where offered: judged, held to this run's counts, the PDF read under this run's
+        // read fences and staged by the reader with the run's own deny list, read by PROMPIT's PDF page in the render's
+        // browser; a render's PNG placed through this run's writeRefusal and the sandboxed writer (prompit_pdf.ts).
+        ...(pdfOffered ? {
+          pdf: async (ask: PdfRequest) => {
+            const r = await pdfForRun({
+              project, root, counts: pdfCounts,
+              deps: {
+                refuse: (rel, bytes) => writeRefusal(rel, bytes),
+                readRefuse: guards.pictureReadRefusal("pdf-read"),
+                reader: () => looks.readerOpts(true),
+                signal: controller.signal,
+              },
+            }, ask);
+            if (!r.ok && r.boundary) boundary(r.boundary, `${r.boundary === "write" ? r.out : r.src}: ${r.error}`);
             return r;
           },
         } : {}),

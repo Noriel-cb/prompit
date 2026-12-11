@@ -9,7 +9,7 @@ import { djb2 } from "./prompit_core.ts";
 import { type ChatMsg, type ChatImage } from "./prompit_chats.ts";
 import { type Delta } from "./prompit_request.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
-import { type ActOutcome, type FileOpRequest, type RecordRequest } from "./prompit_actions.ts";
+import { type ActOutcome, type FileOpRequest, type RecordRequest, type PdfRequest } from "./prompit_actions.ts";
 import { type RenderResult } from "./prompit_preview.ts";
 import { type DoneOutcome } from "./prompit_rules.ts";
 
@@ -363,6 +363,10 @@ export interface LoopDeps {
   // v12.85: with its start and end frames (makeVideo judges them), and which it began from.
   makeVideo?: (ask: { rel: string; prompt: string; size: string | null; seconds: number | null; start?: string | null; end?: string | null }) => Promise<{ ok: boolean; rel: string; error?: string; bytes?: number; size?: string; seconds?: number; frames?: number; fps?: number; audio?: boolean; seed?: number; ms?: number; restart: string | null; asked?: string; askedSeconds?: number; framed?: "start" | "both"; record?: string }>;
   videosMax?: number;
+  /** The media plan's Wave 2: one pdf-info, pdf-read or pdf-render block (prompit_pdf.ts pdfForRun), wherever the render's
+   *  self-test passed. Absent: a pdf block is refused. A read's or an info's `note` is the PDF's words as data; a render
+   *  is a picture written. */
+  pdf?: (ask: PdfRequest) => Promise<{ ok: true; verb: "info" | "read" | "render"; src: string; out: string | null; note: string; bytes?: number; audit: string } | { ok: false; src: string; out: string | null; error: string; boundary?: "pdf-read" | "write"; form?: true }>;
   /** Next version ("Pump: Record a page as a video"): record one page as a video or a picture (prompit_pagevideo.ts
    *  recordForRun), built in wherever both self-tests passed. Absent: a record block is refused (the browser cannot
    *  render or encode). */

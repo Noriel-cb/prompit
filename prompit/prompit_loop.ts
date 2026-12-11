@@ -11,7 +11,7 @@ import { type SamplingPrefs } from "./prompit_state.ts";
 import { llama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, engineAskUrl } from "./prompit_engine.ts";
 import { truncateForContext, PAGECHECK_MAX_FILES_PER_STEP, pageParseObservations, pageSmokeObservation } from "./prompit_pages.ts";
 import { type DoneOutcome, unrunTestsWhy, UNRUN_TESTS_FIX } from "./prompit_rules.ts";
-import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent,usedForeignToolSyntax, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM } from "./prompit_actions.ts";
+import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent,usedForeignToolSyntax, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM, PDF_FORM } from "./prompit_actions.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
 import { leadingSlashNote, canonicalRel, binaryReadReason } from "./prompit_paths.ts";
@@ -3012,6 +3012,35 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           } else {
             deps.audit("record-refused", `${r.rel}: ${r.error}`);
             say("records", 0, "refused", `[record NOT made: ${r.rel}: ${redactSecrets(r.error)}${r.form ? `. The form: ${RECORD_FORM}` : ""}]`);
+          }
+        }
+      }
+
+      // PDFS (the media plan's Wave 2): ONE pdf-info, pdf-read or pdf-render a step, done by PROMPIT's own PDF page in the
+      // render's browser (deps.pdf: judged, held to the run's counts, the PDF read under this run's read rules and staged by
+      // the reader). A read's words are the document's: shown as data. A render is a picture written, counted as one.
+      for (const [bi, b] of plan.badPdfs.entries()) say("badPdfs", bi, "refused", `[${b.split(":")[0]} REFUSED: ${b}. The form: ${PDF_FORM}.]`);
+      if (plan.pdfs.length) {
+        const ask = plan.pdfs[0];
+        if (!deps.pdf) {
+          obs.push(`[pdf-${ask.verb} REFUSED: PROMPIT reads no PDFs in this run (this machine's browser cannot render).]`);
+          acts.rest("pdfs", 0, "refused", obs[obs.length - 1]);
+        } else {
+          if (plan.pdfs.length > 1) { obs.push(`[pdf: one per step; not done this step: ${plan.pdfs.slice(1).map((x) => `pdf-${x.verb}:${x.rel}`).join(", ")}.]`); acts.rest("pdfs", 1, "not run", obs[obs.length - 1]); }
+          let r: Awaited<ReturnType<NonNullable<LoopDeps["pdf"]>>>;
+          try { r = await deps.pdf(ask); } catch (e) { r = { ok: false, src: ask.rel, out: null, error: (e as Error).message }; }
+          if (r.ok) {
+            if (r.out) {
+              filesWritten++; wroteThisStep++; noteWritten(r.out); deps.onFileWritten(r.out);
+              ledger.delete(r.out);
+              placedThisRun.add(fileOpKey(r.out));
+            }
+            acts.done("pdfs", 0);
+            deps.audit("pdf", `${r.verb}: ${r.audit}`);
+            obs.push(r.out ? r.note : truncateForContext(r.note, Math.min(deps.obsBudget ? deps.obsBudget() : OBS_TRUNCATE, 26_000)));
+          } else {
+            deps.audit("pdf-refused", `pdf-${ask.verb}: ${r.out ?? r.src}: ${r.error}`);
+            say("pdfs", 0, "refused", `[pdf-${ask.verb} NOT done: ${r.out ?? r.src}: ${redactSecrets(r.error)}${r.form ? `. The form: ${PDF_FORM}` : ""}]`);
           }
         }
       }

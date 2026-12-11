@@ -232,6 +232,10 @@ export function scopeMiss(root: string, scope: string, rel: string): boolean {
  *  PROMPIT copied for it. `take` gets the result's bytes, `fail` why there is none; one of them is called once. */
 export interface EncodeJob {
   page: string; csp: string; frames: readonly string[]; sound: string | null; cap: number;
+  /** The media plan's Wave 2: files PROMPIT staged for this job (a PDF the reader copied out of the project), by number at
+   *  /_encode/asset/<n>, as bytes the page reads and never runs; and `libs`, PDF.js's two signed files beside PROMPIT at
+   *  /_encode/lib/pdf.mjs and /_encode/lib/pdf_worker.mjs. Absent on a recording's job: those paths are 404 there. */
+  assets?: readonly string[]; libs?: boolean;
   taken: boolean;
   take: (bytes: Uint8Array) => void;
   fail: (why: string) => void;
@@ -1151,8 +1155,12 @@ function encodeHeaders(job: EncodeJob, type: string): Record<string, string> {
   };
 }
 
-/** What an ENCODE marker may ask (next version): its page, its frames by number, its sound, and one result. Anything
- *  else is 404, a project file and the shelf included. The result's body is read in pieces and dropped the moment it
+/** PDF.js's two files as the encode page loads them (the media plan's Wave 2), each beside PROMPIT and signed. */
+export const ENCODE_LIBS: Readonly<Record<string, string>> = { "/_encode/lib/pdf.mjs": "prompit_pdf.mjs", "/_encode/lib/pdf_worker.mjs": "prompit_pdf_worker.mjs" };
+
+/** What an ENCODE marker may ask (next version): its page, its frames by number, its sound, and one result; a PDF job
+ *  (the media plan's Wave 2) also its staged files by number and PDF.js's two files. Anything else is 404, a project file
+ *  and the shelf included. The result's body is read in pieces and dropped the moment it
  *  passes its Content-Length or the job's cap; a second result is 404. */
 export async function encodeAnswer(job: EncodeJob, req: Request): Promise<Response> {
   const miss = () => json({ error: "not found" }, 404);
@@ -1160,7 +1168,11 @@ export async function encodeAnswer(job: EncodeJob, req: Request): Promise<Respon
   if (req.method === "GET") {
     if (path === "/_encode/page") return new Response(job.page, { headers: encodeHeaders(job, "text/html; charset=utf-8") });
     const fm = /^\/_encode\/frame\/(0|[1-9][0-9]{0,5})$/.exec(path);
-    const file = fm ? (Number(fm[1]) < job.frames.length ? job.frames[Number(fm[1])] : null) : path === "/_encode/sound" ? job.sound : null;
+    const am = /^\/_encode\/asset\/(0|[1-9][0-9]{0,2})$/.exec(path);
+    const lib = job.libs === true && Object.hasOwn(ENCODE_LIBS, path) ? joinPath(SCRIPT_DIR, ENCODE_LIBS[path]) : null;
+    const file = fm ? (Number(fm[1]) < job.frames.length ? job.frames[Number(fm[1])] : null)
+      : am ? (job.assets && Number(am[1]) < job.assets.length ? job.assets[Number(am[1])] : null)
+      : lib ?? (path === "/_encode/sound" ? job.sound : null);
     if (!file) return miss();
     let f: Deno.FsFile;
     try {
@@ -1168,7 +1180,7 @@ export async function encodeAnswer(job: EncodeJob, req: Request): Promise<Respon
       if (!st.isFile || st.isSymlink) return miss();
       f = Deno.openSync(file, { read: true });
     } catch { return miss(); }
-    return new Response(f.readable, { headers: encodeHeaders(job, fm ? "image/png" : "audio/wav") });
+    return new Response(f.readable, { headers: encodeHeaders(job, fm ? "image/png" : am ? "application/octet-stream" : lib ? "text/javascript; charset=utf-8" : "audio/wav") });
   }
   if (req.method !== "POST" || path !== "/_encode/result" || job.taken) return miss();
   job.taken = true;
@@ -1213,7 +1225,7 @@ const ENCODE_WINDOW = { w: 640, h: 360 } as const;
  *  only `/_encode/page`. The browser is stopped the moment the result is in (or refused), at ENCODE_TIMEOUT_MS, or at the
  *  run's stop. The result's bytes, or why there are none. `spawn` is spawnScoped but for the suite. */
 export async function runEncodeBrowser(
-  project: string, job: Pick<EncodeJob, "page" | "csp" | "frames" | "sound" | "cap">, signal?: AbortSignal, spawn: typeof spawnScoped = spawnScoped,
+  project: string, job: Pick<EncodeJob, "page" | "csp" | "frames" | "sound" | "cap" | "assets" | "libs">, signal?: AbortSignal, spawn: typeof spawnScoped = spawnScoped,
 ): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }> {
   if (signal?.aborted) return { ok: false, error: "the run was stopped" };
   const browser = renderBrowserPath();
