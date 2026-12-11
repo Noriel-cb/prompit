@@ -34,10 +34,50 @@ const HEAD = {
   gif: [0x47, 0x49, 0x46, 0x38, 0x39, 0x61],
   webp: [0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50],
 };
+// Re-aimed (the media plan's Wave 3, 3B: the courier walks a picture's parts to take its hidden ones off before it sends
+// it, and refuses one whose parts do not walk): each kind's parts, whole, with the counting pattern as its picture data
+// (never decoded), still exactly `n` bytes (under 64, its first bytes only), so a picture with nothing hidden goes byte for byte as it was.
 function pic(kind: keyof typeof HEAD, n = 64): Uint8Array {
   const b = new Uint8Array(n);
-  for (let i = 0; i < n; i++) b[i] = (i * 7 + n) & 0xff;
+  for (let i = 0; i < n; i++) b[i] = (i * 7 + n) & 0x7f;
   b.set(HEAD[kind]);
+  if (n < 64) return b;   // too short to hold its parts: its first bytes only, as before
+  const be32 = (at: number, v: number) => { b[at] = v >>> 24; b[at + 1] = (v >>> 16) & 0xff; b[at + 2] = (v >>> 8) & 0xff; b[at + 3] = v & 0xff; };
+  const le32 = (at: number, v: number) => { b[at] = v & 0xff; b[at + 1] = (v >>> 8) & 0xff; b[at + 2] = (v >>> 16) & 0xff; b[at + 3] = v >>> 24; };
+  if (kind === "png") {
+    // IHDR (8x8), one IDAT holding the rest, IEND.
+    be32(8, 13); b.set(te.encode("IHDR"), 12); be32(16, 8); be32(20, 8); b.set([8, 2, 0, 0, 0], 24);
+    be32(33, n - 33 - 12 - 12); b.set(te.encode("IDAT"), 37);
+    be32(n - 12, 0); b.set(te.encode("IEND"), n - 8);
+  } else if (kind === "jpg") {
+    // APP0 JFIF (16), SOF0 8x8 one component (11), SOS (8), coded data (no 0xFF in it), EOI.
+    b.set([0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0], 2);
+    b.set([0xff, 0xc0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0], 20);
+    b.set([0xff, 0xda, 0, 8, 1, 1, 0, 0, 0x3f, 0], 33);
+    b.set([0xff, 0xd9], n - 2);
+  } else if (kind === "gif") {
+    // An 8x8 screen with no colour table, one frame with a local one, its data in sub-blocks, the trailer.
+    b.set([8, 0, 8, 0, 0, 0, 0], 6);
+    b.set([0x2c, 0, 0, 0, 0, 8, 0, 8, 0, 0], 13);
+    let at = 23;
+    b[at++] = 2;
+    for (;;) {
+      const left = n - 1 - at - 1;
+      if (left <= 0) break;
+      const k = Math.min(255, left - 1);
+      if (k <= 0) { b[at++] = 0; break; }
+      b[at] = k; at += 1 + k;
+    }
+    while (at < n - 1) b[at++] = 0;
+    b[n - 1] = 0x3b;
+  } else {
+    // RIFF around one lossless picture chunk of 8x8 holding the rest (an odd length's pad byte left off at the end, as
+    // some writers do).
+    le32(4, n - 8);
+    b.set(te.encode("VP8L"), 12);
+    le32(16, n - 20);
+    b.set([0x2f, 7, 0xc0, 1, 0], 20);
+  }
   return b;
 }
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);

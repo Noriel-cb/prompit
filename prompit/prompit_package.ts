@@ -94,6 +94,8 @@ export const VERBATIM = [
   "prompit_archive.ts",
   // The document reader's child (the media plan's Wave 3, 3A), REQUIRED likewise.
   "prompit_docread.ts",
+  // The picture inspector's child (the media plan's Wave 3, 3B), REQUIRED likewise.
+  "prompit_imageinfo.ts",
   // PDF.js (the media plan's Wave 2): the two files PROMPIT's PDF pages load, REQUIRED by the signature. Copied as
   // Mozilla built them (pdfjs-dist 6.5.438, build/pdf.min.mjs and build/pdf.worker.min.mjs): each keeps its own
   // Apache-2.0 header, and the ship check below refuses a build that lost it.

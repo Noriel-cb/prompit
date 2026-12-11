@@ -32,7 +32,7 @@ function nextLineFileAt(lines, i) {
    path. The server writes it only
    as a new file; the card cannot know which, so it says so. A test runs both. */
 const LABEL_NOT_A_FILE_RE = new RegExp("^(" + ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy",
-  "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning", "data-query", "archive-info", "doc-read", "render-svg", "diff", "udiff", "output", "console", "terminal", "stdout", "stderr", "log",
+  "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning", "data-query", "archive-info", "doc-read", "image-info", "render-svg", "diff", "udiff", "output", "console", "terminal", "stdout", "stderr", "log",
   "shell-session", "sh-session"].join("|") + ")", "i");
 function labelledFileInfo(info) {
   const m = /^([A-Za-z][A-Za-z0-9+#_-]{1,23}):(.+)$/.exec(String(info == null ? "" : info).trim());
@@ -136,7 +136,7 @@ function scanFences(content, finished = false, stray = null) {
   // make_image or make_video call, were drawn as prose and a stray "shown, not run" while the server made them. Never
   // inside a file block: there the server's extractFileFences reads such a line as the file's closer with prose after
   // it (three backticks) or as body (four or more), and the rules below go on doing the same.
-  const verbInfo = (s) => /^(run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|find|meaning|check|sandbox|render-svg:|render|data-query:|archive-info:|doc-read:|image:|video:|record:|pdf-info:|pdf-read:|pdf-render:|html-to-pdf:|edit-pdf:|speech:)/.test(s);
+  const verbInfo = (s) => /^(run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|find|meaning|check|sandbox|render-svg:|render|data-query:|archive-info:|doc-read:|image-info:|image:|video:|record:|pdf-info:|pdf-read:|pdf-render:|html-to-pdf:|edit-pdf:|speech:)/.test(s);
   // A bare ``` at depth zero inside a three-backtick file block: the file's
   // closer, or the opener of an unlabelled inner block? The server's
   // bareFenceOpensInner answers by lookahead (next bare fence with no blank
@@ -1096,6 +1096,13 @@ function actionPhrase(info, body) {
     const rd = /^read\s*:\s*(\S.*)$/i.exec(firstLine(0));
     return rd ? { verb: "read", target: rd[1].trim(), meta: "in " + h } : { verb: "looked inside", target: h };
   }
+  // The media plan's Wave 3 (3B): what a picture is and hides, looked into.
+  if ((m = /^image-info:([^`\n]*)$/.exec(s))) {
+    const h = m[1].trim();
+    if (!h) return { verb: "not run (the path goes on the fence line)", target: "" };
+    if (slip(h, false)) return notRun(h);
+    return { verb: "looked into", target: h };
+  }
   // The media plan's Wave 3 (3A): a document's text read; a from: line says where in it.
   if ((m = /^doc-read:([^`\n]*)$/.exec(s))) {
     const h = m[1].trim();
@@ -1227,7 +1234,7 @@ function actionPhrase(info, body) {
 const LIVE_TOOL_VERBS = {
   write_file: "writing", patch_lines: "patching", patch_text: "patching", read_file: "reading", outline: "outlining",
   search: "searching for", find_files: "finding files matching", list: "listing", sandbox: "running", skill: "loading the skill", move: "moving", copy: "copying",
-  delete: "deleting", view: "attaching", tool: "running the tool", make_image: "making the image", make_video: "making the video", make_speech: "making the speech", record_page: "recording", pdf_info: "looking into", pdf_read: "reading", pdf_render: "drawing", html_to_pdf: "printing", edit_pdf: "editing", data_query: "querying", archive_info: "looking inside", doc_read: "reading", render_svg: "drawing",
+  delete: "deleting", view: "attaching", tool: "running the tool", make_image: "making the image", make_video: "making the video", make_speech: "making the speech", record_page: "recording", pdf_info: "looking into", pdf_read: "reading", pdf_render: "drawing", html_to_pdf: "printing", edit_pdf: "editing", data_query: "querying", archive_info: "looking inside", doc_read: "reading", image_info: "looking into", render_svg: "drawing",
   transcribe: "transcribing", speak: "speaking", meaning: "searching by meaning for", task_complete: "declaring the task complete",
 };
 function liveToolText(d) {

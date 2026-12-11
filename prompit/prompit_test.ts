@@ -40565,10 +40565,50 @@ const HEAD1253: Record<string, number[]> = {
   webp: [0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50],
 };
 /** Bytes that open as the type does, `n` long; two of different sizes differ throughout. */
+// Re-aimed (the media plan's Wave 3, 3B: the courier walks a picture's parts to take its hidden ones off before it sends
+// it, and refuses one whose parts do not walk): each kind's parts, whole, with the counting pattern as its picture data
+// (never decoded), still exactly `n` bytes (under 64, its first bytes only), so a picture with nothing hidden goes byte for byte as it was.
 function pic1253(kind: string, n = 64): Uint8Array {
   const b = new Uint8Array(n);
-  for (let i = 0; i < n; i++) b[i] = (i * 7 + n) & 0xff;
+  for (let i = 0; i < n; i++) b[i] = (i * 7 + n) & 0x7f;
   b.set(HEAD1253[kind]);
+  if (n < 64) return b;   // too short to hold its parts: its first bytes only, as before
+  const be32 = (at: number, v: number) => { b[at] = v >>> 24; b[at + 1] = (v >>> 16) & 0xff; b[at + 2] = (v >>> 8) & 0xff; b[at + 3] = v & 0xff; };
+  const le32 = (at: number, v: number) => { b[at] = v & 0xff; b[at + 1] = (v >>> 8) & 0xff; b[at + 2] = (v >>> 16) & 0xff; b[at + 3] = v >>> 24; };
+  if (kind === "png") {
+    // IHDR (8x8), one IDAT holding the rest, IEND.
+    be32(8, 13); b.set(new TextEncoder().encode("IHDR"), 12); be32(16, 8); be32(20, 8); b.set([8, 2, 0, 0, 0], 24);
+    be32(33, n - 33 - 12 - 12); b.set(new TextEncoder().encode("IDAT"), 37);
+    be32(n - 12, 0); b.set(new TextEncoder().encode("IEND"), n - 8);
+  } else if (kind === "jpg") {
+    // APP0 JFIF (16), SOF0 8x8 one component (11), SOS (8), coded data (no 0xFF in it), EOI.
+    b.set([0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0], 2);
+    b.set([0xff, 0xc0, 0, 11, 8, 0, 8, 0, 8, 1, 1, 0x11, 0], 20);
+    b.set([0xff, 0xda, 0, 8, 1, 1, 0, 0, 0x3f, 0], 33);
+    b.set([0xff, 0xd9], n - 2);
+  } else if (kind === "gif") {
+    // An 8x8 screen with no colour table, one frame with a local one, its data in sub-blocks, the trailer.
+    b.set([8, 0, 8, 0, 0, 0, 0], 6);
+    b.set([0x2c, 0, 0, 0, 0, 8, 0, 8, 0, 0], 13);
+    let at = 23;
+    b[at++] = 2;
+    for (;;) {
+      const left = n - 1 - at - 1;
+      if (left <= 0) break;
+      const k = Math.min(255, left - 1);
+      if (k <= 0) { b[at++] = 0; break; }
+      b[at] = k; at += 1 + k;
+    }
+    while (at < n - 1) b[at++] = 0;
+    b[n - 1] = 0x3b;
+  } else {
+    // RIFF around one lossless picture chunk of 8x8 holding the rest (an odd length's pad byte left off at the end, as
+    // some writers do).
+    le32(4, n - 8);
+    b.set(new TextEncoder().encode("VP8L"), 12);
+    le32(16, n - 20);
+    b.set([0x2f, 7, 0xc0, 1, 0], 20);
+  }
   return b;
 }
 const same1253 = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((x, i) => x === b[i]);
@@ -74201,8 +74241,8 @@ Deno.test("3E (media plan W3): data-query and archive-info parse, map from their
   assert(rec.audit.includes("inspect: data-query: a.csv: query"), rec.audit.join(" | "));
   const { deps: ld2 } = harness((n, msgs) => { if (n === 1) told = JSON.stringify(msgs[msgs.length - 1]); return n === 0 ? "```data-query:a.csv\n```" : "[TASK_COMPLETE]"; });
   await runLoopCore(ld2);
-  // Re-aimed (the media plan's Wave 3, 3A): doc-read joined the family, and the refusal names it.
-  assert(told.includes("[data-query REFUSED: PROMPIT answers no data-query, archive-info or doc-read in this run.]"), told);
+  // Re-aimed (the media plan's Wave 3, 3A): doc-read joined the family, and the refusal names it; (3B) image-info too.
+  assert(told.includes("[data-query REFUSED: PROMPIT answers no data-query, archive-info, doc-read or image-info in this run.]"), told);
   // The chat's card words, the invented-result cut, and the note.
   const src = pageSource();
   const i = src.indexOf("function actionPhrase(");
@@ -74221,7 +74261,8 @@ Deno.test("3E (media plan W3): data-query and archive-info parse, map from their
   assert(runSrc.includes("const inspectNoted = inspectOffered && !!root && listDirShallow(root, 200).some((f) => INSPECT_FILE_RE.test(f));") &&
     runSrc.includes("...(inspectNoted ? [`--- DATA FILES AND ARCHIVES ---`, inspectNote(), ``] : []),") &&
     runSrc.includes("deps: { readRefuse: guards.pictureReadRefusal(word), reader: () => looks.readerOpts(true), signal: controller.signal },") &&
-    runSrc.includes("if (!r.ok && r.boundary) boundary(r.boundary, `${r.src}: ${r.error}`);"), "the wire: read fences, the reader's own options, the stop, the boundary");
+    // Re-aimed (the media plan's Wave 3, 3B): image-info's guard is Wave 0.4's image-edit, the others' their own word.
+    runSrc.includes("if (!r.ok && r.boundary) boundary(r.boundary === \"image-info\" ? \"image-edit\" : r.boundary, `${r.src}: ${r.error}`);"), "the wire: read fences, the reader's own options, the stop, the boundary");
   assert(!/data-query|archive-info/.test(Deno.readTextFileSync(new URL("./prompit_protocol.ts", import.meta.url))), "the protocol prompt knows nothing of it");
 });
 
@@ -74659,6 +74700,194 @@ Deno.test("3A (media plan W3): \"as\": \"xlsx\" goes only beside a .csv or .tsv 
   assert(s.length <= SUP.OFFICE_HOWTO_ROOM && s.includes('"xlsx" beside a .csv or .tsv') && s.includes('"as": "docx"') && s.includes('"as": "pptx"') && s.includes('"pdf"'), `${s.length}: ${s}`);
   const ws = Deno.readTextFileSync(new URL("./prompit_ui_workspace.js", import.meta.url));
   assert(ws.includes('f.as === "xlsx" ? "an Excel"') && ws.includes('item.as === "xlsx" ? "an Excel"'), "the workspace's words");
+});
+
+/* ---- The media plan's Wave 3, 3B part 1: image-info, and a sent picture's hidden parts taken off ---- */
+/** Bytes from numbers and strings, joined. */
+function b3(...xs: (number[] | string | Uint8Array)[]): Uint8Array {
+  const parts = xs.map((x) => typeof x === "string" ? Uint8Array.from(x, (c) => c.charCodeAt(0)) : x instanceof Uint8Array ? x : Uint8Array.from(x));
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.length; }
+  return out;
+}
+const be16b3 = (v: number) => [v >>> 8, v & 0xff];
+const be32b3 = (v: number) => [v >>> 24, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff];
+const le32b3 = (v: number) => [v & 0xff, (v >>> 8) & 0xff, (v >>> 16) & 0xff, v >>> 24];
+/** A big-endian Exif block whose first directory holds `tags` ([tag, SHORT value]) and, with `gps`, the GPS pointer. */
+function exifB3(tags: [number, number][], gps: boolean): Uint8Array {
+  const all: [number, number, number][] = tags.map(([t, v]) => [t, 3, v]);
+  if (gps) all.push([0x8825, 4, 0]);
+  return b3("MM", [0, 42], be32b3(8), be16b3(all.length), ...all.map(([t, ty, v]) => b3(be16b3(t), be16b3(ty), be32b3(1), ty === 3 ? [...be16b3(v), 0, 0] : be32b3(v))), be32b3(0));
+}
+const pngChunkB3 = (type: string, data: Uint8Array | number[] | string) => { const d = b3(data); return b3(be32b3(d.length), type, d, [0, 0, 0, 0]); };
+const jpgSegB3 = (m: number, data: Uint8Array | number[] | string) => { const d = b3(data); return b3([0xff, m], be16b3(d.length + 2), d); };
+
+Deno.test("3B (media plan W3): the IMAGE META walk names a picture's hidden parts and takes them off part by part: a JPEG keeps its turn alone, a PNG its drawing chunks, a WebP loses Exif and XMP and their flags, a GIF its comments; nothing else changes", () => {
+  // The courier's copy is PROMPIT's, byte for byte.
+  assertEquals(w0Block("courier/images.ts", "IMAGE META"), w0Block("prompit_imageinfo.ts", "IMAGE META"), "the courier's copy of the walk");
+  const walk = CIMG7.imageMetaWalk;
+  // JPEG: JFIF, Exif (camera, a turn, GPS), XMP, ICC, MPF, IPTC, a comment, the frame, a scan with a restart in its data, and a video after its end.
+  const jfif = jpgSegB3(0xe0, b3("JFIF\0", [1, 1, 0, 0, 1, 0, 1, 0, 0]));
+  const icc = jpgSegB3(0xe2, b3("ICC_PROFILE\0", [1, 1], "profile"));
+  const sof = jpgSegB3(0xc0, [8, 0, 16, 0, 32, 1, 1, 0x11, 0]);
+  const dqt = jpgSegB3(0xdb, [0, ...new Array(64).fill(1)]);
+  const sos = jpgSegB3(0xda, [1, 1, 0, 0, 0x3f, 0]);
+  const coded = [1, 2, 0xff, 0x00, 3, 0xff, 0xd0, 4, 5];
+  const jpg = b3([0xff, 0xd8], jfif,
+    jpgSegB3(0xe1, b3("Exif\0\0", exifB3([[0x010f, 7], [0x0112, 6]], true))),
+    jpgSegB3(0xe1, "http://ns.adobe.com/xap/1.0/\0<x:xmpmeta><exif:GPSLatitude>1</exif:GPSLatitude></x:xmpmeta>"),
+    icc, jpgSegB3(0xe2, b3("MPF\0", [1, 2, 3])), jpgSegB3(0xed, "Photoshop 3.0\0names"), jpgSegB3(0xfe, "a comment"),
+    dqt, sof, sos, coded, [0xff, 0xd9], "\0\0\0\x18ftypmp42 a motion photo");
+  const j = walk(jpg, true);
+  assert(!("error" in j), JSON.stringify(j));
+  assertEquals(j.facts, { kind: "jpg", width: 32, height: 16, frames: 1, hidden: ["Exif (camera, time)", "XMP", "a second picture (MPF)", "IPTC (words, names, places)", "a comment", "bytes after its end (a second picture or a video)"], gps: true });
+  const turn = Uint8Array.from([0xff, 0xe1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4d, 0x4d, 0, 42, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
+  assertEquals([...j.bytes!], [...b3([0xff, 0xd8], jfif, turn, icc, dqt, sof, sos, coded, [0xff, 0xd9])], "the turn alone, every drawing part as it was");
+  const again = walk(j.bytes!, true);
+  assert(!("error" in again) && again.facts.hidden.length === 0 && !again.facts.gps && same1253(again.bytes!, j.bytes!), "taken off once is taken off: the turn left is no hidden part");
+  // No turn (or turn 1): no Exif segment at all.
+  const flat = walk(b3([0xff, 0xd8], jpgSegB3(0xe1, b3("Exif\0\0", exifB3([[0x0112, 1]], false))), sof, sos, coded, [0xff, 0xd9]), true);
+  assert(!("error" in flat) && same1253(flat.bytes!, b3([0xff, 0xd8], sof, sos, coded, [0xff, 0xd9])) && !flat.facts.gps, "no turn to keep");
+  // A progressive JPEG: a second table and scan after the first scan's data are walked too.
+  const prog = b3([0xff, 0xd8], sof, sos, coded, jpgSegB3(0xc4, [0, 1]), jpgSegB3(0xfe, "late"), sos, [9, 9], [0xff, 0xd9]);
+  const pr = walk(prog, true);
+  assert(!("error" in pr) && pr.facts.hidden.join() === "a comment" && same1253(pr.bytes!, b3([0xff, 0xd8], sof, sos, coded, jpgSegB3(0xc4, [0, 1]), sos, [9, 9], [0xff, 0xd9])), JSON.stringify(pr).slice(0, 300));
+  // PNG: its drawing chunks stay; text, eXIf (with GPS), time and an unknown chunk go.
+  const ihdr = pngChunkB3("IHDR", [...be32b3(640), ...be32b3(480), 8, 6, 0, 0, 0]);
+  const keepP = [pngChunkB3("sRGB", [0]), pngChunkB3("pHYs", [0, 0, 0, 1, 0, 0, 0, 1, 1]), pngChunkB3("IDAT", [1, 2, 3]), pngChunkB3("IEND", [])];
+  const png = b3([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], ihdr, pngChunkB3("tEXt", "Author\0Someone"), keepP[0], pngChunkB3("eXIf", exifB3([], true)), keepP[1], pngChunkB3("tIME", [7, 234, 12, 11, 1, 2, 3]), pngChunkB3("prVt", "x"), keepP[2], keepP[3], "trailing");
+  const p = walk(png, true);
+  assert(!("error" in p), JSON.stringify(p));
+  assertEquals(p.facts, { kind: "png", width: 640, height: 480, frames: 1, hidden: ["text", "Exif (camera, time)", "time", "a prVt part", "bytes after its end"], gps: true });
+  assert(same1253(p.bytes!, b3([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], ihdr, ...keepP)), "the drawing chunks, in order");
+  // WebP: VP8X with the Exif and XMP flags, ICCP, the picture, EXIF, XMP and an unknown chunk.
+  const vp8x = b3("VP8X", le32b3(10), [0x2c, 0, 0, 0, 99, 0, 0, 49, 0, 0]);
+  const iccp = b3("ICCP", le32b3(3), "abc", [0]);
+  const vp8l = b3("VP8L", le32b3(5), [0x2f, 0, 0, 0, 0], [0]);
+  const body = b3("WEBP", vp8x, iccp, vp8l, "EXIF", le32b3(exifB3([], true).length), exifB3([], true), "XMP ", le32b3(4), "<x/>", "ABCD", le32b3(1), "z", [0]);
+  const webp = b3("RIFF", le32b3(body.length), body);
+  const w = walk(webp, true);
+  assert(!("error" in w), JSON.stringify(w));
+  assertEquals(w.facts, { kind: "webp", width: 100, height: 50, frames: 1, hidden: ["Exif (camera, time)", "XMP", "a ABCD part"], gps: true });
+  const want = b3("WEBP", b3("VP8X", le32b3(10), [0x20, 0, 0, 0, 99, 0, 0, 49, 0, 0]), iccp, vp8l);
+  assert(same1253(w.bytes!, b3("RIFF", le32b3(want.length), want)), "the flags say no Exif or XMP; the size is the new length");
+  // GIF: the loop block and the frame stay; a comment and an XMP block go.
+  const gif = b3("GIF89a", [4, 0, 2, 0, 0x80, 0, 0], [0, 0, 0, 255, 255, 255],
+    [0x21, 0xff, 11], "NETSCAPE2.0", [3, 1, 0, 0, 0],
+    [0x21, 0xfe, 5], "hello", [0],
+    [0x21, 0xff, 11], "XMP DataXMP", [11], "GPSLatitude", [0],
+    [0x21, 0xf9, 4, 0, 10, 0, 0, 0],
+    [0x2c, 0, 0, 0, 0, 4, 0, 2, 0, 0], [2, 2, 0x44, 0x01, 0], [0x3b]);
+  const g = walk(gif, true);
+  assert(!("error" in g), JSON.stringify(g));
+  assertEquals(g.facts, { kind: "gif", width: 4, height: 2, frames: 1, hidden: ["a comment", "XMP"], gps: true });
+  assert(same1253(g.bytes!, b3("GIF89a", [4, 0, 2, 0, 0x80, 0, 0], [0, 0, 0, 255, 255, 255], [0x21, 0xff, 11], "NETSCAPE2.0", [3, 1, 0, 0, 0], [0x21, 0xf9, 4, 0, 10, 0, 0, 0], [0x2c, 0, 0, 0, 0, 4, 0, 2, 0, 0], [2, 2, 0x44, 0x01, 0], [0x3b])), "the loop, the frame");
+  // Without `strip` nothing is written.
+  const look = walk(png, false);
+  assert(!("error" in look) && look.bytes === null && look.facts.hidden.length === 5);
+  // Parts that do not walk: neither described nor sent.
+  for (const [what, bad] of [
+    ["a PNG chunk past its end", b3([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], ihdr, be32b3(99), "IDAT", [1])],
+    ["a PNG with no IEND", b3([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], ihdr, keepP[2])],
+    ["a PNG whose first chunk is not IHDR", b3([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], keepP[2], ihdr, keepP[3])],
+    ["a JPEG with no end", b3([0xff, 0xd8], sof, sos, coded)],
+    ["a JPEG segment past its end", b3([0xff, 0xd8], [0xff, 0xe1, 0x40, 0])],
+    ["a JPEG with no frame", b3([0xff, 0xd8], jfif, [0xff, 0xd9])],
+    ["a WebP whose size lies", b3("RIFF", le32b3(body.length + 9), body)],
+    ["a WebP chunk past its end", b3("RIFF", le32b3(16), "WEBP", "VP8L", le32b3(99), [0x2f, 0, 0, 0])],
+    ["a GIF with no trailer", gif.subarray(0, gif.length - 1)],
+    ["a GIF block of no kind", b3("GIF89a", [4, 0, 2, 0, 0, 0, 0], [0x99], [0x3b])],
+    ["not a picture", b3("%PDF-1.7")],
+  ] as [string, Uint8Array][]) assert("error" in walk(bad, true), what);
+});
+
+Deno.test("3B (media plan W3): the courier sends a picture with its hidden parts taken off: the kept file is the approved one (its hash), what goes is that file without them; one whose parts do not walk is not sent", async () => {
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_b3c_" }).replaceAll("\\", "/") + "/";
+  try {
+    Deno.mkdirSync(dir + "outbox-images");
+    const sof = jpgSegB3(0xc0, [8, 0, 16, 0, 32, 1, 1, 0x11, 0]);
+    const sos = jpgSegB3(0xda, [1, 1, 0, 0, 0x3f, 0]);
+    const clean = b3([0xff, 0xd8], sof, sos, [1, 2, 3], [0xff, 0xd9]);
+    const photo = b3([0xff, 0xd8], jpgSegB3(0xe1, b3("Exif\0\0", exifB3([[0x010f, 7]], true))), sof, sos, [1, 2, 3], [0xff, 0xd9]);
+    const keep = (b: Uint8Array) => { const sha = sha256HexBytes(b); Deno.writeFileSync(`${dir}outbox-images/${sha}.jpg`, b); return sha; };
+    const got = await CIMG7.frozenImage(dir, keep(photo), "jpg");
+    assert(!("error" in got) && same1253(got.bytes, clean) && got.ext === "jpg", JSON.stringify(got).slice(0, 200));
+    assert(same1253(Deno.readFileSync(`${dir}outbox-images/${sha256HexBytes(photo)}.jpg`), photo), "the kept file is as approved");
+    const plain = await CIMG7.frozenImage(dir, keep(clean), "jpg");
+    assert(!("error" in plain) && same1253(plain.bytes, clean), "nothing hidden: the very bytes");
+    const broken = await CIMG7.frozenImage(dir, keep(b3([0xff, 0xd8, 0xff, 0xe0], [0, 99])), "jpg");
+    assert("error" in broken && broken.error.startsWith("the image's hidden parts could not be taken off, so it is not sent ("), JSON.stringify(broken));
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("3B (media plan W3): image-info parses into the inspect family, maps from its tool, is judged by name, runs the walled child on a staged copy and says what the picture is and hides, never decoding it", async () => {
+  const IN = await import("./prompit_inspect.ts");
+  const II = await import("./prompit_imageinfo.ts");
+  const forms = await import("./prompit_actions.ts");
+  assertEquals(IN.IMAGE_INFO_MAX_BYTES, II.IMAGE_INFO_MAX_BYTES, "the parent's copy of the cap");
+  assert(forms.IMAGE_INFO_FORM.startsWith("```image-info:img/photo.jpg"));
+  const pa = parseActions("```image-info:img/a photo.jpg\n```\n\n```image-info:\n```");
+  assertEquals([pa.inspects, pa.badInspects], [[{ verb: "image", rel: "img/a photo.jpg", body: "" }], ["image-info: (no path on the fence line)"]]);
+  assertEquals(parseActions("```image:out.png\na cat\n```").inspects, [], "image: is not image-info:");
+  assertEquals((toolCallToFence("image_info", JSON.stringify({ path: "a.webp" })) as { text: string }).text, "```image-info:a.webp\n```");
+  assert("error" in toolCallToFence("image_info", JSON.stringify({})) && "error" in toolCallToFence("image_info", JSON.stringify({ path: "a`b.png" })));
+  const j = (rel: string, body = "") => IN.judgeInspect({ verb: "image", rel, body });
+  assertEquals([j("a.PNG"), j("b.jpeg"), j("c.jpg"), j("d.gif"), j("e.webp")], [
+    { verb: "image", src: "a.PNG", kind: "png" }, { verb: "image", src: "b.jpeg", kind: "jpg" }, { verb: "image", src: "c.jpg", kind: "jpg" }, { verb: "image", src: "d.gif", kind: "gif" }, { verb: "image", src: "e.webp", kind: "webp" }]);
+  const err = (x: ReturnType<typeof j>) => "error" in x ? x.error : "";
+  assertEquals([err(j("a.svg")), err(j("a.bmp")), err(j("a.png", "size: 1"))], ["a.svg is not a .png, .jpg, .jpeg, .gif or .webp", "a.bmp is not a .png, .jpg, .jpeg, .gif or .webp", '"size: 1" is not a line an image-info takes (it takes none)']);
+  // The job, the real child on a staged copy.
+  const root = Deno.makeTempDirSync({ prefix: "prompit_b3job_" }).replaceAll("\\", "/");
+  const project = "zzb3_" + Math.random().toString(36).slice(2, 8);
+  try {
+    const sof = jpgSegB3(0xc0, [8, 0, 16, 0, 32, 1, 1, 0x11, 0]);
+    const sos = jpgSegB3(0xda, [1, 1, 0, 0, 0x3f, 0]);
+    Deno.writeFileSync(joinPath(root, "photo.jpg"), b3([0xff, 0xd8], jpgSegB3(0xe1, b3("Exif\0\0", exifB3([[0x010f, 7]], true))), jpgSegB3(0xfe, "c"), sof, sos, [1, 2, 3], [0xff, 0xd9]));
+    Deno.writeFileSync(joinPath(root, "plain.jpg"), b3([0xff, 0xd8], sof, sos, [1, 2, 3], [0xff, 0xd9]));
+    Deno.writeFileSync(joinPath(root, "liar.png"), b3([0xff, 0xd8], sof, sos, [1, 2, 3], [0xff, 0xd9]));
+    Deno.writeFileSync(joinPath(root, "broken.gif"), b3("GIF89a", [4, 0, 2, 0, 0, 0, 0]));
+    const stage = ((_r: string, rel: string, dir: string, out: string) => {
+      const b = Deno.readFileSync(joinPath(root, rel));
+      Deno.writeFileSync(joinPath(dir, out), b);
+      return Promise.resolve({ ok: true as const, path: joinPath(dir, out), size: b.length, sha256: "0".repeat(64) });
+    }) as unknown as NonNullable<Parameters<typeof IN.inspectJob>[3]["stage"]>;
+    const counts: Record<string, number> = {};
+    const go = (rel: string, body = "") => IN.inspectForRun({ project, root, counts, deps: { readRefuse: (r) => r === "fenced.png" ? "deny-read: fenced.png" : null, reader: () => Promise.resolve({} as never), stage } }, { verb: "image", rel, body });
+    const r = await go("photo.jpg");
+    assert(r.ok && r.note === "[image-info photo.jpg: a JPEG, 32x16 pixels, 83 bytes. It holds hidden parts: Exif (camera, time), a comment; ONE OF THEM SAYS WHERE IT WAS TAKEN (GPS). PROMPIT's courier takes them off before it sends the picture; the file in the project keeps them.]", JSON.stringify(r));
+    assert(r.ok && r.audit === "photo.jpg: jpg 32x16, 2 hidden part(s), GPS, staged sha256 0000000000000000", r.ok ? r.audit : "");
+    const plain = await go("plain.jpg");
+    assert(plain.ok && plain.note === "[image-info plain.jpg: a JPEG, 32x16 pixels, 30 bytes. It holds no hidden parts (no camera, place, time or words).]", JSON.stringify(plain));
+    const liar = await go("liar.png");
+    assert(liar.ok && liar.note.startsWith("[image-info liar.png: a JPEG (its name says .png; its bytes are a JPEG), 32x16 pixels"), JSON.stringify(liar));
+    const broken = await go("broken.gif");
+    assert(!broken.ok && broken.error === "broken.gif: its parts do not walk as a picture's must (it ends before its trailer)", JSON.stringify(broken));
+    const fenced = await go("fenced.png");
+    assert(!fenced.ok && fenced.error === "deny-read: fenced.png");
+    counts.image = IN.IMAGE_INFO_PER_RUN;
+    const over = await go("plain.jpg");
+    assert(!over.ok && /at most 24 image-info blocks a run/.test(over.error));
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+    try { Deno.removeSync(IN.inspectDirFor(project), { recursive: true }); } catch { /* none */ }
+  }
+  // An answer in another shape is not taken.
+  const ok = { op: "info", named: "png", kind: "png", width: 2, height: 3, frames: 1, hidden: [], gps: false, bytes: 70 };
+  assert(IN.formatImageAnswer("a.png", ok, "png") === "[image-info a.png: a PNG, 2x3 pixels, 70 bytes. It holds no hidden parts (no camera, place, time or words).]");
+  assert(IN.formatImageAnswer("a.gif", { ...ok, named: "gif", kind: "gif", frames: 12 }, "gif")!.includes(", 12 frames,"));
+  for (const bad of [{ ...ok, named: "jpg" }, { ...ok, kind: "bmp" }, { ...ok, width: 0 }, { ...ok, hidden: "x" }, { ...ok, gps: "yes" }, { ...ok, op: "read" }, { ...ok, bytes: 0 }]) assertEquals(IN.formatImageAnswer("a.png", bad, "png"), null, JSON.stringify(bad));
+  // The note, the chat, the verb list.
+  assert(IN.inspectNote().includes("```image-info:<path>") && IN.INSPECT_FILE_RE.test("a/b.JPEG") && IN.INSPECT_FILE_RE.test("x.webp") && !IN.INSPECT_FILE_RE.test("x.svg"));
+  const src = pageSource();
+  const i = src.indexOf("function actionPhrase(");
+  const phrase = new Function(v1273LabelDeps(src, true) + src.slice(i, src.indexOf("\n}", src.indexOf("default: return null;", i)) + 2) + "; return actionPhrase;")() as (i: string, b: string) => { verb: string; target: string; meta?: string } | null;
+  assertEquals([phrase("image-info:a.png", ""), phrase("image-info:", "")], [{ verb: "looked into", target: "a.png" }, { verb: "not run (the path goes on the fence line)", target: "" }]);
+  assert(src.includes('image_info: "looking into"') && verbWords1273.includes("image-info"));
+  // Its guard is Wave 0.4's image-edit, which the courier has words for.
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(run.includes('const word = ask.verb === "image" ? "image-edit" : inspectVerbWord(ask.verb);') && run.includes('boundary(r.boundary === "image-info" ? "image-edit" : r.boundary,'));
+  assert(Deno.readTextFileSync(new URL("./courier/courier.ts", import.meta.url)).includes('"image-edit": "The model asked to edit or inspect a picture it is not allowed to read."'));
 });
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
@@ -87405,6 +87634,7 @@ const SIX_VERB_BLOCKS: Record<string, string[]> = {
   "data-query": ["```data-query:data/a sales.csv\ngroup: region\n```"], "archive-info": ["```archive-info:files/a pack.zip\nread: docs/a.txt\n```"],   // Re-aimed (the media plan's Wave 3, 3E): their cases
   "render-svg": ["```render-svg:img/a chart.png\nsrc: img/a.svg\n```"],   // Re-aimed (the media plan's Wave 3, 3D): its case
   "doc-read": ["```doc-read:docs/a report.docx\nfrom: 24000\n```"],   // Re-aimed (the media plan's Wave 3, 3A): its case
+  "image-info": ["```image-info:img/a photo.jpg\n```"],   // Re-aimed (the media plan's Wave 3, 3B): its case
   run: ["```run this\nnode t.js\n```", "```runner\nnode t.js\n```"], read: ["```read these\na.js\nb.js:1-20\n```", "```readme\na.md\n```"],
   outline: ["```outline please\nc.js\n```"], view: ["```view it\np.png\n```", "```viewer\np.png\n```"],
   tool: ["```tool call\nfmt\n--all\n```", "```toolbox\nfmt\n```"], list: ["```list all of it\nsrc\n```", "```listing\n```"],

@@ -2934,6 +2934,35 @@ part that is not UTF-8 or that declares entities of its own, and no relationship
 outside the file. Its zip and XML reading is the courier's own Word and PowerPoint reader's, copy
 for copy. The audit log records each (`inspect`) or why there is none (`inspect-refused`).
 
+### What a picture is and what it hides (next version)
+
+A Pump or Prop run can ask what a `.png`, `.jpg`, `.gif` or `.webp` in the project is, with
+nothing to tick: the task's opening mentions it beside the data files, only when the project holds
+such a file. It is one of that family: one of the four a step, at most 24 a run; a model that
+takes native tool calls gets the same as `image_info`.
+
+````
+```image-info:photos/shop.jpg
+```
+````
+
+The answer says what the picture really is (and when its name says another kind), its size in
+pixels, its frames, its size in bytes, and each hidden part it carries: Exif (camera, time), XMP,
+IPTC, text, a comment, a second picture inside it, bytes after its end; and, in capitals, when one
+of them says where it was taken (GPS). No pixel is decoded: a small program of PROMPIT's own
+(`prompit_imageinfo.ts`, signed with the release) walks the copy's parts by their own lengths,
+under the same walls as the other three (the job's folder only, 512 MB, 60 seconds, 32 MB at
+most), and refuses a picture whose parts do not walk as its kind's must.
+
+**Pictures sent lose their hidden parts** (next version). Before the courier sends a picture
+(an image a request names, or a GIF PROMPIT recorded), it takes those hidden parts off, part by
+part, with the same walk: nothing is drawn again, so not one pixel changes. A JPEG keeps how it is
+turned (a phone's photo stands the right way) and nothing else of its Exif; a PNG keeps the chunks
+that say how to draw it; a WebP keeps its picture and colour profile; a GIF its frames and loop. A
+picture whose parts do not walk is not sent, and its request says why. The file in the project and
+the one PROMPIT kept for the approval are unchanged. A courier whose code is older than this sends
+pictures as they are: press **update code** under DEPLOY, Courier.
+
 ### Drawing an SVG as a picture or a PDF (next version)
 
 Where the render works, a Pump or Prop run can draw an `.svg` of the project as a `.png` (to

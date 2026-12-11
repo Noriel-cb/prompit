@@ -2937,12 +2937,13 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         // walled child (prompit_inspect.ts).
         ...(inspectOffered ? {
           inspect: async (ask: InspectRequest) => {
-            const word = inspectVerbWord(ask.verb);
+            // A picture's guard is Wave 0.4's "image-edit" (the courier's words for it), the others their own fence word.
+            const word = ask.verb === "image" ? "image-edit" : inspectVerbWord(ask.verb);
             const r = await inspectForRun({
               project, root, counts: inspectCounts,
               deps: { readRefuse: guards.pictureReadRefusal(word), reader: () => looks.readerOpts(true), signal: controller.signal },
             }, ask);
-            if (!r.ok && r.boundary) boundary(r.boundary, `${r.src}: ${r.error}`);
+            if (!r.ok && r.boundary) boundary(r.boundary === "image-info" ? "image-edit" : r.boundary, `${r.src}: ${r.error}`);
             return r;
           },
         } : {}),
