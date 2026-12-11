@@ -152,7 +152,10 @@ export function renderBrowserPath(): string | null {
  *  from the probes, the marker, the viewport, the outputs. Never
  *  --single-process. Chrome's own sandbox is switched off ONLY under the Low
  *  token, where it cannot start and the OS wall stands in. */
-export function renderArgs(o: { profile: string; shot: string; port: number; nonce: string; url: string; w: number; h: number; low: boolean; budget?: number; encode?: boolean }): string[] {
+export function renderArgs(o: { profile: string; shot: string; port: number; nonce: string; url: string; w: number; h: number; low: boolean; budget?: number; encode?: boolean; print?: string }): string[] {
+  // The media plan's Wave 2 (html-to-pdf): a PRINT run is a render whose output is the page printed to `print` (a file in
+  // the render's scratch) instead of a screenshot, with no header or footer of the browser's own; every other flag, the
+  // page clock and the report are the render's.
   // Next version ("Pump: Record a page as a video"): an ENCODE run (`encode`) loads only PROMPIT's encode page and runs in
   // real time: no --virtual-time-budget (the browser's encoder never answers under the page clock, measured by Planning),
   // no --screenshot and no --dump-dom, and no --timeout (measured, Chrome 158 headless: with it the encode page's script
@@ -181,7 +184,7 @@ export function renderArgs(o: { profile: string; shot: string; port: number; non
     `--proxy-bypass-list=<-loopback>;127.0.0.1:${o.port}`,
     `--window-size=${o.w},${o.h}`, ...(encode ? [] : [`--virtual-time-budget=${o.budget ?? RENDER_VIRTUAL_TIME_MS}`, `--timeout=${RENDER_TIMEOUT_MS - 4_000}`]),
     ...(o.low ? ["--no-sandbox", "--disable-crash-reporter", "--disable-breakpad"] : []),
-    ...(encode ? [] : [`--screenshot=${o.shot}`, "--dump-dom"]),
+    ...(encode ? [] : o.print ? [`--print-to-pdf=${o.print}`, "--no-pdf-header-footer", "--dump-dom"] : [`--screenshot=${o.shot}`, "--dump-dom"]),
     o.url,
   ];
 }
@@ -501,6 +504,8 @@ export function renderSentences(r: RenderReport, consoleText = false): string[] 
 
 export interface RenderShot {
   png: string | null; report: RenderReport | null; w: number; h: number; pngNote?: string; error?: string;
+  /** html-to-pdf: the printed PDF's job file, or null when none was printed (only on a print). */
+  pdf?: string | null;
   /** How the child ended, for the failure line and the self-test's report. */
   exit?: number; timedOut?: boolean; flooded?: boolean; ms?: number;
   /** Only when asked for (the self-test): the dump and the tail of stderr. */
@@ -578,6 +583,9 @@ export async function renderPageAt(
      *  copied to `out` (a file beside PROMPIT, never in the project) instead of the render folder. No small window and no
      *  render from disk. Every wall is the same. */
     frame?: { at: number; out: string; w: number; h: number };
+    /** The media plan's Wave 2 (html-to-pdf): the page printed to a PDF, copied to `out` (a job's file beside PROMPIT, never
+     *  in the project) instead of a screenshot. One viewport, no small window, no render from disk. Every wall is the same. */
+    print?: { out: string };
     /** Next version: the folder of the project this render is confined to (RenderLive.scope); `rel` is then the page's path
      *  inside it, the page's address and every fence are built under it, and its PNG lands in that folder. */
     scope?: string } = {},
@@ -625,16 +633,26 @@ export async function renderPageAt(
   let diskNonce: string | null = null;
   const one = async (size: { w: number; h: number }, suffix: string, asNonce: string = nonce): Promise<RenderShot> => {
     const shot = joinPath(scratch, `shot${suffix}.png`);
+    const printed = opts.print ? joinPath(scratch, `print${suffix}.pdf`) : undefined;
     const t1 = Date.now();
     const res = await spawnScoped(
-      renderArgs({ profile: joinPath(scratch, `profile${suffix}`), shot, port, nonce: asNonce, url, w: size.w, h: size.h, low: lowOk, ...(opts.frame ? { budget: opts.frame.at } : {}) }),
+      renderArgs({ profile: joinPath(scratch, `profile${suffix}`), shot, port, nonce: asNonce, url, w: size.w, h: size.h, low: lowOk, ...(opts.frame ? { budget: opts.frame.at } : {}), ...(printed ? { print: printed } : {}) }),
       scratch, null, RENDER_TIMEOUT_MS, signal, RENDER_DOM_CAP,
       { restricted: lowOk, scratch: lowOk ? (low ?? undefined) : undefined, exe: browser, processes: RENDER_JOB_PROCESSES },
     );
     const report = res.spawnError ? null : parseRenderReport(res.stdout, asNonce);
     let png: string | null = null;
     let pngNote: string | undefined;
-    const st = statSafe(shot);
+    // html-to-pdf: the printed PDF, a plain file, copied to the job's own file; nothing lands in the project here.
+    let pdf: string | null = null;
+    if (printed && opts.print) {
+      const ps = statSafe(printed);
+      if (ps && ps.isFile && !ps.isSymlink && ps.size > 0) {
+        try { Deno.copyFileSync(printed, opts.print.out); pdf = opts.print.out; }
+        catch (e) { pngNote = `the PDF could not be kept (${(e as Error).name})`; }
+      }
+    }
+    const st = printed ? null : statSafe(shot);
     if (st && st.isFile) {
       if (st.size > LOOP_VIEW_MAX_BYTES) pngNote = `the screenshot was ${Math.round(st.size / 1024)} kB, above the ${LOOP_VIEW_MAX_BYTES / 1024 / 1024} MB view cap, so it was not kept`;
       else if (opts.frame) {
@@ -655,22 +673,23 @@ export async function renderPageAt(
       : res.timedOut ? `the render timed out after ${RENDER_TIMEOUT_MS / 1000} s`
       : res.flooded ? "the browser printed more than the render can hold"
       : res.memoryCapped ? `the page used more than the render's ${Math.round(SANDBOX_JOB_MEMORY_BYTES / 1048576)} MB of memory, and the browser was stopped`
-      : (!report && !png) ? `the browser exited ${res.code} with no report and no screenshot`
+      : printed && !pdf ? (pngNote ?? `the browser exited ${res.code} and printed no PDF`)
+      : (!report && !png && !pdf) ? `the browser exited ${res.code} with no report and no screenshot`
       : undefined;
     return {
-      png, report, w: size.w, h: size.h, pngNote, error, exit: res.code, timedOut: res.timedOut, flooded: res.flooded, ms: Date.now() - t1,
+      png, ...(printed ? { pdf } : {}), report, w: size.w, h: size.h, pngNote, error, exit: res.code, timedOut: res.timedOut, flooded: res.flooded, ms: Date.now() - t1,
       ...(opts.keepDom ? { dom: res.stdout.slice(0, 200_000), stderrTail: res.stderr.slice(-3000) } : {}),
     };
   };
   try {
     const main = await one(opts.frame ? { w: opts.frame.w, h: opts.frame.h } : RENDER_VIEWPORT, "");
-    const small = (opts.small === false || opts.frame || main.error) ? undefined : await one(RENDER_SMALL, ".small");
+    const small = (opts.small === false || opts.frame || opts.print || main.error) ? undefined : await one(RENDER_SMALL, ".small");
     // AS OPENED FROM DISK (v12.4), one viewport, only when the page loaded at
     // all. Its own nonce, marked disk; the fence lists are the SAME arrays as
     // the main render's, so a fenced path the page asks for twice is one path
     // in the note the caller charges, never two.
     let disk: RenderResult["disk"];
-    if (!main.error && opts.disk !== false && !opts.frame) {
+    if (!main.error && opts.disk !== false && !opts.frame && !opts.print) {
       diskNonce = crypto.randomUUID();
       const diskLive: RenderLive = { ...live, nonce: diskNonce, disk: true, diskBlocked: [] };
       renderNonces.set(diskNonce, diskLive);

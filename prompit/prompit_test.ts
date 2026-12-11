@@ -72219,20 +72219,21 @@ Deno.test("pdf (media plan W2): a pdf block is judged before anything is read: p
   assertEquals(PDF2.judgePdfAsk(pdfAsk2("render", "s/p.jpg", { src: "a.pdf" })), { error: "s/p.jpg: a render is written as a .png" });
   // The form a refusal shows carries prompit_pdf.ts's own numbers (this module sits below that one).
   for (const want of [`pages: 1-5`, `at most ${PDF2.PDF_READ_PAGES_MAX} pages`, `up to ${PDF2.PDF_GRID_MAX} pages`, `dpi: ${PDF2.PDF_DPI_MIN} to ${PDF2.PDF_DPI_MAX} (default ${PDF2.PDF_DPI_DEFAULT})`,
-    `at most ${PDF2.PDF_INFO_PER_RUN} infos, ${PDF2.PDF_READ_PER_RUN} reads and ${PDF2.PDF_RENDER_PER_RUN} renders a run`]) assert(PVACT.PDF_FORM.includes(want), "the form holds " + want);
+    // Re-aimed (html-to-pdf): the counts sentence names the prints too.
+    `at most ${PDF2.PDF_INFO_PER_RUN} infos, ${PDF2.PDF_READ_PER_RUN} reads, ${PDF2.PDF_RENDER_PER_RUN} renders and ${PDF2.PDF_PRINT_PER_RUN} prints a run`]) assert(PVACT.PDF_FORM.includes(want), "the form holds " + want);
   assertEquals(PDF2.PDF_READ_PAGES_DEFAULT, "1-5");
   // The counts: an attempt counts; a judged-bad block shows the form and counts nothing.
-  const counts = { info: 0, read: 0, render: 0 };
+  const counts = { info: 0, read: 0, render: 0, print: 0 };   // Re-aimed (html-to-pdf): the counts hold a print too
   const done: string[] = [];
   const c: PDF2.PdfRunContext = { project: "p", root: "/r", counts, deps: { refuse: () => null, readRefuse: () => null, reader: () => Promise.reject(new Error("unused")) },
     job: (_p, _r, spec) => { done.push(spec.verb); return Promise.resolve({ ok: false, src: spec.src, out: spec.out, error: "PDF.js could not open it" }); } };
   assertEquals(await PDF2.pdfForRun(c, pdfAsk2("read", "a.txt")), { ok: false, src: "a.txt", out: null, error: "a.txt is not a .pdf", form: true });
   assertEquals(await PDF2.pdfForRun(c, pdfAsk2("render", "x.png", { src: "a.pdf", dpi: "9" })), { ok: false, src: "a.pdf", out: "x.png", error: "dpi: 9 is not a resolution from 72 to 200", form: true });
-  assertEquals(counts, { info: 0, read: 0, render: 0 }, "nothing counted for a bad block");
+  assertEquals(counts, { info: 0, read: 0, render: 0, print: 0 }, "nothing counted for a bad block");   // Re-aimed (html-to-pdf): and a print
   for (let i = 0; i < 25; i++) await PDF2.pdfForRun(c, pdfAsk2("info", `d${i}.pdf`));
   for (let i = 0; i < 25; i++) await PDF2.pdfForRun(c, pdfAsk2("read", `d${i}.pdf`));
   for (let i = 0; i < 13; i++) await PDF2.pdfForRun(c, pdfAsk2("render", `p${i}.png`, { src: "a.pdf" }));
-  assertEquals([counts, done.length], [{ info: 24, read: 24, render: 12 }, 60], "failed attempts count; the 25th info, the 25th read and the 13th render are not done");
+  assertEquals([counts, done.length], [{ info: 24, read: 24, render: 12, print: 0 }, 60], "failed attempts count; the 25th info, the 25th read and the 13th render are not done");
   assertEquals(await PDF2.pdfForRun(c, pdfAsk2("render", "z.png", { src: "a.pdf" })), { ok: false, src: "a.pdf", out: "z.png", error: "this run already asked pdf-render 12 times, the most one run asks" });
 });
 
@@ -72271,7 +72272,7 @@ Deno.test("pdf (media plan W2): pdf-info, pdf-read and pdf-render blocks are rea
   assertEquals(tools.length, 2, "off: nothing added");
   PVACT.withPdfTools(tools, true);
   PVACT.withPdfTools(tools, true);
-  assertEquals(tools.map((t) => (t as { function: { name: string } }).function.name), ["write_file", "pdf_info", "pdf_read", "pdf_render", "task_complete"]);
+  assertEquals(tools.map((t) => (t as { function: { name: string } }).function.name), ["write_file", "pdf_info", "pdf_read", "pdf_render", "html_to_pdf", "task_complete"]);   // Re-aimed (html-to-pdf): its tool beside the other three
   PVACT.withPdfTools(undefined, true);
   for (const w of ["pdf-info", "pdf-read", "pdf-render"]) assert(PVACT.FENCE_VERB_WORDS.includes(w), w);
   // While a call streams, the chat says what it does in its own words.
@@ -72310,7 +72311,7 @@ Deno.test("pdf (media plan W2): the PDF page's result is taken only in its own s
   assertEquals(PDF2.parsePdfResult(pdfRes2({ ok: false, error: "the PDF is password-protected" }), "read"), { error: "the PDF is password-protected" });
   assertEquals(PDF2.parsePdfResult(pdfRes2({ ok: false }), "read"), { error: "the PDF could not be read" });
   // Every other shape is refused.
-  const bad = (b: Uint8Array, op: PDF2.PdfSpec["verb"]) => { const r = PDF2.parsePdfResult(b, op); return "error" in r ? r.error : "TAKEN"; };
+  const bad = (b: Uint8Array, op: Exclude<PDF2.PdfSpec["verb"], "print">) => { const r = PDF2.parsePdfResult(b, op); return "error" in r ? r.error : "TAKEN"; };
   const W = "the PDF page's result ";
   for (const [b, op, why] of [
     [new Uint8Array([80, 82, 86]), "info", "is not one PROMPIT's PDF page writes"],
@@ -72518,8 +72519,9 @@ Deno.test("pdf (media plan W2): the PDFS note is short, sits right after PAGE RE
   assertEquals(run.split("--- PDFS ---").length - 1, 1);
   assert(!/pdf-info|pdf-read|PDFS/.test(Deno.readTextFileSync(new URL("./prompit_protocol.ts", import.meta.url))), "the protocol prompt knows nothing of it");
   const wire = run.slice(run.indexOf("        ...(pdfOffered ? {\n          pdf: async (ask: PdfRequest) => {"), run.indexOf("        // PAGE RECORDINGS (next version), only where offered"));
-  assert(wire.length > 200 && wire.length < 1000, "VALIDITY: the pdf dep was found: " + wire.length);
-  assert(run.includes("      const pdfCounts = { info: 0, read: 0, render: 0 };") && wire.includes("project, root, counts: pdfCounts,") && wire.includes("refuse: (rel, bytes) => writeRefusal(rel, bytes),") &&
+  // Re-aimed (html-to-pdf): the dep holds the print through renderPageAt too.
+  assert(wire.length > 200 && wire.length < 1500, "VALIDITY: the pdf dep was found: " + wire.length);
+  assert(run.includes("      const pdfCounts = { info: 0, read: 0, render: 0, print: 0 };") && wire.includes("project, root, counts: pdfCounts,") && wire.includes("refuse: (rel, bytes) => writeRefusal(rel, bytes),") &&
     wire.includes('readRefuse: guards.pictureReadRefusal("pdf-read"),') && wire.includes("reader: () => looks.readerOpts(true),") && wire.includes("signal: controller.signal,") &&
     wire.includes("if (!r.ok && r.boundary) boundary(r.boundary,"), wire);
   assert(/"pdf-read": "The model asked to read, inspect or draw a PDF it is not allowed to read\."/.test(Deno.readTextFileSync(new URL("./courier/courier.ts", import.meta.url))), "the phone has words for the wall");
@@ -72918,6 +72920,115 @@ Deno.test("pdf (media plan W2): the run, the list and the approval read a projec
     const s = SUP1285.filesHowTo(kind, 50 * 1024 * 1024);
     assert(s.includes("or a .wav or .pdf up to 50 MB>") && s.length <= SUP1285.FILES_HOWTO_ROOM, `${kind}: ${s.length}`);
   }
+});
+
+/* ---- The media plan's Wave 2, part 5: html-to-pdf, a page of the project printed to a PDF by the render's browser ---- */
+Deno.test("pdf (media plan W2): an html-to-pdf block is a print: its out path on the fence line and a src: page; the tool writes the very block; it is judged by name at its edges and held to 12 a run", async () => {
+  const plan = PVACT.parseActions("```html-to-pdf:docs/report.pdf\nsrc: site/report.html\n```");
+  assertEquals([plan.pdfs, plan.badPdfs], [[pdfAsk2("print", "docs/report.pdf", { src: "site/report.html" })], []]);
+  assertEquals(PVACT.parseActions("```html-to-pdf:\nsrc: a.html\n```").badPdfs, ["html-to-pdf: (no path on the fence line)"]);
+  assertEquals([PVACT.pdfVerbWord("print"), PVACT.pdfVerbWord("render")], ["html-to-pdf", "pdf-render"]);
+  assert(PVACT.FENCE_VERB_WORDS.includes("html-to-pdf"));
+  assertEquals(PVACT.toolCallToFence("html_to_pdf", JSON.stringify({ path: "docs/r.pdf", src: "site/r.html" })), { text: "```html-to-pdf:docs/r.pdf\nsrc: site/r.html\n```" });
+  assertEquals(PVACT.toolCallToFence("html_to_pdf", JSON.stringify({ path: "docs/r.pdf" })), { error: "html_to_pdf needs path and src" });
+  const tools: unknown[] = [];
+  PVACT.withPdfTools(tools, true);
+  assert(tools.some((t) => (t as { function: { name: string } }).function.name === "html_to_pdf"), "offered with the other PDF tools");
+  const judged = PDF2.judgePdfAsk(pdfAsk2("print", "docs/r.pdf", { src: "site/r.htm" }));
+  assertEquals(judged, { verb: "print", src: "site/r.htm", out: "docs/r.pdf", pages: [], defaulted: false, dpi: 0 });
+  for (const [o, why] of [
+    [{ rel: "docs/r.png", src: "a.html" }, "docs/r.png: a print is written as a .pdf"],
+    [{ src: null }, "no src: line names the page to print"],
+    [{ src: "a.md" }, "src: a.md is not an .html page"],
+    [{ src: "a.html", page: "1" }, "html-to-pdf takes a src: line only"],
+    [{ src: "a.html", dpi: "100" }, "html-to-pdf takes a src: line only"],
+    [{ src: "a.html", stray: "paper: a4" }, '"paper: a4" is not a line a html-to-pdf block takes'],
+  ] as [Partial<PVACT.PdfRequest>, string][]) assertEquals(PDF2.judgePdfAsk(pdfAsk2("print", "docs/r.pdf", o)), { error: why }, JSON.stringify(o));
+  assertEquals(PDF2.PDF_PRINT_PER_RUN, 12);
+  assert(PVACT.PDF_FORM.includes("```html-to-pdf:docs/report.pdf with a line src: site/report.html") && PVACT.PDF_FORM.includes(`and ${PDF2.PDF_PRINT_PER_RUN} prints a run`), "the form holds the print and its count");
+  const counts = { info: 0, read: 0, render: 0, print: PDF2.PDF_PRINT_PER_RUN - 1 };
+  const done: string[] = [];
+  const c: PDF2.PdfRunContext = { project: "p", root: "/r", counts, deps: { refuse: () => null, readRefuse: () => null, reader: () => Promise.reject(new Error("unused")) },
+    job: (_p, _r, spec) => { done.push(spec.verb); return Promise.resolve({ ok: false, src: spec.src, out: spec.out, error: "x" }); } };
+  await PDF2.pdfForRun(c, pdfAsk2("print", "a.pdf", { src: "a.html" }));
+  assertEquals(await PDF2.pdfForRun(c, pdfAsk2("print", "a.pdf", { src: "a.html" })), { ok: false, src: "a.html", out: "a.pdf", error: "this run already asked html-to-pdf 12 times, the most one run asks" });
+  assertEquals([done, counts.print], [["print"], 12], "an attempt counts, the 13th is refused");
+  // The chat names it in its own words while it streams and on the card, and never takes its path for a file's name.
+  const chat = Deno.readTextFileSync(new URL("./prompit_ui_chat.js", import.meta.url));
+  const liveVerbs = chat.slice(chat.indexOf("const LIVE_TOOL_VERBS = {"), chat.indexOf("\n};\n", chat.indexOf("const LIVE_TOOL_VERBS = {")));
+  assert(liveVerbs.includes('html_to_pdf: "printing"'), "streaming words");
+  assert(chat.includes('"pdf-render", "html-to-pdf", "speech",') && chat.includes("|pdf-render:|html-to-pdf:|speech:)/.test(s);") && chat.includes('if ((m = /^(?:pdf-(info|read|render)|(html-to-pdf)):([^`\\n]*)$/.exec(s))) {') && chat.includes('if (m[2]) return { verb: "printed the page to a PDF", target: h };'), "the card's words");
+});
+
+Deno.test("pdf (media plan W2): a print run is a render whose output is the PDF: --print-to-pdf with no header or footer in place of --screenshot, every other flag the render's; one viewport, no small window, no render from disk", () => {
+  const base = { profile: "/s/p", shot: "/s/shot.png", port: 4100, nonce: "0123456789abcdef0123", url: "http://127.0.0.1:4100/preview/p/a.html", w: 1280, h: 800, low: false };
+  const render = renderArgs(base);
+  const print = renderArgs({ ...base, print: "/s/print.pdf" });
+  assert(render.includes("--screenshot=/s/shot.png") && !print.some((a) => a.startsWith("--screenshot")), "no screenshot in a print");
+  assertEquals(print.filter((a) => !render.includes(a)), ["--print-to-pdf=/s/print.pdf", "--no-pdf-header-footer"]);
+  assertEquals(render.filter((a) => !print.includes(a)), ["--screenshot=/s/shot.png"]);
+  assert(print.includes("--dump-dom") && print.some((a) => a.startsWith("--virtual-time-budget=")) && print.includes("--proxy-server=http://127.0.0.1:1") && print[print.length - 1] === base.url, "the page clock, the report and the walls are the render's");
+  const src = Deno.readTextFileSync(new URL("./prompit_preview.ts", import.meta.url));
+  assert(src.includes("const small = (opts.small === false || opts.frame || opts.print || main.error) ? undefined") && src.includes("if (!main.error && opts.disk !== false && !opts.frame && !opts.print) {"), "one viewport only");
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(run.includes("const p = await renderPageAt(project, root, enforce, page, controller.signal, boundary, { print: { out }, small: false, disk: false });"), "the run prints through renderPageAt with its rules and boundary");
+});
+
+Deno.test("pdf (media plan W2): html-to-pdf asks the write refusal before and with the size, keeps the PDF only in the job's folder, places it as a PDF through the sandboxed writer (which checks it whole), says how to fix a link, and leaves no job folder", async () => {
+  const project = "pdf4print" + crypto.randomUUID().slice(0, 6);
+  const spec = { verb: "print" as const, src: "site/r.html", out: "docs/r.pdf", pages: [], defaulted: false, dpi: 0 };
+  const PDFB = te7.encode("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n");
+  const placed: { rel: string; src: string; max: number; kind: string }[] = [];
+  const refusals: [string, number][] = [];
+  let printedAt = "";
+  const deps = (o: Partial<PDF2.PdfDeps> = {}): PDF2.PdfDeps => ({
+    refuse: (rel, n) => { refusals.push([rel, n]); return null; }, readRefuse: () => { throw new Error("a print reads through the render"); }, reader: () => Promise.reject(new Error("unused")),
+    print: (_page, out) => { printedAt = out; Deno.writeFileSync(out, PDFB); return Promise.resolve({ ok: true as const }); },
+    place: (_root, rel, src, max, _signal, kind) => { placed.push({ rel, src, max, kind: String(kind) }); return Promise.resolve({ rel, ok: true, bytes: Deno.statSync(src).size }); },
+    ...o,
+  });
+  try {
+    const ok = await PDF2.pdfJob(project, "/root", spec, deps());
+    assertEquals(ok, { ok: true, verb: "print", src: "site/r.html", out: "docs/r.pdf", note: `[html-to-pdf docs/r.pdf: site/r.html printed, ${PDFB.length} bytes. View a page of it with pdf-render.]`, bytes: PDFB.length, audit: `docs/r.pdf: printed from site/r.html, ${PDFB.length} bytes` });
+    assertEquals(refusals, [["docs/r.pdf", 0], ["docs/r.pdf", PDFB.length]], "before, and with its size");
+    assertEquals(placed.map((p) => [p.rel, p.max, p.kind]), [["docs/r.pdf", PDF_MAX_FILE_BYTES1, "pdf"]]);
+    assert(printedAt.startsWith(PDF2.pdfDirFor(project)) && placed[0].src === printedAt, "printed into the job's folder, placed from there");
+    assert(!existsSync2(printedAt.replace(/[\\/]out\.pdf$/, "")), "the job's folder is gone");
+    const fail = async (o: Partial<PDF2.PdfDeps>) => { const r = await PDF2.pdfJob(project, "/root", spec, deps(o)); return r.ok ? "OK" : r.error + (r.boundary ? ` [${r.boundary}]` : ""); };
+    assertEquals(await fail({ print: undefined }), "PROMPIT prints no pages to PDF in this run");
+    refusals.length = 0;
+    assertEquals(await fail({ refuse: (rel, n) => { refusals.push([rel, n]); return "deny-write: docs/**"; } }), "deny-write: docs/**");
+    assertEquals(refusals, [["docs/r.pdf", 0]], "refused before anything is printed");
+    assertEquals(await fail({ print: () => Promise.resolve({ ok: false as const, error: "the render timed out after 60 s" }) }), "site/r.html could not be printed: the render timed out after 60 s");
+    assertEquals(await fail({ print: () => Promise.resolve({ ok: true as const }) }), "site/r.html could not be printed: the browser made no PDF");
+    assertEquals(await fail({ print: (_p, out) => { Deno.writeFileSync(out, new Uint8Array(0)); return Promise.resolve({ ok: true as const }); } }), "site/r.html could not be printed: the browser made no PDF");
+    assertEquals(await fail({ print: (_p, out) => { Deno.writeFileSync(out, PDFB); Deno.truncateSync(out, PDF_MAX_FILE_BYTES1 + 1); return Promise.resolve({ ok: true as const }); } }), "the PDF printed from site/r.html is 25.0 MB; a PDF may be 25 MB at most");
+    assertEquals(await fail({ refuse: (_rel, n) => n > 0 ? "max-file-bytes: 10" : null }), "max-file-bytes: 10");
+    assertEquals(await fail({ place: (rel) => Promise.resolve({ rel, ok: false, error: "it holds what a PDF may not when PROMPIT places it: /URI" }) }), "it holds what a PDF may not when PROMPIT places it: /URI (the page links to an address: write web addresses as text, not links)");
+    assertEquals(await fail({ place: (rel) => Promise.resolve({ rel, ok: false, error: "path resolves outside the project root (symlink?)", boundary: true }) }), "path resolves outside the project root (symlink?) [write]");
+    assert(![...Deno.readDirSync(PDF2.pdfDirFor(project))].length, "no job folder is left by any of them");
+  } finally { try { Deno.removeSync(loopDirFor(project), { recursive: true }); } catch { /* none */ } }
+});
+
+Deno.test("pdf (media plan W2): the loop does an html-to-pdf block through deps.pdf as one PDF verb, counts its PDF as a file written, and names it by its own word when refused", async () => {
+  const seen: string[] = [];
+  const asked: PVACT.PdfRequest[] = [];
+  const replies = ["```html-to-pdf:docs/r.pdf\nsrc: site/r.html\n```", "```html-to-pdf:docs/x.pdf\nsrc: site/x.html\n```", "[TASK_COMPLETE]"];
+  const { deps, rec } = harness((n, msgs) => { seen.push(msgs.map((m) => String(m.content)).join("\n")); return replies[Math.min(n, replies.length - 1)]; }, {
+    maxItersPerCycle: 3,
+    pdf: (ask) => {
+      asked.push(ask);
+      if (ask.rel === "docs/r.pdf") return Promise.resolve({ ok: true as const, verb: "print" as const, src: "site/r.html", out: "docs/r.pdf", note: "[html-to-pdf docs/r.pdf: site/r.html printed, 900 bytes. View a page of it with pdf-render.]", bytes: 900, audit: "docs/r.pdf: printed from site/r.html, 900 bytes" });
+      return Promise.resolve({ ok: false as const, src: "site/x.html", out: "docs/x.pdf", error: "deny-read: site/x.html" });
+    },
+  });
+  await runLoopCore(deps);
+  assertEquals(asked.map((a) => `${a.verb}:${a.rel}:${a.src}`), ["print:docs/r.pdf:site/r.html", "print:docs/x.pdf:site/x.html"]);
+  const s2 = seen[1] ?? "";
+  assert(s2.includes("[html-to-pdf docs/r.pdf: site/r.html printed, 900 bytes.") && s2.includes("wrote 1 file(s)"), s2.slice(-1500));
+  const s3 = seen[2] ?? "";
+  assert(s3.includes("[html-to-pdf NOT done: docs/x.pdf: deny-read: site/x.html]"), s3.slice(-900));
+  assert(rec.audit.includes("pdf: print: docs/r.pdf: printed from site/r.html, 900 bytes") && rec.audit.some((a) => a.startsWith("pdf-refused: html-to-pdf: docs/x.pdf")), rec.audit.join(" | "));
 });
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
@@ -85658,6 +85769,7 @@ const SIX_VERB_BLOCKS: Record<string, string[]> = {
   record: ["```record:clips/a chart.webm 1280x720 5s\npage: charts/a.html\nfps: 12\n```"],
   "pdf-info": ["```pdf-info:docs/a report.pdf\n```"], "pdf-read": ["```pdf-read:docs/a report.pdf\npages: 1-3\n```"],
   "pdf-render": ["```pdf-render:shots/page one.png\nsrc: docs/a.pdf\ngrid: 1-4\n```"],
+  "html-to-pdf": ["```html-to-pdf:docs/a report.pdf\nsrc: site/a.html\n```"],   // Re-aimed (html-to-pdf): its case
   run: ["```run this\nnode t.js\n```", "```runner\nnode t.js\n```"], read: ["```read these\na.js\nb.js:1-20\n```", "```readme\na.md\n```"],
   outline: ["```outline please\nc.js\n```"], view: ["```view it\np.png\n```", "```viewer\np.png\n```"],
   tool: ["```tool call\nfmt\n--all\n```", "```toolbox\nfmt\n```"], list: ["```list all of it\nsrc\n```", "```listing\n```"],

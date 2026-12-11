@@ -2295,7 +2295,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // Next version: what this run recorded as pages (RECORD_VIDEOS_PER_RUN and RECORD_PICTURES_PER_RUN a run).
       const recordCounts = { videos: 0, pictures: 0 };
       // The media plan's Wave 2: what this run asked of PDFs (PDF_INFO_PER_RUN, PDF_READ_PER_RUN, PDF_RENDER_PER_RUN).
-      const pdfCounts = { info: 0, read: 0, render: 0 };
+      const pdfCounts = { info: 0, read: 0, render: 0, print: 0 };
       // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
       // step, at most GIF_PER_RUN a run, only where this run's render works (prompit_gif.ts recordForRequest).
       const recordGifFor = (rel: string, content: string, page: string, step?: string): Promise<GifImage | { error: string }> =>
@@ -2821,6 +2821,12 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
                 readRefuse: guards.pictureReadRefusal("pdf-read"),
                 reader: () => looks.readerOpts(true),
                 signal: controller.signal,
+                // html-to-pdf: the page printed by the render's browser, under the render's walls and boundary (as a recording's
+                // frames are rendered).
+                print: async (page, out) => {
+                  const p = await renderPageAt(project, root, enforce, page, controller.signal, boundary, { print: { out }, small: false, disk: false });
+                  return p.ok && p.main?.pdf ? { ok: true } : { ok: false, error: p.error ?? p.main?.error ?? "the browser printed no PDF" };
+                },
               },
             }, ask);
             if (!r.ok && r.boundary) boundary(r.boundary, `${r.boundary === "write" ? r.out : r.src}: ${r.error}`);

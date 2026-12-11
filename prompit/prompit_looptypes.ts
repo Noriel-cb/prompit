@@ -366,7 +366,7 @@ export interface LoopDeps {
   /** The media plan's Wave 2: one pdf-info, pdf-read or pdf-render block (prompit_pdf.ts pdfForRun), wherever the render's
    *  self-test passed. Absent: a pdf block is refused. A read's or an info's `note` is the PDF's words as data; a render
    *  is a picture written. */
-  pdf?: (ask: PdfRequest) => Promise<{ ok: true; verb: "info" | "read" | "render"; src: string; out: string | null; note: string; bytes?: number; audit: string } | { ok: false; src: string; out: string | null; error: string; boundary?: "pdf-read" | "write"; form?: true }>;
+  pdf?: (ask: PdfRequest) => Promise<{ ok: true; verb: PdfRequest["verb"]; src: string; out: string | null; note: string; bytes?: number; audit: string } | { ok: false; src: string; out: string | null; error: string; boundary?: "pdf-read" | "write"; form?: true }>;
   /** Next version ("Pump: Record a page as a video"): record one page as a video or a picture (prompit_pagevideo.ts
    *  recordForRun), built in wherever both self-tests passed. Absent: a record block is refused (the browser cannot
    *  render or encode). */

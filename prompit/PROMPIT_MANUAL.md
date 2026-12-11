@@ -2750,8 +2750,8 @@ and rate, sound or silent, bytes, seconds) or why there is none (`record-refused
 A model can read a `.pdf` in the project. It is built into Pump and Props, offered wherever the
 render works, with nothing to tick and nothing to download: PROMPIT carries Mozilla's PDF.js
 (6.5.438, Apache-2.0, signed with the release; its licence is under CREDITS). One PDF verb a
-step; a model that takes native tool calls gets the same as `pdf_info`, `pdf_read` and
-`pdf_render`.
+step; a model that takes native tool calls gets the same as `pdf_info`, `pdf_read`,
+`pdf_render` and `html_to_pdf`.
 
 ````
 ```pdf-info:docs/report.pdf
@@ -2765,6 +2765,10 @@ pages: 1-5
 src: docs/report.pdf
 page: 1
 ```
+
+```html-to-pdf:docs/report.pdf
+src: site/report.html
+```
 ````
 
 - **`pdf-info`** gives the page count, the page sizes (the first 50), the title, author,
@@ -2777,8 +2781,15 @@ page: 1
   (`grid: 1-6`) as a `.png` in the project, at `dpi:` 72 to 200 (110 when left out), 4096
   pixels a side at most. It is a picture written, through the run's write rules and the
   sandboxed writer as a recorded picture is; the model then views it.
+- **`html-to-pdf`** prints a page of the project (`src:`, an `.html` file) to a `.pdf`, as the
+  render's browser draws it, with no header or footer of the browser's own; the page sets its
+  paper and margins with CSS (`@page`). It is a render in every way: the page and every file it
+  asks for are judged by the run's read rules, a canary trips, and nothing leaves the machine.
+  The PDF, 25 MB at most, is written through the run's write rules by the sandboxed writer,
+  which checks it whole first: a page that links to an address is refused (write web addresses
+  as text), as is anything else a PDF may not hold when PROMPIT places one.
 
-At most 24 infos, 24 reads and 12 renders a run. A block that is wrong in any way is answered
+At most 24 infos, 24 reads, 12 renders and 12 prints a run. A block that is wrong in any way is answered
 with the full form.
 
 **How it is read.** The PDF is judged by the run's read rules first (a fenced PDF is a read
