@@ -11,7 +11,7 @@ import { type SamplingPrefs } from "./prompit_state.ts";
 import { llama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, engineAskUrl } from "./prompit_engine.ts";
 import { truncateForContext, PAGECHECK_MAX_FILES_PER_STEP, pageParseObservations, pageSmokeObservation } from "./prompit_pages.ts";
 import { type DoneOutcome, unrunTestsWhy, UNRUN_TESTS_FIX } from "./prompit_rules.ts";
-import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, type HunkPatchResult, PATCH_MAX_HUNKS, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent,usedForeignToolSyntax, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM, PDF_FORM, pdfVerbWord } from "./prompit_actions.ts";
+import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, type HunkPatchResult, PATCH_MAX_HUNKS, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent,usedForeignToolSyntax, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM, PDF_FORM, DATA_FORM, ARCHIVE_FORM, pdfVerbWord } from "./prompit_actions.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
 import { leadingSlashNote, canonicalRel, binaryReadReason } from "./prompit_paths.ts";
@@ -737,7 +737,7 @@ const CODE_FILE_RE = /\.(js|mjs|ts|mts)$/i;
 const CODECHECK_MAX_FILES_PER_STEP = 3;
 
 // The media plan's Wave 3 (T3): `find`; and the record:/PDF openers, which a block right after a read was cut as before.
-const ACTION_FENCE_RE = /^(file|patch|continue|image|video|speech|record|pdf-info|pdf-read|pdf-render|html-to-pdf|edit-pdf):|^(read|search|find|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|speak|meaning)/i;
+const ACTION_FENCE_RE = /^(file|patch|continue|image|video|speech|record|pdf-info|pdf-read|pdf-render|html-to-pdf|edit-pdf|data-query|archive-info):|^(read|search|find|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|speak|meaning)/i;
 /** ACTION_FENCE_RE, or a ```<language>:<path> block (v12.73), which parseActions reads as a file block too. */
 const isActionFence = (info: string): boolean => ACTION_FENCE_RE.test(info) || labelledFileInfo(info) !== null;
 /** A fence line that may open a block whose path is on the NEXT line (v12.101): ```file, ```file:, ```write_file, or a
@@ -3089,6 +3089,31 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           } else {
             deps.audit("pdf-refused", `${pdfVerbWord(ask.verb)}: ${r.out ?? r.src}: ${r.error}`);
             say("pdfs", 0, "refused", `[${pdfVerbWord(ask.verb)} NOT done: ${r.out ?? r.src}: ${redactSecrets(r.error)}${r.form ? `. The form: ${PDF_FORM}` : ""}]`);
+          }
+        }
+      }
+
+      // DATA AND ARCHIVES (the media plan's Wave 3, 3E): ONE data-query or archive-info a step, answered by PROMPIT's own
+      // walled child on a copy the reader staged (deps.inspect: judged, held to the run's counts, read under this run's read
+      // rules). What comes back is the file's contents: shown as data.
+      for (const [bi, b] of plan.badInspects.entries()) say("badInspects", bi, "refused", `[${b.split(":")[0]} REFUSED: ${b}. The form: ${b.startsWith("data-query") ? DATA_FORM : ARCHIVE_FORM}.]`);
+      if (plan.inspects.length) {
+        const ask = plan.inspects[0];
+        const word = ask.verb === "data" ? "data-query" : "archive-info";
+        if (!deps.inspect) {
+          obs.push(`[${word} REFUSED: PROMPIT answers no data-query or archive-info in this run.]`);
+          acts.rest("inspects", 0, "refused", obs[obs.length - 1]);
+        } else {
+          if (plan.inspects.length > 1) { obs.push(`[data-query/archive-info: one per step; not done this step: ${plan.inspects.slice(1).map((x) => `${x.verb === "data" ? "data-query" : "archive-info"}:${x.rel}`).join(", ")}.]`); acts.rest("inspects", 1, "not run", obs[obs.length - 1]); }
+          let r: Awaited<ReturnType<NonNullable<LoopDeps["inspect"]>>>;
+          try { r = await deps.inspect(ask); } catch (e) { r = { ok: false, verb: ask.verb, src: ask.rel, error: (e as Error).message }; }
+          if (r.ok) {
+            acts.done("inspects", 0);
+            deps.audit("inspect", `${word}: ${r.audit}`);
+            obs.push(truncateForContext(r.note, Math.min(deps.obsBudget ? deps.obsBudget() : OBS_TRUNCATE, 26_000)));
+          } else {
+            deps.audit("inspect-refused", `${word}: ${r.src}: ${r.error}`);
+            say("inspects", 0, "refused", `[${word} NOT done: ${r.src}: ${redactSecrets(r.error)}${r.form ? `. The form: ${ask.verb === "data" ? DATA_FORM : ARCHIVE_FORM}` : ""}]`);
           }
         }
       }

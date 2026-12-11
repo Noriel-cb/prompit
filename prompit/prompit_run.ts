@@ -22,8 +22,9 @@ import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, p
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
-import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withPdfTools, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type PdfRequest } from "./prompit_actions.ts";
+import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withPdfTools, withInspectTools, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type PdfRequest, type InspectRequest } from "./prompit_actions.ts";
 import { pdfForRun, pdfNote } from "./prompit_pdf.ts";
+import { inspectForRun, inspectNote, INSPECT_FILE_RE } from "./prompit_inspect.ts";
 import { encoderSelfTest, encoderStartLine, recordForRun, recordNote } from "./prompit_pagevideo.ts";
 // Next version ("Pep: Patch, move, copy and delete"): on a line of its own, so an import added beside the one above does not meet it.
 import { applyHunkPatch, PATCH_MAX_HUNKS, keepLineEndings, actDiff, type ActDiff, type PlanAtKind, type ActReason, ACT_REASONS } from "./prompit_actions.ts";
@@ -1827,6 +1828,12 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // PDFS (the media plan's Wave 2): offered to every Pump and Prop run where the render's self-test passed, as render is.
       const pdfOffered = mode === "loop" && renderState.ok;
       withPdfTools(offeredTools, pdfOffered);
+      // DATA AND ARCHIVES (the media plan's Wave 3, 3E): answered in every Pump and Prop run (a walled Deno child, no browser).
+      // The opening's note only where the project held a data file or an archive when the run began, decided once so the
+      // opening stays the same every cycle; the verbs work either way.
+      const inspectOffered = mode === "loop";
+      withInspectTools(offeredTools, inspectOffered);
+      const inspectNoted = inspectOffered && !!root && listDirShallow(root, 200).some((f) => INSPECT_FILE_RE.test(f));
       // The library shelf (v11.81), checked once per run so the fact sheet
       // stays byte-stable for the prompt cache. Said only when there is one.
       const shelfNames = await refreshShelf();
@@ -2305,6 +2312,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       const recordCounts = { videos: 0, pictures: 0 };
       // The media plan's Wave 2: what this run asked of PDFs (PDF_INFO_PER_RUN, PDF_READ_PER_RUN, PDF_RENDER_PER_RUN).
       const pdfCounts = { info: 0, read: 0, render: 0, print: 0 };
+      /** The media plan's Wave 3 (3E): this run's data-query and archive-info blocks so far. */
+      const inspectCounts: Record<string, number> = {};
       // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
       // step, at most GIF_PER_RUN a run, only where this run's render works (prompit_gif.ts recordForRequest).
       const recordGifFor = (rel: string, content: string, page: string, step?: string): Promise<GifImage | { error: string }> =>
@@ -2490,6 +2499,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             ...(recordOffered ? [`--- PAGE RECORDINGS ---`, recordNote(!!vidProfile, !!imgProfile, encoderState?.ok ? encoderState.mp4 ?? null : null), ``] : []),
             // The media plan's Wave 2: only where the pdf verbs are offered.
             ...(pdfOffered ? [`--- PDFS ---`, pdfNote(), ``] : []),
+            // The media plan's Wave 3 (3E): only where the project held a data file or an archive when the run began.
+            ...(inspectNoted ? [`--- DATA FILES AND ARCHIVES ---`, inspectNote(), ``] : []),
             // AUD: likewise, only where models may transcribe.
             ...(audioSetup ? [`--- AUDIO (transcribed by PROMPIT and written into the project through the same refusals as a write) ---`,
               "Transcribe ONE audio file per step: ```transcribe / <path of a .wav, .mp3 or .flac in the project> ```. PROMPIT's audio model writes the transcript beside it as <name>.transcript.txt and shows it to you; " +
@@ -2913,6 +2924,20 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
             });
             if (!r.ok && r.boundary) boundary("speak", `${r.rel}: ${r.error}`);
+            return r;
+          },
+        } : {}),
+        // DATA AND ARCHIVES (the media plan's Wave 3, 3E), in Pump and Prop runs: judged, held to this run's counts, the file
+        // read under this run's read fences and staged by the reader with the run's own deny list, answered by PROMPIT's
+        // walled child (prompit_inspect.ts).
+        ...(inspectOffered ? {
+          inspect: async (ask: InspectRequest) => {
+            const word = ask.verb === "data" ? "data-query" : "archive-info";
+            const r = await inspectForRun({
+              project, root, counts: inspectCounts,
+              deps: { readRefuse: guards.pictureReadRefusal(word), reader: () => looks.readerOpts(true), signal: controller.signal },
+            }, ask);
+            if (!r.ok && r.boundary) boundary(r.boundary, `${r.src}: ${r.error}`);
             return r;
           },
         } : {}),

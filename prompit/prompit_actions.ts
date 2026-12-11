@@ -315,6 +315,17 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
       for (const l of lines) if (typeof l === "object") return l;
       return { text: `\`\`\`${pdfVerbWord(verb)}:${p}\n${lines.join("")}\`\`\`` };
     }
+    case "data_query":
+    case "archive_info": {
+      // The media plan's Wave 3 (3E): the very block a model types, each line one line with no backticks.
+      const p = path("path");
+      if (!p) return { error: `${name} needs path` };
+      const raw = name === "data_query" ? (a.lines === undefined ? [] : a.lines) : (a.read === undefined || a.read === null || a.read === "" ? [] : [`read: ${String(a.read)}`]);
+      if (!Array.isArray(raw) || raw.length > 12 || raw.some((x) => typeof x !== "string" || !x.trim() || x.length > 300 || /[\r\n`]/.test(x))) {
+        return { error: `${name}: ${name === "data_query" ? "lines are at most 12 one-line texts" : "read is one entry's name on one line"} without backticks` };
+      }
+      return { text: `\`\`\`${name === "data_query" ? "data-query" : "archive-info"}:${p}\n${(raw as string[]).map((x) => x.trim() + "\n").join("")}\`\`\`` };
+    }
     case "task_complete": return { text: "[TASK_COMPLETE]" };
     default: return { error: `${name}: not a PROMPIT tool` };
   }
@@ -1045,6 +1056,11 @@ export interface ActionPlan {
   pdfs: PdfRequest[];
   /** PDF blocks with no path on the fence line. */
   badPdfs: string[];
+  /** The media plan's Wave 3 (3E): data-query and archive-info blocks, as written (InspectRequest), judged where they run
+   *  (prompit_inspect.ts judgeInspect). Parsed in every mode so the count is honest; done in Pump and Prop runs. */
+  inspects: InspectRequest[];
+  /** data-query and archive-info blocks with no path on the fence line. */
+  badInspects: string[];
   /** `transcribe` (AUD): audio files to transcribe, one path per line, as `view` takes them. Parsed in every mode so the
    *  count is honest; transcribed only where the operator lets models transcribe, one per step. */
   transcribes: string[];
@@ -1114,6 +1130,10 @@ export interface RecordRequest {
 
 /** The media plan's Wave 2: a ```pdf-info:<a.pdf>, ```pdf-read:<a.pdf> (a `pages:` line) or ```pdf-render:<out.png>
  *  (`src:`, `page:` or `grid:`, `dpi:` lines) block, as written; judged by prompit_pdf.ts judgePdfAsk. */
+/** The media plan's Wave 3 (3E): a data-query (verb "data") or archive-info (verb "archive") block: the path on its fence
+ *  line and its body as written. */
+export interface InspectRequest { verb: "data" | "archive"; rel: string; body: string }
+
 export interface PdfRequest {
   /** "print" is an html-to-pdf block: a page of the project printed to a PDF by the render's browser. "edit" is an
    *  edit-pdf block: its lines that may come more than once (merge, rotate, stamp, overlay, redact) are in `edits`. */
@@ -1149,6 +1169,30 @@ export const PDF_TOOLS: unknown[] = [
   { type: "function", function: { name: "html_to_pdf", description: "Print one .html page of the project (src) to a .pdf at path, as it draws. Write web addresses as text: a link stops it. One PDF verb per step.", parameters: { type: "object", properties: { path: { type: "string" }, src: { type: "string" } }, required: ["path", "src"] } } },
   { type: "function", function: { name: "edit_pdf", description: "Write a new .pdf at path from a .pdf (src): merge (other .pdfs after it), pages (keep and order, such as 3, 1-2), rotate (such as 90 1-3), stamp (text then where, such as DRAFT top-right), overlay (a .png, where, width percent, such as img/logo.png bottom-right 20), redact (a page then boxes x,y,w,h in percent from the top left, such as 2 10,20,30,5: removed for good). Lists take one line each. One PDF verb per step.", parameters: { type: "object", properties: { path: { type: "string" }, src: { type: "string" }, merge: { type: "array", items: { type: "string" } }, pages: { type: "string" }, rotate: { type: "array", items: { type: "string" } }, stamp: { type: "array", items: { type: "string" } }, overlay: { type: "array", items: { type: "string" } }, redact: { type: "array", items: { type: "string" } } }, required: ["path", "src"] } } },
 ];
+/** The media plan's Wave 3 (3E): the full forms a refused data-query or archive-info block is answered with. Their numbers
+ *  are prompit_inspect.ts's caps (DQ_MAX_WHERE, DQ_MAX_AGGS, DQ_MAX_SHOWN_ROWS), held equal by a test. */
+export const DATA_FORM = "```data-query:data/sales.csv, then lines (all optional, none = the file's shape): where: region = North (up to " +
+  `3; = != > >= < <= ~ for contains), group: product, sum: amount (or avg, min, max; up to 4), columns: name, amount, ` +
+  `sort: amount desc, rows: 20 (up to 50), then close the fence on its own line`;
+export const ARCHIVE_FORM = "```archive-info:files/pack.zip (or .tar, .tar.gz, .tgz), then optionally read: docs/readme.txt (one entry's exact name, " +
+  "as the list shows it), then close the fence on its own line";
+
+/** The media plan's Wave 3 (3E): `data_query` and `archive_info` as native calls, offered in Pump and Prop runs. Each maps
+ *  to the very fence a model types (toolCallToFence). */
+export const INSPECT_TOOLS: unknown[] = [
+  { type: "function", function: { name: "data_query", description: "Ask one .csv, .tsv or .jsonl file of the project a question: no lines gives its columns and first rows; lines such as where: region = North, group: product, sum: amount (or avg, min, max), columns: a, b, sort: amount desc, rows: 20. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, lines: { type: "array", items: { type: "string" } } }, required: ["path"] } } },
+  { type: "function", function: { name: "archive_info", description: "List what is in one .zip, .tar, .tar.gz or .tgz of the project, or read one text entry of it (read: its exact name). Nothing is extracted. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, read: { type: "string" } }, required: ["path"] } } },
+];
+/** The run's tool list with the inspect tools added, when `on` and the list is sent at all; in place, as withPdfTools. */
+export function withInspectTools(tools: unknown[] | undefined, on: boolean): void {
+  if (!tools || !on) return;
+  for (const t of INSPECT_TOOLS) {
+    if (tools.includes(t)) continue;
+    const at = tools.findIndex((x) => (x as { function?: { name?: string } }).function?.name === "task_complete");
+    if (at < 0) tools.push(t); else tools.splice(at, 0, t);
+  }
+}
+
 /** The run's tool list with the pdf tools added, when `on` and the list is sent at all; in place, as withRecordTool. */
 export function withPdfTools(tools: unknown[] | undefined, on: boolean): void {
   if (!tools || !on) return;
@@ -1169,7 +1213,7 @@ export const RECORD_FORM = "```record:clips/chart.webm 1280x720 8s, a line page:
 
 /** Next version: the lists of an ActionPlan that hold items, each with its block lines (ActionPlan.at). */
 export type PlanAtKind = "files" | "continues" | "labelledFiles" | "patches" | "badPatches" | "searches" | "finds" | "meanings" | "runs" |
-  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "records" | "badRecords" | "pdfs" | "badPdfs" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
+  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "records" | "badRecords" | "pdfs" | "badPdfs" | "inspects" | "badInspects" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
   "skills" | "lists" | "fileOps" | "badFileOps" | "sandboxes" | "rejectedRuns";
 export type PlanAt = Record<PlanAtKind, number[]>;
 
@@ -1387,7 +1431,7 @@ export function nextLineFileAt(lines: string[], i: number): string | null {
 /** The words PROMPIT's verbs are read by (v12.73). Each verb's regex matches its word as the START of a fence's label
  *  (```runner is read as run), so none of them is ever a language label. A test reads the verb regexes in this file and
  *  fails on a word missing here. */
-export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
+export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "data-query", "archive-info", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
 /** v12.74: tags that OPEN a line outside every fence and are named after a PROMPIT verb (`<render index.html>`,
  *  `<read a.js>`): an action in a form PROMPIT does not read, so nothing ran from it. Gemma 4 26B wrote `<render
  *  index.html>` after each page of a Pump run on the Windows VM (27 October 2026) and a made-up result under it, as if
@@ -1694,7 +1738,7 @@ export function parseActions(rawText: string): ActionPlan {
   const at: PlanAt = {
     files: [...longs.fileAt], continues: [...longs.continueAt], labelledFiles: [...longs.labelledAt], patches: [], badPatches: [],
     searches: [], finds: [], meanings: [], runs: [], reads: [], checks: [], outlines: [], views: [], renders: [], images: [], badImages: [],
-    videos: [], badVideos: [], records: [], badRecords: [], pdfs: [], badPdfs: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
+    videos: [], badVideos: [], records: [], badRecords: [], pdfs: [], badPdfs: [], inspects: [], badInspects: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
   };
   const lineStarts: number[] = [0];
   for (let k = 0; k < text.length; k++) if (text.charCodeAt(k) === 10) lineStarts.push(k + 1);
@@ -2029,6 +2073,16 @@ export function parseActions(rawText: string): ActionPlan {
     if (head) { pdfs.push(got); at.pdfs.push(lineOf(m.index)); }
     else { badPdfs.push(`${pdfVerbWord(verb)}: (no path on the fence line)`); at.badPdfs.push(lineOf(m.index)); }
   }
+  // `data-query:<file>` and `archive-info:<archive>` (the media plan's Wave 3, 3E): the path on the fence line, the body's
+  // lines kept as written and judged where the block runs (prompit_inspect.ts), the fence closed on a line below it.
+  const inspects: InspectRequest[] = [];
+  const badInspects: string[] = [];
+  const inspectRe = /^[ \t]*`{3,}(data-query|archive-info):([^`\n]*)\n([\s\S]*?)```/gm;
+  while ((m = inspectRe.exec(text)) !== null) {
+    const head = m[2].trim();
+    if (head) { inspects.push({ verb: m[1] === "data-query" ? "data" : "archive", rel: head, body: m[3] }); at.inspects.push(lineOf(m.index)); }
+    else { badInspects.push(`${m[1]}: (no path on the fence line)`); at.badInspects.push(lineOf(m.index)); }
+  }
   // `speech:<path.wav> [female|male] [lang]` (AUD): coherent with `image:` and `video:`. Optional voice and language
   // trailing tokens in either order, optional `from: <script.txt|md>` directive at top of body, else inline words.
   const speech: ActionPlan["speech"] = [];
@@ -2181,10 +2235,10 @@ export function parseActions(rawText: string): ActionPlan {
   const actionCount = files.length + continues.length + patches.length + badPatches.length + searches.length + finds.length +
     runs.length + reads.length + outlines.length + skillReqs.length + checks.length + sandboxes.length +
     rejectedRuns.length + lists.length + fileOps.length + badFileOps.length + renders.length + images.length + badImages.length +
-    videos.length + badVideos.length + records.length + badRecords.length + pdfs.length + badPdfs.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
+    videos.length + badVideos.length + records.length + badRecords.length + pdfs.length + badPdfs.length + inspects.length + badInspects.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
   return {
     files, patches, badPatches, badPatchKinds, looseActions, malformed, searches, searchOpts, finds, meanings, runs, reads, outlines, views, tools: toolReqs, skills: skillReqs, checks, sandboxes,
-    renders, renderSteps, images, badImages, videos, badVideos, records, badRecords, pdfs, badPdfs, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
+    renders, renderSteps, images, badImages, videos, badVideos, records, badRecords, pdfs, badPdfs, inspects, badInspects, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
     truncatedFile, truncatedBody, continues, taskComplete, actionCount, rejectedRuns, mappedRuns,
     nextLinePaths: longs.nextLine, labelledFiles, at, truncatedAt: longs.truncatedAt,
   };
