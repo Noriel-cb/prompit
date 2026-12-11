@@ -96,7 +96,8 @@ const LOOP_HEAD =
   `  A quoted hunk needs no range (one only picks among repeats of the quoted text), and its file must have been read, outlined or written in this run. Always patch rather than rewrite.\n` +
   `  ${F}read\n  src/app.js:40-80\n  ${F}\n  (or a whole file; one path per line) returns numbered lines.\n` +
   `  ${F}outline\n  src/app.js\n  ${F}\n  declarations with line numbers at a tenth of a read: use it first on an unknown file.\n` +
-  `  ${F}search\n  plain text\n  ${F}\n  case-insensitive, returns path:line.\n` +
+  `  ${F}search:src/**/*.js\n  plain text, or regex: a pattern\n  ${F}\n  case-insensitive, returns path:line; :glob optional.\n` +
+  `  ${F}find\n  src/**/*.test.js\n  ${F}\n  the paths matching a glob.\n` +
   `  ${F}list\n  src\n  ${F}\n  a folder (. for the root) with sizes and times; the cheapest ask, use it before guessing a path.\n` +
   `  ${F}sandbox\n  test/app.test.js\n  ${F}\n  runs one .js/.mjs/.ts/.mts script, never Deno.test: no network, imports, programs or env; reads the project, writes only .prompit_run/, not the code it tests.\n` +
   `  ${F}render\n  index.html\n  ${F}\n  a real browser's report (errors, paint, overflow, clipping) as text, and a PNG. Written .html is rendered anyway; one per step. Looking is not work: pair it with a patch.\n` +

@@ -51,7 +51,8 @@ export const LOOP_TOOLS: unknown[] = [
   { type: "function", function: { name: "patch_text", description: "Replace the text `find` (whole lines copied, not typed, found once) with `replace`; empty replace deletes it. No line numbers needed.", parameters: { type: "object", properties: { path: { type: "string" }, find: { type: "string" }, replace: { type: "string" } }, required: ["path", "find", "replace"] } } },
   { type: "function", function: { name: "read_file", description: "Read a file with line numbers, whole or a line span.", parameters: { type: "object", properties: { path: { type: "string" }, from: { type: "integer" }, to: { type: "integer" } }, required: ["path"] } } },
   { type: "function", function: { name: "outline", description: "A file's declarations with line numbers, at a tenth of a read's cost.", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } },
-  { type: "function", function: { name: "search", description: "Find text across the project (case-insensitive); returns path:line.", parameters: { type: "object", properties: { text: { type: "string" } }, required: ["text"] } } },
+  { type: "function", function: { name: "search", description: "Find text across the project (case-insensitive); returns path:line. glob limits it to matching files (src/**/*.ts); regex: true reads text as a pattern.", parameters: { type: "object", properties: { text: { type: "string" }, glob: { type: "string" }, regex: { type: "boolean" } }, required: ["text"] } } },
+  { type: "function", function: { name: "find_files", description: "List the project's file paths matching a glob (src/**/*.test.js, *.md).", parameters: { type: "object", properties: { glob: { type: "string" } }, required: ["glob"] } } },
   { type: "function", function: { name: "list", description: "List a folder with sizes and modified times. Omit path for the project root.", parameters: { type: "object", properties: { path: { type: "string" } } } } },
   { type: "function", function: { name: "sandbox", description: "Run one script from the project with no network and no shell; it may write only .prompit_run/.", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } },
   { type: "function", function: { name: "skill", description: "Load a saved instruction block by name.", parameters: { type: "object", properties: { name: { type: "string" } }, required: ["name"] } } },
@@ -184,7 +185,16 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
       return { text: `${f}speech:${p}${voice ? " " + voice : ""}${lang ? " " + lang : ""}\n${body}\n${f}` };
     }
     case "list": { const p = path("path") ?? "."; return { text: `${f3}list\n${p}\n${f3}` }; }
-    case "search": { const t = str("text"); if (!t || !t.trim()) return { error: "search needs text" }; if (fenceUnsafe(t)) return { error: "search: the text contains a code fence, which this form cannot carry" }; const f = fenceFor(t); return { text: `${f}search\n${t}\n${f}` }; }
+    case "search": {
+      const t = str("text"); if (!t || !t.trim()) return { error: "search needs text" }; if (fenceUnsafe(t)) return { error: "search: the text contains a code fence, which this form cannot carry" };
+      // T3: a glob goes on the fence line, a pattern as the body's `regex:` line (one line).
+      const g = typeof a.glob === "string" ? a.glob.trim() : "";
+      if (/[`\r\n]/.test(g)) return { error: "search: the glob is one line without backticks" };
+      const rx = a.regex === true;
+      if (rx && /[\r\n]/.test(t.trim())) return { error: "search: a pattern is one line" };
+      const f = fenceFor(t); return { text: `${f}search${g ? ":" + g : ""}\n${rx ? "regex: " + t.trim() : t}\n${f}` };
+    }
+    case "find_files": { const g = str("glob"); if (!g || !g.trim() || /[`\r\n]/.test(g.trim())) return { error: "find_files needs one glob, one line" }; return { text: "```find\n" + g.trim() + "\n```" }; }
     case "meaning": { const t = str("question"); if (!t || !t.trim()) return { error: "meaning needs a question" }; if (fenceUnsafe(t)) return { error: "meaning: the question contains a code fence, which this form cannot carry" }; const k = int("count"); const f = fenceFor(t); return { text: `${f}meaning${k !== null && k > 0 ? `:${k}` : ""}\n${t}\n${f}` }; }
     case "skill": { const n = str("name"); if (!n || !/^[A-Za-z0-9_.-]+$/.test(n)) return { error: "skill needs a plain name" }; return { text: `${f3}skill\n${n}\n${f3}` }; }
     case "move": case "copy": { const from = path("from"), to = path("to"); if (!from || !to) return { error: `${name} needs from and to` }; return { text: `${f3}${name}${a.replace === true ? " replace" : ""}\n${from}\n${to}\n${f3}` }; }
@@ -982,6 +992,11 @@ export interface ActionPlan {
    *  `file:` block for the same path is the last version) and writes each only as a new file (labelledHold). */
   labelledFiles: { rel: string; content: string; label: string }[];
   searches: string[];
+  /** Each search's options (the media plan's Wave 3, T3), by the same index as `searches`: `glob` from ```search:<glob>,
+   *  `regex` when the body's first line is `regex: <pattern>` (then `searches` holds the pattern). */
+  searchOpts: Record<number, { glob?: string; regex?: true }>;
+  /** `find` (T3): globs whose matching project paths are asked for, one per block. */
+  finds: string[];
   /** `meaning` (EMB): questions to search by meaning, each with how many passages it asks for (null: the default).
    *  Parsed in every mode so the count is honest; searched only where the operator lets models, one per step. */
   meanings: { text: string; k: number | null }[];
@@ -1142,7 +1157,7 @@ export const RECORD_FORM = "```record:clips/chart.webm 1280x720 8s, a line page:
   "and for a picture at: 2s (a page time from 0 to 20 seconds). At most 4 videos and 12 pictures a run";
 
 /** Next version: the lists of an ActionPlan that hold items, each with its block lines (ActionPlan.at). */
-export type PlanAtKind = "files" | "continues" | "labelledFiles" | "patches" | "badPatches" | "searches" | "meanings" | "runs" |
+export type PlanAtKind = "files" | "continues" | "labelledFiles" | "patches" | "badPatches" | "searches" | "finds" | "meanings" | "runs" |
   "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "records" | "badRecords" | "pdfs" | "badPdfs" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
   "skills" | "lists" | "fileOps" | "badFileOps" | "sandboxes" | "rejectedRuns";
 export type PlanAt = Record<PlanAtKind, number[]>;
@@ -1361,7 +1376,7 @@ export function nextLineFileAt(lines: string[], i: number): string | null {
 /** The words PROMPIT's verbs are read by (v12.73). Each verb's regex matches its word as the START of a fence's label
  *  (```runner is read as run), so none of them is ever a language label. A test reads the verb regexes in this file and
  *  fails on a word missing here. */
-export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
+export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
 /** v12.74: tags that OPEN a line outside every fence and are named after a PROMPIT verb (`<render index.html>`,
  *  `<read a.js>`): an action in a form PROMPIT does not read, so nothing ran from it. Gemma 4 26B wrote `<render
  *  index.html>` after each page of a Pump run on the Windows VM (27 October 2026) and a made-up result under it, as if
@@ -1657,7 +1672,7 @@ export function parseActions(rawText: string): ActionPlan {
   const continues: { rel: string; content: string }[] = [...longs.continues];
   const labelledFiles: { rel: string; content: string; label: string }[] = [...longs.labelled];
   const patches: PatchRequest[] = []; const badPatches: string[] = []; const badPatchKinds: BadPatchKind[] = [];
-  const searches: string[] = [];
+  const searches: string[] = []; const searchOpts: Record<number, { glob?: string; regex?: true }> = {}; const finds: string[] = [];
   const runs: string[] = []; const reads: ReadRequest[] = []; const checks: string[] = [];
   const outlines: string[] = [];
   const skillReqs: string[] = [];
@@ -1667,7 +1682,7 @@ export function parseActions(rawText: string): ActionPlan {
   // masked text, so a match's offset is turned into its masked line and that line into the raw one it came from.
   const at: PlanAt = {
     files: [...longs.fileAt], continues: [...longs.continueAt], labelledFiles: [...longs.labelledAt], patches: [], badPatches: [],
-    searches: [], meanings: [], runs: [], reads: [], checks: [], outlines: [], views: [], renders: [], images: [], badImages: [],
+    searches: [], finds: [], meanings: [], runs: [], reads: [], checks: [], outlines: [], views: [], renders: [], images: [], badImages: [],
     videos: [], badVideos: [], records: [], badRecords: [], pdfs: [], badPdfs: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
   };
   const lineStarts: number[] = [0];
@@ -1846,8 +1861,21 @@ export function parseActions(rawText: string): ActionPlan {
     if (hunk && rel && !/[\s:]$/.test(rel)) { patches.push({ rel, from: 0, to: 0, content: hunk.replace, find: hunk.find, hunk: body }); at.patches.push(lineOf(m.index)); }
     else { badPatches.push(rel); badPatchKinds.push(badPatchKind(body, !!hunk)); at.badPatches.push(lineOf(m.index)); }
   }
-  const searchRe = /^[ \t]*`{3,}search[^`\n]*\n([\s\S]*?)```/gm;
-  while ((m = searchRe.exec(text)) !== null) { const c = m[1].trim(); if (c) { searches.push(c); at.searches.push(lineOf(m.index)); } }
+  // T3 (the media plan's Wave 3): ```search:<glob> looks only in the files the glob names; a body whose first line is
+  // `regex: <pattern>` searches by that pattern (one line). Anything else is the literal search it always was.
+  const searchRe = /^[ \t]*`{3,}search(?::([^`\n]*))?[^`\n]*\n([\s\S]*?)```/gm;
+  while ((m = searchRe.exec(text)) !== null) {
+    const c = m[2].trim();
+    if (!c) continue;
+    const glob = (m[1] ?? "").trim();
+    const rx = /^regex:[ \t]*(.*)$/i.exec(c.split("\n")[0]);
+    const o: { glob?: string; regex?: true } = { ...(glob ? { glob } : {}), ...(rx ? { regex: true as const } : {}) };
+    if (glob || rx) searchOpts[searches.length] = o;
+    searches.push(rx ? rx[1].trim() : c); at.searches.push(lineOf(m.index));
+  }
+  // `find` (T3): one glob, the block's first line; the project's paths that match it.
+  const findRe = /^[ \t]*`{3,}find[^`\n]*\n([\s\S]*?)```/gm;   // words after the verb, as every look verb takes them
+  while ((m = findRe.exec(text)) !== null) { const c = (m[1].split("\n").find((l) => l.trim()) ?? "").trim(); if (c) { finds.push(c); at.finds.push(lineOf(m.index)); } }
   // `meaning` (EMB): the question is the body; ```meaning:<n> asks for n passages.
   const meanings: { text: string; k: number | null }[] = [];
   const meaningRe = /^[ \t]*`{3,}meaning(?::(\d{1,3}))?[^`\n]*\n([\s\S]*?)```/gm;
@@ -2132,12 +2160,12 @@ export function parseActions(rawText: string): ActionPlan {
   sift(lists, at.lists, (x) => slip("list", x, false));
   sift(sandboxes, at.sandboxes, (x) => slip("sandbox", x, false));
   sift(fileOps, at.fileOps, (x) => slip(x.kind, x.from, false) && (x.to ? slip(x.kind, x.to, false) : true));
-  const actionCount = files.length + continues.length + patches.length + badPatches.length + searches.length +
+  const actionCount = files.length + continues.length + patches.length + badPatches.length + searches.length + finds.length +
     runs.length + reads.length + outlines.length + skillReqs.length + checks.length + sandboxes.length +
     rejectedRuns.length + lists.length + fileOps.length + badFileOps.length + renders.length + images.length + badImages.length +
     videos.length + badVideos.length + records.length + badRecords.length + pdfs.length + badPdfs.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
   return {
-    files, patches, badPatches, badPatchKinds, looseActions, malformed, searches, meanings, runs, reads, outlines, views, tools: toolReqs, skills: skillReqs, checks, sandboxes,
+    files, patches, badPatches, badPatchKinds, looseActions, malformed, searches, searchOpts, finds, meanings, runs, reads, outlines, views, tools: toolReqs, skills: skillReqs, checks, sandboxes,
     renders, images, badImages, videos, badVideos, records, badRecords, pdfs, badPdfs, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
     truncatedFile, truncatedBody, continues, taskComplete, actionCount, rejectedRuns, mappedRuns,
     nextLinePaths: longs.nextLine, labelledFiles, at, truncatedAt: longs.truncatedAt,

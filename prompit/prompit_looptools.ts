@@ -341,15 +341,21 @@ export function readFenceVerdict(
  * matching is enough for the job it exists to do: find where a symbol lives,
  * for 150 tokens instead of the 2,000 a whole-file read costs.
  */
-export async function searchProject(root: string, needle: string, denyRead: string[] = [], scan: SearchScanner = scanInProcess): Promise<string> {
+export async function searchProject(root: string, needle: string, denyRead: string[] = [], scan: SearchScanner = scanInProcess, opts: SearchOpts = {}): Promise<string> {
   const q = needle.toLowerCase();
   if (!q) return "(empty search)";
+  // The media plan's Wave 3 (T3): a scope (a glob) and a pattern, judged here before anything is walked or opened.
+  const bad = searchOptsRefusal(needle, opts);
+  if (bad) throw new Error(bad);
   const walked = await listSearchFiles(root);
-  const rels = walked.files;
+  const glob = opts.glob ? scopeGlob(opts.glob) : "";
+  const rels = glob ? walked.files.filter((rel) => globMatch(glob, rel)) : walked.files;
+  const where = glob ? ` matching ${opts.glob}` : "";
+  const what = opts.regex ? `the pattern /${needle}/` : `"${needle}"`;
   // Next version (the read wall, part 2): every file judged by NAME here, before anything is opened, in the order the
   // scan meets them; the scan (the reader, in a run) opens the rest. Its answer is counted exactly as before.
   const { out, hits, filesWithHits, truncated, visited, stoppedAtBytes, skippedBig, skippedBinary, skippedSensitive } =
-    await scan(root, await searchFilesOf(root, rels, denyRead), needle, SEARCH_LIMITS);
+    await scan(root, await searchFilesOf(root, rels, denyRead), needle, SEARCH_LIMITS, opts.regex === true);
   // What was NOT looked at is part of the answer: a model told "no match" for a
   // string that is sitting in a skipped file would conclude it does not exist.
   const skips: string[] = [];
@@ -366,8 +372,8 @@ export async function searchProject(root: string, needle: string, denyRead: stri
   ];
   if (!out.length) {
     return partial.length
-      ? `no match for "${needle}" in the ${visited} file(s) searched${note}; ${partial.join("; ")}. Search for something more specific to that part of the project.`
-      : `no match for "${needle}" in ${rels.length} file(s)${note}`;
+      ? `no match for ${what} in the ${visited} file(s)${where} searched${note}; ${partial.join("; ")}. Search for something more specific to that part of the project.`
+      : `no match for ${what} in ${rels.length} file(s)${where}${note}`;
   }
   const left = partial.length ? `; ${partial.join("; ")}` : "";
   const tail = truncated
@@ -383,7 +389,128 @@ export const SEARCH_LIMITS: ReaderSearchLimits = {
 
 /** What opens a search's files and finds the lines: the reader in a run (prompit_reader.ts doSearch), this process
  *  everywhere else. It throws when it cannot answer. */
-export type SearchScanner = (root: string, files: ReaderSearchFile[], needle: string, limits: ReaderSearchLimits) => Promise<SearchScan>;
+export type SearchScanner = (root: string, files: ReaderSearchFile[], needle: string, limits: ReaderSearchLimits, regex?: boolean) => Promise<SearchScan>;
+
+/** A search's options (the media plan's Wave 3, T3): `glob`, the files it looks in (globMatch's rules: a bare name such as
+ *  `*.ts` at any depth, a path with ** (any folders) from the root, a trailing `/` meaning everything under that folder);
+ *  `regex`, the text is a pattern, matched case-insensitively line by line. */
+export interface SearchOpts { glob?: string; regex?: boolean }
+
+/** The longest glob a search or a `find` takes, and the longest pattern. */
+export const SEARCH_GLOB_MAX = 200, SEARCH_REGEX_MAX = 200;
+
+/** A glob as globMatch reads it: backslashes as slashes, a trailing slash as everything under that folder. PURE. */
+export function scopeGlob(glob: string): string {
+  const g = glob.trim().replace(/\\/g, "/");
+  return g.endsWith("/") ? g + "**" : g;
+}
+
+/** Why a glob cannot scope a search or a `find`, or null. It names files inside the project only: never a drive, an
+ *  absolute path, `..`, a NUL, a line break or a backtick. PURE. */
+export function globRefusal(glob: string): string | null {
+  const g = glob.trim();
+  if (!g) return "the glob is empty";
+  if (g.length > SEARCH_GLOB_MAX) return `the glob is longer than ${SEARCH_GLOB_MAX} characters`;
+  if (/[\0\r\n`]/.test(g)) return "the glob holds a line break, a NUL or a backtick";
+  const n = scopeGlob(g);
+  if (n.startsWith("/") || /^[A-Za-z]:/.test(n) || n.split("/").includes("..")) return "the glob names files outside the project: give a path inside it, such as src/**/*.ts";
+  return null;
+}
+
+/**
+ * Why a pattern is not searched, or null (T3). A pattern runs against every line of every file in the reader, which has
+ * a time cap but cannot be interrupted mid-line, so only shapes that cannot backtrack without bound are taken: at most
+ * SEARCH_REGEX_MAX characters, no backreference (`\1`, `\k<name>`), no quantified group that itself holds a quantifier or
+ * a `|` (`(a+)+`, `(a|aa)*`), no counted repeat above 1,000, and it must compile. PURE.
+ */
+export function safeRegexRefusal(p: string): string | null {
+  if (!p) return "the pattern is empty";
+  if (p.length > SEARCH_REGEX_MAX) return `the pattern is longer than ${SEARCH_REGEX_MAX} characters`;
+  try { new RegExp(p, "i"); } catch { return "the pattern is not a regular expression"; }
+  const nested = "the pattern repeats a group that holds a repeat or a |, which can take without bound: repeat single characters or classes instead";
+  const stack: { q: boolean; alt: boolean }[] = [{ q: false, alt: false }];
+  /** The quantifier at `i`, as its length, or 0 when there is none ({ is a quantifier only in its counted forms). */
+  const quantAt = (i: number): number => {
+    const c = p[i];
+    if (c === "*" || c === "+" || c === "?") return 1;
+    if (c === "{") { const m = /^\{(\d+)(,(\d*))?\}/.exec(p.slice(i)); return m ? m[0].length : 0; }
+    return 0;
+  };
+  for (let i = 0; i < p.length;) {
+    const c = p[i];
+    if (c === "\\") {
+      if (/[1-9]/.test(p[i + 1] ?? "") || p[i + 1] === "k") return "the pattern holds a backreference";
+      i += 2;
+    } else if (c === "[") {
+      // A class: everything up to its closing ], escapes included, is one atom.
+      let j = i + 1;
+      if (p[j] === "^") j++;
+      while (j < p.length && p[j] !== "]") j += p[j] === "\\" ? 2 : 1;
+      i = j + 1;
+    } else if (c === "(") {
+      stack.push({ q: false, alt: false });
+      i++;
+      // A group's prefix (?: ?= ?! ?<= ?<! ?<name>) is not a quantifier.
+      if (p[i] === "?") { i++; if (p[i] === "<" && p[i + 1] !== "=" && p[i + 1] !== "!") { while (i < p.length && p[i] !== ">") i++; } i++; if (p[i - 1] === "<") i++; }
+    } else if (c === ")") {
+      const g = stack.length > 1 ? stack.pop()! : { q: false, alt: false };
+      i++;
+      const n = quantAt(i);
+      if (n && (g.q || g.alt)) return nested;
+      const top = stack[stack.length - 1];
+      top.q ||= g.q || n > 0;
+    } else if (c === "|") {
+      stack[stack.length - 1].alt = true;
+      i++;
+    } else {
+      const n = quantAt(i);
+      if (n) {
+        const m = /^\{(\d+)(?:,(\d*))?\}/.exec(p.slice(i));
+        if (m && (Number(m[1]) > 1000 || (m[2] !== undefined && m[2] !== "" && Number(m[2]) > 1000))) return "the pattern repeats a count above 1,000";
+        stack[stack.length - 1].q = true;
+        i += n;
+        if (p[i] === "?") i++;          // lazy
+      } else i++;
+    }
+  }
+  return null;
+}
+
+/** Why a search with these options is not run, or null (T3). PURE. */
+export function searchOptsRefusal(needle: string, opts: SearchOpts): string | null {
+  if (opts.glob !== undefined) { const g = globRefusal(opts.glob); if (g) return g; }
+  return opts.regex ? safeRegexRefusal(needle) : null;
+}
+
+/** The most paths a `find` answers with (T3). */
+export const FIND_MAX_PATHS = 200;
+
+/**
+ * `find` (the media plan's Wave 3, T3): the project's files whose paths match a glob, by NAME only (nothing is opened), from
+ * the same walk a search makes (ignored and dot folders skipped, links not followed, the same ceilings). A name the read
+ * fences keep back (a credentials name, a `deny-read:` or `canary:` glob, `hide`) is not shown; how many were kept back is
+ * said, as a search says what it did not search, so "not found" never stands for "fenced". At most FIND_MAX_PATHS.
+ */
+export async function findFiles(root: string, glob: string, denyRead: string[] = [], hide?: (rel: string) => boolean): Promise<string> {
+  const bad = globRefusal(glob);
+  if (bad) throw new Error(bad);
+  const g = scopeGlob(glob);
+  const walked = await listSearchFiles(root);
+  const shown: string[] = [];
+  let kept = 0, matched = 0;
+  for (const rel of walked.files) {
+    if (!globMatch(g, rel)) continue;
+    matched++;
+    if (sensitiveReadReason(rel) || denyRead.some((p) => globMatch(p, rel)) || hide?.(rel)) { kept++; continue; }
+    if (shown.length < FIND_MAX_PATHS) shown.push(rel);
+  }
+  const keptNote = kept ? `; ${kept} more kept back by the project's read fences, not shown` : "";
+  const cappedNote = walked.capped ? `; the project has more than ${SEARCH_WALK_MAX_FILES} files or folders deeper than ${SEARCH_WALK_MAX_DEPTH}, and those were not looked at` : "";
+  const total = matched - kept;
+  if (!shown.length) return `no file matches ${glob.trim()}${keptNote}${cappedNote}`;
+  const head = total > shown.length ? `the first ${shown.length} of ${total} files matching ${glob.trim()}` : `${total} file(s) matching ${glob.trim()}`;
+  return shown.join("\n") + `\n[${head}${keptNote}${cappedNote}]`;
+}
 
 /**
  * Next version (the read wall, part 2): each walked file judged by NAME, as searchProject judged it before anything was
@@ -413,8 +540,12 @@ export async function searchFilesOf(root: string, rels: string[], denyRead: stri
 
 /** The scan in this process: what searchProject did before the read wall's second part, line for line, and the
  *  reference the reader's own copy (prompit_reader.ts doSearch) is tested against. A run never uses it. */
-export const scanInProcess: SearchScanner = async (root, files, needle, L) => {
+export const scanInProcess: SearchScanner = async (root, files, needle, L, regex = false) => {
   const q = needle.toLowerCase();
+  // T3: the reader's own matcher (prompit_reader.ts doSearch), line for line.
+  let re: RegExp | null = null;
+  if (regex) { try { re = new RegExp(needle, "i"); } catch { throw new Error("the pattern is not a regular expression"); } }
+  const has = (s: string) => re ? re.test(s) : s.toLowerCase().includes(q);
   const out: string[] = [];
   let hits = 0, chars = 0, filesWithHits = 0, truncated = false;
   let scanned = 0, skippedBig = 0, skippedBinary = 0, skippedSensitive = 0;
@@ -455,12 +586,14 @@ export const scanInProcess: SearchScanner = async (root, files, needle, L) => {
     // A file with no newlines in its first stretch is minified or generated;
     // reporting a "line" from it would dump the whole thing into the window.
     if (body.indexOf("\n") === -1 && body.length > L.lineCap * 4) continue;
-    if (!body.toLowerCase().includes(q)) continue;
-    filesWithHits++;
+    // A literal search counts the file as before (its text holds the needle); a pattern, at its first matching line.
+    if (!re) { if (!body.toLowerCase().includes(q)) continue; filesWithHits++; }
     const lines = body.split("\n");
+    let found = !re;
     for (let i = 0; i < lines.length; i++) {
       if (hits >= L.maxHits || chars >= L.maxChars) { truncated = true; break; }
-      if (!lines[i].toLowerCase().includes(q)) continue;
+      if (!has(lines[i])) continue;
+      if (!found) { found = true; filesWithHits++; }
       const text = lines[i].length > L.lineCap ? lines[i].slice(0, L.lineCap) + "…" : lines[i];
       const line = `${f.rel}:${i + 1}: ${text.trim()}`;
       out.push(line);

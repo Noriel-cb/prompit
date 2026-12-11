@@ -32,7 +32,7 @@ function nextLineFileAt(lines, i) {
    path. The server writes it only
    as a new file; the card cannot know which, so it says so. A test runs both. */
 const LABEL_NOT_A_FILE_RE = new RegExp("^(" + ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy",
-  "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning", "diff", "udiff", "output", "console", "terminal", "stdout", "stderr", "log",
+  "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning", "diff", "udiff", "output", "console", "terminal", "stdout", "stderr", "log",
   "shell-session", "sh-session"].join("|") + ")", "i");
 function labelledFileInfo(info) {
   const m = /^([A-Za-z][A-Za-z0-9+#_-]{1,23}):(.+)$/.exec(String(info == null ? "" : info).trim());
@@ -136,7 +136,7 @@ function scanFences(content, finished = false, stray = null) {
   // make_image or make_video call, were drawn as prose and a stray "shown, not run" while the server made them. Never
   // inside a file block: there the server's extractFileFences reads such a line as the file's closer with prose after
   // it (three backticks) or as body (four or more), and the rules below go on doing the same.
-  const verbInfo = (s) => /^(run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|meaning|check|sandbox|render|image:|video:|record:|pdf-info:|pdf-read:|pdf-render:|html-to-pdf:|edit-pdf:|speech:)/.test(s);
+  const verbInfo = (s) => /^(run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|find|meaning|check|sandbox|render|image:|video:|record:|pdf-info:|pdf-read:|pdf-render:|html-to-pdf:|edit-pdf:|speech:)/.test(s);
   // A bare ``` at depth zero inside a three-backtick file block: the file's
   // closer, or the opener of an unlabelled inner block? The server's
   // bareFenceOpensInner answers by lookahead (next bare fence with no blank
@@ -1102,7 +1102,7 @@ function actionPhrase(info, body) {
   // by move and copy (`replace` anywhere in them). Every other verb takes what it acts on from the block's body, so the
   // card names that and never the words beside the verb. A path-on-the-next-line slip is the server's own whole-word,
   // any-case check (patch, file, continue, image), which only says nothing ran.
-  const vm = /^(run|read|outline|view|transcribe|speak|tool|list|move|copy|delete|skill|search|meaning|check|sandbox|render)/.exec(s);
+  const vm = /^(run|read|outline|view|transcribe|speak|tool|list|move|copy|delete|skill|search|find|meaning|check|sandbox|render)/.exec(s);
   const word = s.split(/\s+/)[0].toLowerCase();
   const head = vm ? vm[1] : /^(patch|file|continue|image)$/.test(word) && s.toLowerCase() === word ? word : "";
   const rest = vm ? s.slice(head.length) : "";
@@ -1139,7 +1139,14 @@ function actionPhrase(info, body) {
     case "speak":   return slip(firstLine(0), false) ? notRun(firstLine(0)) : { verb: "spoke", target: firstLine(0) + (/\.(txt|md)$/i.test(firstLine(0)) ? " into " + firstLine(0).replace(/\.(txt|md)$/i, "") + ".wav" : "") };
     case "tool":    return { verb: "ran the tool", target: firstLine(0) };
     case "list":    return slip(firstLine(0), false) ? notRun(firstLine(0)) : { verb: "listed", target: firstLine(0) || "the project" };
-    case "search":  return { verb: "searched for", target: firstLine(0) };
+    // The media plan's Wave 3 (T3): ```search:<glob> names where; a `regex:` first line is a pattern.
+    case "search": {
+      const t = firstLine(0), rx = /^regex:\s*(.*)$/i.exec(t), g = /^:\s*(\S.*)$/.exec(rest.trim());
+      const meta = [rx ? "a pattern" : "", g ? "in " + g[1].trim() : ""].filter(Boolean).join(", ");
+      const target = rx ? rx[1] : t;
+      return meta ? { verb: "searched for", target, meta } : { verb: "searched for", target };
+    }
+    case "find":    return { verb: "found files matching", target: firstLine(0) };
     case "sandbox": {
       const t = firstLine(0);
       const script = scriptOf(t, false);
@@ -1185,7 +1192,7 @@ function actionPhrase(info, body) {
  *  the model and are only ever set as textContent. */
 const LIVE_TOOL_VERBS = {
   write_file: "writing", patch_lines: "patching", patch_text: "patching", read_file: "reading", outline: "outlining",
-  search: "searching for", list: "listing", sandbox: "running", skill: "loading the skill", move: "moving", copy: "copying",
+  search: "searching for", find_files: "finding files matching", list: "listing", sandbox: "running", skill: "loading the skill", move: "moving", copy: "copying",
   delete: "deleting", view: "attaching", tool: "running the tool", make_image: "making the image", make_video: "making the video", make_speech: "making the speech", record_page: "recording", pdf_info: "looking into", pdf_read: "reading", pdf_render: "drawing", html_to_pdf: "printing", edit_pdf: "editing",
   transcribe: "transcribing", speak: "speaking", meaning: "searching by meaning for", task_complete: "declaring the task complete",
 };
@@ -1258,6 +1265,7 @@ function grpSummary(items) {
     const v = it.act.verb === "searched for" ? "searched"
       : it.act.verb === "loaded the skill" ? "loaded skills"
       : it.act.verb === "searched by meaning for" ? "searched by meaning"
+      : it.act.verb === "found files matching" ? "found files"
       : it.act.verb === "wrote" ? "written"
       : it.act.verb === "continued" ? "continued"
       : it.act.verb;
@@ -1477,7 +1485,7 @@ function renderBody(container, content, streaming, think, parts, liveTool, work,
     if (sp.kind === "code") {
       const act = actionPhrase(sp.info, sp.body);
       if (act) {
-        if (/^(read|listed|outlined|searched for)$/.test(act.verb)) readPiece = sp.piece;
+        if (/^(read|listed|outlined|searched for|found files matching)$/.test(act.verb)) readPiece = sp.piece;
         // Next version: a verb the parse already gives (`parsed`, a patch with neither a range nor a hunk) reads as it did,
         // on its card and in the tally; the server's outcome for it is not drawn.
         if (act.parsed) { delete sp.outs; delete sp.outsKey; }

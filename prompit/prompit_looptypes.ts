@@ -398,7 +398,9 @@ export interface LoopDeps {
   /** Literal, case-insensitive substring search across the project. Optional so
    *  a test harness need not provide one; a `search` block without it is
    *  answered honestly rather than silently doing nothing. */
-  search?: (needle: string) => Promise<string>;
+  search?: (needle: string, opts?: { glob?: string; regex?: boolean }) => Promise<string>;
+  /** `find` (the media plan's Wave 3, T3): the project's paths matching a glob, by name. Optional like `search`. */
+  findFiles?: (glob: string) => Promise<string>;
   checkDone: () => Promise<{ pass: boolean; results: DoneOutcome[] }>;
   emitToken: (t: string, kind?: "text" | "think") => void;
   /** Reasoning that already reached the screen as answer text; see Delta. */

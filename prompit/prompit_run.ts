@@ -43,14 +43,14 @@ import { criticalPassCap, LOOP_HANDOFF_TOKENS, LOOP_DEFAULT_BUDGET, LOOP_BUDGET_
 import { type MeterTask, meterTaskStart, meterTaskEnd } from "./prompit_meter.ts";
 import { type LoopBudget, type LoopDeps, type ThinkMode, renderFileDigest, renderHandoff, LEDGER_MAX_CHARS } from "./prompit_looptypes.ts";
 import { writeMission, handoffFileFor, readHandoffFile, parseHandoffFile, readHandoffSeed, appendHandoffFile, writeHandoffFile, handoffMissionLine, doneForMission, foldRestatements, sameFact, HANDOFF_NOTE_RE, namesMessage, handoffArchiveCount, handoffArchiveFile } from "./prompit_handoff.ts";
-import { listDirShallow, readFenceVerdict, observationBudget, searchProject, sandboxDenials, SANDBOX_DENIED_RE, pointsTo, lintObservation, typeCheckObservation, listFolderVia, LIST_MAX_ENTRIES, formatObservation } from "./prompit_looptools.ts";
+import { listDirShallow, readFenceVerdict, observationBudget, searchProject, findFiles, sandboxDenials, SANDBOX_DENIED_RE, pointsTo, lintObservation, typeCheckObservation, listFolderVia, LIST_MAX_ENTRIES, formatObservation } from "./prompit_looptools.ts";
 import { type ScriptReadFence, relInsideRoot, scriptDenyList, denySpellings } from "./prompit_scriptreads.ts";
 import { renderRepoMap, LOOP_MAP_CHARS } from "./prompit_outline.ts";
 import { fromBase64 } from "./prompit_terminals.ts";
 import { THINK_BUF_FLUSH_BYTES, appendThinking, THINK_LOG_FILE } from "./prompit_thinking.ts";
 import { pepWritePlan, pepUnappliedLine, pepTranscript, pepTurnFigures, type PepVerdict, pepCompactPlan, pepCompactPoint, pepSummaryCap, pepAcceptSummary, pepCompactNote, PEP_SUMMARY_REFUSALS } from "./prompit_pep.ts";
 import { PEP_MAX_STEPS, PEP_LOOK_KINDS, pepLookCount, PEP_LOOKS_HEAD, PEP_LOOKS_LIMIT, PEP_LOOKS_LIMIT_NOTICE, PEP_LOOKS_LOCAL, PEP_LOOKS_PROVIDER_NOTICE, PEP_LOOKS_ROOM_NOTICE, PEP_LOOKS_NO_FOLDER, pepLooksOff, pepLookedItem, pepLookedLine, PEP_SLIP_HEAD, PEP_SLIP_NOTICE, pepLookSlips } from "./prompit_pep.ts";
-import { lookReads, lookReadsOver, lookOutlines, lookLists, lookSearches, lookSandboxes, lookRender, type LookStep } from "./prompit_loop.ts";
+import { lookReads, lookReadsOver, lookOutlines, lookLists, lookSearches, lookFinds, lookSandboxes, lookRender, type LookStep } from "./prompit_loop.ts";
 import { redactSecrets, secretHoldBack } from "./prompit_secrets.ts";
 import { engineMatches, ProfileRefused, taskNeedsSwitch, pickWithProfiles, engineProfiles, effectiveProfileName, profileByName, profileRunFields, imageProfileForModels, videoProfileForModels } from "./prompit_profiles.ts";
 import { loadProp, schedInFlight, type PropState, type PropTask, type TaskReply, avatarById, sanitizeInk, ceilingWords } from "./prompit_propstate.ts";
@@ -1087,7 +1087,7 @@ export function runLookDeps(c: {
     else if (v.charge === "reach" && charge === "all") boundary(kind, `${spelled}: the read wall refused it (${v.layer})`);
     return v.why;
   };
-  const deps: Pick<LoopDeps, "readFile"> & { listDir: NonNullable<LoopDeps["listDir"]>; search: NonNullable<LoopDeps["search"]>; runSandbox: LoopDeps["runSandbox"]; renderPage: NonNullable<LoopDeps["renderPage"]> } = {
+  const deps: Pick<LoopDeps, "readFile"> & { listDir: NonNullable<LoopDeps["listDir"]>; search: NonNullable<LoopDeps["search"]>; findFiles: NonNullable<LoopDeps["findFiles"]>; runSandbox: LoopDeps["runSandbox"]; renderPage: NonNullable<LoopDeps["renderPage"]> } = {
     readFile: (rel, opts) => {
       if (READ_WALL_TEST_SEAM.openChecks) { const at = safeTarget(root, rel); return readerText(rel, at ? realRelOf(rel, at) : rel, opts?.probe === true); }
       const fenced = readFenceVerdict(enforce, rel, opts?.probe === true, root);
@@ -1186,11 +1186,11 @@ export function runLookDeps(c: {
     // reader, never in this process (the rules file is handed over as its view, W4). A file the wall refused is left out
     // of the answer as before; the search is charged at most once (W6), a canary still stops the run, and a file the fence
     // list keeps back only by its wider reach is not charged (W5).
-    search: (needle) => searchProject(root, needle, [...enforce.denyRead, ...enforce.canary], async (at, files, q, limits) => {
+    search: (needle, opts) => searchProject(root, needle, [...enforce.denyRead, ...enforce.canary], async (at, files, q, limits, regex) => {
       const handed0 = READ_WALL_TEST_SEAM.openChecks ? files.map((f) => f.tag === "sensitive" ? { rel: f.rel, tag: "read" as const } : f) : files;
       // Next version (Planning's R1): in a chat, a file the home's rules fence is left out as a fenced one is.
       const handed = c.skip ? handed0.map((f) => f.tag !== "sensitive" && c.skip!(f.rel) ? { rel: f.rel, tag: "sensitive" as const } : f) : handed0;
-      const r = await sandboxSearch(at, q, handed, limits, await readerOpts(true));
+      const r = await sandboxSearch(at, q, handed, limits, await readerOpts(true), regex === true);
       if (!r.ok) throw new Error(r.error);
       if (r.refusals.length) {
         const verdicts = r.refusals.map((x) => ({ rel: x.rel, ...wallVerdict(x.rel, x.rel, x.refused) }));
@@ -1201,7 +1201,10 @@ export function runLookDeps(c: {
         else if (reach.length) boundary("search", `the read wall refused ${reach.slice(0, 3).map((v) => `${v.rel} (${v.layer})`).join(", ")}${reach.length > 3 ? ` and ${reach.length - 3} more` : ""}`);
       }
       return r;
-    }),
+    }, opts),
+    // `find` (the media plan's Wave 3, T3): names only, from the search's own walk; a name the read fences keep back (the
+    // same lists a search skips, and in a chat the home's rules) is counted, never shown. Nothing is opened.
+    findFiles: (glob) => findFiles(root, glob, [...enforce.denyRead, ...enforce.canary], c.skip),
   };
   return { ...deps, readerDirty, readerFigure, readerOpts, realRelOf, wallVerdict, readerText, wallRefused, refusedPath };
 }
@@ -3081,6 +3084,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         // cycles, and a stale budget would size excerpts for the old window.
         obsBudget: () => observationBudget(modelContextTokens()),
         search: looks.search,
+        findFiles: looks.findFiles,
         // MEANING (EMB), only when EMB is set up and ticked: a project file is left out as `search` leaves it out (the
         // credentials list, deny-read and canary rules), and every passage is read again from its file at that moment.
         // Bounded: a first search of a big project embeds for at most a minute and searches what is indexed by then.
@@ -3544,7 +3548,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             },
             listDir: looks.listDir,
             // Watched, never changed: the counts of the record (pepLookedLine).
-            search: async (needle) => { const h = await looks.search(needle); hits.set(needle, h); return h; },
+            search: async (needle, opts) => { const h = await looks.search(needle, opts); hits.set(needle, h); return h; },
+            findFiles: looks.findFiles,
             runSandbox: async (rel) => { const res = await looks.runSandbox(rel); exits.set(rel, res.code); return res; },
             audit: (kind, text) => loopAudit(project, kind, text),
             emitStep: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
@@ -3592,7 +3597,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           });
           await lookOutlines(look, { outlines: plan.outlines, ...where("outlines") });
           await lookLists(look, { lists: plan.lists, ...where("lists") });
-          await lookSearches(look, { searches: plan.searches });
+          await lookSearches(look, { searches: plan.searches, searchOpts: plan.searchOpts });
+          await lookFinds(look, { finds: plan.finds });
           lookReadsOver(look, plan.reads);
           await lookSandboxes(look, { sandboxes: plan.sandboxes, served: () => {} });
           await lookRender(look, { renders: plan.renders, queue: [] });
@@ -3613,6 +3619,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           const m = /\[(?:stopped at )?(\d+) hit\(s\)/.exec(h);
           pepLooked.push(pepLookedItem("search", `"${x.slice(0, 60)}"`, `${m ? m[1] : 0} hits`));
         });
+        plan.finds.forEach((x, i) => { if (done("finds", i)) pepLooked.push(pepLookedItem("find", x)); });
         plan.sandboxes.forEach((x, i) => { if (done("sandboxes", i)) pepLooked.push(pepLookedItem("sandbox", x, `exit ${got?.exits.get(x) ?? "?"}`)); });
         plan.renders.slice(0, 1).forEach((x, i) => {
           if (!done("renders", i)) return;

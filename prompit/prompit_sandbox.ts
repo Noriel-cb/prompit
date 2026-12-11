@@ -1497,9 +1497,11 @@ export async function sandboxList(root: string, rel: string, cap: number, opts: 
 }
 
 /** A literal search over the files PROMPIT walked and judged by name, opened by the reader. `refusals` are the files a
- *  layer of the wall refused (the caller charges them, W5, W6). */
-export async function sandboxSearch(root: string, needle: string, files: ReaderSearchFile[], limits: ReaderSearchLimits, opts: ReaderOpts): Promise<({ ok: true; refusals: { rel: string; refused: ReaderLayer; error: string }[] } & SearchScan) | ReaderFailure> {
-  const r = await runReader(root, { op: "search", needle, files, limits }, opts);
+ *  layer of the wall refused (the caller charges them, W5, W6). `regex` (the media plan's Wave 3, T3): `needle` is a
+ *  pattern the caller has already judged safe (searchOptsRefusal), matched case-insensitively inside the reader, under
+ *  the reader's own time and memory caps. */
+export async function sandboxSearch(root: string, needle: string, files: ReaderSearchFile[], limits: ReaderSearchLimits, opts: ReaderOpts, regex = false): Promise<({ ok: true; refusals: { rel: string; refused: ReaderLayer; error: string }[] } & SearchScan) | ReaderFailure> {
+  const r = await runReader(root, { op: "search", needle, files, limits, ...(regex ? { regex: true } : {}) }, opts);
   if (!r.ok) return r;
   const j = r.reply;
   const nums = ["hits", "filesWithHits", "visited", "skippedBig", "skippedBinary", "skippedSensitive"] as const;

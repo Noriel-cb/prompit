@@ -7101,7 +7101,9 @@ Deno.test("the protocol text sent to the model is byte-identical across the dedu
     // empty body deletes ("<new lines for 12-14; none deletes them>" became "<new lines for 12-14, never empty>"). -6.
     // Re-pinned next version (the safe delete taught in the example, the operator's pick "Keep both, raise the cap (+19)"): the
     // quoted form's "<new lines>" became "<new lines; none deletes them>". +19.
-    ["loop", PROTOCOL_LOOP, 4143, "371f4c885d40f5588500ec63f138a1c7128e62e3468af9d7a75428998c517dd2"],
+    // Re-pinned in the media plan's Wave 3 (T3, the operator's pick "Teach in the protocol, raise cap", 11 December 2026): the search line teaches ```search:<glob> and
+    // `regex:`, and a ```find line follows it. +113.
+    ["loop", PROTOCOL_LOOP, 4256, "19c06d2cce2405043e06e908253b7e08744f8f726a9f81ab37297a355a034ac0"],
     ["loop: view piece (a vision engine only)", PROTOCOL_LOOP_VIEW, 176, "a610bc50ee055433981de034a0739f0c272ff06394e37b3581876424cf1cd2e1"],
     // Re-pinned in v12.38 (the operator's debloat, 5 October 2026), the four outbox / Discord pieces shorter, every rule
     // kept: outbox 231 -> 214, message 205 -> 171, notify 234 -> 210, message with approval off 282 -> 244.
@@ -14140,7 +14142,8 @@ Deno.test("tool calls: every declared tool maps to the fence it stands for, and 
   // seventeenth (offered only where AUD is set up and ticked). EMB: meaning, the eighteenth (offered only where EMB is set
   // up and ticked). v12.85: make_video, the nineteenth (offered only where VDO is set up and ticked). AUD: make_speech, the
   // twentieth (offered once a speaking audio model is set up and "Pump and Prop may make speech" is ticked).
-  assertEquals(names.length, 20);
+  // The media plan's Wave 3 (T3): find_files, the twenty-first.
+  assertEquals(names.length, 21);
   const ok = (name: string, args: unknown) => { const r = toolCallToFence(name, JSON.stringify(args)); assert("text" in r, `${name}: ${JSON.stringify(r)}`); return (r as { text: string }).text; };
   const bad = (name: string, args: unknown) => { const r = toolCallToFence(name, typeof args === "string" ? args : JSON.stringify(args)); assert("error" in r, `${name} should not map: ${JSON.stringify(r)}`); return (r as { error: string }).error; };
   assertEquals(ok("write_file", { path: "a.js", content: "x" }), "```file:a.js\nx\n```");
@@ -14166,7 +14169,8 @@ Deno.test("tool calls: every declared tool maps to the fence it stands for, and 
   assertEquals(ok("make_speech", { path: "a/intro.wav", text: "Hello.", voice: "male", language: "en" }), "```speech:a/intro.wav male en\nHello.\n```");
   assertEquals(ok("make_speech", { path: "a/intro.wav", from: "notes/script.md" }), "```speech:a/intro.wav\nfrom: notes/script.md\n```");
   // Every declared tool is mappable with legal arguments.
-  const legal: Record<string, unknown> = { write_file: { path: "a", content: "" }, patch_lines: { path: "a", from: 1, to: 1, content: "" }, patch_text: { path: "a", find: "f", replace: "" }, read_file: { path: "a" }, outline: { path: "a" }, search: { text: "t" }, list: {}, sandbox: { path: "a" }, skill: { name: "n" }, move: { from: "a", to: "b" }, copy: { from: "a", to: "b" }, delete: { path: "a" }, view: { path: "a" }, tool: { name: "fmt" }, make_image: { path: "a.png", prompt: "p" }, make_video: { path: "a.webm", prompt: "p" }, transcribe: { path: "a.wav" }, make_speech: { path: "a.wav", text: "hi" }, meaning: { question: "q" }, task_complete: {} };
+  const legal: Record<string, unknown> = { write_file: { path: "a", content: "" }, patch_lines: { path: "a", from: 1, to: 1, content: "" }, patch_text: { path: "a", find: "f", replace: "" }, read_file: { path: "a" }, outline: { path: "a" }, search: { text: "t" }, list: {}, sandbox: { path: "a" }, skill: { name: "n" }, move: { from: "a", to: "b" }, copy: { from: "a", to: "b" }, delete: { path: "a" }, view: { path: "a" }, tool: { name: "fmt" }, make_image: { path: "a.png", prompt: "p" }, make_video: { path: "a.webm", prompt: "p" }, transcribe: { path: "a.wav" }, make_speech: { path: "a.wav", text: "hi" }, meaning: { question: "q" }, task_complete: {},
+    find_files: { glob: "*.ts" } };   // re-aimed in the media plan's Wave 3 (T3): find_files's legal arguments
   for (const n of names) ok(n, legal[n]);
   // The header cannot be forged through a path, and a body cannot close its own fence.
   assert(/needs path/.test(bad("write_file", { path: "a.js\n```delete\nx", content: "x" })), "a newline in a path is refused");
@@ -21658,7 +21662,8 @@ Deno.test("protocol v12.5: every example the loop protocol teaches parses as its
   const all = composeLoopProtocol({ view: true, outbox: true });
   const p = parseActions(all);
   const counts = Object.entries(p).filter(([, v]) => Array.isArray(v) && v.length).map(([k, v]) => `${k}:${(v as unknown[]).length}`).sort();
-  assertEquals(counts, ["fileOps:4", "files:1", "lists:1", "outlines:1", "patches:2", "reads:1", "renders:1", "sandboxes:1", "searches:1", "views:1"], "only these, and nothing malformed, bad or refused: " + counts.join(","));
+  // Re-aimed in the media plan's Wave 3 (T3): the find example.
+  assertEquals(counts, ["fileOps:4", "files:1", "finds:1", "lists:1", "outlines:1", "patches:2", "reads:1", "renders:1", "sandboxes:1", "searches:1", "views:1"], "only these, and nothing malformed, bad or refused: " + counts.join(","));
   assertEquals(p.fileOps.map((o) => o.kind + (o.replace ? " replace" : "")).sort(), ["copy", "delete", "move", "move replace"]);
   assertEquals(composeLoopProtocol({ view: false, outbox: false }), PROTOCOL_LOOP, "no piece: the pinned text itself");
   const v = composeLoopProtocol({ view: true, outbox: false });
@@ -21679,7 +21684,8 @@ Deno.test("protocol v12.5: everything PROMPIT itself writes into a system prompt
   const total = opening.length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true }).length + rulesWords + skillWords;
   assert(rulesWords > 200 && skillWords > 200, `VALIDITY: the wrappers were measured (${rulesWords}, ${skillWords})`);
   // The Pump cap rose from 6,000 to 6,050 next version, for the safe delete taught in the example (the operator's pick). Chat keeps 6,000.
-  assert(total <= 6050, `PROMPIT's own words in a Pump system prompt: ${total} characters, over the cap of 6,050`);
+  // Re-aimed in the media plan's Wave 3 (T3, the operator's pick "Teach in the protocol, raise cap", 11 December 2026): the cap 6,050 -> 6,120.
+  assert(total <= 6120, `PROMPIT's own words in a Pump system prompt: ${total} characters, over the cap of 6,120`);
   assert(PROTOCOL_PEP.length + opening.length + rulesWords <= 6000, "and in Chat");
 });
 
@@ -30348,7 +30354,8 @@ Deno.test("protocol v12.36: the message line names the one destination that goes
   const rulesWords = rulesBlockForModel("x\n\n## PROMPIT-DONE\nexists: a.txt\n").length - 1;
   const skillWords = renderSkillIndex([{ name: "n", description: "d", origin: "project" } as unknown as Parameters<typeof renderSkillIndex>[0][number]]).length - 2;
   const total = opening.length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true, auto: "x" }).length + rulesWords + skillWords;
-  assert(total <= 6050, `PROMPIT's own words with every piece on, including this one: ${total} characters, over the cap of 6,050`);
+  // Re-aimed in the media plan's Wave 3 (T3, the operator's pick "Teach in the protocol, raise cap", 11 December 2026): the cap 6,050 -> 6,120.
+  assert(total <= 6120, `PROMPIT's own words with every piece on, including this one: ${total} characters, over the cap of 6,120`);
   // The system prompt is composed inside runGeneration, which no harness here drives (a source pin, like the alert pins above):
   // the pieces it hands composeLoopProtocol must carry the destination that goes out without approval, or the model is never told.
   // Re-aimed in v12.50: the pieces now end with Telegram's, which holds braces of its own.
@@ -32122,7 +32129,8 @@ Deno.test("next version: the quoted hunk is taught as copied, not typed, in both
   // Re-pinned next version: 4130 -> 4124, the ranged placeholder's "never empty" (an empty ranged patch is refused).
   // Re-pinned next version: 4124 -> 4143, the quoted placeholder's "; none deletes them" (the safe delete taught in the
   // example; the operator's pick "Keep both, raise the cap (+19)").
-  assertEquals(PROTOCOL_LOOP.length, 4143, "the protocol is no longer than before");
+  // Re-pinned in the media plan's Wave 3 (T3, the operator's pick "Teach in the protocol, raise cap", 11 December 2026): 4143 -> 4256, the search options and find.
+  assertEquals(PROTOCOL_LOOP.length, 4256, "the protocol is no longer than before");
   // The example still parses as the verb it teaches: a text patch whose old text is the placeholder.
   const ex = PROTOCOL_LOOP.split("\n");
   const at = ex.findIndex((l) => l === "  " + NEW);
@@ -36590,7 +36598,8 @@ Deno.test("page v12.47: a block after a read in the same reply is drawn as 'show
   assertEquals(f.grpSummary([act("read"), shown("html", { closed: false, arriving: true })]), "1 action — 1 read · 1 shown, not run · one still arriving…");
   assertEquals(f.grpSummary([act("read"), shown("html", { closed: false })]), "1 action — 1 read · 1 shown, not run · one cut off");
   const rb = v1192Grab(ui, "renderBody");
-  assert(rb.includes("if (/^(read|listed|outlined|searched for)$/.test(act.verb)) readPiece = sp.piece;") &&
+  // Re-aimed in the media plan's Wave 3 (T3): a find is a read-type action too.
+  assert(rb.includes("if (/^(read|listed|outlined|searched for|found files matching)$/.test(act.verb)) readPiece = sp.piece;") &&
     rb.includes("if (readPiece === sp.piece || work) { sp.shown = true; sp.act = shownAct(sp); run.push(sp); continue; }"), "only after a read-type action, in the same reply (v12.101: or anywhere in a Pump or Prop reply)");
   assert(rb.includes("info: seg.info, body: seg.body, closed: seg.closed, piece: pi,"), "each block knows its reply");
   const pc = v1192Grab(ui, "patchCode");
@@ -37968,7 +37977,8 @@ Deno.test("protocol v12.50: the Telegram line is sent only to a Telegram Prop, s
   const rulesWords = rulesBlockForModel("x\n\n## PROMPIT-DONE\nexists: a.txt\n").length - 1;
   const skillWords = renderSkillIndex([{ name: "n", description: "d", origin: "project" } as unknown as Parameters<typeof renderSkillIndex>[0][number]]).length - 2;
   const total = opening.length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true, auto: "x", telegram: { auto: true } }).length + rulesWords + skillWords;
-  assert(total <= 6050, `PROMPIT's own words with every piece on, Telegram's too: ${total} characters, over the cap of 6,050`);
+  // Re-aimed in the media plan's Wave 3 (T3, the operator's pick "Teach in the protocol, raise cap", 11 December 2026): the cap 6,050 -> 6,120.
+  assert(total <= 6120, `PROMPIT's own words with every piece on, Telegram's too: ${total} characters, over the cap of 6,120`);
   assert(serverSource().includes("...(grants.telegram ? { telegram: { auto: grants.telegram.auto } } : {}),"), "runGeneration hands the piece over when the project is a Telegram Prop (SOURCE PIN)");
 });
 
@@ -38994,7 +39004,8 @@ Deno.test("protocol v12.50: the email line is sent only to an Email Prop, says w
   const skillWords = renderSkillIndex([{ name: "n", description: "d", origin: "project" } as unknown as Parameters<typeof renderSkillIndex>[0][number]]).length - 2;
   const five = ["a234567890123456789012345@example.com", "b234567890123456789012345@example.com", "c234567890123456789012345@example.com", "d234567890123456789012345@example.com", "e234567890123456789012345@example.com"];
   const total = opening.length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true, auto: "x", telegram: { auto: true }, email: { auto: true, mine: five } }).length + rulesWords + skillWords;
-  assert(total <= 6050, `PROMPIT's own words with every piece on, Email's with five long addresses too: ${total} characters, over the cap of 6,050`);
+  // Re-aimed in the media plan's Wave 3 (T3, the operator's pick "Teach in the protocol, raise cap", 11 December 2026): the cap 6,050 -> 6,120.
+  assert(total <= 6120, `PROMPIT's own words with every piece on, Email's with five long addresses too: ${total} characters, over the cap of 6,120`);
   assert(serverSource().includes("...(grants.email ? { email: { auto: grants.email.auto, mine: grants.email.mine } } : {}),"), "runGeneration hands the piece over (SOURCE PIN)");
 });
 
@@ -45454,7 +45465,8 @@ Deno.test("v12.58: the sandbox line tells the model it runs a script, never Deno
   const five = ["a", "b", "c", "d", "e"].map((c) => c + "234567890123456789012345@example.com");
   const total = opening.length + composeLoopProtocol({ view: true, outbox: true, message: ["x"], notify: true, auto: "x", telegram: { auto: true }, email: { auto: true, mine: five } }).length + rulesWords + skillWords;
   assert(rulesWords > 200 && skillWords > 200, `VALIDITY: the wrappers were measured (${rulesWords}, ${skillWords})`);
-  assert(total <= 6050, `PROMPIT's own words with every piece on: ${total} characters, over the cap of 6,050`);
+  // Re-aimed in the media plan's Wave 3 (T3, the operator's pick "Teach in the protocol, raise cap", 11 December 2026): the cap 6,050 -> 6,120.
+  assert(total <= 6120, `PROMPIT's own words with every piece on: ${total} characters, over the cap of 6,120`);
 });
 
 /* ---- v12.58: THINKING's HIGH, a step of its own below XHIGH (the operator's "include the high thinking effort") ---- */
@@ -68965,7 +68977,8 @@ Deno.test("office in: no new sentence anywhere: the protocol and every channel g
   const goals = [SUP.discordGoal("d", ids, true, "Q", true, true, true, true), SUP.telegramGoal("d", ids, false, "Q", true, true, true, true), SUP.emailGoal("d", ["e1"], true, "Q", true, true, true, true)];
   // SHA-256 of each, measured on the code this change started from (main a9398a5).
   // Re-measured (Prop: A refused reply is never sent): the Telegram line says 3,900 characters, so the two with Telegram change.
-  assertEquals(await Promise.all(protos.map(hex)), ["04e79215c2ba5ee7e07c14e1ea36e91b29622a794c40c51ab2307e55b98774ae", "c5ac33a7721bdc82a6620e5341f8c122cfbf0f1abc9cdbaf695fc2f1777f61a5", "e4a3325e4398650c263db4513ddf37cb4ca5df8176d25dbdf6f45cb37392d4e6", "9449c410096ec5e86bcdfa0ad3b814c888b57ff515028248de0dde91bbb75716"], "the protocol");
+  // Re-measured in the media plan's Wave 3 (T3, the operator's pick "Teach in the protocol, raise cap", 11 December 2026): the search line and the find line change all four.
+  assertEquals(await Promise.all(protos.map(hex)), ["a5dc5a9e0647fa4c913dee8fdcd46b5541d02d130394d5908b15913463ccefe1", "17be4ef33975150962f858926b600ed9815cfc4e3cfd8001738276191ba17801", "ef3ec40eac84a8146aa359cdc8ecc83dc986f642d7932894b2368bb9dc7e003a", "00a5f352180ae8b2eb64553cf7151ada1ce109691441e88bc421344acf696907"], "the protocol");
   // Re-measured (PR 29, Prop: Send a folder as a zip): its Files sentence changes the goals with every switch on.
   // Re-measured (PR 30, Prop: Send a speech file): its speech sentence changes the goals with every switch on.
   // Re-measured (Prop: Send Word and PowerPoint files): its officeHowTo sentence changes the goals with every switch on.
@@ -70126,10 +70139,11 @@ Deno.test("files (office): the goal says how to send a Word or PowerPoint file r
     { view: false, outbox: true, email: { auto: true, mine: ["o@x.co"] } }, { view: true, outbox: true, message: ["team"], telegram: { auto: false }, email: { auto: false, mine: ["o@x.co"] }, tests: true },
   ];
   assertEquals([...combos.map((c) => sha256HexBytes(te7.encode(PROTO1291.composeLoopProtocol(c)))), sha256HexBytes(te7.encode(PROTO1291.PROTOCOL_PEP))], [
-    "371f4c885d40f5588500ec63f138a1c7128e62e3468af9d7a75428998c517dd2", "e57f790cbdb72d06df0a83a4fd4c1e51aa81f5d6fdac8db6a2d938a6b49ef8df",
-    "c8e732ae47cc029e7ad1840d3ec7bd3795f7349d40402fce978c37e94cb328c1", "e414499d3c96ea4101d92bfd9b7ddb1e905fd243da5e550049040fa41e9ef750",
-    "5f34a04e71b32bbc02ea519bf3d7544a57505fbd1e2e04c905da9da0f1d1b5c6", "a63ba3779b3756c4c5d13ee7c1d808712d8e7fe311280373877edff33e131db5",
-    "890a873f5dbd99723bb539702f66e44008ea578072007877b0f78a1934890485", "d840d9a080f995c367be30e6a992cf37d587233a009bf5ad5576d0e656410fe7"]);
+    // Re-measured in the media plan's Wave 3 (T3, the operator's pick "Teach in the protocol, raise cap", 11 December 2026): the seven loop protocols change, the Pep text does not.
+    "19c06d2cce2405043e06e908253b7e08744f8f726a9f81ab37297a355a034ac0", "74459376fa56267b96a67c1085a049f953350d357c38ecd8b8d42c3876394183",
+    "7d3f82539651233e4a58b0bee33ff7c001cf7681e0d1d6d6d9c3f272643aa23a", "d7c020720d72b296d6f4ab4871e5a9cb71f624cb70c96d20f186b85d7ae55021",
+    "eb6575180261595673be0cefe64cdcd2333b5ab004ccdaf4734295a6107c54a6", "ae64725a5d75233e25ffeeb3a62a3e532844049dc45e9a0cff6d8b24ce594d2c", "ae86d8cee1568cd908e82a74d5fcf1fb46b21a7d6824a39879497680313ba3b8",
+    "d840d9a080f995c367be30e6a992cf37d587233a009bf5ad5576d0e656410fe7"]);
 });
 
 /* ---- Next version ("Prop: Record a page as a GIF"): a request may name a page, and PROMPIT records it as its picture ---- */
@@ -73617,6 +73631,147 @@ Deno.test({
   },
 });
 
+/** T3: the error a promise is rejected with (its message), or "" when it resolves. */
+async function t3Rejects(f: () => Promise<unknown>): Promise<string> { try { await f(); return ""; } catch (e) { return String((e as Error).message ?? e); } }
+
+Deno.test("T3 (media plan W3): a search pattern is taken only in shapes that cannot backtrack without bound, and a glob only inside the project", () => {
+  const R = RW2LT.safeRegexRefusal;
+  for (const ok of ["foo\\(\\w+\\)", "^export (async )?function", "[a-z]+_id", "(?:ab)c+", "a{2,5}", "(?<=a)b+", "(?<n>ab)c*", "[)(|+*]+x", "a+?b", "(foo|bar)baz", "x{1000}",
+    "(?:ab)+", "(?<n>ab)+", "(?=a)b", "([\\]+]b)+"]) assertEquals(R(ok), null, ok);
+  const nested = "the pattern repeats a group that holds a repeat or a |, which can take without bound: repeat single characters or classes instead";
+  for (const bad of ["(a+)+", "(a|aa)*", "(\\w+\\s?)*", "(?:a*)*", "(?<n>a+)+", "((a)b+)+", "((a+)b)+", "[](a+)+]", "(a+){2}", "(x|y)?"]) assertEquals(R(bad), nested, bad);
+  assertEquals([R("(a)\\1"), R("(?<x>a)\\k<x>"), R("a{1001}"), R("a{1,2000}"), R("("), R(""), R("a".repeat(201))], [
+    "the pattern holds a backreference", "the pattern holds a backreference", "the pattern repeats a count above 1,000", "the pattern repeats a count above 1,000",
+    "the pattern is not a regular expression", "the pattern is empty", "the pattern is longer than 200 characters"]);
+  const G = RW2LT.globRefusal;
+  for (const ok of ["src/**/*.ts", "*.md", "docs/", "a\\b\\*.js", " lib/*.js "]) assertEquals(G(ok), null, ok);
+  const out = "the glob names files outside the project: give a path inside it, such as src/**/*.ts";
+  assertEquals([G("../x/*.ts"), G("src/../../x"), G("/etc/*"), G("C:/x/*"), G("\\\\server\\x"), G("a\nb"), G("a`b"), G("  "), G("a".repeat(201))], [
+    out, out, out, out, out, "the glob holds a line break, a NUL or a backtick", "the glob holds a line break, a NUL or a backtick", "the glob is empty", "the glob is longer than 200 characters"]);
+  assertEquals([RW2LT.scopeGlob("docs/"), RW2LT.scopeGlob("a\\b\\*.js"), RW2LT.scopeGlob(" *.md ")], ["docs/**", "a/b/*.js", "*.md"]);
+  assertEquals([RW2LT.searchOptsRefusal("(a+)+", {}), RW2LT.searchOptsRefusal("(a+)+", { regex: true }), RW2LT.searchOptsRefusal("x", { glob: "../y" })], [null, nested, out], "a pattern is judged only as one");
+});
+
+Deno.test({
+  name: "T3 (media plan W3): a search looks only in the files its glob names and by a pattern when asked; find answers the matching paths by name, keeping fenced ones back by count; the reader matches as this process does",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const root = Deno.makeTempDirSync({ prefix: "prompit_t3_" }).replaceAll("\\", "/");
+    try {
+      for (const d of ["src/lib", "docs", "private", "node_modules/x", ".hidden"]) Deno.mkdirSync(`${root}/${d}`, { recursive: true });
+      Deno.writeTextFileSync(`${root}/src/a.ts`, "export function alpha() {}\nconst Alpha = 1;\n");
+      Deno.writeTextFileSync(`${root}/src/lib/b.ts`, "export async function beta() {}\n// alpha here\n");
+      Deno.writeTextFileSync(`${root}/src/c.js`, "function gamma() {}\n");
+      Deno.writeTextFileSync(`${root}/docs/n.md`, "alpha and beta\n");
+      Deno.writeTextFileSync(`${root}/private/p.ts`, "export function alpha() {}\n");
+      Deno.writeTextFileSync(`${root}/node_modules/x/i.ts`, "export function alpha() {}\n");
+      Deno.writeTextFileSync(`${root}/.hidden/h.ts`, "export function alpha() {}\n");
+      Deno.writeTextFileSync(`${root}/.env`, "ALPHA=1\n");
+      const deny = ["private/**"];
+      const S = (n: string, o: RW2LT.SearchOpts = {}) => RW2LT.searchProject(root, n, deny, RW2LT.scanInProcess, o);
+      assertEquals(await S("alpha"), "docs/n.md:1: alpha and beta\nsrc/a.ts:1: export function alpha() {}\nsrc/a.ts:2: const Alpha = 1;\nsrc/lib/b.ts:2: // alpha here\n[4 hit(s) in 3 file(s) (not searched: 2 credentials file(s))]", "VALIDITY: no options, as before");
+      assertEquals(await S("alpha", { glob: "src/**" }), "src/a.ts:1: export function alpha() {}\nsrc/a.ts:2: const Alpha = 1;\nsrc/lib/b.ts:2: // alpha here\n[3 hit(s) in 2 file(s)]");
+      assertEquals(await S("alpha", { glob: "src/" }), await S("alpha", { glob: "src/**" }), "a trailing slash is the folder");
+      assertEquals(await S("alpha", { glob: "*.md" }), "docs/n.md:1: alpha and beta\n[1 hit(s) in 1 file(s)]", "a bare name at any depth");
+      assertEquals(await S("^export (async )?function \\w+", { regex: true }), "src/a.ts:1: export function alpha() {}\nsrc/lib/b.ts:1: export async function beta() {}\n[2 hit(s) in 2 file(s) (not searched: 2 credentials file(s))]");
+      assertEquals(await S("ALPHA\\b", { regex: true, glob: "src/*.ts" }), "src/a.ts:1: export function alpha() {}\nsrc/a.ts:2: const Alpha = 1;\n[2 hit(s) in 1 file(s)]", "case-insensitive");
+      assertEquals(await S("zzz", { regex: true, glob: "src/**" }), "no match for the pattern /zzz/ in 3 file(s) matching src/**");
+      assertEquals(await S("zzz", { glob: "nowhere/**" }), `no match for "zzz" in 0 file(s) matching nowhere/**`);
+      assert((await t3Rejects(() => S("(a+)+", { regex: true }))).includes("repeats a group"));
+      assert((await t3Rejects(() => S("x", { glob: "../*" }))).includes("outside the project"));
+      // find: names only, ignored and dot folders unwalked, fenced names counted and never shown.
+      assertEquals(await RW2LT.findFiles(root, "*.ts", deny), "src/a.ts\nsrc/lib/b.ts\n[2 file(s) matching *.ts; 1 more kept back by the project's read fences, not shown]");
+      assertEquals(await RW2LT.findFiles(root, "src/**"), "src/a.ts\nsrc/c.js\nsrc/lib/b.ts\n[3 file(s) matching src/**]");
+      assertEquals(await RW2LT.findFiles(root, ".env"), "no file matches .env; 1 more kept back by the project's read fences, not shown", "a credentials name");
+      assertEquals(await RW2LT.findFiles(root, "*.ts", [], (rel) => rel.startsWith("src/lib/")), "private/p.ts\nsrc/a.ts\n[2 file(s) matching *.ts; 1 more kept back by the project's read fences, not shown]", "the chat's own fence");
+      assertEquals(await RW2LT.findFiles(root, "*.py"), "no file matches *.py");
+      assert((await t3Rejects(() => RW2LT.findFiles(root, "/etc/*"))).includes("outside the project"));
+      for (let k = 0; k < 205; k++) Deno.writeTextFileSync(`${root}/docs/f${String(k).padStart(3, "0")}.txt`, "x");
+      const many = await RW2LT.findFiles(root, "docs/*.txt");
+      assertEquals([many.split("\n").length, many.split("\n").pop()], [201, "[the first 200 of 205 files matching docs/*.txt]"]);
+      // The reader's matcher is this process's, a pattern included.
+      const files: RW2SB.ReaderSearchFile[] = [{ rel: "src/a.ts", tag: "read" }, { rel: "src/lib/b.ts", tag: "read" }, { rel: "docs/n.md", tag: "read" }];
+      for (const [q, rx] of [["alpha", false], ["^export (async )?function", true], ["b[e]ta\\b", true], ["nothing", true]] as const) {
+        const want = await RW2LT.scanInProcess(root, files, q, RW2LT.SEARCH_LIMITS, rx);
+        const r = await RW2SB.sandboxSearch(root, q, files, RW2LT.SEARCH_LIMITS, { deny: null }, rx);
+        assert(r.ok, JSON.stringify(r));
+        assertEquals(Object.fromEntries(Object.keys(want).map((k) => [k, (r as unknown as Record<string, unknown>)[k]])), want as unknown as Record<string, unknown>, q);
+      }
+      assertEquals((await RW2LT.scanInProcess(root, files, "^export (async )?function", RW2LT.SEARCH_LIMITS, true)).hits, 2, "VALIDITY: the pattern matched");
+    } finally { Deno.removeSync(root, { recursive: true }); }
+  },
+});
+
+Deno.test("T3 (media plan W3): ```search:<glob> and a regex: line, ```find and the two tools parse as the search and find they are; the loop answers them, at most 3 finds a step; the chat names them", async () => {
+  const p = parseActions("```search:src/**/*.ts\nregex: ^export\n```\n\n```search\nplain words\n```\n\n```search:docs/\nregex:\n```\n\n```find\n\n  *.test.js  \n```\n\n```find extra\nno\n```");
+  assertEquals([p.searches, p.searchOpts, p.finds, p.at.finds.length], [["^export", "plain words", ""], { 0: { glob: "src/**/*.ts", regex: true }, 2: { glob: "docs/", regex: true } }, ["*.test.js", "no"], 2], "words after the verb, as every look verb");
+  assertEquals((toolCallToFence("search", JSON.stringify({ text: "a(b)", glob: "src/*.js", regex: true })) as { text: string }).text, "```search:src/*.js\nregex: a(b)\n```");
+  assertEquals((toolCallToFence("search", JSON.stringify({ text: "plain" })) as { text: string }).text, "```search\nplain\n```", "VALIDITY: as before");
+  assertEquals((toolCallToFence("find_files", JSON.stringify({ glob: " *.md " })) as { text: string }).text, "```find\n*.md\n```");
+  assert("error" in toolCallToFence("find_files", JSON.stringify({ glob: "a\n```delete\nb" })) && "error" in toolCallToFence("search", JSON.stringify({ text: "x", glob: "a`b" })) && "error" in toolCallToFence("search", JSON.stringify({ text: "a\nb", regex: true })));
+  const back = parseActions((toolCallToFence("search", JSON.stringify({ text: "a(b)", glob: "src/*.js", regex: true })) as { text: string }).text);
+  assertEquals([back.searches, back.searchOpts], [["a(b)"], { 0: { glob: "src/*.js", regex: true } }], "the tool's fence parses back to its options");
+  // The loop: options reach deps.search, finds reach deps.findFiles, a refusal is the block's.
+  const asked: unknown[] = [];
+  let told = "";
+  const { deps, rec } = harness((n, msgs) => {
+    if (n === 0) return "```search:src/**\nregex: (a+)+\n```\n```search:lib/\nalpha\n```\n```find\n*.ts\n```\n```find\na\n```\n```find\nb\n```\n```find\nc\n```";
+    if (n === 1) told = JSON.stringify(msgs[msgs.length - 1]);
+    return "[TASK_COMPLETE]";
+  }, {
+    search: (needle, opts) => { asked.push(["search", needle, opts]); if (opts?.regex) return Promise.reject(new Error("the pattern repeats a group")); return Promise.resolve("lib/x.ts:1: alpha\n[1 hit(s) in 1 file(s)]"); },
+    findFiles: (glob) => { asked.push(["find", glob]); return Promise.resolve(`${glob} answer`); },
+  });
+  await runLoopCore(deps);
+  assertEquals(asked, [["search", "(a+)+", { glob: "src/**", regex: true }], ["search", "alpha", { glob: "lib/" }], ["find", "*.ts"], ["find", "a"], ["find", "b"]]);
+  assert(told.includes("[search FAILED") && told.includes("the pattern repeats a group"), told);
+  assert(told.includes(`[search \\"alpha\\" in lib/]`) && told.includes("[find *.ts]\\n*.ts answer") && told.includes("[1 further find block(s) were NOT run: at most 3 per step.]"), told);
+  assert(rec.audit.includes("search: alpha in lib/") && rec.audit.includes("find: *.ts"), rec.audit.join(" | "));
+  // The chat's card words.
+  const src = pageSource();
+  const i = src.indexOf("function actionPhrase(");
+  assert(i > 0);
+  const phrase = new Function(v1273LabelDeps(src, true) + src.slice(i, src.indexOf("\n}", src.indexOf("default: return null;", i)) + 2) + "; return actionPhrase;")() as (i: string, b: string) => { verb: string; target: string; meta?: string } | null;
+  assertEquals([phrase("search:src/**", "regex: ^x"), phrase("search", "words"), phrase("find", "*.md\n")], [
+    { verb: "searched for", target: "^x", meta: "a pattern, in src/**" }, { verb: "searched for", target: "words" }, { verb: "found files matching", target: "*.md" }]);
+  assert(src.includes('find_files: "finding files matching"'), "the live tool words");
+  assert(verbWords1273.includes("find"), "a verb word");
+  // The invented-result cut: a find is a look (a made-up result after it is cut), and neither it nor a record:/PDF block
+  // right after a read is taken for one.
+  for (const v of ["find\n*.md", "record:a.webm\npage: a.html", "pdf-info:a.pdf", "pdf-read:a.pdf", "pdf-render:a.png\nsrc: a.pdf", "html-to-pdf:a.pdf\nsrc: a.html", "edit-pdf:b.pdf\nsrc: a.pdf"]) {
+    assertEquals(LOOP1247.inventedAfterReadAt("```read\na.txt\n```\n```" + v + "\n```\n"), null, v);
+  }
+  assertEquals(LOOP1247.inventedAfterReadAt("```find\n*.md\n```\n```json\n[\"a.md\"]\n```\n"), { at: 17, label: "json", after: "find" });
+});
+
+Deno.test({
+  name: "T3 (media plan W3): a Pep reply's find and scoped pattern search are looks with their cards; a run's find keeps the project's fenced names back",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.mkdirSync(joinPath(root, "src"));
+      Deno.mkdirSync(joinPath(root, "secret"));
+      Deno.writeTextFileSync(joinPath(root, "src/a.ts"), "alpha one\n");
+      Deno.writeTextFileSync(joinPath(root, "src/b.md"), "alpha two\n");
+      Deno.writeTextFileSync(joinPath(root, "secret/s.ts"), "alpha three\n");
+      const ask = `Looking.\n${PL_F}find\n*.ts\n${PL_F}\n${PL_F}search:src/\nregex: ^alph\n${PL_F}\n`;
+      const r = await pep4Run(project, "look", (n) => n === 0 ? { text: ask } : { text: "ok" });
+      const pep = plObs(plTurn(r, 1));
+      assert(pep.includes("[find *.ts]\nsecret/s.ts\nsrc/a.ts\n[2 file(s) matching *.ts]"), "a look of its own: " + pep);
+      assert(pep.includes("[search /^alph/ in src/]\nsrc/a.ts:1: alpha one\nsrc/b.md:1: alpha two\n[2 hit(s) in 2 file(s)]"), pep);
+      assertEquals(plCards(r, 0).map((c) => [c[0], c[1]]), [["```find", "done"], ["```search:src/", "done"]]);
+      // A reply whose only look is a find is a step too.
+      const r2 = await pep4Run(project, "find only", (n) => n === 0 ? { text: `Finding.\n${PL_F}find\nsrc/*.md\n${PL_F}\n` } : { text: "ok" });
+      assert(plObs(plTurn(r2, 1)).includes("[find src/*.md]\nsrc/b.md\n[1 file(s) matching src/*.md]"), "find alone: " + plTurn(r2, 1));
+      // A run's own look deps: the project's deny-read and canary names are kept back by count.
+      const enforce = plEnforce("## PROMPIT-ENFORCE\ndeny-read: secret/**\n");
+      assertEquals(enforce.denyRead, ["secret/**"], "VALIDITY: the fence is read");
+      const looks = RUN4.runLookDeps({ project, root, enforce, scriptFence: plScriptFence(enforce), controller: new AbortController(), boundary: () => {}, at: () => "t", runTimeoutMs: PL_RUN_MS, tests: true });
+      assertEquals(await looks.findFiles("*.ts"), "src/a.ts\n[1 file(s) matching *.ts; 1 more kept back by the project's read fences, not shown]");
+    });
+  },
+});
+
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
   assertEquals(SUP1285.GIF_HOWTO_ROOM, 220);
   for (const kind of ['"message"', '"telegram"', '"email"']) {
@@ -74936,6 +75091,7 @@ Deno.test("step 4: below 16k tokens of context no tool list is sent, fences only
   const taught: Record<string, string> = {
     write_file: F + "file:", patch_lines: F + "patch:", patch_text: F + "patch:", read_file: F + "read", outline: F + "outline", search: F + "search",
     list: F + "list", sandbox: F + "sandbox", move: F + "move", copy: F + "copy", delete: F + "delete", task_complete: "[TASK_COMPLETE]",
+    find_files: F + "find",   // the media plan's Wave 3 (T3)
   };
   const toolNames = (LOOP_TOOLS1272 as { function: { name: string } }[]).map((t) => t.function.name);
   for (const n of toolNames.filter((x) => !["make_image", "make_video", "transcribe", "make_speech", "speak", "meaning", "view", "skill", "tool"].includes(x))) {
@@ -86366,6 +86522,7 @@ const SIX_VERB_BLOCKS: Record<string, string[]> = {
   render: ["```render the page\nindex.html\n```"], transcribe: ["```transcribe it\nx.wav\n```"],
   speak: ["```speak it\nscript.md\n```", "```speaker\nscript.md\n```"],
   meaning: ["```meaning:3 ask it\nwhat is it\n```", "```meaning\nwhat is it\n```"],
+  find: ["```find these\nsrc/*.md\n```", "```finder\n*.md\n```"],   // Re-aimed (the media plan's Wave 3, T3): its case
 };
 Deno.test("Six asks (1): every verb the server reads, with words after it, is drawn on the line the server runs it from, and the prose around it stays prose", () => {
   const { P } = dbPage();

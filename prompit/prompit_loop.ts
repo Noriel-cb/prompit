@@ -151,6 +151,8 @@ export const LOOP_TEST_TAIL_CHARS = 2_400;
 /** Searches are cheap — capped only so a step cannot spend its whole
  *  observation on them. */
 export const LOOP_MAX_SEARCHES_PER_STEP = 3;
+/** `find` blocks per step (the media plan's Wave 3, T3): names only, as cheap as a search. */
+export const LOOP_MAX_FINDS_PER_STEP = 3;
 
 /** Steps in a row that take no action before the cycle is reset. Consecutive,
  *  so one step spent thinking does not throw away a working context. */
@@ -734,7 +736,8 @@ export const LOOP_DRAFT_BLOCKS = 5;
 const CODE_FILE_RE = /\.(js|mjs|ts|mts)$/i;
 const CODECHECK_MAX_FILES_PER_STEP = 3;
 
-const ACTION_FENCE_RE = /^(file|patch|continue|image|video|speech):|^(read|search|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|speak|meaning)/i;
+// The media plan's Wave 3 (T3): `find`; and the record:/PDF openers, which a block right after a read was cut as before.
+const ACTION_FENCE_RE = /^(file|patch|continue|image|video|speech|record|pdf-info|pdf-read|pdf-render|html-to-pdf|edit-pdf):|^(read|search|find|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|speak|meaning)/i;
 /** ACTION_FENCE_RE, or a ```<language>:<path> block (v12.73), which parseActions reads as a file block too. */
 const isActionFence = (info: string): boolean => ACTION_FENCE_RE.test(info) || labelledFileInfo(info) !== null;
 /** A fence line that may open a block whose path is on the NEXT line (v12.101): ```file, ```file:, ```write_file, or a
@@ -978,7 +981,7 @@ export function repeatNote(label: string, count: number): string {
  * on a closer. A bare block or a worded fence ends the watch instead, so the
  * rule can only cut too little, never a reply it misread. The fence walk is
  * draftBlockCount's, so a written file's own inner fences are body. */
-const READ_FENCE_RE = /^(read|list|outline|search)/i;
+const READ_FENCE_RE = /^(read|list|outline|search|find)/i;
 
 /** Where a reply opens a non-action block right after a read-type action, or
  *  null. `after` is the read-type label that came before it. */
@@ -1317,7 +1320,7 @@ export interface LookStep {
   obs: string[];
   acts: ReturnType<typeof actRecorder>;
   say: (kind: PlanAtKind, i: number, o: ActOutcomeKind, line: string) => void;
-  deps: Pick<LoopDeps, "readFile" | "listDir" | "search" | "runSandbox" | "renderPage" | "audit" | "emitStep" | "now" | "signal" | "unrunTests">;
+  deps: Pick<LoopDeps, "readFile" | "listDir" | "search" | "findFiles" | "runSandbox" | "renderPage" | "audit" | "emitStep" | "now" | "signal" | "unrunTests">;
   obsChars: number;
 }
 /** Where a step stands, for the lines that name it, and the dedupe of one cycle (a Pep message is one). */
@@ -1502,15 +1505,19 @@ export async function lookLists(x: LookStep, h: LookWhere & { lists: string[] })
 }
 
 /** `search`: at most LOOP_MAX_SEARCHES_PER_STEP. Returns how many ran. */
-export async function lookSearches(x: LookStep, h: { searches: string[] }): Promise<number> {
+export async function lookSearches(x: LookStep, h: { searches: string[]; searchOpts?: Record<number, { glob?: string; regex?: true }> }): Promise<number> {
   const { obs, acts, say, deps } = x;
   // --- searches ------------------------------------------------------
   let searchedThisStep = 0;
   for (const [si, needle] of h.searches.slice(0, LOOP_MAX_SEARCHES_PER_STEP).entries()) {
+    // T3: a scope and a pattern, when the block gave them; judged where searchProject runs (a refusal is this block's).
+    const o = h.searchOpts?.[si] ?? {};
+    const opts = { ...(o.glob !== undefined ? { glob: o.glob } : {}), ...(o.regex ? { regex: true } : {}) };
+    const label = `${o.regex ? `/${truncateForContext(needle, 120)}/` : `"${truncateForContext(needle, 120)}"`}${o.glob !== undefined ? ` in ${truncateForContext(o.glob, 120)}` : ""}`;
     try {
-      const hits = deps.search ? await deps.search(needle) : "(search is not available in this mode)";
-      deps.audit("search", redactSecrets(needle).slice(0, 120));
-      obs.push(`[search "${truncateForContext(needle, 120)}"]\n${redactSecrets(hits)}`);
+      const hits = deps.search ? await deps.search(needle, opts) : "(search is not available in this mode)";
+      deps.audit("search", redactSecrets(`${o.regex ? "regex " : ""}${needle}`).slice(0, 120) + (o.glob !== undefined ? ` in ${redactSecrets(o.glob).slice(0, 120)}` : ""));
+      obs.push(`[search ${o.regex || o.glob !== undefined ? redactSecrets(label) : `"${truncateForContext(needle, 120)}"`}]\n${redactSecrets(hits)}`);
       if (deps.search) acts.done("searches", si); else acts.set("searches", si, "not run", hits);
       searchedThisStep++;
     } catch (e) {
@@ -1522,6 +1529,29 @@ export async function lookSearches(x: LookStep, h: { searches: string[] }): Prom
     acts.rest("searches", LOOP_MAX_SEARCHES_PER_STEP, "not run", obs[obs.length - 1]);
   }
   return searchedThisStep;
+}
+
+/** `find` (the media plan's Wave 3, T3): at most LOOP_MAX_FINDS_PER_STEP globs, each answered with the matching paths by
+ *  deps.findFiles. Returns how many ran. */
+export async function lookFinds(x: LookStep, h: { finds: string[] }): Promise<number> {
+  const { obs, acts, say, deps } = x;
+  let ran = 0;
+  for (const [fi, glob] of h.finds.slice(0, LOOP_MAX_FINDS_PER_STEP).entries()) {
+    try {
+      const paths = deps.findFiles ? await deps.findFiles(glob) : "(find is not available in this mode)";
+      deps.audit("find", redactSecrets(glob).slice(0, 120));
+      obs.push(`[find ${truncateForContext(redactSecrets(glob), 120)}]\n${redactSecrets(paths)}`);
+      if (deps.findFiles) acts.done("finds", fi); else acts.set("finds", fi, "not run", paths);
+      ran++;
+    } catch (e) {
+      say("finds", fi, "refused", `[find FAILED ${truncateForContext(redactSecrets(glob), 120)}: ${redactSecrets(String(e))}]`);
+    }
+  }
+  if (h.finds.length > LOOP_MAX_FINDS_PER_STEP) {
+    obs.push(`[${h.finds.length - LOOP_MAX_FINDS_PER_STEP} further find block(s) were NOT run: at most ${LOOP_MAX_FINDS_PER_STEP} per step.]`);
+    acts.rest("finds", LOOP_MAX_FINDS_PER_STEP, "not run", obs[obs.length - 1]);
+  }
+  return ran;
 }
 
 /** `sandbox`: at most LOOP_MAX_SANDBOX_PER_STEP scripts, each through deps.runSandbox. `ran` and `after` are a Pump run's
@@ -3165,8 +3195,8 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       const lateInCycle = it > 0 && readInCycle.size >= LOOP_READ_CUTOFF_MIN &&
         promptNow > 0 && cycleFiles.length === 0 &&
         promptNow >= deps.handoffTokens * LOOP_READ_CUTOFF_SHARE;
-      if (lateInCycle && (plan.reads.length || plan.searches.length || plan.meanings.length)) {
-        const asked = [...plan.reads.map((r) => r.rel), ...plan.searches, ...plan.meanings.map((x) => x.text)];
+      if (lateInCycle && (plan.reads.length || plan.searches.length || plan.finds.length || plan.meanings.length)) {
+        const asked = [...plan.reads.map((r) => r.rel), ...plan.searches, ...plan.finds, ...plan.meanings.map((x) => x.text)];
         deps.audit("read-cutoff", `cycle ${cycle} step ${it + 1}: refused ${asked.length} read/search at ${promptNow} tokens with nothing written`);
         deps.emitStep(`● refused ${asked.length} read(s) this late in a cycle that has written nothing`);
         obs.push(
@@ -3175,9 +3205,11 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           `would be discarded at the handoff without being used. Write what you already know instead, a small file is worth more than ` +
           `a cycle that leaves nothing behind. Reads work normally again in the next cycle.]`,
         );
-        for (const k of ["reads", "searches", "meanings"] as const) acts.rest(k, 0, "not run", obs[obs.length - 1]);
+        for (const k of ["reads", "searches", "finds", "meanings"] as const) acts.rest(k, 0, "not run", obs[obs.length - 1]);
         plan.reads = [];
         plan.searches = [];
+        plan.searchOpts = {};
+        plan.finds = [];
         plan.meanings = [];
       }
       // `view`: ONE image per step. The bytes ride the next message as an
@@ -3691,7 +3723,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       }
 
       // --- searches (lookSearches) ---------------------------------------
-      const searchedThisStep = await lookSearches(look, { searches: plan.searches });
+      const searchedThisStep = await lookSearches(look, { searches: plan.searches, searchOpts: plan.searchOpts }) + await lookFinds(look, { finds: plan.finds });
       // --- meaning (EMB): ONE per step, by PROMPIT with the embedding model the operator set up, through this run's read
       // fences (deps.meaning). What comes back is file content, shown as data. Absent: refused by name, nothing searched.
       if (plan.meanings.length) {

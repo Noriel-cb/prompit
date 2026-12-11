@@ -48,7 +48,7 @@ type Req =
   | { op: "text"; root: string; rel: string; maxBytes: number }
   | { op: "bytes"; root: string; rel: string; maxBytes: number }
   | { op: "list"; root: string; rel: string; cap: number; locale?: unknown }
-  | { op: "search"; root: string; needle: string; files: SearchFile[]; limits: SearchLimits }
+  | { op: "search"; root: string; needle: string; files: SearchFile[]; limits: SearchLimits; regex?: boolean }
   | { op: "digest"; root: string; rel: string; maxBytes: number; pdf?: boolean }
   | { op: "piece"; root: string; rel: string; at: number; maxBytes: number }
   | { op: "stage"; root: string; rel: string; maxBytes: number; dir: string; out: string };
@@ -572,6 +572,10 @@ function doList(req: Extract<Req, { op: "list" }>) {
  */
 function doSearch(req: Extract<Req, { op: "search" }>) {
   const q = String(req.needle ?? "").toLowerCase();
+  // The media plan's Wave 3 (T3): a pattern the server judged safe, case-insensitive, no g flag (no lastIndex to carry).
+  let re: RegExp | null = null;
+  if (req.regex === true) { try { re = new RegExp(String(req.needle ?? ""), "i"); } catch { return { ok: false as const, error: "the pattern is not a regular expression" }; } }
+  const has = (s: string) => re ? re.test(s) : s.toLowerCase().includes(q);
   const L = req.limits;
   const out: string[] = [];
   const refusals: { rel: string; refused: Layer; error: string }[] = [];
@@ -614,12 +618,14 @@ function doSearch(req: Extract<Req, { op: "search" }>) {
     }
     scanned += size;
     if (body.indexOf("\n") === -1 && body.length > L.lineCap * 4) continue;
-    if (!body.toLowerCase().includes(q)) continue;
-    filesWithHits++;
+    // A literal search counts the file as before (its text holds the needle); a pattern, at its first matching line.
+    if (!re) { if (!body.toLowerCase().includes(q)) continue; filesWithHits++; }
     const lines = body.split("\n");
+    let found = !re;
     for (let i = 0; i < lines.length; i++) {
       if (hits >= L.maxHits || chars >= L.maxChars) { truncated = true; break; }
-      if (!lines[i].toLowerCase().includes(q)) continue;
+      if (!has(lines[i])) continue;
+      if (!found) { found = true; filesWithHits++; }
       const text = lines[i].length > L.lineCap ? lines[i].slice(0, L.lineCap) + "…" : lines[i];
       const line = `${f.rel}:${i + 1}: ${text.trim()}`;
       out.push(line);

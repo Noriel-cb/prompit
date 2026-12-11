@@ -5356,6 +5356,27 @@ Measured on a 700-line file: finding a symbol costs ~150 tokens instead of
 misses it, and changing one function ~1,100 instead of 19,993. On the same job,
 the model got **2.4× more working steps** before its window was half full.
 
+Since the next version a search can be narrowed, and files can be found by name:
+
+    ```search:src/**/*.ts   only in the files that glob names (a bare *.md at any depth,
+    regex: ^export (async )?function     a trailing / for a whole folder); a first line
+                                         `regex: <pattern>` searches by that pattern
+
+    ```find                 the project's paths that match a glob, by name only
+    src/**/*.test.js
+
+A pattern is matched case-insensitively, line by line, inside the same walled reader a
+search already uses. Only shapes that cannot backtrack without end are taken: at most
+200 characters, no backreference, no repeated group that holds a repeat or a `|`
+(`(a+)+`, `(a|aa)*`), no count above 1,000; anything else is refused before a file is
+opened. A glob names files inside the project only. `find` answers at most 200 paths
+and opens nothing; a name the read fences keep back (a credentials name, a `deny-read:`
+or `canary:` glob) is never shown, and the answer says how many were kept back. Three
+`find` blocks run a step, as three searches do. The native tools carry the same: `search`
+takes `glob` and `regex`, and `find_files` is new. The loop protocol teaches both forms;
+with every piece on, PROMPIT's own words in a Pump prompt now stay under 6,120
+characters (the cap was 6,050).
+
 Three refinements from v11.18, each measured against a real run's audit log
 rather than guessed:
 
