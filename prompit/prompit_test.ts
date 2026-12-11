@@ -73510,6 +73510,113 @@ Deno.test("pdf viewer (media plan W2): the page opens a .pdf in PREVIEW at /_pdf
   assertEquals([s.m["rev-body"].children[0].textContent, s.m["rev-count"].children.length], ["A PDF (3 KB), not shown: it is a canary: Preview never shows one.", 0]);
 });
 
+import { hunkBodies, PATCH_MAX_HUNKS } from "./prompit_actions.ts";
+
+Deno.test("T1 (media plan W3): one patch block may carry several quoted hunks, each a closer then an opener apart; they apply in turn to what the one before left, all or none, at most 16", () => {
+  const one = "<<<<\nb\n====\nB\n>>>>";
+  assertEquals(hunkBodies(one), [one], "a lone hunk is the body itself");
+  assertEquals(hunkBodies("\n" + one + "\nsome words after\n"), ["\n" + one + "\nsome words after\n"], "words after a lone hunk stay its own");
+  assertEquals(hunkBodies("<<<<\nb\n====\nB\n>>>>\n\n  \n<<<<\ne\n====\nE\n>>>> SEARCH done\nwords"), ["<<<<\nb\n====\nB\n>>>>", "<<<<\ne\n====\nE\n>>>> SEARCH done\nwords"]);
+  assertEquals(hunkBodies("<<<<\nb\n====\nB\n>>>>\nthen this\n<<<<\ne\n====\nE\n>>>>").length, 1, "words between two hunks: no boundary, read as before");
+  assertEquals(hunkBodies("plain words\n>>>>\n<<<<\n"), ["plain words\n>>>>\n<<<<\n"], "not a hunk at all: the body");
+  assertEquals(hunkBodies("<<<<<<< SEARCH\nb\n=======\nB\n>>>>>>> REPLACE\n<<<<<<< SEARCH\ne\n=======\nE\n>>>>>>> REPLACE").length, 2, "git's and Aider's markers too");
+  const file = "a\nb\nc\nd\ne\nf\n";
+  const two = "<<<<\nb\n====\nB\n>>>>\n\n<<<<\ne\n====\nE1\nE2\n>>>>";
+  const r = applyHunkPatch(file, two);
+  assertEquals([r.next, r.hunks, r.span, r.at, r.count, r.hunkOf, r.find, r.replace], ["a\nB\nc\nd\nE1\nE2\nf\n", 2, { from: 2, to: 6 }, 2, 1, undefined, "b\ne", "B\nE1\nE2"]);
+  // In turn: the second quotes what the first wrote.
+  assertEquals(applyHunkPatch(file, "<<<<\nb\n====\nX\n>>>>\n<<<<\nX\nc\n====\nY\n>>>>").next, "a\nY\nd\ne\nf\n");
+  // Lines only removed: the span closes before it opens.
+  const del = applyHunkPatch(file, "<<<<\nb\n====\n>>>>\n<<<<\nc\n====\n>>>>");
+  assertEquals([del.next, del.span], ["a\nd\ne\nf\n", { from: 2, to: 1 }]);
+  // All or none: the hunk that does not apply names itself and the file is as it was.
+  const miss = applyHunkPatch(file, "<<<<\nb\n====\nB\n>>>>\n<<<<\nzz\n====\nZ\n>>>>");
+  assertEquals([miss.next, miss.at, miss.count, miss.hunkOf, miss.find], [file, 0, 0, { n: 2, of: 2 }, "zz"]);
+  const twice = applyHunkPatch("x\ny\nx\n", "<<<<\ny\n====\nY\n>>>>\n<<<<\nx\n====\nX\n>>>>");
+  assertEquals([twice.next, twice.count, twice.hunkOf], ["x\ny\nx\n", 2, { n: 2, of: 2 }]);
+  const leak = applyHunkPatch(file, "<<<<\nb\n====\nB\n>>>>\n<<<<\nc\n====\nC\n=======\n>>>>");
+  assertEquals([leak.next, leak.leaked, leak.hunkOf], [file, true, { n: 2, of: 2 }]);
+  // Under a range: refused whole. A lone hunk under one is read as before.
+  assertEquals([applyHunkPatch(file, two, { from: 1, to: 6 }).ranged, applyHunkPatch(file, two, { from: 1, to: 6 }).next], [true, file]);
+  assertEquals(applyHunkPatch(file, one, { from: 1, to: 6 }).next, "a\nB\nc\nd\ne\nf\n");
+  // An indentation-corrected hunk is said so.
+  const sh = applyHunkPatch("x\n    y\nz\n", "<<<<\nx\n====\nX\n>>>>\n<<<<\n  y\n====\n  Y\n>>>>");
+  assertEquals([sh.next, sh.reindented !== undefined], ["X\n    Y\nz\n", true]);
+  // At most 16 in one block.
+  const many = (n: number) => Array.from({ length: n }, (_, k) => `<<<<\nl${k}\n====\nL${k}\n>>>>`).join("\n");
+  const lines = Array.from({ length: 20 }, (_, k) => `l${k}`).join("\n") + "\n";
+  assertEquals(PATCH_MAX_HUNKS, 16);
+  const sixteen = applyHunkPatch(lines, many(16));
+  assertEquals([sixteen.hunks, sixteen.next.split("\n").filter((l) => l.startsWith("L")).length], [16, 16]);
+  const seventeen = applyHunkPatch(lines, many(17));
+  assertEquals([seventeen.tooMany, seventeen.next], [true, lines]);
+  assertEquals(applyHunkPatch(lines, many(400)).tooMany, true, "counted no further than needed");
+  // A lone hunk answers exactly as before: no hunk count, no span.
+  const lone = applyHunkPatch(file, one);
+  assertEquals([lone.next, lone.hunks, lone.span, lone.at], ["a\nB\nc\nd\ne\nf\n", undefined, undefined, 2]);
+});
+
+Deno.test("T1 (media plan W3): the loop writes a block of several hunks once, says so, refuses the block whole naming the hunk that missed, and takes 16 quoted patches a step beside 6 line-range ones", async () => {
+  const files = new Map<string, string>([["a.js", "a\nb\nc\nd\ne\nf\n"], ["q.txt", Array.from({ length: 20 }, (_, k) => `l${k}`).join("\n") + "\n"], ["r.txt", Array.from({ length: 10 }, (_, k) => `r${k}`).join("\n") + "\n"]]);
+  const written: string[] = [];
+  let told1 = "", told2 = "", told3 = "";
+  const quoted = (rel: string, a: string, b: string) => "```patch:" + rel + "\n<<<<\n" + a + "\n====\n" + b + "\n>>>>\n```\n";
+  const { deps, rec } = harness((n, msgs) => {
+    if (n === 0) return "```read\na.js\nq.txt\nr.txt\n```";
+    if (n === 1) return "```patch:a.js\n<<<<\nb\n====\nB\n>>>>\n\n<<<<\ne\n====\nE\n>>>>\n```";
+    if (n === 2) { told1 = JSON.stringify(msgs[msgs.length - 1]); return "```patch:a.js\n<<<<\nB\n====\nBB\n>>>>\n<<<<\nnot there\n====\nX\n>>>>\n```"; }
+    if (n === 3) {
+      told2 = JSON.stringify(msgs[msgs.length - 1]);
+      return "```read\nr.txt\n```";
+    }
+    if (n === 4) {
+      return Array.from({ length: 17 }, (_, k) => quoted("q.txt", `l${k}`, `L${k}`)).join("") +
+        Array.from({ length: 7 }, (_, k) => "```patch:r.txt:" + (k + 1) + "-" + (k + 1) + "\nR" + (k + 1) + "\n```\n").join("");
+    }
+    if (n === 5) told3 = JSON.stringify(msgs[msgs.length - 1]);
+    return "[TASK_COMPLETE]";
+  }, {
+    maxItersPerCycle: 8,
+    readFile: (rel: string) => files.has(rel) ? Promise.resolve(files.get(rel)!) : Promise.reject(new Error("no such file")),
+    writeFiles: (fs) => { for (const f of fs) { written.push(f.rel); files.set(f.rel, f.content); } return Promise.resolve(fs.map((f) => ({ rel: f.rel, ok: true }))); },
+  });
+  await runLoopCore(deps);
+  assertEquals(files.get("a.js"), "a\nB\nc\nd\nE\nf\n", "both hunks, and the failing block after them changed nothing");
+  assertEquals(written.filter((r) => r === "a.js").length, 1, "one write for the block of two");
+  assert(rec.audit.includes("patch: a.js by text at line 2 (2 line(s) -> 2), 2 hunks"), rec.audit.join(" | "));
+  assert(told1.includes("[patched a.js by text at line 2: 2 hunks, 2 line(s) -> 2. The file is now 6 lines."), told1);
+  assert(told1.includes("5  E") && told1.includes("6  f"), "the echo reaches past the last hunk: " + told1);
+  assert(rec.audit.some((a) => a.startsWith("patch-refused: a.js: text found 0 time(s)") && a.endsWith(" (hunk 2 of 2)")), rec.audit.join(" | "));
+  assert(told2.includes("[patch REFUSED: a.js (hunk 2 of 2 in the block; none of its hunks was written), the text between <<<< and ==== does not occur in the file."), told2);
+  // The caps: 16 quoted, 6 ranged; the rest not run, said once.
+  const q = files.get("q.txt")!.split("\n");
+  assertEquals([q.filter((l) => l.startsWith("L")).length, q[16], written.filter((r) => r === "q.txt").length], [16, "l16", 16]);
+  const rr = files.get("r.txt")!.split("\n");
+  assertEquals([rr[0], rr.slice(1, 7).join(","), rr[7]], ["r0", "R2,R3,R4,R5,R6,R7", "r7"], "bottom-up: the six lowest-placed of seven ranges, the top one not run");
+  assert(told3.includes("[2 further patch block(s) were NOT applied: at most 6 line-range patches and 16 quoted (<<<<) patches per step"), told3);
+});
+
+Deno.test({
+  name: "T1 (media plan W3): Pep applies a block of several hunks in one write, and refuses one whose later hunk misses whole, naming that hunk",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "m.js"), "a\nb\nc\nd\n");
+      const two = (x: string, y: string) => `${PE_F}patch:m.js\n<<<<\n${x}\n====\n${x.toUpperCase()}\n>>>>\n\n<<<<\n${y}\n====\n${y.toUpperCase()}\n>>>>\n${PE_F}\n`;
+      const w = PE_RUN.PEP_WRITER_SEAM.writes;
+      const r = await peRun(project, "two", "Here.\n" + two("b", "d"));
+      assertEquals([Deno.readTextFileSync(joinPath(root, "m.js")), PE_RUN.PEP_WRITER_SEAM.writes - w, peCards(r).map((c) => c[1])], ["a\nB\nc\nD\n", 1, ["done"]]);
+      const r2 = await peRun(project, "miss", "Here.\n" + two("a", "zz"));
+      const card = r2.outcomes[0][0] as { o: string; r?: string; why?: string };
+      assertEquals([Deno.readTextFileSync(joinPath(root, "m.js")), card.o, card.r], ["a\nB\nc\nD\n", "refused", "quote"]);
+      assertEquals(card.why, "NOT applied — patch m.js: hunk 2 of 2: the quoted lines were found 0 time(s); they must be found exactly once, whole lines, as the file has them. None of the block's hunks was written.");
+      const r3 = await peRun(project, "many", "Here.\n" + `${PE_F}patch:m.js\n` + Array.from({ length: 17 }, () => "<<<<\na\n====\nA\n>>>>").join("\n") + `\n${PE_F}\n`);
+      const c3 = r3.outcomes[0][0] as { o: string; r?: string; why?: string };
+      assertEquals([c3.o, c3.r, c3.why], ["refused", "limit", "NOT applied — patch m.js: the block holds more than 16 hunks, the most one patch block applies."]);
+    });
+  },
+});
+
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
   assertEquals(SUP1285.GIF_HOWTO_ROOM, 220);
   for (const kind of ['"message"', '"telegram"', '"email"']) {
@@ -90234,12 +90341,13 @@ Deno.test({
       // Saved with the reply: a reload draws the same cards.
       assertEquals(pep4Saved(project).acts[0].map((a) => a[1]), ["done", "done", "done", "done", "done"]);
       // Six a reply at most, as in the loop; the rules file is refused before the writer is asked.
-      for (let k = 0; k < 7; k++) Deno.writeTextFileSync(joinPath(root, `p${k}.txt`), "p\n");
+      // Re-aimed in the media plan's Wave 3 (T1): sixteen, the loop's cap for quoted patches (Pep's are all quoted).
+      for (let k = 0; k < 17; k++) Deno.writeTextFileSync(joinPath(root, `p${k}.txt`), "p\n");
       const w2 = PE_RUN.PEP_WRITER_SEAM.writes;
-      const r2 = await peRun(project, "seven", "Here.\n" + Array.from({ length: 7 }, (_, k) => pePatch(`p${k}.txt`, "p", "q")).join("") + pePatch("PROMPIT.md", "x", "y"));
-      assertEquals(peCards(r2).map((c) => [c[1], c[2]]), [...Array(6).fill(["done", ""]), ["refused", "limit"], ["refused", "limit"]], JSON.stringify(r2.outcomes));
-      assertEquals(Deno.readTextFileSync(joinPath(root, "p6.txt")), "p\n");
-      assertEquals(PE_RUN.PEP_WRITER_SEAM.writes - w2, 6);
+      const r2 = await peRun(project, "seventeen", "Here.\n" + Array.from({ length: 17 }, (_, k) => pePatch(`p${k}.txt`, "p", "q")).join("") + pePatch("PROMPIT.md", "x", "y"));
+      assertEquals(peCards(r2).map((c) => [c[1], c[2]]), [...Array(16).fill(["done", ""]), ["refused", "limit"], ["refused", "limit"]], JSON.stringify(r2.outcomes));
+      assertEquals(Deno.readTextFileSync(joinPath(root, "p16.txt")), "p\n");
+      assertEquals(PE_RUN.PEP_WRITER_SEAM.writes - w2, 16);
       const w3 = PE_RUN.PEP_WRITER_SEAM.writes;
       Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "x\n");
       const r3 = await peRun(project, "rules", "Here.\n" + pePatch("PROMPIT.md", "x", "y"));

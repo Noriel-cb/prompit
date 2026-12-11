@@ -510,9 +510,70 @@ const markerLines = (s: string) => s.split("\n").filter((l) => {
   return HUNK_OPEN_RE.test(t) || HUNK_MID_RE.test(t) || HUNK_CLOSE_RE.test(t);
 }).length;
 
-export function applyHunkPatch(
+/** The most hunks one patch block applies (the media plan's Wave 3, T1). */
+export const PATCH_MAX_HUNKS = 16;
+
+/**
+ * The hunks of one patch body (the media plan's Wave 3, T1): a closer line (`>>>>`) followed, past blank lines only, by an
+ * opener line (`<<<<`) ends one hunk and starts the next. Each piece is a hunk body as applyOneHunk reads it; the last keeps
+ * whatever follows its closer, as a lone hunk always has. A body with no such boundary is ONE piece, the body itself, so a
+ * lone hunk is read exactly as before. Bounded: past PATCH_MAX_HUNKS + 1 pieces it stops counting (the caller refuses).
+ */
+export function hunkBodies(body: string): string[] {
+  const all = body.replace(/\r\n/g, "\n").split("\n");
+  let a = 0;
+  while (a < all.length && !all[a].trim()) a++;
+  if (a >= all.length || !HUNK_OPEN_RE.test(all[a].trim())) return [body];
+  const out: string[] = [];
+  let start = a;
+  for (let i = a + 1; i < all.length && out.length <= PATCH_MAX_HUNKS; i++) {
+    if (!HUNK_CLOSE_RE.test(all[i].trim())) continue;
+    let j = i + 1;
+    while (j < all.length && !all[j].trim()) j++;
+    if (j < all.length && HUNK_OPEN_RE.test(all[j].trim())) { out.push(all.slice(start, i + 1).join("\n")); start = j; i = j; }
+  }
+  if (!out.length) return [body];
+  out.push(all.slice(start).join("\n"));
+  return out;
+}
+
+/** What applyHunkPatch answers. With several hunks (T1): `hunks` their number when all applied, and `span` the lines of the
+ *  result that changed (1-based, inclusive; `to` below `from` when lines were only removed); `hunkOf` the hunk that did not
+ *  apply, when one did not (then `next` is the file unchanged: none of them is written); `tooMany` past PATCH_MAX_HUNKS (none run);
+ *  `ranged` when several were sent under a line range, which picks among repeats of ONE quoted text. */
+export type HunkPatchResult = {
+  next: string; count: number; at: number; find: string; replace: string; leaked?: true; inRange?: number; reindented?: { file: string; quote: string };
+  hunks?: number; span?: { from: number; to: number }; hunkOf?: { n: number; of: number }; tooMany?: true; ranged?: true;
+};
+
+/** Apply a patch body of one or more quoted hunks (T1): each in turn against the text the ones before it left, all or none.
+ *  A lone hunk is applyOneHunk's answer exactly. */
+export function applyHunkPatch(body: string, hunk: string, within?: { from: number; to: number }): HunkPatchResult {
+  const parts = hunkBodies(hunk);
+  if (parts.length === 1) return applyOneHunk(body, hunk, within);
+  const none = { next: body, count: 0, at: 0, find: "", replace: "" };
+  if (parts.length > PATCH_MAX_HUNKS) return { ...none, tooMany: true };
+  if (within) return { ...none, ranged: true };
+  let cur = body, reindented: { file: string; quote: string } | undefined;
+  const finds: string[] = [], replaces: string[] = [];
+  for (const [k, part] of parts.entries()) {
+    const r = applyOneHunk(cur, part);
+    if (r.leaked || r.at <= 0) return { ...r, next: body, hunkOf: { n: k + 1, of: parts.length } };
+    cur = r.next; finds.push(r.find); replaces.push(r.replace);
+    reindented ??= r.reindented;
+  }
+  const a = body.replace(/\n$/, "").split("\n"), b = cur.replace(/\n$/, "").split("\n");
+  let head = 0;
+  while (head < a.length && head < b.length && a[head] === b[head]) head++;
+  let tail = 0;
+  while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++;
+  const span = { from: head + 1, to: b.length - tail };
+  return { next: cur, count: 1, at: span.from, find: finds.join("\n"), replace: replaces.filter((x) => x !== "").join("\n"), hunks: parts.length, span, ...(reindented ? { reindented } : {}) };
+}
+
+function applyOneHunk(
   body: string, hunk: string, within?: { from: number; to: number },
-): { next: string; count: number; at: number; find: string; replace: string; leaked?: true; inRange?: number; reindented?: { file: string; quote: string } } {
+): HunkPatchResult {
   const splits = hunkSplits(hunk);
   if (!splits.length) return { next: body, count: 0, at: 0, find: "", replace: "" };
   const leaks = (sp: { find: string; replace: string }) => markerLines(sp.replace) > markerLines(sp.find);

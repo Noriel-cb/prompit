@@ -26,10 +26,10 @@ import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, with
 import { pdfForRun, pdfNote } from "./prompit_pdf.ts";
 import { encoderSelfTest, encoderStartLine, recordForRun, recordNote } from "./prompit_pagevideo.ts";
 // Next version ("Pep: Patch, move, copy and delete"): on a line of its own, so an import added beside the one above does not meet it.
-import { applyHunkPatch, keepLineEndings, actDiff, type ActDiff, type PlanAtKind, type ActReason, ACT_REASONS } from "./prompit_actions.ts";
+import { applyHunkPatch, PATCH_MAX_HUNKS, keepLineEndings, actDiff, type ActDiff, type PlanAtKind, type ActReason, ACT_REASONS } from "./prompit_actions.ts";
 import { unsandboxableReason, hardLinkWriteRefusal, credentialChangeRefusal } from "./prompit_paths.ts";
 import { pepWriteRefusal, pepLinkedRefusal, pepWriteInProcess } from "./prompit_pep.ts";
-import { LOOP_MAX_FILEOPS_PER_STEP, LOOP_MAX_PATCHES_PER_STEP } from "./prompit_loop.ts";
+import { LOOP_MAX_FILEOPS_PER_STEP, LOOP_MAX_TEXT_PATCHES_PER_STEP } from "./prompit_loop.ts";
 import { loopAudit, recordSelfTest, verifyAuditChainAndAlert } from "./prompit_record.ts";
 import { refreshShelf, shelfProblem } from "./prompit_shelf.ts";
 import { sandboxSelfTest, sandboxCeilings, scriptWrapState, type SandboxFacts, sandboxWallLabel, ceilingsOffAlertDetail, runtimeFactSheet, type SandboxWriteResult, sandboxWrite, sandboxRun, sandboxLowGranted, type SandboxRunResult, sandboxFileOp, sandboxLint, sandboxTypeCheck, CODECHECK_MAX_FINDINGS, sandboxReadFile, sandboxList, sandboxSearch, sandboxDigest, sandboxPiece, READER_PIECE_MAX_BYTES, type ReaderOpts, type ReaderLayer, type ReaderFailure } from "./prompit_sandbox.ts";
@@ -690,7 +690,8 @@ export async function applyPepEdits(env: PepEditEnv, plan: ActionPlan): Promise<
   for (const [i, p] of plan.patches.entries()) {
     const no = (why: string, r?: ActReason) => { sets.push({ kind: "patches", i, o: "refused", why: `NOT applied — patch ${p.rel}: ${why}`, ...(r ? { r } : {}) }); };
     if (signal.aborted) { sets.push({ kind: "patches", i, o: "not run", why: stopped, r: "stopped" }); continue; }
-    if (i >= LOOP_MAX_PATCHES_PER_STEP) { no(`${LOOP_MAX_PATCHES_PER_STEP} patches are the most one reply applies.`, "limit"); continue; }
+    // The media plan's Wave 3 (T1): Pep's patches are all quoted, so the loop's cap for quoted patches is Pep's.
+    if (i >= LOOP_MAX_TEXT_PATCHES_PER_STEP) { no(`${LOOP_MAX_TEXT_PATCHES_PER_STEP} patches are the most one reply applies.`, "limit"); continue; }
     if (p.hunk === undefined || p.within) { no("Pep takes no line range in a patch. Quote the lines to replace instead (<<<<, the lines, ====, the new lines, >>>>).", "range"); continue; }
     if (unconfined) { no(unconfined, "confined"); continue; }
     const abs = safeTarget(base, p.rel);
@@ -721,8 +722,12 @@ export async function applyPepEdits(env: PepEditEnv, plan: ActionPlan): Promise<
     const body = new TextDecoder("utf-8", { ignoreBOM: true }).decode(raw);
     if (body.includes("\uFFFD")) { no(`${ACT_REASONS.notext} (it is not valid UTF-8).`, "notext"); continue; }
     const res = applyHunkPatch(body, p.hunk);
-    if (res.leaked) { no(`${ACT_REASONS.leak} (<<<<, ==== or >>>>) the quoted lines do not have. Send one hunk per patch block.`, "leak"); continue; }
-    if (res.at <= 0) { no(`the quoted lines were found ${res.count} time(s); they must be found exactly once, whole lines, as the file has them.`, "quote"); continue; }
+    // T1: several hunks in one block, all or none; the one that did not apply names itself.
+    if (res.tooMany) { no(`the block holds more than ${PATCH_MAX_HUNKS} hunks, the most one patch block applies.`, "limit"); continue; }
+    const which = res.hunkOf ? `hunk ${res.hunkOf.n} of ${res.hunkOf.of}: ` : "";
+    const none = res.hunkOf ? " None of the block's hunks was written." : "";
+    if (res.leaked) { no(`${which}${ACT_REASONS.leak} (<<<<, ==== or >>>>) the quoted lines do not have. Close each hunk with >>>> before the next <<<<.${none}`, "leak"); continue; }
+    if (res.at <= 0) { no(`${which}the quoted lines were found ${res.count} time(s); they must be found exactly once, whole lines, as the file has them.${none}`, "quote"); continue; }
     // The file's own line endings back on the result, as in the loop (keepLineEndings).
     const next = keepLineEndings(body, res.next);
     const late = enforceRefusal(enforce, F, new TextEncoder().encode(next).length);

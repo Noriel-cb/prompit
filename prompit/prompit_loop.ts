@@ -11,7 +11,7 @@ import { type SamplingPrefs } from "./prompit_state.ts";
 import { llama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, engineAskUrl } from "./prompit_engine.ts";
 import { truncateForContext, PAGECHECK_MAX_FILES_PER_STEP, pageParseObservations, pageSmokeObservation } from "./prompit_pages.ts";
 import { type DoneOutcome, unrunTestsWhy, UNRUN_TESTS_FIX } from "./prompit_rules.ts";
-import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent,usedForeignToolSyntax, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM, PDF_FORM, pdfVerbWord } from "./prompit_actions.ts";
+import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, type HunkPatchResult, PATCH_MAX_HUNKS, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent,usedForeignToolSyntax, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM, PDF_FORM, pdfVerbWord } from "./prompit_actions.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
 import { leadingSlashNote, canonicalRel, binaryReadReason } from "./prompit_paths.ts";
@@ -140,6 +140,9 @@ export const LOOP_MAX_OUTLINES_PER_STEP = 3;
 export const LOOP_MAX_SANDBOX_PER_STEP = 4;
 
 export const LOOP_MAX_PATCHES_PER_STEP = 6;
+/** The media plan's Wave 3 (T1): quoted (text) patches per step. A quoted hunk does not go stale when an earlier patch moves
+ *  the lines, so more of them fit in one step than line-range patches (still LOOP_MAX_PATCHES_PER_STEP). */
+export const LOOP_MAX_TEXT_PATCHES_PER_STEP = 16;
 
 /** The end of a test script's output that reaches the model (v11.22): the
  *  failures are at the end, and a whole test log is a window spent. */
@@ -3438,7 +3441,11 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       // Next version, for the record only (quoteMissKind): each file as this step's first patch of it read it, and the files a
       // patch of this step has already written, so a quote of lines an earlier patch changed is named as that.
       const firstRead = new Map<string, string>(), patchedNow = new Set<string>();
-      for (const { p, i: pi } of ordered.slice(0, LOOP_MAX_PATCHES_PER_STEP)) {
+      // T1: line-range patches and quoted (text) patches each have their own cap; the ones past it are not run (below).
+      const overCap: number[] = [];
+      let rangedSeen = 0, textSeen = 0;
+      for (const { p, i: pi } of ordered) {
+        if (p.find !== undefined ? ++textSeen > LOOP_MAX_TEXT_PATCHES_PER_STEP : ++rangedSeen > LOOP_MAX_PATCHES_PER_STEP) { overCap.push(pi); continue; }
         if (p.find !== undefined) {
           // TEXT PATCH (v11.20). The same write path and guard set as every
           // patch (deps.writeFiles -> sandboxWrite); what differs is the
@@ -3469,14 +3476,24 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           // first split, kept for a request built without the raw body.
           // v12.57: both forms may apply a quote that matches only with its indentation corrected
           // (`reindented`, applyIndentShifted); it is written through the same path as any patch below.
-          const res: { next: string; count: number; at: number; find: string; replace: string; leaked?: true; inRange?: number; reindented?: { file: string; quote: string } } = p.hunk !== undefined
+          const res: HunkPatchResult = p.hunk !== undefined
             ? applyHunkPatch(body, p.hunk, p.within)
             : { ...applyTextPatchOrShift(body, p.find, p.content), find: p.find, replace: p.content };
+          // T1: several hunks in one block. Too many, or under a range, is refused whole; one that does not apply names
+          // itself, and none of the block's hunks is written.
+          if (res.tooMany || res.ranged) {
+            const why = res.tooMany ? `the block holds more than ${PATCH_MAX_HUNKS} hunks, the most one patch block applies` : "several hunks were sent under a line range, which picks among repeats of ONE quoted text";
+            patchRefused.push(p.rel); deps.audit("patch-refused", `${p.rel}: ${why}`);
+            say("patches", pi, "refused", `[patch REFUSED: ${p.rel}, ${why}, so nothing was written. ${res.tooMany ? "Split it into more blocks." : `Send them under \`patch:${p.rel}\` with no range.`}]`);
+            continue;
+          }
+          const which = res.hunkOf ? ` (hunk ${res.hunkOf.n} of ${res.hunkOf.of} in the block; none of its hunks was written)` : "";
+          const whichRec = res.hunkOf ? ` (hunk ${res.hunkOf.n} of ${res.hunkOf.of})` : "";
           if ("leaked" in res && res.leaked) {
-            patchRefused.push(p.rel); deps.audit("patch-refused", `${p.rel}: the new text holds a hunk marker line the old text does not`);
+            patchRefused.push(p.rel); deps.audit("patch-refused", `${p.rel}: the new text holds a hunk marker line the old text does not${whichRec}`);
             say("patches", pi, "refused",
-              `[patch REFUSED: ${p.rel}, the new text (between ==== and >>>>) contains a marker line (<<<<, ==== or >>>>) that the old text does not have. ` +
-              `That is a divider or a second hunk leaking into the file, so nothing was written. Send ONE hunk per patch block. ` +
+              `[patch REFUSED: ${p.rel}${which}, the new text (between ==== and >>>>) contains a marker line (<<<<, ==== or >>>>) that the old text does not have. ` +
+              `That is a divider or a hunk leaking into the file, so nothing was written. Close each hunk with >>>> before the next <<<<. ` +
               `If the file really needs such a line, use a line-range patch or a file: block.]`,
             );
             continue;
@@ -3488,7 +3505,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           const applied = res.at > 0;
           if (!applied && p.within && res.count > 1) {
             const w = p.within;
-            patchRefused.push(p.rel); deps.audit("patch-refused", `${p.rel}: text found ${res.count} time(s), ${res.inRange ?? 0} inside lines ${w.from}-${w.to}`);
+            patchRefused.push(p.rel); deps.audit("patch-refused", `${p.rel}: text found ${res.count} time(s), ${res.inRange ?? 0} inside lines ${w.from}-${w.to}${whichRec}`);
             say("patches", pi, "refused", `[patch REFUSED: ${p.rel}, the text between <<<< and ==== occurs ${res.count} times in the file and ${res.inRange ?? 0} of them inside lines ${w.from}-${w.to}, so the edit is ambiguous. Include a few more surrounding lines so it matches once, or give the range it sits in.]`);
             continue;
           }
@@ -3502,7 +3519,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
               before: patchedNow.has(p.rel) ? firstRead.get(p.rel) : undefined,
               outlineOnly: !!seen && seen.outlineCycle > 0 && !seen.readCycle && !seen.writeCycle && !readThisCycle.has(p.rel),
             }) : null;
-            patchRefused.push(p.rel); deps.audit("patch-refused", `${p.rel}: text found ${res.count} time(s)${loose ? `; tolerant: trailing ${loose.trailing}, indent ${loose.indent}` : ""}${kind ? `; kind: ${kind}` : ""}`);
+            patchRefused.push(p.rel); deps.audit("patch-refused", `${p.rel}: text found ${res.count} time(s)${loose ? `; tolerant: trailing ${loose.trailing}, indent ${loose.indent}` : ""}${kind ? `; kind: ${kind}` : ""}${whichRec}`);
             if (res.count === 0) {
               // THE NEAREST REGION (v11.75). "It does not occur" sent the
               // model back to quote from the same memory that was already
@@ -3512,7 +3529,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
               // above under the read verb's own guards, and nothing is
               // written.
               const near = nearestTextMatch(body, res.find);
-              const head = `[patch REFUSED: ${p.rel}, the text between <<<< and ==== does not occur in the file. It must match EXACTLY, whole lines, including indentation.`;
+              const head = `[patch REFUSED: ${p.rel}${which}, the text between <<<< and ==== does not occur in the file. It must match EXACTLY, whole lines, including indentation.`;
               if (near) {
                 const lines = body.replace(/\n$/, "").split("\n").length;
                 const region = renderFileSlice(body, Math.max(1, near.from - 2), Math.min(lines, near.to + 2), Math.min(LOOP_PATCH_ECHO_CHARS, obsChars)).replace("{path}", p.rel);
@@ -3522,7 +3539,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
                 say("patches", pi, "refused", `${head} Read the region and copy it verbatim.]`);
               }
             } else {
-              say("patches", pi, "refused", `[patch REFUSED: ${p.rel}, the text between <<<< and ==== occurs ${res.count} times, so the edit is ambiguous. Include a few more surrounding lines so it matches once.]`);
+              say("patches", pi, "refused", `[patch REFUSED: ${p.rel}${which}, the text between <<<< and ==== occurs ${res.count} times, so the edit is ambiguous. Include a few more surrounding lines so it matches once.]`);
             }
             continue;
           }
@@ -3538,17 +3555,18 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
             const shift = res.reindented;
             // v12.57: the ordinary `patch` line, so everything that counts patches counts this one, and
             // its own kind beside it, so every indentation-corrected write is on the record by itself.
-            deps.audit("patch", `${p.rel} by text at line ${res.at} (${before} line(s) -> ${after})${under}${shift ? ", indentation corrected" : ""}`);
+            deps.audit("patch", `${p.rel} by text at line ${res.at} (${before} line(s) -> ${after})${under}${res.hunks ? `, ${res.hunks} hunks` : ""}${shift ? ", indentation corrected" : ""}`);
             if (shift) deps.audit("patch-reindented", `${p.rel} at line ${res.at}: the file has ${describeIndent(shift.file)} where the quote had ${describeIndent(shift.quote)}`);
             if (/\.(js|mjs|html?)$/i.test(p.rel)) pageChecks.set(p.rel, res.next);
             codeCheck(p.rel, res.next);
             if (isOutboxRequest(p.rel)) outboxChecks.set(p.rel, res.next);
             const nowLines = res.next.replace(/\n$/, "").split("\n").length;
-            const regionTo = after === 0 ? res.at : res.at + after - 1;
+            // T1: several hunks echo the lines between the first and the last that changed.
+            const regionTo = res.span ? Math.max(res.span.from, res.span.to) : after === 0 ? res.at : res.at + after - 1;
             const region = renderFileSlice(res.next, Math.max(1, res.at - 2), Math.min(nowLines, regionTo + 2), Math.min(LOOP_PATCH_ECHO_CHARS, obsChars)).replace("{path}", p.rel);
             if (r.held) holdItem(p.rel, ["patches", pi]); else acts.done("patches", pi, actDiff(body, res.next, true, redactSecrets));
             obs.push(
-              `[patched ${p.rel} by text at line ${res.at}: ${before} line(s) -> ${after}${p.within ? ` (the range ${p.within.from}-${p.within.to} only located the quoted text; a quoted hunk needs no range)` : ""}` +
+              `[patched ${p.rel} by text at line ${res.at}: ${res.hunks ? `${res.hunks} hunks, ` : ""}${before} line(s) -> ${after}${p.within ? ` (the range ${p.within.from}-${p.within.to} only located the quoted text; a quoted hunk needs no range)` : ""}` +
               (shift ? `. Your quoted lines matched only with their indentation corrected: at its least-indented line the file has ${describeIndent(shift.file)} where your quote had ${describeIndent(shift.quote)}, so your new lines were moved by the same amount. Quote the file's own indentation next time` : "") +
               `. The file is now ${nowLines} lines. ` +
               `The patched region now reads as follows, with CURRENT numbers.]\n${region}`,
@@ -3667,9 +3685,9 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           say("patches", pi, "refused", `[patch REFUSED: ${p.rel}: ${redactSecrets(r?.error ?? "unknown")}]`);
         }
       }
-      if (plan.patches.length > LOOP_MAX_PATCHES_PER_STEP) {
-        obs.push(`[${plan.patches.length - LOOP_MAX_PATCHES_PER_STEP} further patch block(s) were NOT applied: at most ${LOOP_MAX_PATCHES_PER_STEP} per step, because each one moves the line numbers under the ones after it. Re-read and patch again next step.]`);
-        for (const { i } of ordered.slice(LOOP_MAX_PATCHES_PER_STEP)) acts.set("patches", i, "not run", obs[obs.length - 1]);
+      if (overCap.length) {
+        obs.push(`[${overCap.length} further patch block(s) were NOT applied: at most ${LOOP_MAX_PATCHES_PER_STEP} line-range patches and ${LOOP_MAX_TEXT_PATCHES_PER_STEP} quoted (<<<<) patches per step, because each one moves the line numbers under the ones after it. Re-read and patch again next step.]`);
+        for (const i of overCap) acts.set("patches", i, "not run", obs[obs.length - 1]);
       }
 
       // --- searches (lookSearches) ---------------------------------------

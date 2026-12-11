@@ -3293,10 +3293,19 @@ applied, and a hunk no split matches is refused exactly as before.
 From v11.79 two shapes that wrote marker lines into files are refused, and nothing is
 written. A hunk whose only matching split would put a `<<<<`, `====` or `>>>>` line into
 the file that the old text does not already have is a divider or a second hunk leaking in
-(test 4.1 wrote `=======` into a source file this way); the model is told to send one
-hunk per block. A title underline kept or changed is still fine, because the old text has
+(test 4.1 wrote `=======` into a source file this way); the model is told to close each
+hunk with `>>>>` before the next `<<<<`. A title underline kept or changed is still fine, because the old text has
 one too. And a `patch:<path>:N-M` header whose body is a quoted hunk was refused, since
 a ranged patch writes its body as text.
+
+Since the next version one quoted patch block may hold **several hunks**, one after
+another: a hunk's `>>>>` line followed (past blank lines only) by the next `<<<<` line.
+They are applied in turn, each to the text the one before left, and written once. It is all
+or none: when any hunk does not apply, none is written, and the refusal names that hunk
+("hunk 2 of 3"). At most 16 hunks go in one block, and several hunks are never taken under
+a `patch:<path>:N-M` range. A step now applies up to 16 quoted patch blocks; line-range
+patches stay at 6 a step, because each one moves the line numbers under the next. Pep's
+patches, all quoted, take the same 16.
 
 From v12.5 that ranged header over a quoted hunk is **read as the quoted hunk it is**, and the
 range only picks among repeats of the quoted text: it applies where exactly one copy overlaps
