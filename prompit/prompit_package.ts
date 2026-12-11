@@ -87,6 +87,8 @@ export const VERBATIM = [
   "prompit_engineunpack.ts",
   // The GIF writer's child (next version), REQUIRED likewise.
   "prompit_gifwriter.ts",
+  // The PDF editor's child (the media plan's Wave 2, edit-pdf), REQUIRED likewise.
+  "prompit_pdfedit.ts",
   // PDF.js (the media plan's Wave 2): the two files PROMPIT's PDF pages load, REQUIRED by the signature. Copied as
   // Mozilla built them (pdfjs-dist 6.5.438, build/pdf.min.mjs and build/pdf.worker.min.mjs): each keeps its own
   // Apache-2.0 header, and the ship check below refuses a build that lost it.

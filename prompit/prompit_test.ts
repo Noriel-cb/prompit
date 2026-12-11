@@ -72220,7 +72220,8 @@ Deno.test("pdf (media plan W2): a pdf block is judged before anything is read: p
   // The form a refusal shows carries prompit_pdf.ts's own numbers (this module sits below that one).
   for (const want of [`pages: 1-5`, `at most ${PDF2.PDF_READ_PAGES_MAX} pages`, `up to ${PDF2.PDF_GRID_MAX} pages`, `dpi: ${PDF2.PDF_DPI_MIN} to ${PDF2.PDF_DPI_MAX} (default ${PDF2.PDF_DPI_DEFAULT})`,
     // Re-aimed (html-to-pdf): the counts sentence names the prints too.
-    `at most ${PDF2.PDF_INFO_PER_RUN} infos, ${PDF2.PDF_READ_PER_RUN} reads, ${PDF2.PDF_RENDER_PER_RUN} renders and ${PDF2.PDF_PRINT_PER_RUN} prints a run`]) assert(PVACT.PDF_FORM.includes(want), "the form holds " + want);
+    // Re-aimed (edit-pdf): and the edits.
+    `at most ${PDF2.PDF_INFO_PER_RUN} infos, ${PDF2.PDF_READ_PER_RUN} reads, ${PDF2.PDF_RENDER_PER_RUN} renders, ${PDF2.PDF_PRINT_PER_RUN} prints and ${PDF2.PDF_EDIT_PER_RUN} edits a run`]) assert(PVACT.PDF_FORM.includes(want), "the form holds " + want);
   assertEquals(PDF2.PDF_READ_PAGES_DEFAULT, "1-5");
   // The counts: an attempt counts; a judged-bad block shows the form and counts nothing.
   const counts = { info: 0, read: 0, render: 0, print: 0 };   // Re-aimed (html-to-pdf): the counts hold a print too
@@ -72272,7 +72273,7 @@ Deno.test("pdf (media plan W2): pdf-info, pdf-read and pdf-render blocks are rea
   assertEquals(tools.length, 2, "off: nothing added");
   PVACT.withPdfTools(tools, true);
   PVACT.withPdfTools(tools, true);
-  assertEquals(tools.map((t) => (t as { function: { name: string } }).function.name), ["write_file", "pdf_info", "pdf_read", "pdf_render", "html_to_pdf", "task_complete"]);   // Re-aimed (html-to-pdf): its tool beside the other three
+  assertEquals(tools.map((t) => (t as { function: { name: string } }).function.name), ["write_file", "pdf_info", "pdf_read", "pdf_render", "html_to_pdf", "edit_pdf", "task_complete"]);   // Re-aimed (html-to-pdf, edit-pdf): their tools beside the other three
   PVACT.withPdfTools(undefined, true);
   for (const w of ["pdf-info", "pdf-read", "pdf-render"]) assert(PVACT.FENCE_VERB_WORDS.includes(w), w);
   // While a call streams, the chat says what it does in its own words.
@@ -72350,7 +72351,7 @@ Deno.test("pdf (media plan W2): PROMPIT's PDF page is fixed text: its one module
   for (const flag of ["isEvalSupported:false", "enableScripting:false", "disableAutoFetch:true", "disableStream:true", "disableRange:true", "useSystemFonts:false", "disableFontFace:true", "enableXfa:false", "stopAtErrors:true", "annotationMode:P.AnnotationMode.DISABLE"]) {
     assert(PDF2.PDF_SCRIPT.includes(flag), flag);
   }
-  assert(PDF2.PDF_SCRIPT.startsWith('import * as P from "/_encode/lib/pdf.mjs";') && PDF2.PDF_SCRIPT.includes('workerSrc="/_encode/lib/pdf_worker.mjs"') && PDF2.PDF_SCRIPT.includes('fetch("/_encode/asset/0")'), "PDF.js and the PDF from the encode listener only");
+  assert(PDF2.PDF_SCRIPT.startsWith('import * as P from "/_encode/lib/pdf.mjs";') && PDF2.PDF_SCRIPT.includes('workerSrc="/_encode/lib/pdf_worker.mjs"') && PDF2.PDF_SCRIPT.includes('fetch("/_encode/asset/"+i)'), "PDF.js and the PDFs from the encode listener only");   // Re-aimed (edit-pdf): a redaction loads every PDF joined, by number
   assert(!/https?:|innerHTML|eval\(|new Function|import\(/.test(PDF2.PDF_SCRIPT), "no address, no markup, no eval");
   const sneaky = PDF2.pdfPage({ op: "</script><script>alert(1)</script>" as unknown as "read", pages: [], dpi: 0 });
   assert(!sneaky.includes("</script><script>alert(1)") && sneaky.includes("\\u003c/script>"), "a '<' cannot close the block");
@@ -72945,7 +72946,7 @@ Deno.test("pdf (media plan W2): an html-to-pdf block is a print: its out path on
     [{ src: "a.html", stray: "paper: a4" }, '"paper: a4" is not a line a html-to-pdf block takes'],
   ] as [Partial<PVACT.PdfRequest>, string][]) assertEquals(PDF2.judgePdfAsk(pdfAsk2("print", "docs/r.pdf", o)), { error: why }, JSON.stringify(o));
   assertEquals(PDF2.PDF_PRINT_PER_RUN, 12);
-  assert(PVACT.PDF_FORM.includes("```html-to-pdf:docs/report.pdf with a line src: site/report.html") && PVACT.PDF_FORM.includes(`and ${PDF2.PDF_PRINT_PER_RUN} prints a run`), "the form holds the print and its count");
+  assert(PVACT.PDF_FORM.includes("```html-to-pdf:docs/report.pdf with a line src: site/report.html") && PVACT.PDF_FORM.includes(`, ${PDF2.PDF_PRINT_PER_RUN} prints and`), "the form holds the print and its count");   // Re-aimed (edit-pdf): the edits follow the prints
   const counts = { info: 0, read: 0, render: 0, print: PDF2.PDF_PRINT_PER_RUN - 1 };
   const done: string[] = [];
   const c: PDF2.PdfRunContext = { project: "p", root: "/r", counts, deps: { refuse: () => null, readRefuse: () => null, reader: () => Promise.reject(new Error("unused")) },
@@ -72957,7 +72958,8 @@ Deno.test("pdf (media plan W2): an html-to-pdf block is a print: its out path on
   const chat = Deno.readTextFileSync(new URL("./prompit_ui_chat.js", import.meta.url));
   const liveVerbs = chat.slice(chat.indexOf("const LIVE_TOOL_VERBS = {"), chat.indexOf("\n};\n", chat.indexOf("const LIVE_TOOL_VERBS = {")));
   assert(liveVerbs.includes('html_to_pdf: "printing"'), "streaming words");
-  assert(chat.includes('"pdf-render", "html-to-pdf", "speech",') && chat.includes("|pdf-render:|html-to-pdf:|speech:)/.test(s);") && chat.includes('if ((m = /^(?:pdf-(info|read|render)|(html-to-pdf)):([^`\\n]*)$/.exec(s))) {') && chat.includes('if (m[2]) return { verb: "printed the page to a PDF", target: h };'), "the card's words");
+  // Re-aimed (edit-pdf): edit-pdf joins the label list, the info words and the same card rule.
+  assert(chat.includes('"pdf-render", "html-to-pdf", "edit-pdf", "speech",') && chat.includes("|pdf-render:|html-to-pdf:|edit-pdf:|speech:)/.test(s);") && chat.includes('if ((m = /^(?:pdf-(info|read|render)|(html-to-pdf)|(edit-pdf)):([^`\\n]*)$/.exec(s))) {') && chat.includes('if (m[2]) return { verb: "printed the page to a PDF", target: h };'), "the card's words");
 });
 
 Deno.test("pdf (media plan W2): a print run is a render whose output is the PDF: --print-to-pdf with no header or footer in place of --screenshot, every other flag the render's; one viewport, no small window, no render from disk", () => {
@@ -73029,6 +73031,357 @@ Deno.test("pdf (media plan W2): the loop does an html-to-pdf block through deps.
   const s3 = seen[2] ?? "";
   assert(s3.includes("[html-to-pdf NOT done: docs/x.pdf: deny-read: site/x.html]"), s3.slice(-900));
   assert(rec.audit.includes("pdf: print: docs/r.pdf: printed from site/r.html, 900 bytes") && rec.audit.some((a) => a.startsWith("pdf-refused: html-to-pdf: docs/x.pdf")), rec.audit.join(" | "));
+});
+
+import * as PDFE from "./prompit_pdfedit.ts";
+const PDFE_SRC = Deno.readTextFileSync(new URL("./prompit_pdfedit.ts", import.meta.url));
+
+/** edit-pdf's tests: a PDF from numbered object bodies (from 1), a classic table, and a trailer (object 1 the catalog unless
+ *  `trailer` says otherwise). A body is a string, or a stream's dictionary and data. */
+function pePdf(bodies: (string | { dict: string; data: string | Uint8Array })[], trailer = "<< /Root 1 0 R >>", nums?: number[]): Uint8Array {
+  const parts: Uint8Array[] = [te7.encode("%PDF-1.7\n")];
+  let size = parts[0].length;
+  const offs: number[] = [];
+  bodies.forEach((b, i) => {
+    offs.push(size);
+    const data = typeof b === "string" ? null : typeof b.data === "string" ? te7.encode(b.data) : b.data;
+    const head = te7.encode(typeof b === "string" ? `${nums?.[i] ?? i + 1} 0 obj\n${b}\nendobj\n` : `${nums?.[i] ?? i + 1} 0 obj\n${b.dict.replace(/>>\s*$/, ` /Length ${data!.length} >>`)}\nstream\n`);
+    parts.push(head);
+    size += head.length;
+    if (data) { const tail = te7.encode("\nendstream\nendobj\n"); parts.push(data, tail); size += data.length + tail.length; }
+  });
+  const xref = `xref\n0 ${bodies.length + 1}\n0000000000 65535 f \n` + offs.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("") + `trailer\n${trailer}\nstartxref\n${size}\n%%EOF\n`;
+  parts.push(te7.encode(xref));
+  return catRef(parts);
+}
+/** The document the edit tests start from: two pages (one turned 90), a font inherited from the page tree, a link, a square
+ *  drawn by its appearance (which names its page and carries an action), a hidden one, an open action that runs script, an attached file and an
+ *  outline. */
+const PE_DOC = () => pePdf([
+  "<< /Type /Catalog /Pages 2 0 R /OpenAction 9 0 R /Names << /EmbeddedFiles << /Names [(a.txt) 10 0 R] >> >> /Outlines 11 0 R >>",
+  "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] /Resources << /Font << /F1 5 0 R >> >> >>",
+  "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Annots [7 0 R 8 0 R 15 0 R] /AA << /O 9 0 R >> >>",
+  "<< /Type /Page /Parent 2 0 R /Contents 12 0 R /Rotate 90 >>",
+  "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+  { dict: "<< >>", data: "BT /F1 20 Tf 50 700 Td (SECRETONE) Tj ET" },
+  "<< /Type /Annot /Subtype /Link /Rect [0 0 100 100] /A << /S /URI /URI (https://example.com/) >> >>",
+  "<< /Type /Annot /Subtype /Square /Rect [100 100 200 150] /AP << /N 13 0 R >> /P 3 0 R >>",
+  "<< /S /JavaScript /JS (app.alert\\(1\\)) >>",
+  "<< /Type /Filespec /F (a.txt) /EF << /F 14 0 R >> >>",
+  "<< /Type /Outlines /Count 0 >>",
+  { dict: "<< >>", data: "BT /F1 20 Tf 50 700 Td (PAGETWO) Tj ET" },
+  { dict: "<< /Type /XObject /Subtype /Form /BBox [0 0 10 5] /P 3 0 R /AA << /PO 9 0 R >> >>", data: "0 0 1 rg 0 0 10 5 re f" },
+  { dict: "<< /Type /EmbeddedFile >>", data: "ATTACHEDWORDS" },
+  "<< /Type /Annot /Subtype /Square /F 2 /Rect [300 300 400 350] /AP << /N 13 0 R >> >>",
+]);
+const PE_OPS = (o: Partial<PDFE.EditOps> = {}): PDFE.EditOps => ({ inputs: 1, pages: null, rotate: [], stamp: [], overlay: [], redact: [], counts: null, max: PDF_MAX_FILE_BYTES1, ...o });
+const peText = (b: Uint8Array) => { let s = ""; for (let i = 0; i < b.length; i += 8192) s += String.fromCharCode(...b.subarray(i, i + 8192)); return s; };
+/** The new PDF's content streams' text, its objects by number (as text), and its pages' dictionaries in order. */
+function peRead(b: Uint8Array): { s: string; obj: (n: number) => string; pages: string[] } {
+  const s = peText(b);
+  const obj = (n: number) => { const m = new RegExp(`(?:^|\\n)${n} 0 obj\\n([\\s\\S]*?)\\nendobj\\n`).exec(s); return m ? m[1] : ""; };
+  const kids = /\/Kids \[([^\]]*)\]/.exec(obj(2))![1].match(/\d+(?= 0 R)/g)!.map(Number);
+  return { s, obj, pages: kids.map(obj) };
+}
+
+Deno.test("pdf (media plan W2): an edit-pdf block names its new PDF on the fence line, src: and pages: once, merge/rotate/stamp/overlay/redact as often as given; the tool writes the very block; it is judged by name at its edges and held to 12 a run", async () => {
+  const block = "```edit-pdf:docs/new.pdf\nsrc: docs/a.pdf\nmerge: docs/b.pdf\npages: 3, 1-2\nrotate: 90 2\nstamp: \"DRAFT copy\" top-right 1-2\noverlay: img/logo.png bottom-left 20%\nredact: 2 10, 20, 30, 5; 0,0,100,10\n```";
+  const plan = PVACT.parseActions(block);
+  assertEquals(plan.badPdfs, []);
+  assertEquals(plan.pdfs, [pdfAsk2("edit", "docs/new.pdf", { src: "docs/a.pdf", pages: "3, 1-2", edits: [["merge", "docs/b.pdf"], ["rotate", "90 2"], ["stamp", "\"DRAFT copy\" top-right 1-2"], ["overlay", "img/logo.png bottom-left 20%"], ["redact", "2 10, 20, 30, 5; 0,0,100,10"]] })]);
+  assertEquals(PVACT.pdfVerbWord("edit"), "edit-pdf");
+  assert(PVACT.FENCE_VERB_WORDS.includes("edit-pdf"));
+  const judged = PDF2.judgePdfAsk(plan.pdfs[0]);
+  assertEquals(judged, { verb: "edit", src: "docs/a.pdf", out: "docs/new.pdf", pages: [], defaulted: false, dpi: 0, edit: {
+    merge: ["docs/b.pdf"], pages: [3, 1, 2], rotate: [{ deg: 90, pages: [2] }], stamp: [{ text: "DRAFT copy", anchor: "top-right", pages: [1, 2] }],
+    overlay: [{ src: "img/logo.png", anchor: "bottom-left", width: 20, pages: null }], redact: [{ page: 2, rects: [[10, 20, 30, 5], [0, 0, 100, 10]] }],
+  } });
+  assertEquals(PDF2.judgePdfAsk(pdfAsk2("edit", "o.pdf", { src: "a.pdf", edits: [] })), { verb: "edit", src: "a.pdf", out: "o.pdf", pages: [], defaulted: false, dpi: 0, edit: { merge: [], pages: null, rotate: [], stamp: [], overlay: [], redact: [] } }, "a copy alone is an edit too: what a PDF may not hold is left out");
+  assertEquals((PDF2.judgePdfAsk(pdfAsk2("edit", "o.pdf", { src: "a.pdf", edits: [["stamp", "Turn left"]] })) as PDF2.PdfSpec).edit!.stamp, [{ text: "Turn", anchor: "left", pages: null }], "where is the last word");
+  const e = (edits: [string, string][], o: Partial<PVACT.PdfRequest> = {}) => PDF2.judgePdfAsk(pdfAsk2("edit", "o.pdf", { src: "a.pdf", edits, ...o }));
+  for (const [edits, o, why] of [
+    [[], { rel: "o.png" }, "o.png: an edit is written as a .pdf"],
+    [[], { src: null }, "no src: line names the PDF to edit"],
+    [[], { src: "a.png" }, "src: a.png is not a .pdf"],
+    [[], { page: "1" }, "edit-pdf takes src:, merge:, pages:, rotate:, stamp:, overlay: and redact: lines"],
+    [[], { pages: "0-2" }, 'pages: "0-2" is not a page or a range from 1, such as 1-5'],
+    [[], { stray: "crop: 1" }, '"crop: 1" is not a line a edit-pdf block takes'],
+    [[["merge", "b.png"]], {}, "merge: b.png is not a .pdf"],
+    [Array.from({ length: 6 }, () => ["merge", "b.pdf"]), {}, "merge: at most 5 PDFs after src"],
+    [[["rotate", "45"]], {}, "rotate: 45 is not 90, 180 or 270 then optional pages, such as 90 1-3"],
+    [[["rotate", "90 x"]], {}, 'rotate: "x" is not a page or a range such as 1-5'],
+    [[["stamp", "DRAFT"]], {}, "stamp: DRAFT is not text then where (top-left, top, top-right, left, center, right, bottom-left, bottom, bottom-right), such as DRAFT top-right"],
+    [[["stamp", "'' top"]], {}, "stamp: no text"],
+    [[["stamp", "x".repeat(121) + " top"]], {}, "stamp: at most 120 characters"],
+    [[["overlay", "img/a.jpg top 20"]], {}, "overlay: img/a.jpg top 20 is not a .png, where, then its width in percent, such as img/logo.png bottom-right 20"],
+    [[["overlay", "a.png top 0"]], {}, "overlay: a width of 0 percent; 1 to 100"],
+    [[["overlay", "a.png top 101"]], {}, "overlay: a width of 101 percent; 1 to 100"],
+    [["a", "b", "c", "d", "e"].map((x) => ["overlay", `${x}.png top 10`]), {}, "overlay: at most 4 different pictures"],
+    [[["redact", "2"]], {}, "redact: 2 is not a page then boxes, such as 2 10,20,30,5"],
+    [[["redact", "0 1,1,1,1"]], {}, "redact: page 0 is not one from 1 to 1000"],
+    [[["redact", "2 1,1,1,1"], ["redact", "2 5,5,5,5"]], {}, "redact: page 2 is named twice; give all its boxes on one line"],
+    [[["redact", "2 90,0,20,5"]], {}, "redact: 90,0,20,5 is not a box x,y,width,height in percent of the page (from its top left, inside it), such as 10,20,30,5"],
+    [[["redact", "2 10,0,0,5"]], {}, "redact: 10,0,0,5 is not a box x,y,width,height in percent of the page (from its top left, inside it), such as 10,20,30,5"],
+    [[["redact", "2 " + Array(21).fill("1,1,1,1").join(" ")]], {}, "redact: at most 20 boxes a page"],
+    [Array.from({ length: 11 }, (_, i) => ["redact", `${i + 1} 1,1,1,1`]), {}, "redact: at most 10 pages an edit"],
+    [Array.from({ length: 21 }, () => ["rotate", "90"]), {}, "rotate: at most 20 lines"],
+  ] as [[string, string][], Partial<PVACT.PdfRequest>, string][]) assertEquals(e(edits, o), { error: why }, JSON.stringify([edits.slice(0, 2), o]));
+  // The tool writes the very block, each list's entries a line each.
+  assertEquals(PVACT.toolCallToFence("edit_pdf", JSON.stringify({ path: "o.pdf", src: "a.pdf", merge: ["b.pdf", "c.pdf"], pages: "1-3", stamp: "DRAFT top", redact: ["1 0,0,10,10"] })),
+    { text: "```edit-pdf:o.pdf\nsrc: a.pdf\nmerge: b.pdf\nmerge: c.pdf\npages: 1-3\nstamp: DRAFT top\nredact: 1 0,0,10,10\n```" });
+  assertEquals(PVACT.toolCallToFence("edit_pdf", JSON.stringify({ path: "o.pdf" })), { error: "edit_pdf needs path and src" });
+  assertEquals(PVACT.toolCallToFence("edit_pdf", JSON.stringify({ path: "o.pdf", src: "a.pdf", stamp: ["A top\nB top"] })), { error: "edit_pdf: stamp is one line each, such as DRAFT top-right" });
+  assertEquals(PVACT.parseActions((PVACT.toolCallToFence("edit_pdf", JSON.stringify({ path: "o.pdf", src: "a.pdf", rotate: ["90 1", "180 2"] })) as { text: string }).text).pdfs[0].edits, [["rotate", "90 1"], ["rotate", "180 2"]]);
+  const tools: unknown[] = [];
+  PVACT.withPdfTools(tools, true);
+  assert(tools.some((t) => (t as { function: { name: string } }).function.name === "edit_pdf"), "offered with the other PDF tools");
+  assertEquals(PDF2.PDF_EDIT_PER_RUN, 12);
+  assert(PVACT.PDF_FORM.includes("```edit-pdf:docs/new.pdf with a line src: docs/report.pdf") && PVACT.PDF_FORM.includes(`and ${PDF2.PDF_EDIT_PER_RUN} edits a run`), "the form holds the edit and its count");
+  const counts = { info: 0, read: 0, render: 0, print: 0, edit: PDF2.PDF_EDIT_PER_RUN - 1 };
+  const done: string[] = [];
+  const c: PDF2.PdfRunContext = { project: "p", root: "/r", counts, deps: { refuse: () => null, readRefuse: () => null, reader: () => Promise.reject(new Error("unused")) },
+    job: (_p, _r, spec) => { done.push(spec.verb); return Promise.resolve({ ok: false, src: spec.src, out: spec.out, error: "x" }); } };
+  await PDF2.pdfForRun(c, pdfAsk2("edit", "o.pdf", { src: "a.pdf", edits: [] }));
+  assertEquals(await PDF2.pdfForRun(c, pdfAsk2("edit", "o.pdf", { src: "a.pdf", edits: [] })), { ok: false, src: "a.pdf", out: "o.pdf", error: "this run already asked edit-pdf 12 times, the most one run asks" });
+  assertEquals([done, counts.edit], [["edit"], 12], "an attempt counts, the 13th is refused");
+  assertEquals(await PDF2.pdfForRun(c, pdfAsk2("edit", "o.pdf", { src: "a.pdf", edits: [["rotate", "45"]] })), { ok: false, src: "a.pdf", out: "o.pdf", error: "rotate: 45 is not 90, 180 or 270 then optional pages, such as 90 1-3", form: true });
+  const chat = Deno.readTextFileSync(new URL("./prompit_ui_chat.js", import.meta.url));
+  const liveVerbs = chat.slice(chat.indexOf("const LIVE_TOOL_VERBS = {"), chat.indexOf("\n};\n", chat.indexOf("const LIVE_TOOL_VERBS = {")));
+  assert(liveVerbs.includes('edit_pdf: "editing"'), "streaming words");
+  assert(chat.includes('"html-to-pdf", "edit-pdf", "speech",') && chat.includes("|html-to-pdf:|edit-pdf:|speech:)/.test(s);") && chat.includes('if (m[3]) return { verb: "edited the PDF", target: h };'), "the card's words");
+});
+
+Deno.test("pdf (media plan W2): the PDF editor builds a new PDF from what the pages draw: no link, script, action, attachment or outline survives, annotations are drawn by their appearance, the font the page tree gives is the page's own, and the PDF check passes it", async () => {
+  const doc = PE_DOC();
+  assert(await W0_PDF.pdfActiveContentRefusal(doc) !== null, "VALIDITY: the source holds what a placed PDF may not");
+  const r = await PDFE.editPdfBytes([doc], PE_OPS(), new Map(), new Map());
+  assert(r.ok, JSON.stringify(r));
+  assertEquals([r.pages, r.counts, r.flattened], [2, [2], 1]);
+  assertEquals(await W0_PDF.pdfActiveContentRefusal(r.bytes), null, "the PDF check passes what the editor wrote");
+  const { s, obj, pages } = peRead(r.bytes);
+  for (const gone of ["/Annots", "/OpenAction", "/JavaScript", "/JS", "/URI", "example.com", "app.alert", "/EmbeddedFile", "/Filespec", "ATTACHEDWORDS", "/Outlines", "/AA", "/Names"]) assert(!s.includes(gone), gone + " is not in the new PDF");
+  assert(s.startsWith("%PDF-1.7\n") && s.trimEnd().endsWith("%%EOF") && obj(1).startsWith("<</Type /Catalog /Pages 2 0 R"), obj(1));
+  assert(pages[0].includes("/MediaBox [0 0 600 800]") && !pages[0].includes("/Rotate") && pages[1].includes("/Rotate 90"), "boxes inherited, rotation kept: " + pages.join(" | "));
+  assert(/\/Resources <<\/Font <<\/F1 \d+ 0 R>>/.test(pages[0]) && /\/Resources <<\/Font <<\/F1 \d+ 0 R>>/.test(pages[1]), "each page has the font its tree gave it");
+  assert(s.includes("SECRETONE") && s.includes("PAGETWO"), "the pages' own drawing is copied as it is");
+  const contents = /\/Contents \[(\d+) 0 R (\d+) 0 R (\d+) 0 R\]/.exec(pages[0]);
+  assert(contents, pages[0]);
+  assert(obj(Number(contents[1])).includes("stream\nq\n\nendstream") && obj(Number(contents[3])).includes("\nQ\nq 10 0 0 10 100 100 cm /PRMTA0 Do Q\n"), "the square, drawn where its annotation was: " + obj(Number(contents[3])));
+  const form = Number(/\/PRMTA0 (\d+) 0 R/.exec(pages[0])![1]);
+  assert(obj(form).includes("/Subtype /Form") && obj(form).includes("0 0 1 rg 0 0 10 5 re f"), obj(form));
+  // The editor's set of what may not be held is the PDF check's.
+  const set = /const ACTIVE = new Set\(\[([\s\S]*?)\]\);/.exec(PDFE_SRC)![1].match(/"([A-Za-z]+)"/g)!.map((x) => x.slice(1, -1));
+  assertEquals(set.sort(), [...W0_PDF.PDF_ACTIVE_KEYS].sort(), "the editor leaves out exactly what the check refuses");
+});
+
+Deno.test("pdf (media plan W2): the PDF editor reads object streams and the last of an updated object, keeps pages in the order asked through every PDF joined, turns and stamps and lays pictures as the page is seen, and refuses what it cannot be sure of", async () => {
+  // An object stream holding the catalog, the page tree and the page, a cross-reference stream naming the catalog, then an
+  // update that gives the page new contents.
+  const o2 = "<< /Type /Catalog /Pages 3 0 R >>", o3 = "<< /Type /Pages /Kids [4 0 R] /Count 1 >>", o4 = "<< /Type /Page /Parent 3 0 R /MediaBox [0 0 300 400] /Contents 5 0 R >>";
+  const inner = `2 0 3 ${o2.length + 1} 4 ${o2.length + o3.length + 2} `;
+  const packed = await zRef(te7.encode(inner + `${o2} ${o3} ${o4}`));
+  const base = pePdf([
+    { dict: `<< /Type /ObjStm /N 3 /First ${inner.length} /Filter /FlateDecode >>`, data: packed },
+    { dict: "<< >>", data: "(OLDWORDS) Tj" },
+    { dict: "<< /Type /XRef /Root 2 0 R /Size 7 >>", data: "" },
+  ], "<< /Size 7 >>", [1, 5, 8]);
+  assert(!peText(base).includes("/Type /Catalog"), "VALIDITY: the catalog is only in the object stream");
+  const alone = await PDFE.editPdfBytes([base], PE_OPS(), new Map(), new Map());
+  assert(alone.ok && peText(alone.bytes).includes("OLDWORDS") && peRead(alone.bytes).pages[0].includes("/MediaBox [0 0 300 400]"), "the catalog a cross-reference stream names, from inside an object stream");
+  const firstPart = peText(base);
+  const upd = `4 0 obj\n<< /Type /Page /Parent 3 0 R /MediaBox [0 0 310 400] /Contents 5 0 R >>\nendobj\n5 0 obj\n<< /Length 13 >>\nstream\n(NEWWORDS) Tj\nendstream\nendobj\ntrailer\n<< /Root 2 0 R /Prev 9 >>\nstartxref\n0\n%%EOF\n`;
+  const updated = Uint8Array.from(firstPart + upd, (ch) => ch.charCodeAt(0));
+  const one = await PDFE.editPdfBytes([updated], PE_OPS(), new Map(), new Map());
+  assert(one.ok, JSON.stringify(one));
+  assert(peText(one.bytes).includes("NEWWORDS") && !peText(one.bytes).includes("OLDWORDS") && peRead(one.bytes).pages[0].includes("/MediaBox [0 0 310 400]"), "the update's page (over the object stream's) and its contents (over the first's)");
+  // Two PDFs joined, pages chosen and ordered through both, a turn and a stamp and a picture on the pages named.
+  const logo = await pngRef({ w: 4, h: 2, ct: 6, bd: 8, sample: (x) => [255, 0, 0, x * 60] });
+  const r = await PDFE.editPdfBytes([PE_DOC(), updated], PE_OPS({ inputs: 2, pages: [3, 2, 1], rotate: [{ deg: 90, pages: [1] }, { deg: 180, pages: null }],
+    stamp: [{ text: "DRAFT (é)", anchor: "top-right", pages: [2] }], overlay: [{ img: 0, anchor: "bottom-left", width: 50, pages: [3] }] }), new Map([[0, logo]]), new Map());
+  assert(r.ok, JSON.stringify(r));
+  assertEquals([r.pages, r.counts], [3, [2, 1]]);
+  assertEquals(await W0_PDF.pdfActiveContentRefusal(r.bytes), null);
+  const { s, obj, pages } = peRead(r.bytes);
+  assert(pages[0].includes("/MediaBox [0 0 310 400]") && pages[0].includes("/Rotate 270") && pages[1].includes("/Rotate 0") === false && pages[1].includes("/Rotate 270") && pages[2].includes("/Rotate 180"), pages.join(" | "));
+  const tailOf = (p: string) => obj(Number(/\/Contents \[[^\]]*?(\d+) 0 R\]/.exec(p)![1]));
+  // Page 2 is the source's page 2 (turned 90) turned 180 more: 270, so the stamp's space is turned back by 270.
+  assert(tailOf(pages[1]).includes("q 0 -1 1 0 0 800 cm\nq BT /PRMTF 24 Tf 0.8 0.1 0.1 rg ") && tailOf(pages[1]).includes(" Td (DRAFT \\(?\\)) Tj ET Q\nQ"), tailOf(pages[1]));
+  assert(/\/Font <<\/F1 \d+ 0 R \/PRMTF \d+ 0 R>>/.test(pages[1]) && s.includes("/BaseFont /Courier-Bold /Encoding /WinAnsiEncoding"), pages[1]);
+  assert(tailOf(pages[2]).includes("q -1 0 0 -1 600 800 cm\nq 300 0 0 150 18 18 cm /PRMTI0 Do Q\nQ"), "half the width, in the margin, as seen: " + tailOf(pages[2]));
+  const img = Number(/\/PRMTI0 (\d+) 0 R/.exec(pages[2])![1]);
+  assert(/\/Subtype \/Image \/Width 4 \/Height 2 \/ColorSpace \/DeviceRGB \/BitsPerComponent 8 \/Filter \/FlateDecode \/SMask \d+ 0 R/.test(obj(img)), obj(img));
+  // Layers: a layer a PDF hides stays hidden in the new one.
+  const layered = pePdf(["<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R] /D << /OFF [5 0 R] >> >> >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /MediaBox [0 0 10 10] >>", "<< /Type /OCG /Name (Shown) >>", "<< /Type /OCG /Name (Hidden) >>"]);
+  const lay = await PDFE.editPdfBytes([layered], PE_OPS(), new Map(), new Map());
+  assert(lay.ok, JSON.stringify(lay));
+  const ocp = /\/OCProperties <<\/OCGs \[(\d+) 0 R (\d+) 0 R\] \/D <<\/OFF \[(\d+) 0 R\]>>>>/.exec(peRead(lay.bytes).obj(1));
+  assert(ocp && ocp[3] === ocp[2] && peRead(lay.bytes).obj(Number(ocp[2])).includes("(Hidden)"), peRead(lay.bytes).obj(1));
+  // A picture as wide as asked, held inside the margin both ways.
+  assertEquals(PDFE.overlayOps(4, 2, "top-left", 100, 600, 800, "X"), "q 564 0 0 282 18 500 cm /X Do Q\n");
+  assertEquals(PDFE.overlayOps(1, 10, "center", 50, 600, 800, "X"), "q 76.4 0 0 764 261.8 18 cm /X Do Q\n");
+  // What it refuses, and why.
+  const no = async (inputs: Uint8Array[], o: Partial<PDFE.EditOps>, ov = new Map<number, Uint8Array>()) => { const x = await PDFE.editPdfBytes(inputs, PE_OPS({ inputs: inputs.length, ...o }), ov, new Map()); return x.ok ? "OK" : x.error + (x.input !== undefined ? ` [${x.input}]` : ""); };
+  const enc = pePdf(["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /MediaBox [0 0 10 10] >>", "<< /Filter /Standard >>"], "<< /Root 1 0 R /Encrypt 4 0 R >>");
+  assertEquals(await no([PE_DOC(), enc], {}), "it is encrypted (password-protected), so it cannot be edited [1]");
+  assertEquals(await no([te7.encode("<html>")], {}), "it is not a PDF (no %PDF- at its start) [0]");
+  assertEquals(await no([pePdf(["<< /Type /Catalog >>"])], {}), "it has no page tree [0]");
+  assertEquals(await no([PE_DOC()], { pages: [3] }), "pages: the PDF has 2 pages, so page 3 is not in it");
+  assertEquals(await no([PE_DOC(), PE_DOC()], { pages: [5] }), "pages: the PDFs have 4 pages in all, so page 5 is not in them");
+  assertEquals(await no([PE_DOC()], { pages: [2], stamp: [{ text: "x", anchor: "top", pages: [2] }] }), "stamp: page 2 is past the end (the new PDF has 1 page)");
+  assertEquals(await no([PE_DOC()], { counts: [3] }), "PROMPIT's PDF page reads 3 pages in it and this editor 2, so which page is which is not certain [0]");
+  assertEquals(await no([PE_DOC()], { overlay: [{ img: 0, anchor: "top", width: 10, pages: null }] }, new Map([[0, PNG2]])), "overlay picture 1: it is not a PNG file");
+  assertEquals(await no([PE_DOC()], { max: 1024 }), "the new PDF would be over 0.0 MB");
+  // Its own form of what PROMPIT asks.
+  assertEquals(PDFE.checkOps({ ...PE_OPS(), inputs: 7 }), { error: "ops.json names no inputs" });
+  assertEquals(PDFE.checkOps({ ...PE_OPS(), rotate: [{ deg: 45, pages: null }] }), { error: "ops.json names a rotation in a form it does not take" });
+  assertEquals(PDFE.checkOps({ ...PE_OPS(), redact: [{ page: 1, rects: [[0, 0, 101, 1]] }] }), { error: "ops.json names a redaction in a form it does not take" });
+  assertEquals(PDFE.checkOps({ ...PE_OPS(), redact: [{ page: 1, rects: [[0, 0, 1, 1]] }, { page: 1, rects: [[0, 0, 1, 1]] }] }), { error: "ops.json names a redacted page twice" });
+  assertEquals(PDFE.checkOps({ ...PE_OPS(), counts: [1, 2] }), { error: "ops.json gives page counts in a form it does not take" });
+  assertEquals(PDFE.checkOps(PE_OPS()), PE_OPS());
+});
+
+Deno.test("pdf (media plan W2): a redacted page is replaced by its picture with the boxes painted in, so its words are gone from the file; the picture's every PNG form is read", async () => {
+  const red = await pngRef({ w: 60, h: 80, ct: 6, bd: 8, sample: (x, y) => y < 10 ? [0, 0, 0, 255] : [x * 4, y * 3, 100, 255] });
+  const r = await PDFE.editPdfBytes([PE_DOC()], PE_OPS({ redact: [{ page: 1, rects: [[0, 0, 100, 12.5]] }], stamp: [{ text: "REDACTED", anchor: "bottom", pages: null }] }), new Map(), new Map([[1, red]]));
+  assert(r.ok, JSON.stringify(r));
+  const { s, obj, pages } = peRead(r.bytes);
+  assert(!s.includes("SECRETONE") && s.includes("PAGETWO"), "page 1's words are gone, page 2's kept");
+  assert(pages[0].startsWith("<</Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources <<") && !pages[0].includes("/F1 ") && !pages[0].includes("PRMTA"), "a picture page has nothing of the old page's: " + pages[0]);
+  const c = obj(Number(/\/Contents (\d+) 0 R/.exec(pages[0])![1]));
+  assert(c.includes("stream\nq 600 0 0 800 0 0 cm /PRMTR Do Q\nq 1 0 0 1 0 0 cm\nq BT /PRMTF "), c);
+  const img = obj(Number(/\/PRMTR (\d+) 0 R/.exec(pages[0])![1]));
+  assert(/\/Width 60 \/Height 80 \/ColorSpace \/DeviceRGB/.test(img) && !img.includes("/SMask"), img);
+  assertEquals(await W0_PDF.pdfActiveContentRefusal(r.bytes), null);
+  // A turned page is redacted as it is seen: its picture is the size it shows at, and it is turned no more.
+  const turned = await PDFE.editPdfBytes([PE_DOC()], PE_OPS({ pages: [2], redact: [{ page: 1, rects: [[0, 0, 10, 10]] }] }), new Map(), new Map([[1, red]]));
+  assert(turned.ok && peRead(turned.bytes).pages[0].includes("/MediaBox [0 0 800 600]") && !peRead(turned.bytes).pages[0].includes("/Rotate"), turned.ok ? peRead(turned.bytes).pages[0] : turned.error);
+  assertEquals(await PDFE.editPdfBytes([PE_DOC()], PE_OPS({ redact: [{ page: 1, rects: [[0, 0, 1, 1]] }] }), new Map(), new Map()), { ok: false, error: "the redacted page 1 was not drawn" });
+  // The pictures it reads: every colour type and depth PNG allows that is not interlaced, every filter, transparency.
+  const px = async (o: Parameters<typeof pngRef>[0]) => { const d = await PDFE.decodePng(await pngRef(o)); if ("error" in d) throw new Error(d.error); return d; };
+  const g1 = await px({ w: 9, h: 3, ct: 0, bd: 1, sample: (x) => [x % 2] });
+  assertEquals([...g1.rgb.subarray(0, 6)], [0, 0, 0, 255, 255, 255]);
+  assertEquals(g1.alpha, null);
+  const pal = await px({ w: 5, h: 2, ct: 3, bd: 4, sample: (x) => [x % 3], plte: new Uint8Array([10, 20, 30, 40, 50, 60, 70, 80, 90]), trns: new Uint8Array([255, 0]) });
+  assertEquals([...pal.rgb.subarray(0, 9), ...pal.alpha!.subarray(0, 3)], [10, 20, 30, 40, 50, 60, 70, 80, 90, 255, 0, 255]);
+  const rgb16 = await px({ w: 3, h: 3, ct: 2, bd: 16, sample: (x) => x === 1 ? [1000, 2000, 3000] : [65535, 256, 0], trns: new Uint8Array([3, 232, 7, 208, 11, 184]) });
+  assertEquals([...rgb16.rgb.subarray(0, 6), ...rgb16.alpha!.subarray(0, 3)], [255, 1, 0, 3, 7, 11, 255, 0, 255]);
+  // Every filter (row y uses y % 5), pixel for pixel.
+  const smp = (x: number, y: number) => [(x * 40 + y * 3) & 255, (y * 30 + x) & 255, (x * y * 7) & 255];
+  const many = await px({ w: 7, h: 11, ct: 2, bd: 8, sample: smp });
+  assertEquals([...many.rgb], Array.from({ length: 77 }, (_, i) => smp(i % 7, Math.floor(i / 7))).flat());
+  const ga = await px({ w: 2, h: 2, ct: 4, bd: 8, sample: (x, y) => [x * 100, y * 100] });
+  assertEquals([...ga.rgb.subarray(0, 6), ...ga.alpha!], [0, 0, 0, 100, 100, 100, 0, 0, 100, 100]);
+  const bad = async (o: Parameters<typeof pngRef>[0], max?: number) => { const d = await PDFE.decodePng(await pngRef(o), max); return "error" in d ? d.error : "OK"; };
+  assertEquals(await bad({ w: 4, h: 4, ct: 2, bd: 8, interlace: true, sample: () => [1, 2, 3] }), "the PNG is interlaced: save it without interlacing");
+  assertEquals(await bad({ w: 4, h: 4, ct: 2, bd: 4, sample: () => [1, 2, 3] }), "the PNG's colour type and bit depth are not a pair PNG allows");
+  assertEquals(await bad({ w: 5, h: 4, ct: 2, bd: 8, sample: () => [1, 2, 3] }, 4), "the picture is 5 by 4; 4 by 4 at most");
+  assertEquals(await bad({ w: 2, h: 2, ct: 3, bd: 8, sample: () => [5], plte: new Uint8Array([1, 2, 3]) }), "the PNG names a colour its palette does not have");
+  assertEquals(await bad({ w: 2, h: 2, ct: 2, bd: 8, sample: () => [1, 2, 3], idat: await zRef(new Uint8Array(100)) }), "the PNG's picture data is damaged or not its size");
+});
+
+Deno.test("pdf (media plan W2): edit-pdf asks every PDF's and picture's read rules and the write refusal first, stages each by the reader, draws only redacted pages in PROMPIT's PDF page, hands the editor its folder, names a PDF it refuses, and places the PDF through the sandboxed writer", async () => {
+  const project = "pdf6edit" + crypto.randomUUID().slice(0, 6);
+  const calls: string[] = [];
+  let ops: Record<string, unknown> = {};
+  let staged: string[] = [];
+  const spec = PDF2.judgePdfAsk(pdfAsk2("edit", "docs/new.pdf", { src: "docs/a.pdf", edits: [["merge", "docs/b.pdf"], ["overlay", "img/l.png top 10 1"], ["overlay", "img/l.png bottom 10 2"], ["redact", "2 0,0,50,50"]] })) as PDF2.PdfSpec;
+  const redPng = await pngRef({ w: 2, h: 2, ct: 2, bd: 8, sample: () => [0, 0, 0] });
+  const head = te7.encode(JSON.stringify({ ok: true, pages: 3, counts: [2, 1], red: [[2, 2, 2, redPng.length]] }));
+  const answer = catRef([new Uint8Array([80, 82, 86, 49, 0, 0, 0, head.length]), head, redPng]);
+  const deps = (o: Partial<PDF2.PdfDeps> = {}): PDF2.PdfDeps => ({
+    refuse: (rel, n) => { calls.push(`refuse ${rel} ${n}`); return null; },
+    readRefuse: (rel) => { calls.push(`read ${rel}`); return null; },
+    reader: () => { calls.push("reader"); return Promise.resolve({} as ReaderOpts); },
+    stage: (_root, rel, dir, out, max) => { calls.push(`stage ${rel} ${out} ${max}`); const path = joinPath(dir, out); Deno.writeFileSync(path, te7.encode("x")); staged.push(path); return Promise.resolve({ ok: true as const, path, size: 1, sha256: "a".repeat(64) }); },
+    encode: (_p, job) => { calls.push(`encode ${job.assets?.length} ${job.libs} ${job.csp === PDF2.PDF_CSP}`); assert(job.page.includes('"op":"redact"') && job.page.includes('"edit":{"inputs":2,"sel":null,"rot":[],"red":[[2,[[0,0,50,50]]]]}'), job.page); assertEquals(job.assets, staged.slice(0, 2)); return Promise.resolve({ ok: true as const, bytes: answer }); },
+    editor: (job, out) => { calls.push(existsSync2(joinPath(job, "red-2.png")) ? "editor red-2.png" : "editor"); ops = JSON.parse(Deno.readTextFileSync(joinPath(job, "ops.json"))); assertEquals(out, joinPath(job, "out.pdf")); Deno.writeFileSync(out, te7.encode("%PDF-1.7\n%%EOF\n")); return Promise.resolve({ ok: true as const, pages: 3, counts: [2, 1], flattened: 1 }); },
+    place: (_root, rel, src, max, _s, kind) => { calls.push(`place ${rel} ${max} ${kind} ${Deno.statSync(src).size}`); return Promise.resolve({ rel, ok: true, bytes: 15 }); },
+    ...o,
+  });
+  try {
+    const ok = await PDF2.pdfJob(project, "/root", spec, deps());
+    assertEquals(calls, ["read docs/a.pdf", "read docs/b.pdf", "read img/l.png", "refuse docs/new.pdf 0", "reader",
+      `stage docs/a.pdf in-0.pdf ${PDF_MAX_FILE_BYTES1}`, `stage docs/b.pdf in-1.pdf ${PDF_MAX_FILE_BYTES1}`, `stage img/l.png ov-0.png ${PDF2.PDF_EDIT_PNG_MAX_BYTES}`,
+      "encode 2 true true", "editor red-2.png", "refuse docs/new.pdf 15", `place docs/new.pdf ${PDF_MAX_FILE_BYTES1} pdf 15`], "in this order");
+    assertEquals(ops, { inputs: 2, pages: null, rotate: [], stamp: [], overlay: [{ img: 0, anchor: "top", width: 10, pages: [1] }, { img: 0, anchor: "bottom", width: 10, pages: [2] }], redact: [{ page: 2, rects: [[0, 0, 50, 50]] }], counts: [2, 1], max: PDF_MAX_FILE_BYTES1 });
+    assert(ok.ok && ok.note === "[edit-pdf docs/new.pdf: 3 pages from docs/a.pdf, docs/b.pdf; 2 PDFs joined; pictures laid on; page 2 redacted (now pictures, what was under the boxes removed); 15 bytes. Links, bookmarks, form fields and attachments are not kept; 1 annotation is drawn into the page. View a page of it with pdf-render.]", JSON.stringify(ok));
+    assert(![...Deno.readDirSync(PDF2.pdfDirFor(project))].length, "the job's folder is gone");
+    // No redaction: PROMPIT's PDF page is not opened, and the editor is told no counts.
+    calls.length = 0; staged = [];
+    const plain = PDF2.judgePdfAsk(pdfAsk2("edit", "docs/new.pdf", { src: "docs/a.pdf", edits: [["stamp", "X top"]] })) as PDF2.PdfSpec;
+    assert((await PDF2.pdfJob(project, "/root", plain, deps())).ok);
+    assert(!calls.some((c) => c.startsWith("encode")) && ops.counts === null, calls.join(" | "));
+    const fail = async (o: Partial<PDF2.PdfDeps>, sp = spec) => { calls.length = 0; staged = []; const r = await PDF2.pdfJob(project, "/root", sp, deps(o)); return r.ok ? "OK" : r.error + (r.boundary ? ` [${r.boundary}]` : ""); };
+    assertEquals(await fail({ readRefuse: (rel) => rel === "img/l.png" ? "deny-read: img/**" : null }), "deny-read: img/**");
+    assertEquals(await fail({ refuse: (_r, n) => n === 0 ? "deny-write: docs/**" : null }), "deny-write: docs/**");
+    assert(!calls.some((c) => c.startsWith("stage")), "refused before anything is copied");
+    assertEquals(await fail({ stage: (_r, rel, dir, out) => Promise.resolve(rel === "docs/b.pdf" ? { ok: false as const, error: "it is outside the project", refused: "outside" as ReaderLayer } : { ok: true as const, path: joinPath(dir, out), size: 1, sha256: "a".repeat(64) }) }), "docs/b.pdf: it is outside the project [pdf-read]");
+    assertEquals(await fail({ encode: () => Promise.resolve({ ok: false as const, error: "the browser did not answer" }) }), "the pages to redact could not be drawn: the browser did not answer");
+    assertEquals(await fail({ encode: () => Promise.resolve({ ok: true as const, bytes: answer.subarray(0, answer.length - 1) }) }), "the PDF page's result holds a picture of another length than it says");
+    assertEquals(await fail({ editor: () => Promise.resolve({ ok: false as const, error: "it is encrypted (password-protected), so it cannot be edited", input: 1 }) }), "docs/b.pdf: it is encrypted (password-protected), so it cannot be edited");
+    assertEquals(await fail({ editor: () => Promise.resolve({ ok: true as const, pages: 1, counts: [1], flattened: 0 }) }), "the editor made no PDF");
+    assertEquals(await fail({ place: (rel) => Promise.resolve({ rel, ok: false, error: "it holds what a PDF may not when PROMPIT places it: /JS" }) }), "it holds what a PDF may not when PROMPIT places it: /JS");
+    assert(![...Deno.readDirSync(PDF2.pdfDirFor(project))].length, "no job folder is left by any of them");
+    // The redaction's result, judged by its shape.
+    const res = (h: Record<string, unknown>, png = redPng) => { const hb = te7.encode(JSON.stringify(h)); return catRef([new Uint8Array([80, 82, 86, 49, 0, 0, 0, hb.length]), hb, png]); };
+    const want = { inputs: 2, red: [2] };
+    assertEquals(PDF2.parsePdfResult(res({ ok: true, pages: 3, counts: [2], red: [[2, 2, 2, redPng.length]] }), "redact", want), { error: "the PDF page's result gives page counts in a form it does not take" });
+    assertEquals(PDF2.parsePdfResult(res({ ok: true, pages: 3, counts: [2, 1], red: [[3, 2, 2, redPng.length]] }), "redact", want), { error: "the PDF page's result draws a page in a form it does not take" });
+    assertEquals(PDF2.parsePdfResult(res({ ok: true, pages: 3, counts: [2, 1], red: [] }), "redact", want), { error: "the PDF page's result draws other pages than were asked" });
+    assertEquals(PDF2.parsePdfResult(res({ ok: true, pages: 3, counts: [2, 1], red: [[2, 2, 2, 8]] }, PNG2), "redact", want), { error: "the PDF page's result holds bytes it does not name" });
+    assertEquals(PDF2.parsePdfResult(res({ ok: true, pages: 3, counts: [2, 1], red: [[2, 2, 2, redPng.length]] }), "redact"), { error: "the PDF page's result was not asked for" });
+  } finally { try { Deno.removeSync(loopDirFor(project), { recursive: true }); } catch { /* none */ } }
+});
+
+Deno.test("pdf (media plan W2): the PDF editor is a child of its own that reads only the job's folder and writes only the one PDF, signed and shipped, imported by no server module, and its caps are the server's", async () => {
+  assertEquals(PDF2.PDF_EDITOR_SCRIPT, "prompit_pdfedit.ts");
+  assert(!/^import /m.test(PDFE_SRC), "it imports nothing");
+  const pdfSrc = Deno.readTextFileSync(new URL("./prompit_pdf.ts", import.meta.url));
+  assert(pdfSrc.includes('"run", "--no-prompt", "--no-config", "--no-npm", "--no-remote", "--allow-import=127.0.0.1:1",\n        `--allow-read=${job}`, `--allow-write=${out}`,') &&
+    pdfSrc.includes('cwd: job, env: sandboxEnv(), clearEnv: true, stdin: "null", stdout: "piped", stderr: "piped", signal: stop,'), "no net, run, env, ffi or sys; one folder read, one file written");
+  const sign = Deno.readTextFileSync(new URL("./prompit_sign.ts", import.meta.url));
+  const pkg = Deno.readTextFileSync(new URL("./prompit_package.ts", import.meta.url));
+  assert(/INTEGRITY_REQUIRED[^\n]*"prompit_pdfedit\.ts"/.test(sign) && pkg.includes('  "prompit_pdfedit.ts",\n'), "signed and shipped");
+  const server = Deno.readTextFileSync(new URL("./prompit_server.ts", import.meta.url));
+  assert(!/from "\.\/prompit_pdfedit\.ts"/.test(server + pdfSrc), "no server module imports it");
+  assertEquals([PDFE.EDIT_FILE_MAX, PDFE.EDIT_MAX_INPUTS, PDFE.EDIT_MAX_OVERLAYS, PDFE.EDIT_MAX_REDACT_PAGES, PDFE.EDIT_MAX_RECTS, PDFE.EDIT_MAX_OUT_PAGES, PDFE.EDIT_STAMP_MAX, PDFE.EDIT_PNG_MAX_FILE, PDFE.EDIT_IMAGE_MAX_SIDE, PDFE.EDIT_ANCHORS, PDFE.EDIT_MAX_OUT_OBJECTS],
+    [PDF_MAX_FILE_BYTES1, PDF2.PDF_EDIT_MAX_MERGES + 1, PDF2.PDF_EDIT_MAX_OVERLAYS, PDF2.PDF_EDIT_MAX_REDACT_PAGES, PDF2.PDF_EDIT_MAX_RECTS, PDF2.PDF_EDIT_MAX_PAGES, PDF2.PDF_EDIT_STAMP_MAX, PDF2.PDF_EDIT_PNG_MAX_BYTES, PDF2.PDF_RENDER_MAX_SIDE, PDF2.PDF_EDIT_ANCHORS, W0_PDF.PDF_SCAN_MAX_OBJECTS]);
+  // The real child, on a real job's folder.
+  const job = Deno.makeTempDirSync({ prefix: "pdfedit-" });
+  try {
+    Deno.writeFileSync(joinPath(job, "in-0.pdf"), PE_DOC());
+    Deno.writeTextFileSync(joinPath(job, "ops.json"), JSON.stringify(PE_OPS({ pages: [2, 1], stamp: [{ text: "OK", anchor: "center", pages: null }] })));
+    const out = joinPath(job, "out.pdf");
+    const r = await PDF2.runPdfEditor(job, out);
+    assertEquals(r, { ok: true, pages: 2, counts: [2], flattened: 1 });
+    assertEquals(await W0_PDF.pdfActiveContentRefusal(Deno.readFileSync(out)), null);
+    assertEquals(await PDF2.runPdfEditor(job, out), { ok: false, error: "the PDF could not be written (AlreadyExists)" }, "it never writes over a file");
+    Deno.removeSync(out);
+    Deno.writeTextFileSync(joinPath(job, "ops.json"), JSON.stringify(PE_OPS({ inputs: 2 })));
+    assertEquals(await PDF2.runPdfEditor(job, out), { ok: false, error: "in-1.pdf is not there", input: 1 });
+    assertEquals(await PDF2.runPdfEditor(job + ",x", out), { ok: false, error: "PROMPIT's folder holds a comma, which a permission line cannot carry" });
+  } finally { Deno.removeSync(job, { recursive: true }); }
+});
+
+Deno.test("pdf (media plan W2): the loop does an edit-pdf block through deps.pdf as one PDF verb, counts its PDF as a file written, and names it by its own word when refused", async () => {
+  const seen: string[] = [];
+  const asked: PVACT.PdfRequest[] = [];
+  const replies = ["```edit-pdf:docs/n.pdf\nsrc: docs/a.pdf\nstamp: X top\n```", "```edit-pdf:docs/x.pdf\nsrc: docs/b.pdf\n```", "[TASK_COMPLETE]"];
+  const { deps, rec } = harness((n, msgs) => { seen.push(msgs.map((m) => String(m.content)).join("\n")); return replies[Math.min(n, replies.length - 1)]; }, {
+    maxItersPerCycle: 3,
+    pdf: (ask) => {
+      asked.push(ask);
+      if (ask.rel === "docs/n.pdf") return Promise.resolve({ ok: true as const, verb: "edit" as const, src: "docs/a.pdf", out: "docs/n.pdf", note: "[edit-pdf docs/n.pdf: 2 pages from docs/a.pdf; stamped; 900 bytes.]", bytes: 900, audit: "docs/n.pdf: 2 page(s)" });
+      return Promise.resolve({ ok: false as const, src: "docs/b.pdf", out: "docs/x.pdf", error: "deny-read: docs/b.pdf" });
+    },
+  });
+  await runLoopCore(deps);
+  assertEquals(asked.map((a) => `${a.verb}:${a.rel}:${a.src}:${JSON.stringify(a.edits)}`), ['edit:docs/n.pdf:docs/a.pdf:[["stamp","X top"]]', "edit:docs/x.pdf:docs/b.pdf:[]"]);
+  const s2 = seen[1] ?? "";
+  assert(s2.includes("[edit-pdf docs/n.pdf: 2 pages from docs/a.pdf; stamped; 900 bytes.]") && s2.includes("wrote 1 file(s)"), s2.slice(-1500));
+  assert((seen[2] ?? "").includes("[edit-pdf NOT done: docs/x.pdf: deny-read: docs/b.pdf]"), (seen[2] ?? "").slice(-900));
+  assert(rec.audit.includes("pdf: edit: docs/n.pdf: 2 page(s)") && rec.audit.some((a) => a.startsWith("pdf-refused: edit-pdf: docs/x.pdf")), rec.audit.join(" | "));
 });
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
@@ -85770,6 +86123,7 @@ const SIX_VERB_BLOCKS: Record<string, string[]> = {
   "pdf-info": ["```pdf-info:docs/a report.pdf\n```"], "pdf-read": ["```pdf-read:docs/a report.pdf\npages: 1-3\n```"],
   "pdf-render": ["```pdf-render:shots/page one.png\nsrc: docs/a.pdf\ngrid: 1-4\n```"],
   "html-to-pdf": ["```html-to-pdf:docs/a report.pdf\nsrc: site/a.html\n```"],   // Re-aimed (html-to-pdf): its case
+  "edit-pdf": ["```edit-pdf:docs/a new.pdf\nsrc: docs/a.pdf\nstamp: DRAFT top\n```"],   // Re-aimed (edit-pdf): its case
   run: ["```run this\nnode t.js\n```", "```runner\nnode t.js\n```"], read: ["```read these\na.js\nb.js:1-20\n```", "```readme\na.md\n```"],
   outline: ["```outline please\nc.js\n```"], view: ["```view it\np.png\n```", "```viewer\np.png\n```"],
   tool: ["```tool call\nfmt\n--all\n```", "```toolbox\nfmt\n```"], list: ["```list all of it\nsrc\n```", "```listing\n```"],

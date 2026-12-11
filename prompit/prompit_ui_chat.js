@@ -31,7 +31,7 @@ function nextLineFileAt(lines, i) {
    one word of two or more characters no verb starts with and nothing it names is shown, and the rest is plainly a
    path. The server writes it only
    as a new file; the card cannot know which, so it says so. A test runs both. */
-const LABEL_NOT_A_FILE_RE = new RegExp("^(" + ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy",
+const LABEL_NOT_A_FILE_RE = new RegExp("^(" + ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy",
   "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning", "diff", "udiff", "output", "console", "terminal", "stdout", "stderr", "log",
   "shell-session", "sh-session"].join("|") + ")", "i");
 function labelledFileInfo(info) {
@@ -136,7 +136,7 @@ function scanFences(content, finished = false, stray = null) {
   // make_image or make_video call, were drawn as prose and a stray "shown, not run" while the server made them. Never
   // inside a file block: there the server's extractFileFences reads such a line as the file's closer with prose after
   // it (three backticks) or as body (four or more), and the rules below go on doing the same.
-  const verbInfo = (s) => /^(run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|meaning|check|sandbox|render|image:|video:|record:|pdf-info:|pdf-read:|pdf-render:|html-to-pdf:|speech:)/.test(s);
+  const verbInfo = (s) => /^(run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|meaning|check|sandbox|render|image:|video:|record:|pdf-info:|pdf-read:|pdf-render:|html-to-pdf:|edit-pdf:|speech:)/.test(s);
   // A bare ``` at depth zero inside a three-backtick file block: the file's
   // closer, or the opener of an unlabelled inner block? The server's
   // bareFenceOpensInner answers by lookahead (next bare fence with no blank
@@ -1074,12 +1074,13 @@ function actionPhrase(info, body) {
   }
   // The media plan's Wave 2: a PDF inspected, read or drawn; the path on the fence line, as the server reads it, and the
   // lines in the body, which the card does not name.
-  // html-to-pdf: a page printed to a PDF.
-  if ((m = /^(?:pdf-(info|read|render)|(html-to-pdf)):([^`\n]*)$/.exec(s))) {
-    const h = m[3].trim();
+  // html-to-pdf: a page printed to a PDF. edit-pdf: a new PDF made from one or more.
+  if ((m = /^(?:pdf-(info|read|render)|(html-to-pdf)|(edit-pdf)):([^`\n]*)$/.exec(s))) {
+    const h = m[4].trim();
     if (!h) return { verb: "not run (the path goes on the fence line)", target: "" };
     if (slip(h, false)) return notRun(h);
     if (m[2]) return { verb: "printed the page to a PDF", target: h };
+    if (m[3]) return { verb: "edited the PDF", target: h };
     return m[1] === "render" ? { verb: "drew the PDF", target: h, media: true } : { verb: m[1] === "read" ? "read the PDF" : "looked into the PDF", target: h };
   }
   if ((m = /^speech:([^`\n]*)$/.exec(s))) {
@@ -1185,7 +1186,7 @@ function actionPhrase(info, body) {
 const LIVE_TOOL_VERBS = {
   write_file: "writing", patch_lines: "patching", patch_text: "patching", read_file: "reading", outline: "outlining",
   search: "searching for", list: "listing", sandbox: "running", skill: "loading the skill", move: "moving", copy: "copying",
-  delete: "deleting", view: "attaching", tool: "running the tool", make_image: "making the image", make_video: "making the video", make_speech: "making the speech", record_page: "recording", pdf_info: "looking into", pdf_read: "reading", pdf_render: "drawing", html_to_pdf: "printing",
+  delete: "deleting", view: "attaching", tool: "running the tool", make_image: "making the image", make_video: "making the video", make_speech: "making the speech", record_page: "recording", pdf_info: "looking into", pdf_read: "reading", pdf_render: "drawing", html_to_pdf: "printing", edit_pdf: "editing",
   transcribe: "transcribing", speak: "speaking", meaning: "searching by meaning for", task_complete: "declaring the task complete",
 };
 function liveToolText(d) {

@@ -49,7 +49,7 @@ export const INTEGRITY_PAGE_SCRIPTS = [
   "prompit_ui_profiles.js",
   "prompit_ui_tail.js",
 ];
-export const INTEGRITY_REQUIRED = ["index.html", ...INTEGRITY_PAGE_SCRIPTS, "prompit.css", "prompit_highlight.js", "prompit_promport.js", "prompit_writer.ts", "prompit_reader.ts", "prompit_pagecheck.js", "prompit_libfetch.ts", "prompit_unpack.ts", "prompit_apply.ts", "prompit_enginefetch.ts", "prompit_engineunpack.ts", "prompit_gifwriter.ts", "prompit_pdf.mjs", "prompit_pdf_worker.mjs"];
+export const INTEGRITY_REQUIRED = ["index.html", ...INTEGRITY_PAGE_SCRIPTS, "prompit.css", "prompit_highlight.js", "prompit_promport.js", "prompit_writer.ts", "prompit_reader.ts", "prompit_pagecheck.js", "prompit_libfetch.ts", "prompit_unpack.ts", "prompit_apply.ts", "prompit_enginefetch.ts", "prompit_engineunpack.ts", "prompit_gifwriter.ts", "prompit_pdfedit.ts", "prompit_pdf.mjs", "prompit_pdf_worker.mjs"];
 export const INTEGRITY_ENTRIES = ["prompit_server.ts", "prompit_server.js"];
 /** The server's own modules (v11.51). `prompit_server.ts` was one file until
  *  the restructure; every file it imports RUNS with the server's full

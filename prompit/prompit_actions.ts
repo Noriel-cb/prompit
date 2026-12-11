@@ -256,6 +256,29 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
       for (const l of lines) if (typeof l === "object") return l;
       return { text: `\`\`\`record:${p}${sz && sz.trim() ? " " + sz.trim().replace(/\s+/g, "") : ""}${secs !== null ? ` ${Math.round(secs * 10) / 10}s` : ""}\n${lines.join("")}\`\`\`` };
     }
+    case "edit_pdf": {
+      // The media plan's Wave 2: the very edit-pdf block, each list's entries one line each.
+      const p = path("path");
+      if (!p || !str("src")) return { error: "edit_pdf needs path and src" };
+      const out: string[] = [];
+      const one = (k: string, v: unknown): { error: string } | null => {
+        const t = typeof v === "number" && Number.isFinite(v) ? String(v) : typeof v === "string" ? v.trim() : null;
+        if (!t || /[`\r\n]/.test(t)) return { error: `edit_pdf: ${k} is one line each, such as ${k === "src" || k === "merge" ? "docs/report.pdf" : k === "pages" ? "1-3" : k === "rotate" ? "90 1-3" : k === "stamp" ? "DRAFT top-right" : k === "overlay" ? "img/logo.png bottom-right 20" : "2 10,20,30,5"}` };
+        out.push(`${k}: ${t}\n`);
+        return null;
+      };
+      const e0 = one("src", a.src);
+      if (e0) return e0;
+      for (const k of ["merge", "pages", "rotate", "stamp", "overlay", "redact"]) {
+        const v = a[k];
+        if (v === undefined || v === null || v === "") continue;
+        if (k === "pages") { const e = one(k, v); if (e) return e; continue; }
+        const list = Array.isArray(v) ? v : [v];
+        if (list.length > 20) return { error: `edit_pdf: ${k} takes at most 20 entries` };
+        for (const x of list) { const e = one(k, x); if (e) return e; }
+      }
+      return { text: `\`\`\`edit-pdf:${p}\n${out.join("")}\`\`\`` };
+    }
     case "pdf_info":
     case "pdf_read":
     case "pdf_render":
@@ -1005,20 +1028,30 @@ export interface RecordRequest {
 /** The media plan's Wave 2: a ```pdf-info:<a.pdf>, ```pdf-read:<a.pdf> (a `pages:` line) or ```pdf-render:<out.png>
  *  (`src:`, `page:` or `grid:`, `dpi:` lines) block, as written; judged by prompit_pdf.ts judgePdfAsk. */
 export interface PdfRequest {
-  /** "print" is an html-to-pdf block: a page of the project printed to a PDF by the render's browser. */
-  verb: "info" | "read" | "render" | "print"; rel: string;
+  /** "print" is an html-to-pdf block: a page of the project printed to a PDF by the render's browser. "edit" is an
+   *  edit-pdf block: its lines that may come more than once (merge, rotate, stamp, overlay, redact) are in `edits`. */
+  verb: "info" | "read" | "render" | "print" | "edit"; rel: string;
   src: string | null; pages: string | null; page: string | null; grid: string | null; dpi: string | null;
+  edits?: [string, string][];
   stray?: string;
 }
-/** The word a pdf block's fence starts with: pdf-info, pdf-read, pdf-render, or html-to-pdf for a print. */
-export const pdfVerbWord = (verb: PdfRequest["verb"]): string => verb === "print" ? "html-to-pdf" : `pdf-${verb}`;
+/** The word a pdf block's fence starts with: pdf-info, pdf-read, pdf-render, html-to-pdf for a print, edit-pdf. */
+export const pdfVerbWord = (verb: PdfRequest["verb"]): string => verb === "print" ? "html-to-pdf" : verb === "edit" ? "edit-pdf" : `pdf-${verb}`;
+/** The lines an edit-pdf block may give more than once. */
+export const PDF_EDIT_KEYS = ["merge", "rotate", "stamp", "overlay", "redact"] as const;
 /** The full form a refused or malformed pdf block is answered with. Its numbers are prompit_pdf.ts's (held equal by a
  *  test: this module sits below that one). */
 export const PDF_FORM = "```pdf-info:docs/report.pdf, then close the fence on the next line (pages, sizes, metadata, outline); ```pdf-read:docs/report.pdf " +
   "with an optional line pages: 1-5 (the default; at most 20 pages, such as 2, 4-6), then close the fence; ```pdf-render:shots/page1.png " +
   "with a line src: docs/report.pdf and page: 1 (or grid: 1-6 for up to 6 pages side by side), an optional dpi: 72 to 200 (default 110), " +
   "then close the fence; ```html-to-pdf:docs/report.pdf with a line src: site/report.html (a page of the project, printed as it draws; " +
-  "a link to the web stops it, so write addresses as text), then close the fence. One per step; at most 24 infos, 24 reads, 12 renders and 12 prints a run";
+  "a link to the web stops it, so write addresses as text), then close the fence; ```edit-pdf:docs/new.pdf with a line src: docs/report.pdf " +
+  "and any of: merge: docs/more.pdf (up to 5, their pages after src's), pages: 3, 1-2 (keep and order, numbered through all of them), " +
+  "rotate: 90 (or 180, 270; then optional pages such as 1-3), stamp: DRAFT top-right (text, then where: top-left, top, top-right, left, " +
+  "center, right, bottom-left, bottom, bottom-right; then optional pages), overlay: img/logo.png bottom-right 20 (a .png, where, its width " +
+  "as a percent of the page; then optional pages), redact: 2 10,20,30,5 (a page of the new PDF, then boxes x,y,width,height as percents " +
+  "of the page as seen, from its top left: what is under them is removed, the page becomes a picture), then close the fence. One per step; " +
+  "at most 24 infos, 24 reads, 12 renders, 12 prints and 12 edits a run";
 
 /** The media plan's Wave 2: `pdf_info`, `pdf_read` and `pdf_render` as native calls, offered only where the pdf verbs are
  *  (withPdfTools). Each maps to the very fence a model types (toolCallToFence). */
@@ -1027,6 +1060,7 @@ export const PDF_TOOLS: unknown[] = [
   { type: "function", function: { name: "pdf_read", description: "The text of one .pdf in the project, page by page (pages such as 1-5; default 1-5, at most 20). One PDF verb per step.", parameters: { type: "object", properties: { path: { type: "string" }, pages: { type: "string" } }, required: ["path"] } } },
   { type: "function", function: { name: "pdf_render", description: "Draw one page (page) or up to six (grid, such as 1-6) of a .pdf (src) as a .png at path, to view it. One PDF verb per step.", parameters: { type: "object", properties: { path: { type: "string" }, src: { type: "string" }, page: { type: "number" }, grid: { type: "string" }, dpi: { type: "number" } }, required: ["path", "src"] } } },
   { type: "function", function: { name: "html_to_pdf", description: "Print one .html page of the project (src) to a .pdf at path, as it draws. Write web addresses as text: a link stops it. One PDF verb per step.", parameters: { type: "object", properties: { path: { type: "string" }, src: { type: "string" } }, required: ["path", "src"] } } },
+  { type: "function", function: { name: "edit_pdf", description: "Write a new .pdf at path from a .pdf (src): merge (other .pdfs after it), pages (keep and order, such as 3, 1-2), rotate (such as 90 1-3), stamp (text then where, such as DRAFT top-right), overlay (a .png, where, width percent, such as img/logo.png bottom-right 20), redact (a page then boxes x,y,w,h in percent from the top left, such as 2 10,20,30,5: removed for good). Lists take one line each. One PDF verb per step.", parameters: { type: "object", properties: { path: { type: "string" }, src: { type: "string" }, merge: { type: "array", items: { type: "string" } }, pages: { type: "string" }, rotate: { type: "array", items: { type: "string" } }, stamp: { type: "array", items: { type: "string" } }, overlay: { type: "array", items: { type: "string" } }, redact: { type: "array", items: { type: "string" } } }, required: ["path", "src"] } } },
 ];
 /** The run's tool list with the pdf tools added, when `on` and the list is sent at all; in place, as withRecordTool. */
 export function withPdfTools(tools: unknown[] | undefined, on: boolean): void {
@@ -1266,7 +1300,7 @@ export function nextLineFileAt(lines: string[], i: number): string | null {
 /** The words PROMPIT's verbs are read by (v12.73). Each verb's regex matches its word as the START of a fence's label
  *  (```runner is read as run), so none of them is ever a language label. A test reads the verb regexes in this file and
  *  fails on a word missing here. */
-export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
+export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
 /** v12.74: tags that OPEN a line outside every fence and are named after a PROMPIT verb (`<render index.html>`,
  *  `<read a.js>`): an action in a form PROMPIT does not read, so nothing ran from it. Gemma 4 26B wrote `<render
  *  index.html>` after each page of a Pump run on the Windows VM (27 October 2026) and a made-up result under it, as if
@@ -1872,12 +1906,18 @@ export function parseActions(rawText: string): ActionPlan {
   const pdfs: ActionPlan["pdfs"] = [];
   const badPdfs: string[] = [];
   // `html-to-pdf:<out.pdf>` with a `src:` line (a page of the project) is the same family: verb "print".
-  const pdfRe = /^[ \t]*`{3,}(?:pdf-(info|read|render)|(html-to-pdf)):([^`\n]*)\n([\s\S]*?)```/gm;
+  // `edit-pdf:<out.pdf>` (verb "edit") takes src: and pages: once, and merge:, rotate:, stamp:, overlay:, redact: as often
+  // as they are given, in order (kept in `edits`).
+  const pdfRe = /^[ \t]*`{3,}(?:pdf-(info|read|render)|(html-to-pdf)|(edit-pdf)):([^`\n]*)\n([\s\S]*?)```/gm;
   while ((m = pdfRe.exec(text)) !== null) {
-    const verb = (m[2] ? "print" : m[1]) as PdfRequest["verb"], head = m[3].trim();
-    const got: PdfRequest = { verb, rel: head, src: null, pages: null, page: null, grid: null, dpi: null };
-    for (const line of m[4].split(/\r?\n/)) {
+    const verb = (m[2] ? "print" : m[3] ? "edit" : m[1]) as PdfRequest["verb"], head = m[4].trim();
+    const got: PdfRequest = { verb, rel: head, src: null, pages: null, page: null, grid: null, dpi: null, ...(verb === "edit" ? { edits: [] } : {}) };
+    for (const line of m[5].split(/\r?\n/)) {
       if (!line.trim()) continue;
+      if (verb === "edit") {
+        const ev = /^[ \t]*(merge|rotate|stamp|overlay|redact)[ \t]*:[ \t]*(\S.*?)[ \t]*$/i.exec(line);
+        if (ev) { got.edits!.push([ev[1].toLowerCase(), ev[2]]); continue; }
+      }
       const kv = /^[ \t]*(src|pages|page|grid|dpi)[ \t]*:[ \t]*(\S.*?)[ \t]*$/i.exec(line);
       const key = kv ? kv[1].toLowerCase() as "src" | "pages" | "page" | "grid" | "dpi" : null;
       if (!kv || !key || got[key] !== null) { if (got.stray === undefined) got.stray = line.trim().slice(0, 120); continue; }
