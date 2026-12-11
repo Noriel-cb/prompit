@@ -56455,10 +56455,11 @@ Deno.test("page v12.74: a binary file in REVIEW is named and sized, a picture of
   const bi = new Function(v1192Grab(ui, "binaryInfo") + "return binaryInfo;")();
   assertEquals(bi({ content: "x", sha256: "h" }), null, "text is text");
   // v12.85 / AUD: `video` and `audio` beside `image`, null when not that kind.
-  assertEquals(bi({ binary: true, image: "png", bytes: 2048, preview: true }), { image: "png", video: null, audio: null, bytes: 2048, preview: true, why: "" });
-  assertEquals(bi({ binary: true, image: null, bytes: "9", preview: "yes", preview_refused: "it is a canary: Preview never shows one" }), { image: null, video: null, audio: null, bytes: 9, preview: false, why: "it is a canary: Preview never shows one" });
-  assertEquals(bi({ binary: true, image: null, video: "webm", bytes: 5 * 1048576, preview: true }), { image: null, video: "webm", audio: null, bytes: 5 * 1048576, preview: true, why: "" });
-  assertEquals(bi({ binary: true, image: null, audio: "wav", bytes: 2 * 1048576, preview: true }), { image: null, video: null, audio: "wav", bytes: 2 * 1048576, preview: true, why: "" });
+  // Re-aimed in the media plan's Wave 2 (the PDF viewer): `pdf`, false when not a PDF.
+  assertEquals(bi({ binary: true, image: "png", bytes: 2048, preview: true }), { image: "png", video: null, audio: null, pdf: false, bytes: 2048, preview: true, why: "" });
+  assertEquals(bi({ binary: true, image: null, bytes: "9", preview: "yes", preview_refused: "it is a canary: Preview never shows one" }), { image: null, video: null, audio: null, pdf: false, bytes: 9, preview: false, why: "it is a canary: Preview never shows one" });
+  assertEquals(bi({ binary: true, image: null, video: "webm", bytes: 5 * 1048576, preview: true }), { image: null, video: "webm", audio: null, pdf: false, bytes: 5 * 1048576, preview: true, why: "" });
+  assertEquals(bi({ binary: true, image: null, audio: "wav", bytes: 2 * 1048576, preview: true }), { image: null, video: null, audio: "wav", pdf: false, bytes: 2 * 1048576, preview: true, why: "" });
   type El = { textContent: string; innerHTML: string; className: string; children: El[]; onclick?: () => void; disabled?: boolean; classList: { toggle: () => void }; appendChild: (c: El) => El };
   const el = (): El => { const e: El = { textContent: "", innerHTML: "", className: "", children: [], classList: { toggle: () => {} }, appendChild: (c) => { e.children.push(c); return c; } };
     // Re-aimed 2026-11-24 (green dots): " · picture" is appended (append, a string a text node, as in a browser).
@@ -73382,6 +73383,131 @@ Deno.test("pdf (media plan W2): the loop does an edit-pdf block through deps.pdf
   assert(s2.includes("[edit-pdf docs/n.pdf: 2 pages from docs/a.pdf; stamped; 900 bytes.]") && s2.includes("wrote 1 file(s)"), s2.slice(-1500));
   assert((seen[2] ?? "").includes("[edit-pdf NOT done: docs/x.pdf: deny-read: docs/b.pdf]"), (seen[2] ?? "").slice(-900));
   assert(rec.audit.includes("pdf: edit: docs/n.pdf: 2 page(s)") && rec.audit.some((a) => a.startsWith("pdf-refused: edit-pdf: docs/x.pdf")), rec.audit.join(" | "));
+});
+
+import { APP_ORIGINS as APP_ORIGINS_PV } from "./prompit_config.ts";
+
+Deno.test("pdf viewer (media plan W2): /_pdfview/ on the preview port serves PROMPIT's viewer page for a .pdf of this project only, through the Preview's fences, under a policy that lets it fetch that one file, and PDF.js's two signed files; a render's browser gets none of it", async () => {
+  await withProject1237(async ({ root, name }) => {
+    const pdf = new TextEncoder().encode("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n");
+    Deno.mkdirSync(joinPath(root, "sub"));
+    Deno.writeFileSync(joinPath(root, "sub/my doc.pdf"), pdf);
+    Deno.writeFileSync(joinPath(root, "secret.pdf"), pdf);
+    Deno.writeFileSync(joinPath(root, "A.PDF"), pdf);
+    Deno.writeTextFileSync(joinPath(root, "notes.txt"), "words\n");
+    Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "## PROMPIT-ENFORCE\ndeny-read: secret.pdf\n");
+    const at = (p: string, o: { ua?: string; head?: boolean; host?: string } = {}) => PVPREV.previewHandlerFor(name, 8001, new Request("http://127.0.0.1:8001" + p,
+      { method: o.head ? "HEAD" : "GET", headers: { host: o.host ?? "127.0.0.1:8001", ...(o.ua ? { "user-agent": o.ua } : {}) } }));
+    const view = "/_pdfview/" + encodeURIComponent(name) + "/sub/my%20doc.pdf";
+    const src = "/preview/" + encodeURIComponent(name) + "/sub/my%20doc.pdf";
+    const r = at(view);
+    const html = await r.text();
+    assertEquals([r.status, r.headers.get("content-type"), r.headers.get("x-content-type-options"), r.headers.get("cross-origin-resource-policy"), r.headers.get("cache-control")], [200, "text/html; charset=utf-8", "nosniff", "same-origin", "no-store"]);
+    // The policy, written out here word for word: its script and style by their hashes (taken here by WebCrypto), PDF.js
+    // from /_pdfview/lib/ only, and this one PDF's address as the one thing it may fetch.
+    const b64 = async (t: string) => btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)))));
+    const csp = `default-src 'none'; script-src 'sha256-${await b64(PVPREV.PDF_VIEW_SCRIPT)}' http://127.0.0.1:8001/_pdfview/lib/; worker-src http://127.0.0.1:8001/_pdfview/lib/; ` +
+      `style-src 'sha256-${await b64(PVPREV.PDF_VIEW_STYLE)}'; connect-src http://127.0.0.1:8001${src}; img-src blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors ${[...APP_ORIGINS_PV].join(" ")}`;
+    assertEquals(r.headers.get("content-security-policy"), csp);
+    assertEquals(PVPREV.pdfViewCsp("http://127.0.0.1:8001", src), csp);
+    assertEquals(html, PVPREV.pdfViewPage("my doc.pdf", src));
+    assert(html.includes(`<style>${PVPREV.PDF_VIEW_STYLE}</style>`) && html.includes(`<script type="module">${PVPREV.PDF_VIEW_SCRIPT}</script>`), "the hashed script and style, byte for byte");
+    assertEquals(JSON.parse(/id="cfg">([^<]*)</.exec(html)![1]), { name: "my doc.pdf", src, maxSide: 4096 });
+    // The script asks only for what the policy names, with PDF.js's scripting and eval off and no text or link layer.
+    for (const w of ['import * as P from "/_pdfview/lib/pdf.mjs";', 'P.GlobalWorkerOptions.workerSrc="/_pdfview/lib/pdf_worker.mjs";', "fetch(C.src,", "isEvalSupported:false", "enableScripting:false", "enableXfa:false", "disableFontFace:true"]) assert(PVPREV.PDF_VIEW_SCRIPT.includes(w), w);
+    for (const w of ["innerHTML", "TextLayer", "AnnotationLayer", "eval(", "new Function"]) assert(!PVPREV.PDF_VIEW_SCRIPT.includes(w), w);
+    assert(!/#[0-9a-f]{3,8}\b|rgb|hsl/i.test(PVPREV.PDF_VIEW_STYLE), "no colour of its own: the palette lives in prompit.css alone");
+    // A name that holds "</script>" cannot end the JSON block.
+    const odd = PVPREV.pdfViewPage("a</script><script>x()</script>.pdf", src);
+    assertEquals([odd.split("</script>").length, JSON.parse(/id="cfg">([^<]*)</.exec(odd)![1]).name], [3, "a</script><script>x()</script>.pdf"]);
+    const head = at(view, { head: true });
+    assertEquals([head.status, head.body, head.headers.get("content-security-policy")], [200, null, csp]);
+    const upper = at("/_pdfview/" + encodeURIComponent(name) + "/A.PDF");
+    assertEquals([upper.status, upper.headers.get("content-security-policy")?.includes(`connect-src http://127.0.0.1:8001/preview/${encodeURIComponent(name)}/A.PDF;`)], [200, true], "a .PDF too");
+    await upper.body?.cancel();
+    // VALIDITY: the address it fetches is the Preview's own, and serves the bytes.
+    const bytes = at(src);
+    assertEquals([bytes.status, new Uint8Array(await bytes.arrayBuffer())], [200, pdf]);
+    // Misses: another project's, not a .pdf, absent, outside, fenced, badly spelled, or on a bad host.
+    const misses = ["/_pdfview/", "/_pdfview/" + encodeURIComponent(name), "/_pdfview/" + encodeURIComponent(name) + "/", "/_pdfview/zz_other_project/sub/my%20doc.pdf",
+      "/_pdfview/" + encodeURIComponent(name) + "/notes.txt", "/_pdfview/" + encodeURIComponent(name) + "/none.pdf", "/_pdfview/" + encodeURIComponent(name) + "/..%2F..%2Fx.pdf",
+      "/_pdfview/" + encodeURIComponent(name) + "/%ZZ.pdf", "/_pdfview/" + encodeURIComponent(name) + "/sub", "/_pdfview/" + encodeURIComponent(name) + "/secret.pdf",
+      "/_pdfview/lib/", "/_pdfview/lib/pdf.min.mjs", "/_pdfview/lib/constructor", "/_pdfview/lib/__proto__", "/_pdfview/lib/../prompit_server.ts", "/_pdfview/lib/pdf.mjs/x"];
+    for (const p of misses) { const m = at(p); assertEquals(m.status, 404, p); await m.body?.cancel(); }
+    assert(auditOf1253(name).includes("secret.pdf"), "a fenced PDF is on record as refused, as the Preview's own refusals are");
+    // Another project's PDF, under that project's own name, is not this port's to show.
+    const other = Deno.makeTempDirSync({ prefix: "prompit_pdfview_other_" }).replaceAll("\\", "/");
+    const otherName = "zzpdfview_" + Math.random().toString(36).slice(2, 8);
+    try {
+      Deno.writeFileSync(joinPath(other, "o.pdf"), pdf);
+      mutateState((m) => { m.projects[otherName] = other; });
+      const o = at("/_pdfview/" + encodeURIComponent(otherName) + "/o.pdf");
+      assertEquals(o.status, 404, "another project's");
+      await o.body?.cancel();
+    } finally { mutateState((m) => { delete m.projects[otherName]; }); Deno.removeSync(other, { recursive: true }); }
+    const bad = at(view, { host: "evil.example:8001" });
+    assertEquals(bad.status, 403);
+    await bad.body?.cancel();
+    // PDF.js's two files, the signed bytes, under a policy that lets them run nothing of their own.
+    assertEquals(Object.entries(PVPREV.PDF_VIEW_LIBS).sort(), [["/_pdfview/lib/pdf.mjs", "prompit_pdf.mjs"], ["/_pdfview/lib/pdf_worker.mjs", "prompit_pdf_worker.mjs"]]);
+    for (const [p, f] of Object.entries(PVPREV.PDF_VIEW_LIBS)) {
+      const l = at(p);
+      assertEquals([l.status, l.headers.get("content-type"), l.headers.get("content-security-policy"), l.headers.get("x-content-type-options"), l.headers.get("cross-origin-resource-policy")],
+        [200, "text/javascript; charset=utf-8", "default-src 'none'; frame-ancestors 'none'", "nosniff", "same-origin"], p);
+      assertEquals(new Uint8Array(await l.arrayBuffer()), Deno.readFileSync(new URL("./" + f, import.meta.url)), p + " is the signed file");
+      const lh = at(p, { head: true });
+      assertEquals([lh.status, lh.body], [200, null], p + " HEAD");
+    }
+    // A render's browser, on a nonce live for this very project, is served neither the page nor PDF.js here.
+    const n = crypto.randomUUID();
+    renderNonces.set(n, { project: name, nonce: n, enforce: parseEnforce(""), refused: [], canary: [] });
+    try {
+      for (const p of [view, "/_pdfview/lib/pdf.mjs", "/_pdfview/lib/pdf_worker.mjs"]) { const m = at(p, { ua: RENDER_UA_PREFIX + n }); assertEquals(m.status, 404, "render: " + p); await m.body?.cancel(); }
+      const ok = at(src, { ua: RENDER_UA_PREFIX + n });
+      assertEquals(ok.status, 200, "VALIDITY: that render is served the project's own files");
+      await ok.body?.cancel();
+    } finally { renderNonces.delete(n); }
+    // The file view: a PDF by its own first bytes, offered to PREVIEW under its .pdf name and the same fences.
+    Deno.writeFileSync(joinPath(root, "pdf.txt"), pdf);
+    Deno.writeFileSync(joinPath(root, "fake.pdf"), new TextEncoder().encode("%PDF-x not one\n"));
+    const rd = async (rel: string) => await (await PROJ1285.readFileEndpoint(new Request("http://x/", { method: "POST", body: JSON.stringify({ project: name, rel }) }))).json();
+    assertEquals(await rd("sub/my doc.pdf"), { binary: true, image: null, pdf: true, bytes: pdf.length, preview: true });
+    assertEquals(await rd("A.PDF"), { binary: true, image: null, pdf: true, bytes: pdf.length, preview: true });
+    assertEquals(await rd("pdf.txt"), { binary: true, image: null, pdf: true, bytes: pdf.length, preview: false }, "the viewer is opened by a .pdf name only");
+    const fenced = await rd("secret.pdf");
+    assertEquals([fenced.pdf, fenced.preview, typeof fenced.preview_refused === "string" && fenced.preview_refused.length > 0], [true, false, true]);
+    assertEquals((await rd("fake.pdf")).content, "%PDF-x not one\n", "no PDF head: text, as before");
+  });
+});
+
+Deno.test("pdf viewer (media plan W2): the page opens a .pdf in PREVIEW at /_pdfview/ and anything else at /preview/, and REVIEW names a PDF with its size and a preview button", () => {
+  const ui = pageSource();
+  const url = new Function(v1192Grab(ui, "previewUrl") + "return previewUrl;")() as (t: unknown, rel: string) => string;
+  const t = { name: "my proj", previewOrigin: "http://127.0.0.1:8001" };
+  assertEquals([url(t, "docs/My Report.pdf"), url(t, "/A.PDF"), url(t, "docs/a.pdf.html"), url(t, "pdf"), url(t, ""), url({ name: "p" }, "a.pdf")], [
+    "http://127.0.0.1:8001/_pdfview/my%20proj/docs/My%20Report.pdf", "http://127.0.0.1:8001/_pdfview/my%20proj/A.PDF", "http://127.0.0.1:8001/preview/my%20proj/docs/a.pdf.html",
+    "http://127.0.0.1:8001/preview/my%20proj/pdf", "http://127.0.0.1:8001/preview/my%20proj/index.html", ""]);
+  const bi = new Function(v1192Grab(ui, "binaryInfo") + "return binaryInfo;")();
+  assertEquals(bi({ binary: true, image: null, pdf: true, bytes: 3 * 1048576, preview: true }), { image: null, video: null, audio: null, pdf: true, bytes: 3 * 1048576, preview: true, why: "" });
+  assertEquals(bi({ binary: true, image: null, pdf: "yes", bytes: 1, preview: false }).pdf, false, "only exactly true");
+  type El = { textContent: string; innerHTML: string; className: string; children: El[]; onclick?: () => void; classList: { toggle: () => void }; appendChild: (c: El) => El };
+  const el = (): El => { const e: El = { textContent: "", innerHTML: "", className: "", children: [], classList: { toggle: () => {} }, appendChild: (c) => { e.children.push(c); return c; } };
+    (e as El & { append: (...c: (El | string)[]) => void }).append = (...c) => { for (const k of c) e.children.push(typeof k === "string" ? { ...el(), textContent: k } : k); };
+    return e; };
+  const run = (editorBinary: Record<string, unknown>) => {
+    const m: Record<string, El> = {};
+    const opened: string[] = [];
+    const tab = { editorRel: "docs/report.pdf", editorBinary, editorText: "" };
+    new Function("AT", "$", "document", "openPreviewAt", "lineCountLabel", "audReady", v1192Grab(ui, "renderReview") + "renderReview();")(
+      () => tab, (id: string) => (m[id] ??= el()), { createElement: () => el(), createTextNode: (s: string) => ({ ...el(), textContent: s }) }, (_t: unknown, rel: string) => opened.push(rel), () => "", () => false);
+    return { m, opened };
+  };
+  const a = run({ image: null, video: null, audio: null, pdf: true, bytes: 3 * 1048576 + 200 * 1024, preview: true, why: "" });
+  assertEquals([a.m["rev-body"].children[0].textContent, a.m["rev-title"].children.map((c) => c.textContent)], ["A PDF (3.2 MB), shown in PREVIEW rather than as text.", ["docs/report.pdf", " · PDF"]]);
+  a.m["rev-count"].children[0].children[0].onclick!();
+  assertEquals(a.opened, ["docs/report.pdf"], "its preview button opens PREVIEW at it");
+  const s = run({ image: null, video: null, audio: null, pdf: true, bytes: 3000, preview: false, why: "it is a canary: Preview never shows one" });
+  assertEquals([s.m["rev-body"].children[0].textContent, s.m["rev-count"].children.length], ["A PDF (3 KB), not shown: it is a canary: Preview never shows one.", 0]);
 });
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {

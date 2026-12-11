@@ -5585,7 +5585,8 @@ function speakProgress(job) {
 function binaryInfo(d) {
   if (!d || d.binary !== true) return null;
   // v12.85: `video`, a WebM by its header; AUD: `audio`, a WAV/FLAC/MP3 by its header — both played in PREVIEW.
-  return { image: d.image || null, video: d.video || null, audio: d.audio || null, bytes: Number(d.bytes) || 0, preview: d.preview === true, why: String(d.preview_refused || "") };
+  // The media plan's Wave 2: `pdf`, a PDF by its header, shown in PREVIEW by PROMPIT's PDF viewer.
+  return { image: d.image || null, video: d.video || null, audio: d.audio || null, pdf: d.pdf === true, bytes: Number(d.bytes) || 0, preview: d.preview === true, why: String(d.preview_refused || "") };
 }
 
 /** "312 lines" for the header, counting the way an editor does: a trailing
@@ -5622,8 +5623,8 @@ function renderReview() {
     // v12.74: a binary file: what it is and its size, never its bytes as text. No EDIT, and SAVE stays off.
     const bi = t.editorBinary;
     title.innerHTML = ""; const bt = document.createElement("b"); bt.textContent = t.editorRel;
-    title.appendChild(bt); title.append(...sepNodes(["", bi.image ? "picture" : bi.video ? "video" : bi.audio ? "audio" : "binary"]));
-    const size = (bi.video || bi.audio) && bi.bytes >= 1024 * 1024 ? (bi.bytes / (1024 * 1024)).toFixed(1) + " MB" : Math.max(1, Math.round(bi.bytes / 1024)) + " KB";
+    title.appendChild(bt); title.append(...sepNodes(["", bi.image ? "picture" : bi.video ? "video" : bi.audio ? "audio" : bi.pdf ? "PDF" : "binary"]));
+    const size = (bi.video || bi.audio || bi.pdf) && bi.bytes >= 1024 * 1024 ? (bi.bytes / (1024 * 1024)).toFixed(1) + " MB" : Math.max(1, Math.round(bi.bytes / 1024)) + " KB";
     // AUD: an audio file can be transcribed once the audio model is set up (engine settings, AUD).
     const audio = /\.(wav|mp3|flac)$/i.test(t.editorRel) && audReady();
     if (bi.preview || audio) {
@@ -5648,6 +5649,7 @@ function renderReview() {
     box.className = "empty";
     box.textContent = bi.video ? (bi.preview ? "A video (" + size + "), played in PREVIEW rather than shown as text." : "A video (" + size + "), not shown" + (bi.why ? ": " + bi.why : "") + ".")
       : bi.audio ? (bi.preview ? "An audio file (" + size + "), played in PREVIEW rather than shown as text." : "An audio file (" + size + "), not shown" + (bi.why ? ": " + bi.why : "") + ".")
+      : bi.pdf ? (bi.preview ? "A PDF (" + size + "), shown in PREVIEW rather than as text." : "A PDF (" + size + "), not shown" + (bi.why ? ": " + bi.why : "") + ".")
       : !bi.image ? "Binary file (" + size + "), not shown."
       : bi.preview ? "A picture (" + size + "), shown in PREVIEW rather than as text."
       : "A picture (" + size + "), not shown" + (bi.why ? ": " + bi.why : "") + ".";

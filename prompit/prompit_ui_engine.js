@@ -1694,7 +1694,8 @@ async function saveLlamaSettings() {
 function previewUrl(t, rel) {
   if (!t || !t.previewOrigin) return "";
   const clean = String(rel || "index.html").replace(/^\/+/, "");
-  return t.previewOrigin + "/preview/" + encodeURIComponent(t.name) + "/" + clean.split("/").filter(Boolean).map(encodeURIComponent).join("/");
+  // The media plan's Wave 2: a .pdf opens in PROMPIT's own PDF viewer on the same port, never in the browser's.
+  return t.previewOrigin + (/\.pdf$/i.test(clean) ? "/_pdfview/" : "/preview/") + encodeURIComponent(t.name) + "/" + clean.split("/").filter(Boolean).map(encodeURIComponent).join("/");
 }
 /** v12.74: PREVIEW at one file of the project: a picture clicked in the tree. False when the project has no preview port. */
 function openPreviewAt(t, rel) {

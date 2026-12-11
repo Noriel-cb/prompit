@@ -5926,6 +5926,12 @@ Before, a large picture was drawn in REVIEW as text, which could hang the page. 
 the Preview would refuse (a `canary:` or `deny-read:` path in `PROMPIT.md`) is not opened
 there, and REVIEW says why. A sound file (WAV, FLAC or MP3, told by its own first bytes) is
 named with its size and a **play** button that plays it in **PREVIEW**, under the same fences.
+Since the next version a PDF (told by its own first bytes, and named `.pdf`) opens in **PREVIEW**
+in PROMPIT's own PDF viewer, not the browser's: each page is drawn as a picture by the same
+signed PDF.js the `pdf-*` actions use, with no text to select, no links, no forms and no PDF
+scripts, and the viewer may fetch that one file and nothing else. REVIEW names it with its
+size and a **preview** button; a PDF the Preview would refuse is not opened, and REVIEW says
+why. A render's browser is never given the viewer.
 A text file with an unusual name (`.gltf`, say) is still text.
 
 **Deleting by hand (v12.53).** Point at a file or a folder in the tree and a small **×**

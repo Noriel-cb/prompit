@@ -5,7 +5,7 @@
 // from prompit_server.ts: the layering only points DOWN, so module init can
 // never meet a binding in its temporal dead zone.
 
-import { IS_WIN, isFile, joinPath, statSafe, isFilesystemRoot, normAbs, baseName, readTextCapped } from "./prompit_core.ts";
+import { IS_WIN, isFile, joinPath, statSafe, isFilesystemRoot, normAbs, baseName, readTextCapped, sha256HexBytes } from "./prompit_core.ts";
 import { systemRoot, lowTmpDir, loadPty, spawnScoped, RENDER_DIR, renderCapUnavailable } from "./prompit_sandbox.ts";
 import { type EnforceRules, canaryRefusal, denyReadRefusal, parseEnforce, readPrompit, projectRulesPath } from "./prompit_rules.ts";
 import { sensitiveReadReason, safeTarget, isInsideRoot, unsandboxableReason, canonicalRel, isRulesFile, RULES_RAW_REFUSAL, linkedRel, realPathInsideRoot } from "./prompit_paths.ts";
@@ -1151,6 +1151,8 @@ export function previewHandlerFor(project: string, port: number, req: Request): 
     const type = name.endsWith(".css") ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8";
     return new Response(req.method === "HEAD" ? null : bytes as Uint8Array<ArrayBuffer>, { headers: previewHeaders({ "content-type": type }) });
   }
+  // The PDF viewer (the media plan's Wave 2): the operator's Preview only; a render's browser is served none of it.
+  if (url.pathname.startsWith("/_pdfview/")) return live ? json({ error: "not found" }, 404) : servePdfView(project, url.pathname, url.host, req.method === "HEAD");
   if (!url.pathname.startsWith("/preview/")) return json({ error: "not found" }, 404);
   if (live) return serveProjectPreview(project, url.pathname, req.method === "HEAD", live, req.headers.get("range"));
   return clearPreviewStorageOnce(port, serveProjectPreview(project, url.pathname, req.method === "HEAD", null, req.headers.get("range")));
@@ -1176,6 +1178,77 @@ function encodeHeaders(job: EncodeJob, type: string): Record<string, string> {
 
 /** PDF.js's two files as the encode page loads them (the media plan's Wave 2), each beside PROMPIT and signed. */
 export const ENCODE_LIBS: Readonly<Record<string, string>> = { "/_encode/lib/pdf.mjs": "prompit_pdf.mjs", "/_encode/lib/pdf_worker.mjs": "prompit_pdf_worker.mjs" };
+
+/* ---- The PDF viewer (the media plan's Wave 2) ----
+ * A .pdf of the project is shown in the operator's PREVIEW by PROMPIT's own viewer page, never by the browser's: the page
+ * is fixed text from here, on the project's preview port, at /_pdfview/<project>/<path>. It loads PDF.js (the same two
+ * signed files) from /_pdfview/lib/ and the one PDF from /preview/<project>/<path> (the preview's own route, through its
+ * fences), and draws each page on a canvas: no text layer, no link layer, no form, PDF scripts and eval off, nothing
+ * fetched but that one file (its policy names the file's address and nothing else). A render's or an encode's browser is
+ * never served it. */
+export const PDF_VIEW_LIBS: Readonly<Record<string, string>> = { "/_pdfview/lib/pdf.mjs": "prompit_pdf.mjs", "/_pdfview/lib/pdf_worker.mjs": "prompit_pdf_worker.mjs" };
+export const PDF_VIEW_SCRIPT = `import * as P from "/_pdfview/lib/pdf.mjs";
+var C=JSON.parse(document.getElementById("cfg").textContent),box=document.getElementById("pages"),say=document.getElementById("say");
+function clip(s,n){s=String(s==null?"":s);return s.length>n?s.slice(0,n):s;}
+document.title=C.name;
+try{
+P.GlobalWorkerOptions.workerSrc="/_pdfview/lib/pdf_worker.mjs";
+var r=await fetch(C.src,{credentials:"same-origin",cache:"no-store",redirect:"error"});if(!r.ok)throw new Error("it could not be read");
+var doc=await P.getDocument({data:new Uint8Array(await r.arrayBuffer()),isEvalSupported:false,enableScripting:false,disableAutoFetch:true,disableStream:true,disableRange:true,useSystemFonts:false,disableFontFace:true,enableXfa:false}).promise;
+say.textContent=C.name+": "+doc.numPages+" page"+(doc.numPages===1?"":"s");
+var v1=(await doc.getPage(1)).getViewport({scale:1}),io;
+async function draw(c){if(c.dataset.done)return;c.dataset.done="1";io.unobserve(c);
+var pg=await doc.getPage(Number(c.dataset.p)),one=pg.getViewport({scale:1}),want=Math.max(1,box.clientWidth)*(window.devicePixelRatio||1);
+var vp=pg.getViewport({scale:Math.min(want/one.width,C.maxSide/one.width,C.maxSide/one.height)});
+c.width=Math.floor(vp.width);c.height=Math.floor(vp.height);c.style.aspectRatio=one.width+" / "+one.height;
+await pg.render({canvas:c,viewport:vp,annotationMode:P.AnnotationMode.ENABLE}).promise;}
+io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting)draw(e.target).catch(function(x){say.textContent="Page "+e.target.dataset.p+" could not be drawn: "+clip(x&&x.message||x,160);});});},{rootMargin:"1200px"});
+for(var i=1;i<=doc.numPages;i++){var c=document.createElement("canvas");c.dataset.p=String(i);c.style.aspectRatio=v1.width+" / "+v1.height;box.appendChild(c);io.observe(c);}
+}catch(e){say.textContent=C.name+" could not be shown: "+(e&&e.name==="PasswordException"?"it is password-protected":clip(e&&e.message||e,160));}`;
+export const PDF_VIEW_STYLE = "body{margin:0;padding:12px;font:12px sans-serif}#say{margin:0 0 10px}#pages{display:flex;flex-direction:column;align-items:center;gap:12px}canvas{display:block;width:100%;max-width:1100px;height:auto;outline:1px solid}";
+const sha256Base64 = (text: string): string => btoa(String.fromCharCode(...(sha256HexBytes(new TextEncoder().encode(text)).match(/../g) ?? []).map((h) => parseInt(h, 16))));
+/** The viewer page's policy: its one inline module and its one inline style by their hashes, PDF.js from /_pdfview/lib/
+ *  only, and `src` (the PDF's own address on this port) as the one address it may fetch. */
+export function pdfViewCsp(origin: string, src: string): string {
+  return `default-src 'none'; script-src 'sha256-${sha256Base64(PDF_VIEW_SCRIPT)}' ${origin}/_pdfview/lib/; worker-src ${origin}/_pdfview/lib/; ` +
+    `style-src 'sha256-${sha256Base64(PDF_VIEW_STYLE)}'; connect-src ${origin}${src}; img-src blob: data:; ` +
+    `base-uri 'none'; form-action 'none'; frame-ancestors ${[...APP_ORIGINS].join(" ")}`;
+}
+/** The viewer page for one PDF: its name and the address of its bytes, in a JSON block no script runs as code. PURE. */
+export function pdfViewPage(name: string, src: string): string {
+  const cfg = JSON.stringify({ name, src, maxSide: 4096 }).replace(/</g, "\\u003c");
+  return `<!doctype html><meta charset="utf-8"><title>PDF</title><style>${PDF_VIEW_STYLE}</style><script type="application/json" id="cfg">${cfg}</script>` +
+    `<p id="say">Opening the PDF…</p><div id="pages"></div><script type="module">${PDF_VIEW_SCRIPT}</script>`;
+}
+/** /_pdfview/ on a project's preview port, for the operator's Preview: PDF.js's two files, or the viewer page for one .pdf
+ *  of THIS project, judged by the Preview's own read fences (a refusal answers like a miss, as the Preview's do). */
+export function servePdfView(project: string, pathname: string, host: string, isHead: boolean): Response {
+  const miss = () => json({ error: "not found" }, 404);
+  const lib = Object.hasOwn(PDF_VIEW_LIBS, pathname) ? PDF_VIEW_LIBS[pathname] : null;
+  if (lib) {
+    const headers = { "content-type": "text/javascript; charset=utf-8", "content-security-policy": "default-src 'none'; frame-ancestors 'none'", "x-content-type-options": "nosniff",
+      "cache-control": "no-store", "cross-origin-resource-policy": "same-origin", "referrer-policy": "no-referrer" };
+    if (isHead) return new Response(null, { headers });
+    try { return new Response(Deno.openSync(joinPath(SCRIPT_DIR, lib), { read: true }).readable, { headers }); } catch { return miss(); }
+  }
+  const rest = pathname.slice("/_pdfview/".length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0) return miss();
+  let projName: string, rel: string;
+  try { projName = decodeURIComponent(rest.slice(0, slash)); rel = decodeURIComponent(rest.slice(slash + 1)); } catch { return miss(); }
+  if (projName !== project || !/\.pdf$/i.test(rel)) return miss();
+  const root = projectRoot(projName);
+  if (!root) return miss();
+  const judged = canonicalRel(rel);
+  const f = renderFenceRefusal(previewEnforce(root), judged, root);
+  if (f) { notePreviewRefusal(projName, judged, f); return miss(); }
+  const target = safeTarget(root, rel);
+  if (!target || !isFile(target)) return miss();
+  const src = `/preview/${encodeURIComponent(projName)}/${rel.split("/").map(encodeURIComponent).join("/")}`;
+  const headers = previewHeaders({ "content-type": "text/html; charset=utf-8" });
+  headers["content-security-policy"] = pdfViewCsp(`http://${host}`, src);
+  return new Response(isHead ? null : pdfViewPage(baseName(rel), src), { headers });
+}
 
 /** What an ENCODE marker may ask (next version): its page, its frames by number, its sound, and one result; a PDF job
  *  (the media plan's Wave 2) also its staged files by number and PDF.js's two files. Anything else is 404, a project file

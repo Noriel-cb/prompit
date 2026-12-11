@@ -8,7 +8,7 @@
 import { state, appendAlert, cleanPathInput, mutateState, projectRoot, chatKey } from "./prompit_state.ts";
 import { json, broadcast } from "./prompit_wire.ts";
 import { outboxList, outboxDecide, connectorGrantsFor, heldRows, heldDecide, heldTaskDir, heldItems, parseOutboxItem, OUTBOX_NAME_RE, docOf, docWords, type DecideImage, type DecideVideo, type DecideFile } from "./prompit_outbox.ts";
-import { keepFileForCourier, sweepFilesFor, hasFileTicket, isPageRel, isSoundRel, isPdfRel, officeOf, WAV_MEDIA, preparedSound, outSize, type PreparedOut } from "./prompit_outfiles.ts";
+import { keepFileForCourier, sweepFilesFor, hasFileTicket, isPageRel, isSoundRel, isPdfRel, isPdfHead, officeOf, WAV_MEDIA, preparedSound, outSize, type PreparedOut } from "./prompit_outfiles.ts";
 import { readOutImage, freezeImage, sweepCourierImages, hasRuleTicket, hasVideoTicket, IMAGE_MIME, IMAGE_SHA_RE, imageKind, type OutImage, readOutVideo, readOutMedia, listOutVideo, keepVideoForCourier, type OutVideo } from "./prompit_images.ts";
 import { readFenceVerdict } from "./prompit_looptools.ts";
 import { propRunOf, propWorking, outboxReads } from "./prompit_run.ts";
@@ -799,12 +799,14 @@ export async function readFileEndpoint(req: Request): Promise<Response> {
     const vid = pic ? null : isWebmHead(head) ? "webm" : head && isMp4(head) ? "mp4" : null;
     // AUD: an audio file (WAV, FLAC or MP3), by its header, played in PREVIEW under the same fences.
     const aud = !pic && !vid ? audioHeadKind(head) : null;
-    if (pic || vid || aud || (head && head.includes(0))) {
+    // The media plan's Wave 2: a PDF by its header, shown in PREVIEW by PROMPIT's PDF viewer under the same fences.
+    const pdf = !pic && !vid && !aud && !!head && isPdfHead(head);
+    if (pic || vid || aud || pdf || (head && head.includes(0))) {
       const bytes = statSafe(path)?.size ?? 0;
       const ext = (body.rel.split(".").pop() ?? "").toLowerCase();
-      const fence = pic || vid || aud ? renderFenceRefusal(previewEnforce(root), canonicalRel(body.rel), root) : null;
-      const preview = ((!!pic && (PREVIEW_MIME[ext] ?? "").startsWith("image/")) || (!!vid && PREVIEW_MIME[ext] === `video/${vid}`) || (!!aud && (PREVIEW_MIME[ext] ?? "").startsWith("audio/"))) && !fence;
-      return json({ binary: true, image: pic, ...(vid ? { video: vid } : {}), ...(aud ? { audio: aud } : {}), bytes, preview, ...(fence ? { preview_refused: fence.kind === "canary" ? "it is a canary: Preview never shows one" : fence.why } : {}) });
+      const fence = pic || vid || aud || pdf ? renderFenceRefusal(previewEnforce(root), canonicalRel(body.rel), root) : null;
+      const preview = ((!!pic && (PREVIEW_MIME[ext] ?? "").startsWith("image/")) || (!!vid && PREVIEW_MIME[ext] === `video/${vid}`) || (!!aud && (PREVIEW_MIME[ext] ?? "").startsWith("audio/")) || (pdf && ext === "pdf")) && !fence;
+      return json({ binary: true, image: pic, ...(vid ? { video: vid } : {}), ...(aud ? { audio: aud } : {}), ...(pdf ? { pdf: true } : {}), bytes, preview, ...(fence ? { preview_refused: fence.kind === "canary" ? "it is a canary: Preview never shows one" : fence.why } : {}) });
     }
   }
   // `sha256` (v12.69, B6): what the editor opened, so its SAVE can say "only if the disk still holds this".
