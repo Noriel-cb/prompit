@@ -213,6 +213,10 @@ export interface RenderLive {
    *  Chats page, whose project is the chats home. Every request outside this folder, by its spelled path or where a link
    *  inside the project really leads, is a miss recorded in `refused` (scopeMiss). Absent for every other render. */
   scope?: string;
+  /** The media plan's Wave 3 (T5): steps to drive the page with before it is measured, for the page itself only and only on
+   *  the first load of it under this marker (the main shot): a link the steps follow, a reload, an iframe and the smallest
+   *  window get the plain shim. `page` is the page's judged path, lower case. */
+  steps?: { page: string; steps: RenderStep[]; served: boolean };
 }
 
 /** Whether `rel` (as served, inside `root`) falls outside the render's `scope` folder, by its spelled path or where it
@@ -368,8 +372,9 @@ function notePreviewRefusal(project: string, rel: string, f: { kind: "canary" | 
  *  Honest limit, in the ledger: the report is ADVISORY. Nothing guards on it. A page that
  *  goes looking for the element and rewrites it deceives the operator; it gains nothing.
  */
-export function renderShim(nonce: string): string {
+export function renderShim(nonce: string, steps?: RenderStep[]): string {
   const id = RENDER_REPORT_PREFIX + nonce;
+  const run = steps && steps.length ? renderStepsScript(steps) : "";
   return "<script>(function(){if(window.__PROMPIT_RENDER__)return;window.__PROMPIT_RENDER__=1;" +
   "var J=JSON.stringify,D=document,AEL=window.addEventListener.bind(window),STO=window.setTimeout.bind(window)," +
   "GCS=window.getComputedStyle.bind(window),MIN=Math.min,MAX=Math.max,FLR=Math.floor,RND=Math.round,SQ=Math.sqrt;" +
@@ -400,7 +405,7 @@ export function renderShim(nonce: string): string {
   "var step=MAX(1,FLR(SQ((w*h)/4000)));var n=0,lit=0,seen={},colors=0;" +
   "for(var y=0;y<h;y+=step){var row=g.getImageData(0,y,w,1).data;for(var x=0;x<w;x+=step){var k=x*4;n++;if(row[k+3]>0){lit++;var key=row[k]+','+row[k+1]+','+row[k+2];if(!seen[key]){seen[key]=1;colors++;}}}}" +
   "item.paintedPct=n?RND(100*lit/n):0;item.colors=colors;item.sampled=n;}}}catch(e){item.note='unreadable ('+e.name+')';}out.canvas.push(item);}}" +
-  "function measure(withCanvas){var out={title:D.title,w:innerWidth,h:innerHeight,errors:R.errors,consoleErrors:R.consoleErrors,consoleErrorText:R.consoleErrorText,elements:D.getElementsByTagName('*').length,brokenImages:[],canvas:[],overflow:[],overlaps:[],clipped:[]};" +
+  "function measure(withCanvas){var out={title:D.title,w:innerWidth,h:innerHeight,errors:R.errors,consoleErrors:R.consoleErrors,consoleErrorText:R.consoleErrorText,elements:D.getElementsByTagName('*').length,brokenImages:[],canvas:[],overflow:[],overlaps:[],clipped:[]};if(R.steps){out.steps=R.steps;out.stepsAsked=R.stepsAsked;}" +
   "try{var imgs=D.images;for(var i=0;i<imgs.length&&out.brokenImages.length<5;i++){if(imgs[i].complete&&imgs[i].naturalWidth===0)out.brokenImages.push(imgs[i].getAttribute('src')||'?');}" +
   "if(withCanvas)canvases(out);else out.canvasPending=true;" +
   "var all=D.body?D.body.getElementsByTagName('*'):[];var boxes=[];" +
@@ -415,8 +420,146 @@ export function renderShim(nonce: string): string {
   // Pass one at load, WITHOUT the canvas, so a report always exists even if the page never
   // reaches a frame under the virtual-time budget. Pass two on a timer, which lands after
   // the page's own load handlers have run, so touching a canvas cannot break its init.
-  "function go(){measure(false);STO(function(){measure(true);},80);}" +
+  // T5: with steps, pass two waits for them (renderStepsScript); without, it is the 80 ms timer it always was.
+  (run ? run + "function go(){measure(false);STEPS(function(){measure(true);});}"
+    : "function go(){measure(false);STO(function(){measure(true);},80);}") +
   "if(D.readyState==='complete')go();else AEL('load',go);})();</script>";
+}
+
+/* ---- render steps (the media plan's Wave 3, T5) ------------------------------------------------------------------------
+ *
+ * A `render` block's later lines drive the page before it is measured: click, type, key, wait, assert_text, at most 10.
+ * PROMPIT's own shim runs them inside the same render (no network, no local files, the same nonce-fenced marker and page
+ * clock), on the first load of that page only; the report says which passed. Nothing here is a new power: a page could
+ * already run any script it liked, and the steps only do what its own buttons do. The steps are model text, so they are
+ * judged here (shape, lengths, no control characters) and carried into the shim as JSON with every "<" escaped. */
+export const RENDER_MAX_STEPS = 10;
+export const RENDER_STEP_WAIT_MAX_MS = 2_000;
+/** All waits of one render together, inside RENDER_VIRTUAL_TIME_MS with room for the load and the steps' own gaps. */
+export const RENDER_STEPS_WAIT_TOTAL_MS = 2_500;
+export const RENDER_STEP_TEXT_MAX = 200;
+export const RENDER_STEP_SELECTOR_MAX = 200;
+
+export type RenderStep =
+  | { op: "click"; sel: string; l: string }
+  | { op: "type"; sel: string; text: string; l: string }
+  | { op: "key"; key: string; code: string; press: boolean; l: string }
+  | { op: "wait"; ms: number; l: string }
+  | { op: "assert_text"; sel: string; text: string; l: string };
+
+/** The named keys a step may press: [KeyboardEvent.key, .code, whether a keypress follows the keydown]. */
+const RENDER_STEP_KEYS: Readonly<Record<string, readonly [string, string, boolean]>> = {
+  Enter: ["Enter", "Enter", true], Escape: ["Escape", "Escape", false], Tab: ["Tab", "Tab", false], Space: [" ", "Space", true],
+  Backspace: ["Backspace", "Backspace", false], Delete: ["Delete", "Delete", false],
+  ArrowUp: ["ArrowUp", "ArrowUp", false], ArrowDown: ["ArrowDown", "ArrowDown", false],
+  ArrowLeft: ["ArrowLeft", "ArrowLeft", false], ArrowRight: ["ArrowRight", "ArrowRight", false],
+  Home: ["Home", "Home", false], End: ["End", "End", false], PageUp: ["PageUp", "PageUp", false], PageDown: ["PageDown", "PageDown", false],
+};
+
+/** What the model is told, once a run, in the first render report (VOLKS's pick: no growth in the protocol). */
+export const RENDER_STEPS_TEACH = "[A ```render block's later lines can drive the page before it is measured, one step a line, at most " +
+  `${RENDER_MAX_STEPS}: click <selector>, type <selector> "text", key Enter, wait <ms>, assert_text <selector> "text".]`;
+
+/** The steps of a render block (its lines after the page), judged; or why they are not steps. An empty text is no steps. */
+export function parseRenderSteps(text: string): { steps: RenderStep[] } | { error: string } {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length > RENDER_MAX_STEPS) return { error: `${lines.length} steps, and a render takes at most ${RENDER_MAX_STEPS}` };
+  const steps: RenderStep[] = [];
+  let waited = 0;
+  // Control characters (a NUL, a line break smuggled in by a tool call) are no part of a selector or a text.
+  const ctl = /[\u0000-\u001f\u007f\u2028\u2029]/;
+  const selRefusal = (sel: string): string | null =>
+    !sel ? "it names no element (a CSS selector such as #start or button.go)"
+      : sel.length > RENDER_STEP_SELECTOR_MAX ? `its selector is over ${RENDER_STEP_SELECTOR_MAX} characters`
+      : ctl.test(sel) ? "its selector holds a control character" : null;
+  for (const [i, line] of lines.entries()) {
+    const bad = (why: string) => ({ error: `step ${i + 1} "${line.slice(0, 80)}": ${why}` });
+    const m = /^(click|type|key|wait|assert_text)(?:\s+([\s\S]*))?$/i.exec(line);
+    if (!m) return bad("not a step (click, type, key, wait or assert_text)");
+    const op = m[1].toLowerCase(), rest = (m[2] ?? "").trim();
+    if (op === "wait") {
+      if (!/^\d{1,5}$/.test(rest)) return bad("wait takes milliseconds, such as wait 200");
+      const ms = Number(rest);
+      if (ms > RENDER_STEP_WAIT_MAX_MS) return bad(`at most ${RENDER_STEP_WAIT_MAX_MS} ms a wait`);
+      waited += ms;
+      if (waited > RENDER_STEPS_WAIT_TOTAL_MS) return bad(`the waits come to over ${RENDER_STEPS_WAIT_TOTAL_MS} ms in one render`);
+      steps.push({ op: "wait", ms, l: `wait ${ms}` });
+    } else if (op === "key") {
+      const named = Object.hasOwn(RENDER_STEP_KEYS, rest) ? RENDER_STEP_KEYS[rest] : null;
+      const k = named ?? (/^[A-Za-z]$/.test(rest) ? [rest, `Key${rest.toUpperCase()}`, true] as const
+        : /^[0-9]$/.test(rest) ? [rest, `Digit${rest}`, true] as const : null);
+      if (!k) return bad(`key takes one letter or digit, or one of ${Object.keys(RENDER_STEP_KEYS).join(", ")}`);
+      steps.push({ op: "key", key: k[0], code: k[1], press: k[2], l: `key ${rest}` });
+    } else if (op === "click") {
+      const why = selRefusal(rest);
+      if (why) return bad(why);
+      steps.push({ op: "click", sel: rest, l: `click ${rest}` });
+    } else {
+      const q = /^([\s\S]+?)\s+"((?:[^"\\]|\\["\\])*)"$/.exec(rest);
+      if (!q) return bad(`${op} takes a selector and a text in double quotes, such as ${op} #name "Ada"`);
+      const sel = q[1].trim(), text = q[2].replace(/\\(["\\])/g, "$1");
+      const why = selRefusal(sel);
+      if (why) return bad(why);
+      if (text.length > RENDER_STEP_TEXT_MAX) return bad(`its text is over ${RENDER_STEP_TEXT_MAX} characters`);
+      if (ctl.test(text)) return bad("its text holds a control character");
+      const l = `${op} ${sel} ${JSON.stringify(text)}`;
+      steps.push(op === "type" ? { op: "type", sel, text, l } : { op: "assert_text", sel, text, l });
+    }
+  }
+  return { steps };
+}
+
+/** The steps' runner, spliced into renderShim before go(). It defines STEPS(done), which runs them one after another on the
+ *  page clock (60 ms apart, a wait's own time after a wait) and then calls done, which takes the measurement. Rule 1 of the
+ *  shim holds: every DOM method it uses is bound here, before any page script runs, and a result is written with the
+ *  captured defineProperty. An action step that fails stops the rest (they would act on a page in another state); a failed
+ *  assert_text does not, since it changed nothing. */
+export function renderStepsScript(steps: RenderStep[]): string {
+  // JSON inside a <script>: "<" escaped so "</script>" or "<!--" in a selector or a text cannot end or bend the element.
+  const data = JSON.stringify(steps).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
+  return "var ST=" + data + ",RS=[],FC=Function.prototype.call,GOPD=Object.getOwnPropertyDescriptor;R.steps=RS;R.stepsAsked=ST.length;" +
+    "var QS=FC.bind(Document.prototype.querySelector),CLK=FC.bind(HTMLElement.prototype.click),FOC=FC.bind(HTMLElement.prototype.focus)," +
+    "DSP=FC.bind(EventTarget.prototype.dispatchEvent),GBR=FC.bind(Element.prototype.getBoundingClientRect),IDX=FC.bind(String.prototype.indexOf)," +
+    "IVS=FC.bind(GOPD(HTMLInputElement.prototype,'value').set),IVG=FC.bind(GOPD(HTMLInputElement.prototype,'value').get)," +
+    "TVS=FC.bind(GOPD(HTMLTextAreaElement.prototype,'value').set),TVG=FC.bind(GOPD(HTMLTextAreaElement.prototype,'value').get)," +
+    "TXG=FC.bind(GOPD(Node.prototype,'textContent').get),TXS=FC.bind(GOPD(Node.prototype,'textContent').set)," +
+    "ACT=FC.bind(GOPD(Document.prototype,'activeElement').get),BODY=FC.bind(GOPD(Document.prototype,'body').get)," +
+    "ICE=FC.bind(GOPD(HTMLElement.prototype,'isContentEditable').get)," +
+    "HI=HTMLInputElement,HT=HTMLTextAreaElement,HE=HTMLElement,ME=MouseEvent,PE=window.PointerEvent||MouseEvent,KE=KeyboardEvent,EV=Event,IE=window.InputEvent||Event;" +
+    "function put(o){try{DP(RS,RS.length,{value:o,enumerable:true,writable:true,configurable:true});}catch(e){}}" +
+    "function find(q){try{var el=QS(D,q);return el?{el:el}:{why:'no element matches '+q};}catch(e){return{why:'not a valid selector: '+q};}}" +
+    "function txt(el){try{return el instanceof HI?S(IVG(el)):el instanceof HT?S(TVG(el)):S(TXG(el));}catch(e){return '';}}" +
+    "function mouse(el,t){var r=GBR(el),C=t.charAt(0)==='p'?PE:ME,dn=t==='pointerdown'||t==='mousedown';" +
+    "DSP(el,new C(t,{bubbles:true,cancelable:true,composed:true,clientX:r.left+r.width/2,clientY:r.top+r.height/2,button:0,buttons:dn?1:0,isPrimary:true,pointerId:1,pointerType:'mouse'}));}" +
+    "function act(t){if(t.op==='wait')return '';" +
+    "if(t.op==='key'){var tg=ACT(D)||BODY(D)||D,o={key:t.key,code:t.code,bubbles:true,cancelable:true,composed:true};" +
+    "DSP(tg,new KE('keydown',o));if(t.press)DSP(tg,new KE('keypress',o));DSP(tg,new KE('keyup',o));return '';}" +
+    "var f=find(t.sel);if(!f.el)return f.why;var el=f.el;" +
+    "if(t.op==='assert_text'){var v=txt(el);return IDX(v,t.text)>=0?'':'its text is '+J(SL(v,0,80));}" +
+    "if(!visible(el))return t.sel+' is not visible';" +
+    "if(t.op==='click'){mouse(el,'pointerdown');mouse(el,'mousedown');mouse(el,'pointerup');mouse(el,'mouseup');" +
+    "if(el instanceof HE)CLK(el);else mouse(el,'click');return '';}" +
+    "if(t.op==='type'){try{FOC(el);}catch(e){}" +
+    "if(el instanceof HI)IVS(el,t.text);else if(el instanceof HT)TVS(el,t.text);else if(el instanceof HE&&ICE(el))TXS(el,t.text);else return t.sel+' is not a text field';" +
+    "DSP(el,new IE('input',{bubbles:true,composed:true,inputType:'insertText',data:t.text}));DSP(el,new EV('change',{bubbles:true}));return '';}" +
+    "return 'not a step';}" +
+    "function STEPS(done){var i=0,stop=false;function next(){if(i>=ST.length){STO(done,80);return;}var t=ST[i++];" +
+    "if(stop){put({l:t.l,ok:false,why:'not run (an earlier step failed)'});next();return;}" +
+    "var why='';try{why=act(t);}catch(e){try{why='threw: '+S(e&&e.message||e);}catch(x){why='threw';}}" +
+    "put(why?{l:t.l,ok:false,why:SL(S(why),0,160)}:{l:t.l,ok:true});if(why&&t.op!=='assert_text')stop=true;" +
+    "STO(next,t.op==='wait'?t.ms:60);}STO(next,60);}";
+}
+
+/** The steps' results as one sentence. The page can rewrite its report (it is advisory), so the shim's caps are applied
+ *  again and anything that is not the shape the shim writes reads as "?". */
+export function renderStepsSentence(res: unknown[], asked?: unknown): string {
+  const clean = (x: unknown, n: number) => typeof x === "string" ? x.slice(0, n).replace(/[\uD800-\uDBFF]$/, "").toWellFormed().replace(/\s+/g, " ") : "?";
+  const rows = res.slice(0, RENDER_MAX_STEPS).map((x) => (x && typeof x === "object" ? x : {}) as { l?: unknown; ok?: unknown; why?: unknown });
+  const passed = rows.filter((x) => x.ok === true).length;
+  const want = typeof asked === "number" && Number.isInteger(asked) && asked >= 0 && asked <= RENDER_MAX_STEPS ? asked : rows.length;
+  const parts = rows.map((x) => `${clean(x.l, 240)} ${x.ok === true ? "ok" : `FAILED (${clean(x.why, 160)})`}`);
+  const late = want > rows.length ? `; ${want - rows.length} step(s) had not run when the render ended` : "";
+  return `STEPS: ${passed} of ${want} passed${parts.length ? `: ${parts.join(" | ")}` : ""}${late}`;
 }
 
 /** The seed of a recording's random sequence (next version, "Prop: Record a page as a GIF"). Each frame is its own load of
@@ -442,6 +585,8 @@ export interface RenderReport {
   brokenImages?: string[]; canvasPending?: boolean;
   canvas?: { el: string; paintedPct?: number; colors?: number; sampled?: number; note?: string; opaque?: boolean }[];
   overflow?: string[]; overlaps?: { a: string; b: string; w: number; h: number }[]; clipped?: string[]; measureError?: string;
+  /** T5: each step the page was driven with, in order, as the shim saw it go. */
+  steps?: { l?: unknown; ok?: unknown; why?: unknown }[]; stepsAsked?: unknown;
 }
 
 /** The JSON a shim wrote into its hidden <pre>, out of a --dump-dom. The
@@ -467,6 +612,7 @@ export function parseRenderReport(dom: string, nonce: string): RenderReport | nu
 export function renderSentences(r: RenderReport, consoleText = false): string[] {
   const s: string[] = [];
   s.push(r.errors && r.errors.length ? `THREW: ${r.errors.join(" | ")}` : "loaded without throwing");
+  if (Array.isArray(r.steps)) s.push(renderStepsSentence(r.steps, r.stepsAsked));
   if (r.consoleErrors) {
     // The page wrote this text, and the report is advisory (a page can rewrite it), so the shim's caps are applied
     // again here: 3 strings, 160 characters each, whitespace folded so a message cannot start a line of its own. Never half
@@ -588,7 +734,10 @@ export async function renderPageAt(
     print?: { out: string };
     /** Next version: the folder of the project this render is confined to (RenderLive.scope); `rel` is then the page's path
      *  inside it, the page's address and every fence are built under it, and its PNG lands in that folder. */
-    scope?: string } = {},
+    scope?: string;
+    /** The media plan's Wave 3 (T5): steps (parseRenderSteps) to drive the page with before the main shot is measured. Only
+     *  the first load of the page itself carries them (RenderLive.steps); never with a frame or a print. */
+    steps?: RenderStep[] } = {},
 ): Promise<RenderResult> {
   const browser = renderBrowserPath();
   if (!browser) return { ok: false, error: "no Chrome on this machine" };
@@ -626,6 +775,7 @@ export async function renderPageAt(
   const scratch = joinPath(base, `render-${nonce}`);
   try { Deno.mkdirSync(scratch, { recursive: true }); } catch (e) { return { ok: false, error: `no scratch for the render: ${(e as Error).message}` }; }
   const live: RenderLive = { project, nonce, enforce, refused: [], canary: [], ...(opts.frame ? { seeded: true as const } : {}), ...(scoped ? { scope: opts.scope } : {}) };
+  if (opts.steps?.length && !opts.frame && !opts.print) live.steps = { page: canonicalRel(pageRel).toLowerCase(), steps: opts.steps, served: false };
   renderNonces.set(nonce, live);
   const url = `http://127.0.0.1:${port}/preview/${encodeURIComponent(project)}/${pageRel.split("/").map(encodeURIComponent).join("/")}`;
   const stem = rel.replace(/\.html?$/i, "").replace(/[\\/]+/g, "-").replace(/[^A-Za-z0-9._-]/g, "_");
@@ -691,7 +841,8 @@ export async function renderPageAt(
     let disk: RenderResult["disk"];
     if (!main.error && opts.disk !== false && !opts.frame && !opts.print) {
       diskNonce = crypto.randomUUID();
-      const diskLive: RenderLive = { ...live, nonce: diskNonce, disk: true, diskBlocked: [] };
+      // T5: the disk shot is the page as a person double-clicks it, without the steps.
+      const diskLive: RenderLive = { ...live, nonce: diskNonce, disk: true, diskBlocked: [], steps: undefined };
       renderNonces.set(diskNonce, diskLive);
       const shot = await one(RENDER_VIEWPORT, ".disk", diskNonce);
       disk = { blocked: [...new Set(diskLive.diskBlocked ?? [])], shot };
@@ -1064,7 +1215,11 @@ export function serveProjectPreview(boundProject: string, pathname: string, isHe
       // gone (v11.40).
       let html = readTextCapped(target);
       if (fenced) {
-        const shim = (fenced.seeded ? renderSeedShim() : "") + renderShim(fenced.nonce);
+        // T5: the steps ride the first load of the page they were asked for, and nothing else.
+        const st = fenced.steps;
+        const steps = st && !st.served && !isHead && judged.toLowerCase() === st.page ? st.steps : undefined;
+        if (steps && st) st.served = true;
+        const shim = (fenced.seeded ? renderSeedShim() : "") + renderShim(fenced.nonce, steps);
         if (/<head[^>]*>/i.test(html)) html = html.replace(/<head[^>]*>/i, (m: string) => m + shim);
         else if (/<html[^>]*>/i.test(html)) html = html.replace(/<html[^>]*>/i, (m: string) => m + shim);
         else html = shim + html;

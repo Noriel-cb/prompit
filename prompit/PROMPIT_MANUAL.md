@@ -3985,6 +3985,24 @@ a script, with a `render` block naming the page, once per step; looking is not c
 work. Next version: engines with native tool calls are offered a `render` tool too, only when the
 render self-test passed; it becomes the same `render` block, with the same checks.
 
+**Driving the page before it is measured** (next version). A `render` block's lines after the
+page are steps, one a line, at most 10: `click <selector>`, `type <selector> "text"` (sets a
+field to that text and fires its input and change events), `key Enter` (or Escape, Tab, Space,
+Backspace, Delete, the arrows, Home, End, PageUp, PageDown, one letter or digit, sent to the
+focused element), `wait <ms>` (up to 2,000, and 2,500 in all), and `assert_text <selector>
+"text"` (passes when the element's text, or a field's value, contains it). PROMPIT's own
+measuring script runs them on the page clock, 60 ms apart, after the page has loaded, and the
+report gains a line such as `STEPS: 3 of 4 passed`, naming what failed and why. An action that
+fails (no element matches, a hidden element, a bad selector) stops the rest; a failed
+`assert_text` does not. The screenshot and every other line then show the page as the steps
+left it. The steps run in the 1024×768 shot only, on the first load of that page: the
+smallest window, a page the steps navigate to, and the shot as opened from disk are measured
+as before. Steps that do not parse are said and skipped, and the page is still rendered.
+Nothing here is new power: the page runs inside the same walls, and the steps only do what
+its own buttons do. Synthetic events are not a person: a `key Enter` does not submit a form
+by itself. Models are not taught this in the protocol: the first render report of a run
+carries one line that says it, and the native `render` tool takes an optional `steps` list.
+
 **SHOW RENDERS** (v11.75, in the ENGINE popover and on every engine profile) attaches that
 PNG to the same message as the report, so the model sees the page it just changed without
 spending a step to ask. It needs an engine started with an mmproj; without one nothing is

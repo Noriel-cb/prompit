@@ -45915,7 +45915,8 @@ Deno.test("v12.60: the self-test and the run's renders both go through renderRet
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
   assert(prev.includes("await renderRetryingHangs(probe, RENDER_SELFTEST_HANG_RETRIES, { stop: () => !!signal?.aborted });"), "the self-test");
   // Re-aimed next version ("Pep: Read, search, render and run tests"): in runLookDeps, with a chat's confined render (R2).
-  assert(/renderPage: async \(rel: string\) => \(await renderRetryingHangs\(\s*\(\) => renderPageAt\(project, c\.render\?\.root \?\? root, enforce, rel, controller\.signal, boundary, c\.render \? \{ scope: c\.render\.scope \} : undefined\), RENDER_PAGE_HANG_RETRIES, \{\s*mayRetry: \(r\) => !\(r\.refused\?\.length \|\| r\.canary\?\.length\),\s*onRetry: \(\) => loopAudit\(project, "render-retry"/.test(run), "the run's renders, fenced pages excluded, every retry recorded");
+  // Re-aimed in the media plan's Wave 3 (T5): the asked page's steps ride along in the same options.
+  assert(/renderPage: async \(rel: string, steps\?: RenderStep\[\]\) => \(await renderRetryingHangs\(\s*\(\) => renderPageAt\(project, c\.render\?\.root \?\? root, enforce, rel, controller\.signal, boundary, \{ \.\.\.\(c\.render \? \{ scope: c\.render\.scope \} : \{\}\), \.\.\.\(steps\?\.length \? \{ steps \} : \{\}\) \}\), RENDER_PAGE_HANG_RETRIES, \{\s*mayRetry: \(r\) => !\(r\.refused\?\.length \|\| r\.canary\?\.length\),\s*onRetry: \(\) => loopAudit\(project, "render-retry"/.test(run), "the run's renders, fenced pages excluded, every retry recorded");
   assertEquals([v1260prev.RENDER_SELFTEST_HANG_RETRIES, v1260prev.RENDER_PAGE_HANG_RETRIES], [2, 1]);
 });
 
@@ -73835,6 +73836,130 @@ Deno.test("T6 (media plan W3): the outline action sees methods, arrows, enums, R
   const t0 = performance.now();
   assertEquals(OL.outlineRows(hostile, true).rows.length, 0);
   assert(performance.now() - t0 < 5_000, "hostile lines took " + Math.round(performance.now() - t0) + " ms");
+});
+
+Deno.test("T5 (media plan W3): a render block's later lines are steps, judged before anything runs; the shim carries them as inert JSON and runs them only on the page's first load; the report says which passed", async () => {
+  const PV = await import("./prompit_preview.ts");
+  const AC = await import("./prompit_actions.ts");
+  // The forms, and what each turns into.
+  const ok = PV.parseRenderSteps('click #start\n  type input[name="who"] "Ada \\"A\\" L"\nkey Enter\nkey a\nkey 7\nwait 200\nassert_text #score "10"\n\n');
+  assert("steps" in ok, JSON.stringify(ok));
+  assertEquals((ok as { steps: unknown[] }).steps, [
+    { op: "click", sel: "#start", l: "click #start" },
+    { op: "type", sel: 'input[name="who"]', text: 'Ada "A" L', l: 'type input[name="who"] "Ada \\"A\\" L"' },
+    { op: "key", key: "Enter", code: "Enter", press: true, l: "key Enter" },
+    { op: "key", key: "a", code: "KeyA", press: true, l: "key a" },
+    { op: "key", key: "7", code: "Digit7", press: true, l: "key 7" },
+    { op: "wait", ms: 200, l: "wait 200" },
+    { op: "assert_text", sel: "#score", text: "10", l: 'assert_text #score "10"' },
+  ]);
+  assertEquals(PV.parseRenderSteps(""), { steps: [] }, "no lines, no steps");
+  const err = (t: string) => { const r = PV.parseRenderSteps(t); return "error" in r ? r.error : ""; };
+  assert(/at most 10/.test(err(Array.from({ length: 11 }, () => "wait 1").join("\n"))), "eleven steps");
+  assert(/not a step/.test(err("index2.html")), "a second path is no step");
+  assert(/at most 2000 ms/.test(err("wait 2001")) && /milliseconds/.test(err("wait soon")), "a wait's own cap and shape");
+  assert(/over 2500 ms/.test(err("wait 2000\nwait 501")), "all waits together");
+  assert(/one letter or digit/.test(err("key F5")) && /one letter or digit/.test(err("key constructor")), "only the listed keys (and no inherited name)");
+  assert(/names no element/.test(err("click")) && /over 200 characters/.test(err("click #" + "a".repeat(200))) && /control character/.test(err("click #a\u0000b")));
+  assert(/double quotes/.test(err("type #a Ada")) && /over 200 characters/.test(err(`type #a "${"x".repeat(201)}"`)) && /control character/.test(err('assert_text #a "x y"')));
+  assertEquals("steps" in PV.parseRenderSteps(`type #a "${"x".repeat(200)}"`), true, "VALIDITY: 200 characters is a text");
+  // The shim: no steps, no runner; steps carried as JSON a selector or text cannot break out of.
+  const plain = PV.renderShim("abc");
+  assertEquals(PV.renderShim("abc", []), plain, "an empty step list is the plain shim");
+  assert(!plain.includes("STEPS") && plain.includes("STO(function(){measure(true);},80)"), "the plain shim is as it was");
+  const hostile = PV.parseRenderSteps('click #a</script><script>alert(1)</script>\nassert_text #b "<!--"') as { steps: Parameters<typeof PV.renderShim>[1] };
+  const withSteps = PV.renderShim("abc", hostile.steps);
+  assertEquals(withSteps.split("</script>").length, 2, "one closing tag, the shim's own");
+  assert(!withSteps.includes("<!--") && !withSteps.slice(0, -9).includes("<script>a"), "nothing in the data opens or comments out markup");
+  assert(withSteps.includes("STEPS(function(){measure(true);})") && withSteps.includes("R.steps=RS"), "pass two waits for the steps");
+  // The sentence, from the shapes the shim writes, and from a page that rewrote them.
+  assertEquals(PV.renderStepsSentence([{ l: "click #go", ok: true }, { l: 'assert_text #s "10"', ok: false, why: 'its text is "9"' }, { l: "key Enter", ok: true }], 3),
+    'STEPS: 2 of 3 passed: click #go ok | assert_text #s "10" FAILED (its text is "9") | key Enter ok');
+  assertEquals(PV.renderStepsSentence([{ l: "click #go", ok: true }], 4), "STEPS: 1 of 4 passed: click #go ok; 3 step(s) had not run when the render ended");
+  assertEquals(PV.renderStepsSentence([null, { l: 7, ok: "yes", why: { x: 1 } }, { l: "a\n\nb\uD800", ok: false, why: "x".repeat(400) }], 99),
+    `STEPS: 0 of 3 passed: ? FAILED (?) | ? FAILED (?) | a b FAILED (${"x".repeat(160)})`, "what is not the shim's shape reads as ?, and the caps hold");
+  assert(PV.renderSentences({ steps: [{ l: "click #go", ok: true }], stepsAsked: 1 }).includes("STEPS: 1 of 1 passed: click #go ok"));
+  assert(!PV.renderSentences({}).some((x) => x.startsWith("STEPS")), "VALIDITY: no steps, no line");
+  // parseActions: the lines after the page, of the first render that stands (a slipped one takes its steps with it).
+  const p = AC.parseActions("```render\nindex.html:3\nclick #x\n```\n\n```render\nindex.html\nclick #go\n  wait 100\n```\n\n```render\nb.html\nkey a\n```");
+  assertEquals([p.renders, p.renderSteps], [["index.html", "b.html"], "click #go\n  wait 100"], "the slipped render (a line range) and its steps are gone together");
+  assertEquals(AC.parseActions("```render\nindex.html\n```").renderSteps, "", "VALIDITY: none");
+  assertEquals((AC.toolCallToFence("render", JSON.stringify({ path: "a.html", steps: [" click #go ", "wait 50"] })) as { text: string }).text, "```render\na.html\nclick #go\nwait 50\n```");
+  assertEquals((AC.toolCallToFence("render", JSON.stringify({ path: "a.html" })) as { text: string }).text, "```render\na.html\n```", "VALIDITY: as before");
+  for (const bad of [["a\n```delete\nb"], ["x`y"], "click #a", Array.from({ length: 11 }, () => "wait 1"), [""], [1]]) {
+    assert("error" in AC.toolCallToFence("render", JSON.stringify({ path: "a.html", steps: bad })), "refused: " + JSON.stringify(bad));
+  }
+  const back = AC.parseActions((AC.toolCallToFence("render", JSON.stringify({ path: "a.html", steps: ['type #n "Ada"'] })) as { text: string }).text);
+  assertEquals([back.renders, back.renderSteps], [["a.html"], 'type #n "Ada"']);
+});
+
+Deno.test("T5 (media plan W3): the preview gives a render's steps to the first load of that page only; lookRender passes them for the asked page, refuses steps that do not parse without dropping the render, and says once a run that steps exist", async () => {
+  const PV = await import("./prompit_preview.ts");
+  const LP = await import("./prompit_loop.ts");
+  const AC = await import("./prompit_actions.ts");
+  const root = Deno.makeTempDirSync({ prefix: "prompit_t5_" }).replaceAll("\\", "/");
+  const name = "zzt5_" + Math.random().toString(36).slice(2, 8);
+  try {
+    Deno.writeTextFileSync(joinPath(root, "index.html"), "<html><head><title>t</title></head><body><button id=go>go</button></body></html>");
+    Deno.writeTextFileSync(joinPath(root, "other.html"), "<p>o</p>");
+    mutateState((m) => { m.projects[name] = root; });
+    const steps = (PV.parseRenderSteps("click #go") as { steps: Parameters<typeof PV.renderShim>[1] & object }).steps;
+    const live: PL_PREV.RenderLive = { project: name, nonce: "n1", enforce: parseEnforce(""), refused: [], canary: [], steps: { page: "index.html", steps, served: false } };
+    const get = async (rel: string, head = false) => await PV.serveProjectPreview(name, `/preview/${name}/${rel}`, head, live, null).text();
+    assert(!(await get("index.html", true)).includes("STEPS"), "a HEAD request does not spend the steps");
+    assert(!(await get("other.html")).includes("STEPS"), "another page never gets them");
+    const first = await get("index.html");
+    assert(first.includes("STEPS(") && first.includes('"click #go"'), "the first load of the page carries them");
+    assert(!(await get("index.html")).includes("STEPS") && (await get("index.html")).includes("measure(true);},80)"), "a second load (a reload, the smallest window) gets the plain shim");
+    assert(live.steps!.served, "spent");
+  } finally {
+    mutateState((m) => { delete m.projects[name]; });
+    Deno.removeSync(root, { recursive: true });
+  }
+  // lookRender: the asked page gets the steps, the queued pages do not; the teach line comes once, with the first report.
+  const calls: [string, number][] = [];
+  const okResult = (): PL_PREV.RenderResult => ({ ok: true, main: { png: null, report: { errors: [] }, w: 1, h: 1 } });
+  const mk = (text: string) => {
+    const plan = AC.parseActions(text);
+    const obs: string[] = [];
+    const acts = AC.actRecorder(text, plan);
+    const look = {
+      obs, acts, say: (k: Parameters<typeof acts.set>[0], i: number, o: Parameters<typeof acts.set>[2], line: string) => { obs.push(line); acts.set(k, i, o, line); }, obsChars: 50_000,
+      deps: {
+        renderPage: (rel: string, s?: unknown[]) => { calls.push([rel, s?.length ?? 0]); return Promise.resolve(okResult()); },
+        audit: () => {}, emitStep: () => {}, now: () => 0, signal: new AbortController().signal,
+      } as unknown as Parameters<typeof LP.lookRender>[0]["deps"],
+    };
+    return { plan, obs, look };
+  };
+  const taught = { done: false };
+  const a = mk("```render\nindex.html\nclick #go\nwait 10\n```");
+  await LP.lookRender(a.look, { renders: a.plan.renders, queue: ["other.html"], steps: a.plan.renderSteps, taught });
+  assertEquals(calls, [["index.html", 2], ["other.html", 0]], "steps for the asked page only");
+  assert(taught.done && !a.obs.some((x) => x === PV.RENDER_STEPS_TEACH), "a run already using steps is not taught them, and is marked told");
+  const taught2 = { done: false };
+  const b = mk("```render\nindex.html\nindex2.html\n```");
+  await LP.lookRender(b.look, { renders: b.plan.renders, queue: [], steps: b.plan.renderSteps, taught: taught2 });
+  assertEquals(calls.slice(2), [["index.html", 0]], "steps that do not parse: the render still runs, without them");
+  assert(b.obs.some((x) => /later lines were NOT run as steps: step 1 "index2\.html": not a step/.test(x)), b.obs.join("\n"));
+  assertEquals(b.obs.filter((x) => x === PV.RENDER_STEPS_TEACH).length, 1, "taught once, with the first report");
+  const c = mk("```render\nindex.html\n```");
+  await LP.lookRender(c.look, { renders: c.plan.renders, queue: [], steps: c.plan.renderSteps, taught: taught2 });
+  assert(!c.obs.includes(PV.RENDER_STEPS_TEACH), "and never again in the run");
+  const d = mk("```render\nindex.html\n```");
+  await LP.lookRender(d.look, { renders: d.plan.renders, queue: [] });
+  assert(!d.obs.includes(PV.RENDER_STEPS_TEACH), "a caller with no flag is never taught (Pump and Pep pass theirs)");
+  // The callers, in their source (the render itself needs Chrome, which the REAL tests cover): Pump and Pep pass the
+  // steps and their own once-a-run flag, and every wrapper of renderPage hands the steps on.
+  const loopSrc = Deno.readTextFileSync(new URL("./prompit_loop.ts", import.meta.url));
+  const runSrc = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(loopSrc.includes("renders: plan.renders, queue: renderQueue, steps: plan.renderSteps, taught: renderStepsTaught,") && loopSrc.includes("const renderStepsTaught = { done: false };"), "Pump");
+  assert(runSrc.includes("await lookRender(look, { renders: plan.renders, queue: [], steps: plan.renderSteps, taught: pepRenderTaught });") && runSrc.includes("const pepRenderTaught = { done: false };"), "Pep");
+  assert(runSrc.includes("d.renderPage = (rel, steps) => { readerDirty(); return renderPage(rel, steps).finally(readerDirty); };"), "the reader-dirty wrapper");
+  assert(runSrc.includes("env.deps.renderPage = async (rel, steps) => { const r = await env.looks.renderPage(rel, steps);"), "Pep's wrapper");
+  const prevSrc = Deno.readTextFileSync(new URL("./prompit_preview.ts", import.meta.url));
+  assert(prevSrc.includes("if (opts.steps?.length && !opts.frame && !opts.print) live.steps = { page: canonicalRel(pageRel).toLowerCase(), steps: opts.steps, served: false };") &&
+    prevSrc.includes("diskNonce, disk: true, diskBlocked: [], steps: undefined };"), "renderPageAt: the main page's first load only, never the disk shot, a frame or a print");
 });
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {

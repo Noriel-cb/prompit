@@ -1154,7 +1154,12 @@ function actionPhrase(info, body) {
       if (codeLine(t)) return { verb: "not run (a line of code, not a file)", target: t };
       return slip(t, false) ? notRun(t) : { verb: "ran", target: t };
     }
-    case "render":  return slip(firstLine(0), false) ? notRun(firstLine(0)) : { verb: "rendered", target: firstLine(0) };
+    // The media plan's Wave 3 (T5): the lines after the page are steps the page was driven with; counted, as the server reads them.
+    case "render": {
+      if (slip(firstLine(0), false)) return notRun(firstLine(0));
+      const steps = String(body || "").split("\n").map((x) => x.trim()).filter(Boolean).length - 1;
+      return steps > 0 ? { verb: "rendered", target: firstLine(0), meta: steps + " step" + (steps === 1 ? "" : "s") } : { verb: "rendered", target: firstLine(0) };
+    }
     // v12.5: there is no shell. The server runs ONE script invocation (or a bare script
     // path) in the sandbox and refuses everything else, a multi-line block included.
     case "run": {

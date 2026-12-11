@@ -81,7 +81,7 @@ export const LOOP_TOOLS: unknown[] = [
  *  the render child's self-test has passed (withRenderTool), so a run without rendering is offered exactly what it was.
  *  It maps to the very fence a model types (toolCallToFence), so it reaches nothing that fence does not. Kept out of
  *  LOOP_TOOLS, which loopToolsFor filters, because whether rendering is on is known only after that list is made. */
-export const RENDER_TOOL: unknown = { type: "function", function: { name: "render", description: "A real browser's report on one .html page of the project (errors, paint, overflow, clipping) as text, and a PNG. One per step.", parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } };
+export const RENDER_TOOL: unknown = { type: "function", function: { name: "render", description: "A real browser's report on one .html page of the project (errors, paint, overflow, clipping) as text, and a PNG. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, steps: { type: "array", items: { type: "string" }, description: 'optional, at most 10, before the report: click <selector>, type <selector> "text", key Enter, wait <ms>, assert_text <selector> "text"' } }, required: ["path"] } } };
 
 /** The run's tool list with `render` added (audit F3.2), when `render` (the render child's self-test passed) and the
  *  list is sent at all; in place, because the request reads the same list each step. Once only. */
@@ -154,7 +154,15 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
     case "patch_lines": { const p = path("path"), from = int("from"), to = int("to"), c = str("content"); if (!p || from === null || to === null || c === null) return { error: "patch_lines needs path, from, to, content" }; if (fenceUnsafe(c)) return { error: "patch_lines: the content contains a code fence, which this form cannot carry — send it as a file: block, or as patch_text" }; const f = fenceFor(c); return { text: `${f}patch:${p}:${from}-${to}\n${c}\n${f}` }; }
     case "patch_text": { const p = path("path"), find = str("find"), rep = str("replace"); if (!p || !find || rep === null) return { error: "patch_text needs path, find, replace" }; if (fenceUnsafe(find + rep)) return { error: "patch_text: the find or replace text contains a code fence, which this form cannot carry — send the whole file as a file: block" }; const f = fenceFor(find + rep); return { text: `${f}patch:${p}\n${HUNK_OPEN}\n${find}\n${HUNK_MID}\n${rep}\n${HUNK_CLOSE}\n${f}` }; }
     case "read_file": { const p = path("path"); if (!p) return { error: "read_file needs path" }; const from = int("from"), to = int("to"); return { text: `${f3}read\n${p}${from !== null && to !== null ? `:${from}-${to}` : ""}\n${f3}` }; }
-    case "outline": case "sandbox": case "view": case "delete": case "transcribe": case "render": { const p = path("path"); if (!p) return { error: `${name} needs path` }; return { text: `${f3}${name}\n${p}\n${f3}` }; }
+    case "outline": case "sandbox": case "view": case "delete": case "transcribe": case "render": {
+      const p = path("path"); if (!p) return { error: `${name} needs path` };
+      // T5 (media plan Wave 3): a render's steps, one a line after the page; each one line with no backticks, as a path is.
+      const steps = name === "render" && a.steps !== undefined ? a.steps : undefined;
+      if (steps !== undefined && (!Array.isArray(steps) || steps.length > 10 || steps.some((x) => typeof x !== "string" || !x.trim() || x.length > 300 || /[\r\n`]/.test(x)))) {
+        return { error: "render: steps must be at most 10 one-line texts without backticks" };
+      }
+      return { text: `${f3}${name}\n${p}\n${steps?.length ? (steps as string[]).map((x) => x.trim()).join("\n") + "\n" : ""}${f3}` };
+    }
     case "speak": {
       if (a.text === undefined && a.from === undefined && a.voice === undefined && a.language === undefined) {
         const p = path("path"); if (!p) return { error: "speak needs path" };
@@ -1011,6 +1019,9 @@ export interface ActionPlan {
   views: string[];
   /** `render` (v11.28): pages to look at in the headless browser. */
   renders: string[];
+  /** The media plan's Wave 3 (T5): the lines after the page in the first render block that stands, as written (judged by
+   *  parseRenderSteps where the render runs); "" when it has none. A string, not a list: it is no action of its own. */
+  renderSteps: string;
   /** `image:<path> [WxH]` (v12.72): images to make, the block's body the prompt. Parsed in every mode so the count is
    *  honest; made only where the operator lets models make images. `size` is as written, judged by the image job.
    *  v12.85: `refs` and `places`, from `ref:` and `place:` lines at the top of the body (mediaDirectives), judged by the job. */
@@ -1919,10 +1930,13 @@ export function parseActions(rawText: string): ActionPlan {
   }
   // `render` (v11.28): one page per block, the first line, like sandbox.
   const renders: string[] = [];
+  /** T5: each render's later lines, beside it until the slip check below has kept or dropped it. */
+  const renderStepsAll: string[] = [];
   const renderRe = /^[ \t]*`{3,}render[^`\n]*\n([\s\S]*?)```/gm;
   while ((m = renderRe.exec(text)) !== null) {
-    const c = m[1].trim().split(/[\r\n]/)[0].trim();
-    if (c) { renders.push(c); at.renders.push(lineOf(m.index)); }
+    const lines = m[1].trim().split(/\r?\n/);
+    const c = lines[0].trim();
+    if (c) { renders.push(c); renderStepsAll.push(lines.slice(1).join("\n").trim()); at.renders.push(lineOf(m.index)); }
   }
   // `image:<path> [WxH]` (v12.72): the path and an optional size on the fence line, the prompt in the body. A size is
   // only the LAST token and only in its own shape, so a path with a space in it still reads as the path. A size in
@@ -2150,7 +2164,11 @@ export function parseActions(rawText: string): ActionPlan {
   sift(reads, at.reads, (x) => slip("read", x.rel, true));
   sift(outlines, at.outlines, (x) => slip("outline", x, false));
   sift(views, at.views, (x) => slip("view", x, false));
-  sift(renders, at.renders, (x) => slip("render", x, false));
+  // T5: the steps follow their render through the slip check (one judgement each, in order).
+  const renderKept = renders.map((x) => slip("render", x, false));
+  let renderK = 0;
+  sift(renders, at.renders, () => renderKept[renderK++]);
+  const renderSteps = renderStepsAll.filter((_, k) => renderKept[k])[0] ?? "";
   sift(images, at.images, (x) => slip("image", x.rel, false));
   sift(records, at.records, (x) => slip("record", x.rel, false));
   sift(pdfs, at.pdfs, (x) => slip(pdfVerbWord(x.verb), x.rel, false));
@@ -2166,7 +2184,7 @@ export function parseActions(rawText: string): ActionPlan {
     videos.length + badVideos.length + records.length + badRecords.length + pdfs.length + badPdfs.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
   return {
     files, patches, badPatches, badPatchKinds, looseActions, malformed, searches, searchOpts, finds, meanings, runs, reads, outlines, views, tools: toolReqs, skills: skillReqs, checks, sandboxes,
-    renders, images, badImages, videos, badVideos, records, badRecords, pdfs, badPdfs, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
+    renders, renderSteps, images, badImages, videos, badVideos, records, badRecords, pdfs, badPdfs, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
     truncatedFile, truncatedBody, continues, taskComplete, actionCount, rejectedRuns, mappedRuns,
     nextLinePaths: longs.nextLine, labelledFiles, at, truncatedAt: longs.truncatedAt,
   };

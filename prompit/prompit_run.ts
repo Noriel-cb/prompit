@@ -34,7 +34,7 @@ import { loopAudit, recordSelfTest, verifyAuditChainAndAlert } from "./prompit_r
 import { refreshShelf, shelfProblem } from "./prompit_shelf.ts";
 import { sandboxSelfTest, sandboxCeilings, scriptWrapState, type SandboxFacts, sandboxWallLabel, ceilingsOffAlertDetail, runtimeFactSheet, type SandboxWriteResult, sandboxWrite, sandboxRun, sandboxLowGranted, type SandboxRunResult, sandboxFileOp, sandboxLint, sandboxTypeCheck, CODECHECK_MAX_FINDINGS, sandboxReadFile, sandboxList, sandboxSearch, sandboxDigest, sandboxPiece, READER_PIECE_MAX_BYTES, type ReaderOpts, type ReaderLayer, type ReaderFailure } from "./prompit_sandbox.ts";
 import { IS_WIN, isFile, isDir, joinPath, djb2, readTextCapped, statSafe, fileEnding, sha256HexSync, sha256HexBytes, MAX_TEXT_READ_BYTES, normAbs, keepsDay, globMatch } from "./prompit_core.ts";
-import { renderSelfTest, renderStartLine, renderPageAt, type RenderResult, LOOP_VIEW_MAX_BYTES, renderRetryingHangs, RENDER_PAGE_HANG_RETRIES, RENDER_TIMEOUT_MS } from "./prompit_preview.ts";
+import { renderSelfTest, renderStartLine, renderPageAt, type RenderResult, type RenderStep, LOOP_VIEW_MAX_BYTES, renderRetryingHangs, RENDER_PAGE_HANG_RETRIES, RENDER_TIMEOUT_MS } from "./prompit_preview.ts";
 import { safeTarget, HALT_FILE, binaryReadReason, pathRefusalReason, canonicalRel, classifyRefusedPath, OUTBOX_DIR, leadingSlashNote, writeRefusedReason, rulesFileRefusal, sensitiveReadReason, linkedRel, isRulesFile } from "./prompit_paths.ts";
 import { loadTools, alertToolRefusal, clearToolRefusal, runOperatorTool } from "./prompit_tools.ts";
 import { truncateForContext } from "./prompit_pages.ts";
@@ -1155,8 +1155,9 @@ export function runLookDeps(c: {
     // preview handler; the loop core only asks and reports.
     // v12.60: a HANG (Chrome timed out with no report and no screenshot) is rendered once more, and said in the
     // record; a page that ran into a fence is not, so nothing it reached is charged twice (renderHung).
-    renderPage: async (rel: string) => (await renderRetryingHangs(
-      () => renderPageAt(project, c.render?.root ?? root, enforce, rel, controller.signal, boundary, c.render ? { scope: c.render.scope } : undefined), RENDER_PAGE_HANG_RETRIES, {
+    // T5 (media plan Wave 3): the asked page's steps ride along; a retried hang is driven again from its first step.
+    renderPage: async (rel: string, steps?: RenderStep[]) => (await renderRetryingHangs(
+      () => renderPageAt(project, c.render?.root ?? root, enforce, rel, controller.signal, boundary, { ...(c.render ? { scope: c.render.scope } : {}), ...(steps?.length ? { steps } : {}) }), RENDER_PAGE_HANG_RETRIES, {
         mayRetry: (r) => !(r.refused?.length || r.canary?.length),
         onRetry: () => loopAudit(project, "render-retry", `${rel}: Chrome hung (no report, no screenshot after ${RENDER_TIMEOUT_MS / 1000} s); rendering it again`),
         stop: () => controller.signal.aborted,
@@ -3221,7 +3222,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         if (fileOp) d.fileOp = (op) => { readerDirty(); return fileOp(op).finally(readerDirty); };
         if (runTool) d.runTool = (name, args) => { readerDirty(); return runTool(name, args).finally(readerDirty); };
         if (keepGreen) d.keepGreen = (rels) => { readerDirty(); return keepGreen(rels).finally(readerDirty); };
-        if (renderPage) d.renderPage = (rel) => { readerDirty(); return renderPage(rel).finally(readerDirty); };
+        if (renderPage) d.renderPage = (rel, steps) => { readerDirty(); return renderPage(rel, steps).finally(readerDirty); };
         if (makeImage) d.makeImage = (ask) => { readerDirty(); return makeImage(ask).finally(readerDirty); };
         if (makeVideo) d.makeVideo = (ask) => { readerDirty(); return makeVideo(ask).finally(readerDirty); };
         if (recordPage) d.recordPage = (ask) => { readerDirty(); return recordPage(ask).finally(readerDirty); };
@@ -3499,6 +3500,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // (R1), and the render is confined to that folder (R2).
       /** Steps taken this message (replies whose looks were run). */
       let pepSteps = 0;
+      /** T5 (media plan Wave 3): this reply's render steps line, said once with the first render report. */
+      const pepRenderTaught = { done: false };
       let pepLimitSaid = false, pepProviderSaid = false, pepSlipSaid = false;
       /** What this message's looks showed, names and counts only, for the next operator turn (pepLookedLine). */
       const pepLooked: string[] = [];
@@ -3575,7 +3578,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             if (abs) { try { Deno.removeSync(abs); } catch { /* not empty, or not there: left as it is */ } }
           }
         }
-        if (st.ok) env.deps.renderPage = async (rel) => { const r = await env.looks.renderPage(rel); env.renders.set(rel, r); return r; };
+        if (st.ok) env.deps.renderPage = async (rel, steps) => { const r = await env.looks.renderPage(rel, steps); env.renders.set(rel, r); return r; };
       };
       /** One step's looks, in the loop's order, on `acts` (a reply's card recorder): the PROMPIT turn with their results. */
       const pepLooks = async (answer: string, plan: ActionPlan, acts: ReturnType<typeof actRecorder>): Promise<string> => {
@@ -3601,7 +3604,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           await lookFinds(look, { finds: plan.finds });
           lookReadsOver(look, plan.reads);
           await lookSandboxes(look, { sandboxes: plan.sandboxes, served: () => {} });
-          await lookRender(look, { renders: plan.renders, queue: [] });
+          await lookRender(look, { renders: plan.renders, queue: [], steps: plan.renderSteps, taught: pepRenderTaught });
         }
         return `${PEP_LOOKS_HEAD}\n\n${formatObservation(pepSteps + 1, obs)}`;
       };

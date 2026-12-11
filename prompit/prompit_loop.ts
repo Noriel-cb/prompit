@@ -23,7 +23,7 @@ import { renderFileSlice, patchRefusal, applyPatch, tallyObservation, formatObse
 import { outlineObservation } from "./prompit_outline.ts";
 import { type EngineTimings, type PrompitTiming } from "./prompit_request.ts";
 import { readSkillBody, listSkills } from "./prompit_skills.ts";
-import { RENDER_MAX_PER_STEP, type RenderResult, renderObservation, isShelfRefusal } from "./prompit_preview.ts";
+import { RENDER_MAX_PER_STEP, type RenderResult, type RenderStep, renderObservation, isShelfRefusal, parseRenderSteps, RENDER_STEPS_TEACH } from "./prompit_preview.ts";
 
 /** Asked for at the end of a cycle, just before the context is thrown away. */
 export const HANDOFF_PROMPT =
@@ -1612,6 +1612,9 @@ export async function lookSandboxes(x: LookStep, h: {
 export async function lookRender(x: LookStep, h: {
   renders: string[]; queue: string[];
   after?: (rel: string, r: RenderResult, diskOwn: string[]) => Promise<void>;
+  /** T5 (media plan Wave 3): the asked render's later lines (ActionPlan.renderSteps), and the run's own "said once" flag
+   *  for RENDER_STEPS_TEACH, which goes with the first render report that came back (VOLKS's pick: not in the protocol). */
+  steps?: string; taught?: { done: boolean };
 }): Promise<void> {
   const { obs, acts, deps } = x;
     if (deps.renderPage) {
@@ -1633,13 +1636,22 @@ export async function lookRender(x: LookStep, h: {
         const dropped = wanted.slice(RENDER_MAX_PER_STEP);
         obs.push(`[not rendered this step (at most ${RENDER_MAX_PER_STEP} per step): ${dropped.join(", ")}. Ask for one with \`\`\`render\`\`\` next step.]`);
       }
+      // T5: the steps are judged before anything runs; steps that do not parse leave the render as it always was, and say why.
+      let steps: RenderStep[] | undefined;
+      if (asked.length && h.steps) {
+        const p = parseRenderSteps(h.steps);
+        if ("error" in p) obs.push(`[render ${truncateForContext(asked[0], 120)}: its later lines were NOT run as steps: ${truncateForContext(redactSecrets(p.error), 240)}. ` +
+          `One step a line: click <selector>, type <selector> "text", key Enter, wait <ms>, assert_text <selector> "text".]`);
+        else if (p.steps.length) steps = p.steps;
+      }
       for (const rel of wanted.slice(0, RENDER_MAX_PER_STEP)) {
         if (deps.signal.aborted) break;
         const tRen = deps.now();
         deps.audit("render-start", `${rel} (${stepClockStamp(tRen)})`);
         deps.emitStep(redactSecrets(`● [${stepClockStamp(tRen)}] rendering ${rel}…`));
         let r: RenderResult;
-        try { r = await deps.renderPage(rel); } catch (e) { r = { ok: false, error: (e as Error).message }; }
+        const own = steps && asked.length && rel === wanted[0] ? steps : undefined;
+        try { r = await (own ? deps.renderPage(rel, own) : deps.renderPage(rel)); } catch (e) { r = { ok: false, error: (e as Error).message }; }
         // v12.47: a library-shelf path refused from disk is by design, so it is recorded as such and never makes the page
         // "broken from disk" (prompit_preview.ts, isShelfRefusal); every other refusal is recorded and judged as before.
         const diskOwn = (r.disk?.blocked ?? []).filter((b) => !isShelfRefusal(b));
@@ -1650,6 +1662,7 @@ export async function lookRender(x: LookStep, h: {
           deps.emitStep(redactSecrets(`● [${stepClockStamp(deps.now())}] render ${rel}: ${r.ok ? "ok" : "failed"} (${(renMs / 1000).toFixed(1)} s)`));
         }
         obs.push(renderObservation(rel, r));
+        if (r.ok && h.taught && !h.taught.done) { h.taught.done = true; if (!own) obs.push(RENDER_STEPS_TEACH); }
         // The model's own render is the first page wanted; the pages PROMPIT renders after a write are no block's.
         if (asked.length && rel === wanted[0]) { if (r.ok) acts.done("renders", 0); else acts.set("renders", 0, "refused", obs[obs.length - 1]); }
         if (h.after) await h.after(rel, r, diskOwn);
@@ -1697,6 +1710,8 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
     cycThink = { ...cycThink, chars: 0, pivots: 0, steps: 0, plan: 0, work: 0 };
   };
   let barrenCycles = 0;
+  /** T5 (media plan Wave 3): whether this run has been told, once, that a render block can drive the page. */
+  const renderStepsTaught = { done: false };
   /** Review passes spent this RUN, not per cycle: the point is to use the
    *  budget once, thoroughly, not to argue with the model every cycle. */
   let reviewRounds = 0;
@@ -4024,7 +4039,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
         // and looking is not work — a step that only renders is idle, which
         // the protocol says. Capped per step like the parse gate.
         await lookRender(look, {
-          renders: plan.renders, queue: renderQueue,
+          renders: plan.renders, queue: renderQueue, steps: plan.renderSteps, taught: renderStepsTaught,
           after: async (rel, r, diskOwn) => {
           if (r.ok) renderedThisStep.push(rel);
           // Only a render that took the disk shot says anything about disk.

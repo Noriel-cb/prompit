@@ -10,7 +10,7 @@ import { type ChatMsg, type ChatImage } from "./prompit_chats.ts";
 import { type Delta } from "./prompit_request.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
 import { type ActOutcome, type FileOpRequest, type RecordRequest, type PdfRequest } from "./prompit_actions.ts";
-import { type RenderResult } from "./prompit_preview.ts";
+import { type RenderResult, type RenderStep } from "./prompit_preview.ts";
 import { type DoneOutcome } from "./prompit_rules.ts";
 
 /** How a loop step is allowed to think. `full` is the operator's setting,
@@ -342,8 +342,9 @@ export interface LoopDeps {
   unrunTests?: (rel: string) => string | null;
   /** `renderPage` (v11.28): look at a page in the headless browser. Absent
    *  when the render child is unavailable or its self-test failed; the loop
-   *  then refuses the verb by name and renders nothing. */
-  renderPage?: (rel: string) => Promise<RenderResult>;
+   *  then refuses the verb by name and renders nothing. `steps` (the media plan's Wave 3, T5): what to drive the page
+   *  with before the main shot is measured (parseRenderSteps), only for the page the model asked for. */
+  renderPage?: (rel: string, steps?: RenderStep[]) => Promise<RenderResult>;
   /** v12.91 (C3): lint what was just written to a .js/.mjs/.ts/.mts file, and (C2) type-check a .ts/.mts file, after
    *  the step that wrote it. `note` is what the model is told (null: nothing), `audit` the record's line under `kind`.
    *  Both advisory. Absent (a Prop run, the operator's K3): no lint and no type check. */
