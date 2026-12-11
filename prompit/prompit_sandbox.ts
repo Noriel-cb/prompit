@@ -9,8 +9,6 @@ import { IS_WIN, baseName, exists, isDir, isFile, joinPath, normAbs, readTextCap
 import { RENDER_SCOPE_TASKS, SCRIPT_SCOPE_TASKS, SANDBOX_JOB_MEMORY_BYTES, SANDBOX_MAX_FILE_BYTES, SANDBOX_MEDIA_TIMEOUT_MS, SANDBOX_PICTURE_TIMEOUT_MS, SANDBOX_MEM_MB, SANDBOX_REPLY_CAP, SANDBOX_RUN_OUTPUT_CAP, SANDBOX_RUN_TIMEOUT_MS, SANDBOX_SCRATCH_DIR, SANDBOX_SCRATCH_MAX_BYTES, SANDBOX_SCRATCH_SAMPLE_MS, SANDBOX_READER, SANDBOX_READ_TIMEOUT_MS, SANDBOX_WORKER, SANDBOX_WRITE_TIMEOUT_MS, SCRIPT_GRAPH_OUTPUT_CAP, SCRIPT_GRAPH_TIMEOUT_MS } from "./prompit_config.ts";
 import { envGranted, redactSecrets, secretPrefixTail, windowsTool, WINDOWS_PROGRAMS } from "./prompit_secrets.ts";
 import { type ScriptReach, type ScriptReadFence, denySpellings, pathToFileUrl, scriptDenyList, scriptGraphVerdict } from "./prompit_scriptreads.ts";
-import { isMp4, MP4_HEAD_BYTES } from "./prompit_mp4.ts";
-import { pdfActiveContentRefusal } from "./prompit_pdfwriter.ts";
 import { canonicalRel, credentialChangeRefusal, pathRefusalReason, rulesFileRefusal, safeTarget, sensitiveReadReason, unsandboxableReason, writeRefusedReason } from "./prompit_paths.ts";
 
 /** `boundary` marks a refusal that should never happen in an honest run — a
@@ -595,7 +593,7 @@ export async function spawnScoped(
     const why = mod ? mod.restrictedUnavailable(systemRoot()) : (ptyErr ?? "the terminal module could not be loaded");
     // The note belongs to the SCRIPT sandbox's report; a foreign child's failure is not a
     // fact about model scripts (see the globals below).
-    if (why) { if (!opts.exe) sandboxLowNote ??= why; }
+    if (why) { if (!opts.exe && !opts.reader) sandboxLowNote ??= why; }
     else restricted = true;
   }
   try {
@@ -613,7 +611,8 @@ export async function spawnScoped(
       // A foreign child (the render's Chrome, opts.exe) must not write them, or a render's
       // job of 8 gets reported as the script sandbox's job of 1, and a render's icacls
       // failure is later printed as the reason SCRIPTS run at Medium.
-      if (!opts.exe) { sandboxLowOn = true; sandboxJobsOn = true; }
+      // The media plan's stage reader (opts.reader) is not a model script either.
+      if (!opts.exe && !opts.reader) { sandboxLowOn = true; sandboxJobsOn = true; }
     } else {
       // Off Windows: wrap the child in the platform's own kernel sandbox
       // (v11.22) when one is present; the Deno flags stay exactly as built.
@@ -1348,7 +1347,7 @@ export function readerFlags(root: string, deny: string[] | null, stageDir: strin
     ...(deny?.length ? [`--deny-read=${deny.join(",")}`] : [])];
 }
 
-async function runReader(root: string, req: Record<string, unknown>, opts: ReaderOpts, stageDir: string | null = null): Promise<{ ok: true; reply: Record<string, unknown> } | ReaderFailure> {
+async function runReader(root: string, req: Record<string, unknown>, opts: ReaderOpts, stageDir: string | null = null, low = false): Promise<{ ok: true; reply: Record<string, unknown> } | ReaderFailure> {
   const unsandboxable = unsandboxableReason(root);
   if (unsandboxable) return { ok: false, error: unsandboxable, failed: true };
   const t0 = Date.now();
@@ -1357,7 +1356,7 @@ async function runReader(root: string, req: Record<string, unknown>, opts: Reade
   const code = opts.file ?? SANDBOX_READER;
   const res = await spawnScoped([...readerFlags(root, opts.deny, stageDir), code], root,
     JSON.stringify({ ...req, root }), stageDir ? SANDBOX_MEDIA_TIMEOUT_MS : SANDBOX_READ_TIMEOUT_MS, opts.signal, SANDBOX_REPLY_CAP,
-    { reader: { code, root, ...(stageDir ? { stage: stageDir } : {}) } });
+    { reader: { code, root, ...(stageDir ? { stage: stageDir } : {}) }, ...(low && stageDir ? { restricted: true, scratch: stageDir } : {}) });
   if (!res.spawnError) opts.onStart?.(Date.now() - t0);
   let failure: string;
   if (res.spawnError) failure = `the reader could not start (${res.spawnError})`;
@@ -1451,16 +1450,23 @@ export const STAGE_MAX_BYTES = 256 * 1024 * 1024;
  * MP4, a PDF, an Office file, an archive) can open it walled off: a --deny-all child, or the browser's encode page. PROMPIT's
  * own process never reads the bytes. The reader runs under readerFlags with the deny list its caller made (the run's fences
  * are asked BEFORE this: readFenceVerdict, then the canary trips at once) and with `dir` as its one write; on Linux its
- * tight wrap binds `dir` alone writable. It refuses what a read refuses, a file with a second name (a hard link), an empty
+ * tight wrap binds `dir` alone writable, on Windows it runs at Low integrity with `dir` labelled Low. It refuses what a read refuses, a file with a second name (a hard link), an empty
  * file and one over `maxBytes`. The copy's size and SHA-256, and where it is.
  */
-export async function sandboxStageMedia(root: string, rel: string, dir: string, out: string, maxBytes: number, opts: ReaderOpts): Promise<{ ok: true; path: string; size: number; sha256: string } | ReaderFailure> {
+export async function sandboxStageMedia(root: string, rel: string, dir: string, out: string, maxBytes: number, opts: ReaderOpts): Promise<{ ok: true; path: string; size: number; sha256: string; low?: false } | ReaderFailure> {
   const why = jobDirRefusal(root, dir) ??
     (normAbs(root) === normAbs(dir) || normAbs(root).startsWith(normAbs(dir) + "/") ? "the project is inside the job's folder" : null);
   if (why) return { ok: false, error: why, failed: true };
   if (!STAGE_NAME_RE.test(out)) return { ok: false, error: "the copy's name is not one a stage takes", failed: true };
   const cap = Math.min(Math.max(0, maxBytes), STAGE_MAX_BYTES);
-  const r = await runReader(root, { op: "stage", rel, maxBytes: cap, dir, out }, opts, dir);
+  // On Windows the copy is made at Low integrity, in a Job Object, with the job's folder labelled Low: the kernel then
+  // refuses it every write but that folder, whatever the flags say. A label that cannot be set leaves it at Medium, as
+  // every reader runs today, under the flags alone; the result says so (`low: false`) for the caller's audit line.
+  // ensureLowLabel's note is the SCRIPT sandbox's report, so a job folder's label leaves it as it was.
+  const note = sandboxLowNote;
+  const low = IS_WIN ? ensureLowLabel(dir) : null;
+  sandboxLowNote = note;
+  const r = await runReader(root, { op: "stage", rel, maxBytes: cap, dir, out }, opts, dir, low === true);
   if (!r.ok) return r;
   const { size, sha256 } = r.reply;
   const bad = { ok: false as const, error: "the reader returned no result", failed: true as const };
@@ -1470,7 +1476,7 @@ export async function sandboxStageMedia(root: string, rel: string, dir: string, 
   let st: Deno.FileInfo;
   try { st = Deno.lstatSync(path); } catch { return bad; }
   if (!st.isFile || st.isSymlink || st.size !== size) return bad;
-  return { ok: true, path, size, sha256 };
+  return { ok: true, path, size, sha256, ...(low === false ? { low: false as const } : {}) };
 }
 
 /** One folder's entries (W3: started without the deny list by its caller), sorted in THIS process's locale (W9): the reader
@@ -1582,21 +1588,6 @@ export function sameFileBytes(a: string, b: string): number | null {
   } catch { return null; } finally { try { fa?.close(); } catch { /* closed */ } try { fb?.close(); } catch { /* closed */ } }
 }
 
-/** The media plan (Wave 0.3): sandboxPlaceMedia's early judgement of an MP4 or a PDF job file, null when it may go on.
- * Reads only PROMPIT's own job file (never a project path), no more than the cap. */
-async function mediaEarlyRefusal(src: string, maxBytes: number, kind: "mp4" | "pdf"): Promise<string | null> {
-  let st: Deno.FileInfo;
-  try { st = Deno.lstatSync(src); } catch { return `the ${kind === "pdf" ? "PDF" : "video"}'s source file is not there`; }
-  if (!st.isFile) return `the ${kind === "pdf" ? "PDF" : "video"}'s source is not a plain file`;
-  if (st.size <= 0 || st.size > maxBytes) return `file is ${st.size} bytes, over the ${maxBytes} byte limit`;
-  let bytes: Uint8Array;
-  try { bytes = await Deno.readFile(src); } catch (e) { return `the ${kind === "pdf" ? "PDF" : "video"}'s source could not be read (${(e as Error).name})`; }
-  if (bytes.length !== st.size) return `the ${kind === "pdf" ? "PDF" : "video"} changed while it was being read, so it was not written`;
-  if (kind === "mp4") return isMp4(bytes.subarray(0, MP4_HEAD_BYTES)) ? null : "the bytes are not an MP4 video, which the name says they are";
-  const why = await pdfActiveContentRefusal(bytes);
-  return why ? `the PDF was not written: ${why}` : null;
-}
-
 /**
  * v12.85: write ONE video PROMPIT's video job made (`src`, its own file outside every project) into the project at
  * `rel`, through the SAME scoped child every write uses. The worker copies the file itself (the `media` request, see
@@ -1614,12 +1605,6 @@ export async function sandboxPlaceMedia(root: string, rel: string, src: string, 
   if (!at) return { rel, ok: false, error: pathRefusalReason(root, rel), boundary: true };
   const credential = isFile(at) ? credentialChangeRefusal(rel) : null;
   if (credential) return { rel, ok: false, error: credential };
-  // The media plan (Wave 0.3): an MP4 or a PDF is judged here first, from PROMPIT's own job file, so the refusal is
-  // said before a worker starts; the worker judges the bytes it copied again (prompit_writer.ts), its second wall.
-  if (kind === "mp4" || kind === "pdf") {
-    const early = await mediaEarlyRefusal(src, maxBytes, kind);
-    if (early) return { rel, ok: false, error: early };
-  }
   const cut = Math.max(src.lastIndexOf("/"), src.lastIndexOf("\\"));
   const srcDir = cut > 0 ? src.slice(0, cut) : "";
   if (!srcDir || srcDir.includes(",")) return { rel, ok: false, error: `the ${kind === "png" ? "image" : kind === "wav" ? "speech" : kind === "pdf" ? "PDF" : "video"} job's folder has a comma in its path, which cannot be put on the sandbox's list; move PROMPIT to a path without one` };

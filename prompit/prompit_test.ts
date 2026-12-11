@@ -71788,6 +71788,16 @@ console.log(JSON.stringify({ ok: false, error: project + "/" + job }));
   },
 });
 
+Deno.test("media plan W0.2: on Windows the stage reader runs at Low integrity with its job's folder labelled Low, and leaves the script sandbox's report alone (SOURCE PIN: Windows only)", () => {
+  const sb = Deno.readTextFileSync(new URL("./prompit_sandbox.ts", import.meta.url));
+  const fn = sb.slice(sb.indexOf("export async function sandboxStageMedia("), sb.indexOf("\n}\n", sb.indexOf("export async function sandboxStageMedia(")));
+  assert(fn.includes("const note = sandboxLowNote;\n  const low = IS_WIN ? ensureLowLabel(dir) : null;\n  sandboxLowNote = note;") &&
+    fn.includes('const r = await runReader(root, { op: "stage", rel, maxBytes: cap, dir, out }, opts, dir, low === true);') &&
+    fn.includes("...(low === false ? { low: false as const } : {})"), "labelled, asked for, and said when it could not be");
+  assert(sb.includes("...(low && stageDir ? { restricted: true, scratch: stageDir } : {})"), "the restricted spawn, its scratch the job's folder");
+  assert(sb.includes("if (!opts.exe && !opts.reader) { sandboxLowOn = true; sandboxJobsOn = true; }") && sb.includes("if (why) { if (!opts.exe && !opts.reader) sandboxLowNote ??= why; }"), "a reader is not a model script");
+});
+
 Deno.test("media plan W0.2: the reader's stage name pattern and cap are the server's", () => {
   const src = Deno.readTextFileSync(new URL("./prompit_reader.ts", import.meta.url));
   const re = /\nconst STAGE_NAME_RE = (\/.+\/);\n/.exec(src), cap = /\nconst STAGE_MAX_BYTES = (.+);\n/.exec(src);
@@ -71853,12 +71863,11 @@ Deno.test("media plan W0.3: the PDF scan refuses script, actions, links, attachm
 });
 
 Deno.test({
-  name: "media plan W0.3: an MP4 and a PDF are placed by the worker; a PDF with script and a file that is not an MP4 are refused before the worker starts, and by the worker itself",
+  name: "media plan W0.3: an MP4 and a PDF are placed by the worker; a PDF with script and a file that is not an MP4 are refused by the worker, which judges the copy that landed",
   sanitizeResources: false, sanitizeOps: false,
   fn: async () => {
     const root = Deno.makeTempDirSync({ prefix: "prompit_w0_place_" });
     const job = Deno.makeTempDirSync({ prefix: "prompit_w0_placejob_" });
-    const comma = Deno.makeTempDirSync({ prefix: "prompit_w0,comma_" });
     try {
       const mp4 = w0Mp4(), pdf = w0Pdf(W0_CLEAN), evil = w0Pdf([...W0_CLEAN, "5 0 obj\n<< /OpenAction << /S /JavaScript /JS (x) >> >>\nendobj"]);
       for (const [n, b] of [["a.mp4", mp4], ["fake.mp4", webm1285(400)], ["a.pdf", pdf], ["evil.pdf", evil]] as const) Deno.writeFileSync(joinPath(job, n), b);
@@ -71870,19 +71879,15 @@ Deno.test({
       const no2 = await SBX1285.sandboxPlaceMedia(root, "out/b.pdf", joinPath(job, "evil.pdf"), W0_CFG.PDF_MAX_FILE_BYTES, undefined, "pdf");
       assert(!no1.ok && /not an MP4/.test(no1.error ?? ""), JSON.stringify(no1));
       assert(!no2.ok && /the PDF was not written: .*OpenAction/.test(no2.error ?? ""), JSON.stringify(no2));
-      // Before the worker: from a folder the worker could never be given (a comma), the bytes are still judged first.
-      Deno.writeFileSync(joinPath(comma, "evil.pdf"), evil);
-      const early = await SBX1285.sandboxPlaceMedia(root, "out/c.pdf", joinPath(comma, "evil.pdf"), W0_CFG.PDF_MAX_FILE_BYTES, undefined, "pdf");
-      assert(!early.ok && /the PDF was not written/.test(early.error ?? ""), JSON.stringify(early));
       // The worker itself, asked straight: its own scan.
       const payload = JSON.stringify({ op: "media", root, rel: "out/d.pdf", src: joinPath(job, "evil.pdf"), maxBytes: W0_CFG.PDF_MAX_FILE_BYTES, part: "w0w0w0w0", kind: "pdf" });
       const res = await SBX1285.spawnScoped([...SBX1285.sandboxFlags(`${root},${job}`, root), W0_CFG.SANDBOX_WORKER], root, payload, 60_000, undefined, 1_000_000);
       const r = JSON.parse(res.stdout).results[0];
       assert(!r.ok && /the PDF was not written: .*OpenAction/.test(r.error), res.stdout);
-      for (const n of ["b.mp4", "b.pdf", "c.pdf", "d.pdf"]) assert(!isFile(joinPath(root, "out/" + n)), n);
+      for (const n of ["b.mp4", "b.pdf", "d.pdf"]) assert(!isFile(joinPath(root, "out/" + n)), n);
       assertEquals(Deno.readDirSync(joinPath(root, "out")).toArray().map((e) => e.name).sort(), ["a.mp4", "a.pdf"], "no part file left");
     } finally {
-      for (const d of [root, job, comma]) { try { Deno.removeSync(d, { recursive: true }); } catch { /* best effort */ } }
+      for (const d of [root, job]) { try { Deno.removeSync(d, { recursive: true }); } catch { /* best effort */ } }
     }
   },
 });
