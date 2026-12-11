@@ -11,10 +11,13 @@
 //
 // Pure functions: no I/O, no imports. Nothing here may import from prompit_server.ts: the layering only points DOWN.
 
-/** What a request may ask a Markdown file to be sent as. */
-export const OFFICE_KINDS = ["docx", "pptx"] as const;
+/** What a request may ask a Markdown file to be sent as. The media plan's Wave 2 adds "pdf": prompit_pdfwriter.ts
+ *  markdownToPdf writes that one, and the parts below are only a Word file's and a deck's. */
+export const OFFICE_KINDS = ["docx", "pptx", "pdf"] as const;
 export type OfficeKind = typeof OFFICE_KINDS[number];
-export const isOfficeKind = (x: unknown): x is OfficeKind => x === "docx" || x === "pptx";
+export const isOfficeKind = (x: unknown): x is OfficeKind => x === "docx" || x === "pptx" || x === "pdf";
+/** What a kind is called in words: "Word", "PowerPoint" or "PDF". */
+export const officeWord = (k: OfficeKind): string => k === "docx" ? "Word" : k === "pptx" ? "PowerPoint" : "PDF";
 /** The most slides a deck may have, and the most bullets on one slide before it continues on the next. */
 export const PPTX_MAX_SLIDES = 200;
 export const PPTX_BULLETS_PER_SLIDE = 8;
@@ -38,7 +41,7 @@ export const OFFICE_PPTX_PARTS = ["[Content_Types].xml", "_rels/.rels", "ppt/pre
   "ppt/slideLayouts/_rels/slideLayout1.xml.rels", "ppt/theme/theme1.xml"] as const;
 
 /** The parts a file of `kind` with `slides` slides (a deck) has, exactly. */
-export function officePartNames(kind: OfficeKind, slides = 0): string[] {
+export function officePartNames(kind: "docx" | "pptx", slides = 0): string[] {
   if (kind === "docx") return [...OFFICE_DOCX_PARTS];
   const out: string[] = [...OFFICE_PPTX_PARTS];
   for (let i = 1; i <= slides; i++) out.push(`ppt/slides/slide${i}.xml`, `ppt/slides/_rels/slide${i}.xml.rels`);

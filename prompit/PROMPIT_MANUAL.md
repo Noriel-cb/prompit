@@ -8873,6 +8873,16 @@ a text file goes: by your rule for replies, waiting for you when the text holds 
 says **with a Word file** or **with a PowerPoint file** and its size, and APPROVE shows the text it
 is written from. Where its replies go without your approval, nobody sees it before it goes.
 
+**Sending a PDF** (next version). `"as": "pdf"` beside the same kind of `file` makes PROMPIT write a
+PDF from it the same way: US Letter pages with page numbers; headings, paragraphs, bold, italic and
+`code`, bullet and numbered lists (three levels), quotes, tables, code blocks, `---` rules, and a
+page break on a line `<!-- pagebreak -->`. It uses the PDF standard's own Helvetica and Courier, so
+it embeds no font and holds no picture, no link, no script, no form and no attachment; it draws
+Western European letters (Windows-1252), and any other character as `?`. 200 pages at most. PROMPIT
+checks the file it wrote as it checks every PDF it places, and the courier checks it again before
+it sends it. It goes as a Word file goes, and OUTBOX says **with a PDF file**. A courier whose code
+is older than this cannot send one: press **update code** under DEPLOY, Courier.
+
 **A page goes the way its reply goes, too** (8 December 2026; until then a page always waited).
 Where replies go without your approval, a request that names a page (`.html` or `.htm`), packed or
 not, goes with its reply as a locked page, held to a task's end like any such reply, and nobody sees

@@ -1320,7 +1320,7 @@ export function filesHowTo(request: string, capBytes: number): string {
  *  as the files' is (a test holds the words to it). */
 export const OFFICE_HOWTO_ROOM = 200;
 export function officeHowTo(): string {
-  return 'Word and PowerPoint: add "as": "docx" or "as": "pptx" beside a .md or .txt "file" to send it as one; in a deck each "# " line starts a slide and the lines under it are its bullets.';
+  return 'Word, PowerPoint or PDF: add "as": "docx", "as": "pptx" or "as": "pdf" beside a .md or .txt "file" to send it as one; in a deck each "# " line starts a slide and the lines under it are its bullets.';
 }
 
 /** The channel read in Prop mode into this project, while Discord is on, or null. v12.44: or the hall this project is a

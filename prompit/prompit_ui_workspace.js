@@ -4847,7 +4847,7 @@ function fileRowWords(f) {
   const mb = (n) => (n / 1048576).toFixed(1) + " MB";
   if (f.kind === "folder") return "with a folder (" + (Number(f.files) || 0) + " files, " + mb(Number(f.bytes) || 0) + ")";
   if (f.kind === "sound") return "with a sound file (" + mb(Number(f.bytes) || 0) + ")";
-  if (f.kind === "office") return "with a " + (f.as === "pptx" ? "PowerPoint" : "Word") + " file (" + mb(Number(f.bytes) || 0) + ")";
+  if (f.kind === "office") return "with a " + (f.as === "pptx" ? "PowerPoint" : f.as === "pdf" ? "PDF" : "Word") + " file (" + mb(Number(f.bytes) || 0) + ")";
   if (f.kind === "page") return f.packed ? "with a page (" + f.packed + " files packed, " + mb(Number(f.bytes) || 0) + ")" : "with a page";
   return "with a file";
 }
@@ -4968,7 +4968,7 @@ async function decideOutbox(name, decision, item, sha, owner, video, rem) {
             "APPROVE");
         } else {
           yes = await prompitConfirm("Send this, with this file?",
-            where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : f.kind === "office" ? "a " + (item.as === "pptx" ? "PowerPoint" : "Word") + " file PROMPIT writes from " + item.file : "text") + ", " + f.bytes + " bytes)\n\n" + body +
+            where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : f.kind === "office" ? "a " + (item.as === "pptx" ? "PowerPoint" : item.as === "pdf" ? "PDF" : "Word") + " file PROMPIT writes from " + item.file : "text") + ", " + f.bytes + " bytes)\n\n" + body +
             "\n\n" + after + (f.kind === "office" ? " The file is written from the text below, and kept for the courier when you approve. This cannot be unsent.\n\n" : " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n") +
             // Ruling R2 (VOLKS, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
             (f.kind === "page" ? "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.\n\n" : "") +

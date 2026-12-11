@@ -667,10 +667,12 @@ export async function ruledVideo(dir: string, on: boolean, project: string, name
  * after the courier checks its WAV header. */
 
 /** What a frozen file may be (PROMPIT's SENT_EXTS; pinned by a test). */
-export const DOC_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx"] as const;
+export const DOC_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx", "pdf"] as const;
 export type DocExt = typeof DOC_EXTS[number];
 export const DOC_MIME: Record<DocExt, string> = { txt: "text/plain; charset=utf-8", md: "text/markdown; charset=utf-8", csv: "text/csv; charset=utf-8", json: "application/json; charset=utf-8", html: "text/html; charset=utf-8", zip: "application/zip", wav: "audio/wav",
-  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation" };
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation", pdf: "application/pdf" };
+/** The media plan's Wave 2: a PDF goes (PROMPIT asks for this line by name before it keeps one: courierKnowsPdf). */
+export const PDF_MIME = "application/pdf";
 export function isDocExt(x: unknown): x is DocExt { return typeof x === "string" && (DOC_EXTS as readonly string[]).includes(x); }
 /** Files one connector sends in a day at most, by approval and by rule together (PROMPIT's FILES_PER_DAY; pinned). */
 export const FILES_PER_DAY = 10;
@@ -693,7 +695,7 @@ export function namesFile(o: Record<string, unknown>): boolean {
 const namesPath = (v: unknown): boolean => typeof v === "string" && v !== "";
 
 /** What a request's file is named from: its `file`, or its `folder` with ".zip" after it (PROMPIT names the zip so), or a
- *  Markdown `file` with the ending its `as` says (".docx" or ".pptx": PROMPIT wrote that file from it); null when it names
+ *  Markdown `file` with the ending its `as` says (".docx", ".pptx" or ".pdf": PROMPIT wrote that file from it); null when it names
  *  neither or both, when `as` is not one of the two or is not beside a .md or .txt `file`, and for a `file` that is itself
  *  a Word or PowerPoint file (only PROMPIT's own, named by `as`, goes). */
 export function docRefOf(o: Record<string, unknown>): string | null {
@@ -701,9 +703,9 @@ export function docRefOf(o: Record<string, unknown>): string | null {
   const folder = typeof o.folder === "string" && o.folder ? o.folder.replace(/[\\/]+$/, "") : null;
   if (file && folder) return null;
   if (o.as !== undefined && o.as !== null && o.as !== "") {
-    return (o.as === "docx" || o.as === "pptx") && file && /\.(md|txt)$/i.test(file) ? file.replace(/\.(md|txt)$/i, `.${o.as}`) : null;
+    return (o.as === "docx" || o.as === "pptx" || o.as === "pdf") && file && /\.(md|txt)$/i.test(file) ? file.replace(/\.(md|txt)$/i, `.${o.as}`) : null;
   }
-  if (file) return /\.(docx|pptx)$/i.test(file) ? null : file;
+  if (file) return /\.(docx|pptx|pdf)$/i.test(file) ? null : file;
   return folder ? `${folder}.zip` : null;
 }
 
@@ -785,9 +787,194 @@ export function officePartsOk(bytes: Uint8Array, ext: "docx" | "pptx"): boolean 
   return names.length === want.length && want.every((w) => have.has(w));
 }
 
+// >>> PDF SCAN (PROMPIT's prompit_pdfwriter.ts; a test holds the copies byte-identical)
+/** The keys no PDF PROMPIT places may hold, anywhere: they run script, open other files or programs, send or fetch, carry
+ *  other files inside, or make a link. `Encrypt` is here too: an encrypted file cannot be looked into. */
+const PDF_ACTIVE_KEYS = new Set(["JavaScript", "JS", "OpenAction", "AA", "Launch", "SubmitForm", "ImportData", "GoToR", "GoToE",
+  "EmbeddedFiles", "EmbeddedFile", "Filespec", "RichMedia", "Movie", "Sound", "XFA", "URI", "Encrypt"]);
+/** The most objects a PDF placed may hold. */
+const PDF_SCAN_MAX_OBJECTS = 50_000;
+/** The most one object stream may inflate to, and all of a file's together. */
+const PDF_SCAN_STREAM_MAX = 16 * 1024 * 1024;
+const PDF_SCAN_TOTAL_MAX = 64 * 1024 * 1024;
+
+/** zlib data inflated to at most `cap` bytes, or null when it is damaged or would pass the cap. Fed a slice at a time, so
+ *  a bomb is stopped at the cap without being inflated whole. */
+async function pdfInflateCapped(data: Uint8Array, cap: number): Promise<Uint8Array | null> {
+  let at = 0;
+  const packed = new ReadableStream<BufferSource>({
+    pull(c) {
+      if (at >= data.length) { c.close(); return; }
+      const slice = data.slice(at, at + 4096);
+      at += slice.length;
+      c.enqueue(slice);
+    },
+  }, { highWaterMark: 0 });
+  const r = packed.pipeThrough(new DecompressionStream("deflate")).getReader();
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  try {
+    for (;;) {
+      const { value, done } = await r.read();
+      if (done) break;
+      n += value.length;
+      if (n > cap) { try { await r.cancel(); } catch { /* done */ } return null; }
+      parts.push(value);
+    }
+  } catch { return null; }
+  const out = new Uint8Array(n);
+  let k = 0;
+  for (const p of parts) { out.set(p, k); k += p.length; }
+  return out;
+}
+
+/** Whether `c` (a char code) is PDF white space or a delimiter. */
+function pdfDelim(c: number): boolean {
+  return c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20 ||
+    c === 0x28 || c === 0x29 || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d || c === 0x2f || c === 0x25;
+}
+
+/** A name's bytes after its slash, #xx escapes decoded. */
+function pdfNameOf(b: Uint8Array, from: number, to: number): string {
+  let s = "";
+  for (let i = from; i < to; i++) {
+    const c = b[i];
+    if (c === 0x23 && i + 2 < to) {
+      const h = String.fromCharCode(b[i + 1] ?? 0, b[i + 2] ?? 0);
+      if (/^[0-9A-Fa-f]{2}$/.test(h)) { s += String.fromCharCode(parseInt(h, 16)); i += 2; continue; }
+    }
+    s += String.fromCharCode(c);
+  }
+  return s;
+}
+
+/** One pass over `b`: the active keys it names outside strings, comments and stream data, the objects it opens, and the
+ *  object streams it holds (their packed bytes and whether they are packed in a way this check reads). */
+function pdfScanPass(b: Uint8Array): { names: Set<string>; objects: number; objStms: { data: Uint8Array; flate: boolean }[]; error?: string } {
+  const names = new Set<string>();
+  const objStms: { data: Uint8Array; flate: boolean }[] = [];
+  let objects = 0;
+  let i = 0;
+  const n = b.length;
+  /** The names of the dictionary that closed last at depth 0, and of the one being read. */
+  let depth = 0;
+  let dictNames: string[] = [];
+  let lastDict: string[] = [];
+  let lastDictEnd = -1;
+  let lengthAt = -1;
+  while (i < n) {
+    const c = b[i];
+    if (c === 0x25) { while (i < n && b[i] !== 0x0a && b[i] !== 0x0d) i++; continue; }                  // % comment
+    if (c === 0x28) {                                                                                     // ( string )
+      let level = 1; i++;
+      while (i < n && level > 0) {
+        const x = b[i];
+        if (x === 0x5c) { i += 2; continue; }
+        if (x === 0x28) level++; else if (x === 0x29) level--;
+        i++;
+      }
+      continue;
+    }
+    if (c === 0x3c && b[i + 1] === 0x3c) { depth++; if (depth === 1) { dictNames = []; lengthAt = -1; } i += 2; continue; }
+    if (c === 0x3e && b[i + 1] === 0x3e) {
+      if (depth > 0) depth--;
+      if (depth === 0) { lastDict = dictNames; lastDictEnd = i + 2; }
+      i += 2; continue;
+    }
+    if (c === 0x3c) { while (i < n && b[i] !== 0x3e) i++; i++; continue; }                               // <hex string>
+    if (c === 0x2f) {                                                                                     // /Name
+      let j = i + 1;
+      while (j < n && !pdfDelim(b[j])) j++;
+      const name = pdfNameOf(b, i + 1, j);
+      if (PDF_ACTIVE_KEYS.has(name)) names.add(name);
+      if (depth >= 1) {
+        dictNames.push(name);
+        if (depth === 1 && name === "Length") lengthAt = j;
+      }
+      i = j; continue;
+    }
+    if (c >= 0x61 && c <= 0x7a && (i === 0 || pdfDelim(b[i - 1]))) {                                      // a keyword
+      let j = i;
+      while (j < n && !pdfDelim(b[j])) j++;
+      const word = String.fromCharCode(...b.subarray(i, Math.min(j, i + 16)));
+      if (word === "obj") {
+        if (++objects > PDF_SCAN_MAX_OBJECTS) return { names, objects, objStms, error: `it holds more than ${PDF_SCAN_MAX_OBJECTS} objects` };
+      } else if (word === "stream") {
+        // Its data starts after one end of line; its length is the dictionary's direct /Length when that holds, else up to
+        // the first "endstream". Either way the data is never read as names.
+        let at = j;
+        if (b[at] === 0x0d && b[at + 1] === 0x0a) at += 2; else if (b[at] === 0x0a || b[at] === 0x0d) at += 1;
+        let len = -1;
+        if (lengthAt > 0 && lastDictEnd > 0 && lengthAt < lastDictEnd) {
+          const m = /^\s*(\d{1,10})(?!\d)(?!\s+\d+\s+R)/.exec(String.fromCharCode(...b.subarray(lengthAt, Math.min(lengthAt + 32, lastDictEnd))));
+          if (m) len = Number(m[1]);
+        }
+        let end = -1;
+        if (len >= 0 && at + len <= n) {
+          const tail = String.fromCharCode(...b.subarray(at + len, Math.min(n, at + len + 12)));
+          if (/^\s*endstream/.test(tail)) end = at + len;
+        }
+        if (end < 0) {
+          const k = pdfIndexOf(b, "endstream", at);
+          if (k < 0) return { names, objects, objStms, error: "a stream has no end" };
+          end = k;
+        }
+        const isObjStm = lastDict.some((x, q) => x === "Type" && lastDict[q + 1] === "ObjStm");
+        if (isObjStm) {
+          const filters = lastDict.filter((x) => x === "FlateDecode" || x === "Fl" || x === "LZWDecode" || x === "ASCIIHexDecode" || x === "ASCII85Decode" || x === "RunLengthDecode" || x === "Crypt" || x === "DecodeParms");
+          objStms.push({ data: b.subarray(at, end), flate: filters.length === 1 && (filters[0] === "FlateDecode" || filters[0] === "Fl") });
+        }
+        lastDict = []; lastDictEnd = -1; lengthAt = -1;
+        i = end + 9;
+        continue;
+      }
+      i = j; continue;
+    }
+    i++;
+  }
+  return { names, objects, objStms };
+}
+
+function pdfIndexOf(b: Uint8Array, word: string, from: number): number {
+  const w = Array.from(word, (ch) => ch.charCodeAt(0));
+  outer: for (let i = from; i + w.length <= b.length; i++) {
+    for (let k = 0; k < w.length; k++) if (b[i + k] !== w[k]) continue outer;
+    return i;
+  }
+  return -1;
+}
+
+/** Why the PDF `b` is not placed, or null when it may be: a PDF's header and end, not encrypted, within the object
+ *  count, and no active key in any dictionary, its compressed object streams included. */
+async function pdfActiveContentRefusal(b: Uint8Array): Promise<string | null> {
+  const head = String.fromCharCode(...b.subarray(0, 8));
+  if (!/^%PDF-[12]\.\d$/.test(head)) return "it does not begin as a PDF (%PDF-1.x or %PDF-2.x)";
+  if (pdfIndexOf(b.subarray(Math.max(0, b.length - 1024)), "%%EOF", 0) < 0) return "it does not end as a PDF (%%EOF in its last 1,024 bytes)";
+  const first = pdfScanPass(b);
+  if (first.error) return first.error;
+  const found = new Set(first.names);
+  let total = 0;
+  for (const s of first.objStms) {
+    if (!s.flate) return "it holds an object stream packed in a way PROMPIT does not read";
+    const raw = await pdfInflateCapped(s.data, PDF_SCAN_STREAM_MAX);
+    if (!raw) return "it holds an object stream that is damaged or too large";
+    total += raw.length;
+    if (total > PDF_SCAN_TOTAL_MAX) return "its object streams are too large together";
+    const inner = pdfScanPass(raw);
+    if (inner.error) return inner.error;
+    for (const x of inner.names) found.add(x);
+  }
+  if (found.has("Encrypt")) return "it is encrypted, so what it holds cannot be checked";
+  if (found.size) return `it holds what a PDF may not when PROMPIT places it: ${[...found].sort().map((x) => "/" + x).join(", ")}`;
+  return null;
+}
+// <<< PDF SCAN
+
 /** Whether the bytes are what a frozen file of this kind must be: valid UTF-8 with no NUL byte; a zip begins with a zip's
- *  first entry and ends with its end record (PROMPIT's zips carry no comment); a speech file is a plain WAV (plainWavOk). */
-function docBytesOk(bytes: Uint8Array, ext: DocExt): boolean {
+ *  first entry and ends with its end record (PROMPIT's zips carry no comment); a speech file is a plain WAV (plainWavOk);
+ *  a PDF passes the check PROMPIT's own copy of it ran (the block above, held byte-identical by a test). */
+async function docBytesOk(bytes: Uint8Array, ext: DocExt): Promise<boolean> {
+  if (ext === "pdf") return await pdfActiveContentRefusal(bytes) === null;
   if (ext === "wav") return plainWavOk(bytes);
   if (ext === "docx" || ext === "pptx") return officePartsOk(bytes, ext);
   if (ext === "zip") {
@@ -807,8 +994,9 @@ export async function frozenFile(dir: string, sha: unknown, ext: unknown, rel: u
   if ((ext === "zip") !== /\.zip$/i.test(String(rel ?? ""))) return { error: "the request's file is not named the way PROMPIT names one" };
   // A page's bytes (the lock PROMPIT wrote) go only under a page's name, and a page's name only with a page's bytes.
   if ((ext === "html") !== /\.html?$/i.test(String(rel ?? ""))) return { error: "the request's file is not named the way PROMPIT names one" };
-  // A Word or PowerPoint file is one PROMPIT wrote from a Markdown file, named by `as` (docRefOf), and only that.
-  if ((ext === "docx" || ext === "pptx") !== /\.(docx|pptx)$/i.test(String(rel ?? "")) || ((ext === "docx" || ext === "pptx") && !String(rel).toLowerCase().endsWith(`.${ext}`))) return { error: "the request's file is not named the way PROMPIT names one" };
+  // A Word or PowerPoint file or a PDF is one PROMPIT wrote from a Markdown file, named by `as` (docRefOf), and only that.
+  const made = ext === "docx" || ext === "pptx" || ext === "pdf";
+  if (made !== /\.(docx|pptx|pdf)$/i.test(String(rel ?? "")) || (made && !String(rel).toLowerCase().endsWith(`.${ext}`))) return { error: "the request's file is not named the way PROMPIT names one" };
   const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_FILES_DIR}/${sha}.${ext}`;
   let bytes: Uint8Array;
   try {
@@ -820,7 +1008,7 @@ export async function frozenFile(dir: string, sha: unknown, ext: unknown, rel: u
   } catch { return { error: "the file PROMPIT kept for this request is not there (approve it again)" }; }
   if (bytes.length > cap) return { error: `the file is ${mb(bytes.length)}; ${label} takes ${mb(cap)} at most` };
   if (await sha256Hex(bytes) !== sha) return { error: "the file is not the one that was approved" };
-  if (!docBytesOk(bytes, ext)) return { error: "the file is not the kind its name says" };
+  if (!await docBytesOk(bytes, ext)) return { error: "the file is not the kind its name says" };
   return { bytes, ext, name: sentName(rel, ext) };
 }
 
@@ -831,7 +1019,7 @@ export async function approvedFile(dir: string, o: Record<string, unknown>, on: 
   const both = docRefOf(o) === null && namesPath(o.file) && namesPath(o.folder);
   if (namesImage(o) || namesVideo(o) || both) return { error: "a request carries one of image, video, file or folder, never two" };
   // `as` that names no Word or PowerPoint file PROMPIT wrote, or a `file` that is one: never its Markdown, never words alone.
-  if (docRefOf(o) === null && ((o.as !== undefined && o.as !== null && o.as !== "") || (typeof o.file === "string" && /\.(docx|pptx)$/i.test(o.file)))) return { error: "the request's file is not named the way PROMPIT names one" };
+  if (docRefOf(o) === null && ((o.as !== undefined && o.as !== null && o.as !== "") || (typeof o.file === "string" && /\.(docx|pptx|pdf)$/i.test(o.file)))) return { error: "the request's file is not named the way PROMPIT names one" };
   if (!on) return { error: `files are switched off for ${label} (DEPLOY, ${label})` };
   if (o.file_sha256 === undefined) return { error: "its file was not approved in PROMPIT's OUTBOX" };
   if (sentToday >= FILES_PER_DAY) return { error: `today's limit of ${FILES_PER_DAY} files through ${label} is reached, so it was not sent` };

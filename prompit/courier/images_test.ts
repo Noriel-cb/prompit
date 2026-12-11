@@ -2073,7 +2073,7 @@ Deno.test("hub review (8 December 2026): the phone's words for Images, Videos, t
 
 Deno.test("files: the courier sends a file only as PROMPIT froze it: by its hash, a plain file of real text, within what the connector takes and today's ten; by rule only with PROMPIT's ticket for exactly that request", async () => {
   // Re-aimed (Part C): a folder's zip.
-  assertEquals([FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, [...DOC_EXTS]], [10, "outbox-files", "by-rule", ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx"]]);   // Re-aimed (Part D, then Word and PowerPoint files): a speech file
+  assertEquals([FILES_PER_DAY, OUTBOX_FILES_DIR, FILE_TICKETS_DIR, [...DOC_EXTS]], [10, "outbox-files", "by-rule", ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx", "pdf"]]);   // Re-aimed (the media plan's Wave 2: a PDF), (Part D, then Word and PowerPoint files): a speech file
   assertEquals(FILE_CAP_BYTES, { telegram: 50 * 1024 * 1024, discord: 20 * 1024 * 1024, email: 18 * 1024 * 1024 }, "a file is never more than the connector's video");
   assertEquals(DOC_MIME.html, "text/html; charset=utf-8");
   const dir = tmp();

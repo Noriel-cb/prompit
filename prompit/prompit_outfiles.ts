@@ -19,13 +19,14 @@ import { joinPath, sha256HexBytes, isDir } from "./prompit_core.ts";
 import { safeTarget, WIN_RESERVED_RE } from "./prompit_paths.ts";
 import { requestImagePath, IMAGE_SHA_RE, RULE_PROJECT_MAX, FROZEN_KEEP_MS, imageKind, isWebm, VIDEO_OUT_MAX_BYTES, type OutMedia } from "./prompit_images.ts";
 import { audioHeadKind } from "./prompit_audio.ts";
-import { docxParts, pptxParts, isOfficeKind, type OfficeKind } from "./prompit_office.ts";
+import { docxParts, pptxParts, isOfficeKind, officeWord, type OfficeKind } from "./prompit_office.ts";
+import { markdownToPdf, pdfActiveContentRefusal } from "./prompit_pdfwriter.ts";
 
 /** The names a `file` may have: a text document, a page, or (Part D) a speech file. */
 export const FILE_EXTS = ["txt", "md", "csv", "json", "html", "htm", "wav"] as const;
 /** What a frozen file is kept and sent as (a `.htm` page goes as `.html`, the locked page PROMPIT wrote; a Word or a
  *  PowerPoint file is the one PROMPIT wrote from a Markdown file, prompit_office.ts). */
-export const SENT_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx"] as const;
+export const SENT_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx", "pdf"] as const;
 export type SentExt = typeof SENT_EXTS[number];
 /** The largest file read for a request: the reader's own text cap (prompit_core.ts MAX_TEXT_READ_BYTES; pinned by a test). */
 export const FILE_READ_MAX_BYTES = 5_000_000;
@@ -285,7 +286,7 @@ export function relativeLoads(html: string): string[] {
 /** What goes, prepared: the bytes the courier sends, their hash, and what the operator is shown. */
 export interface PreparedOut {
   /** A text file as it is, a page in the locked frame, (Part C) a folder as a zip, (Part D) a speech file, or a Word or a
-   *  PowerPoint file PROMPIT wrote from a Markdown file (`ext` says which). */
+   *  PowerPoint file or (the media plan's Wave 2) a PDF PROMPIT wrote from a Markdown file (`ext` says which). */
   kind: "text" | "page" | "folder" | "sound" | "office";
   /** The path the request names. */
   rel: string;
@@ -411,7 +412,7 @@ export const OFFICE_SOURCE_RE = /\.(md|txt)$/i;
 export const officeRef = (rel: string, as: OfficeKind): string => `${rel}>${as}`;
 /** The Markdown file and the kind a reference names, or null when it names none. */
 export function officeOf(ref: string): { rel: string; as: OfficeKind } | null {
-  const m = /^(.+)>(docx|pptx)$/.exec(ref);
+  const m = /^(.+)>(docx|pptx|pdf)$/.exec(ref);
   return m && OFFICE_SOURCE_RE.test(m[1]) && isOfficeKind(m[2]) ? { rel: m[1], as: m[2] } : null;
 }
 /** The path of the project's own file or folder a reference names: a folder's without its "/", a Markdown file's without
@@ -421,19 +422,29 @@ export const docSource = (ref: string): string => officeOf(ref)?.rel ?? ref.repl
 export const OFFICE_SENT_MAX_BYTES = PAGE_SENT_MAX_BYTES;
 
 /** Write the Word or PowerPoint file `as` from a Markdown file's bytes (read through the reader): real text, then the
- *  parts, zipped. Sent under the Markdown file's name with the new ending. */
+ *  parts, zipped; or (the media plan's Wave 2) the PDF prompit_pdfwriter.ts writes from it, held to the check every PDF
+ *  PROMPIT places meets. Sent under the Markdown file's name with the new ending. */
 export async function prepareOffice(rel: string, as: OfficeKind, bytes: Uint8Array): Promise<PreparedOut | { error: string }> {
-  if (!OFFICE_SOURCE_RE.test(rel)) return { error: `only a .md or a .txt file is sent as a ${as === "docx" ? "Word" : "PowerPoint"} file` };
+  if (!OFFICE_SOURCE_RE.test(rel)) return { error: `only a .md or a .txt file is sent as a ${officeWord(as)} file` };
   if (bytes.length === 0) return { error: "it is empty" };
   if (bytes.length > FILE_READ_MAX_BYTES) return { error: `it is ${mbOf(bytes.length)}; a file may be ${mbOf(FILE_READ_MAX_BYTES)} at most` };
   const t = textOf(bytes);
   if ("error" in t) return t;
   const named = rel.replace(OFFICE_SOURCE_RE, `.${as}`);
   const title = (rel.split("/").pop() ?? "").replace(OFFICE_SOURCE_RE, "");
-  const parts = as === "docx" ? docxParts(t.text) : pptxParts(t.text, title);
-  if ("error" in parts) return parts;
-  const out = await zipFiles("", parts);
-  if (out.length > OFFICE_SENT_MAX_BYTES) return { error: `the ${as === "docx" ? "Word" : "PowerPoint"} file is ${mbOf(out.length)}; it may be ${mbOf(OFFICE_SENT_MAX_BYTES)} at most` };
+  let out: Uint8Array;
+  if (as === "pdf") {
+    const pdf = await markdownToPdf(t.text, title);
+    if ("error" in pdf) return pdf;
+    const bad = await pdfActiveContentRefusal(pdf.bytes);
+    if (bad) return { error: `the PDF PROMPIT wrote failed its own check (${bad})` };
+    out = pdf.bytes;
+  } else {
+    const parts = as === "docx" ? docxParts(t.text) : pptxParts(t.text, title);
+    if ("error" in parts) return parts;
+    out = await zipFiles("", parts);
+  }
+  if (out.length > OFFICE_SENT_MAX_BYTES) return { error: `the ${officeWord(as)} file is ${mbOf(out.length)}; it may be ${mbOf(OFFICE_SENT_MAX_BYTES)} at most` };
   return { kind: "office", rel, name: sentName(named, `file.${as}`), ext: as, bytes: out, sha256: sha256HexBytes(out), text: t.text, link: LINK_RE.test(t.text) };
 }
 
@@ -868,6 +879,9 @@ export function freezeFile(courierDir: string, f: { bytes: Uint8Array; sha256: s
   if (!IMAGE_SHA_RE.test(f.sha256) || sha256HexBytes(f.bytes) !== f.sha256) return { ok: false, error: "the file has no hash to be kept under" };
   // Speech-wav-strict: the very bytes kept for the courier are held to the plain layout again, whichever door read them.
   if (f.ext === "wav" && !plainWav(f.bytes, f.bytes.length)) return { ok: false, error: PLAIN_WAV_WORDS };
+  // The media plan's Wave 2: a courier from before PDFs would refuse the request at its send; said here, before anything
+  // is kept or approved.
+  if (f.ext === "pdf" && !courierKnowsPdf(courierDir)) return { ok: false, error: PDF_OLD_COURIER };
   const dir = joinPath(courierDir, OUTBOX_FILES_DIR);
   const dst = joinPath(dir, `${f.sha256}.${f.ext}`);
   try {
@@ -897,6 +911,18 @@ export function courierKnowsFiles(courierDir: string): boolean {
     return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes("export function officePartsOk(");
   } catch { return false; }
 }
+
+/** Whether the courier installed in `courierDir` sends a PDF (the media plan's Wave 2): its images.ts has PDF_MIME (and with
+ *  it its own copy of the PDF check, which it runs on the frozen bytes before it sends them). The file is the courier's
+ *  CODE, never its settings or its secrets. */
+export function courierKnowsPdf(courierDir: string): boolean {
+  try {
+    const p = joinPath(courierDir, "images.ts");
+    const st = Deno.statSync(p);
+    return st.isFile && st.size < 400_000 && Deno.readTextFileSync(p).includes('export const PDF_MIME = "application/pdf";');
+  } catch { return false; }
+}
+export const PDF_OLD_COURIER = "the courier's code is older than this PROMPIT's and cannot send a PDF: press update code under DEPLOY, Courier, then approve";
 
 /** The words for a courier too old to know a request's file. */
 export const FILE_OLD_COURIER = "the courier's code is older than this PROMPIT's and would send this request's words without its file or folder: the operator presses update code first (DEPLOY, Courier)";

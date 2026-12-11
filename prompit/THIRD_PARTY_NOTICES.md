@@ -78,6 +78,12 @@ Copyright 2024 Mozilla Foundation
 Both files keep Mozilla's licence header; `prompit_package.ts` refuses to ship a build in which
 either lost it.
 
+`prompit_pdfwriter.ts` also holds numbers taken from PDF.js's source at the same tag: the advance
+widths of Helvetica and Helvetica-Bold for each Windows-1252 code, from `src/core/metrics.js`
+(Adobe's Core 14 font metrics) by the glyph names in `src/core/encodings.js`, under the same
+Apache-2.0 licence. PROMPIT uses them to set lines of text in the PDFs it writes; no font is
+shipped.
+
 ## Deno
 
 > **How this section was assembled (23 November 2026).** It was assembled by Claude from the

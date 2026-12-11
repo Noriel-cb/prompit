@@ -10,7 +10,7 @@ import { isDir, joinPath, statSafe, isFile, exists, sha256HexSync, writeFileAtom
 import { CONNECTOR_NAME_RE, DISCORD_ID_RE, loopDirFor, CONNECTOR_IMAGE_MAX_BYTES, type ConnectorsState } from "./prompit_state.ts";
 import { requestImagePath, requestVideoPath, requestGifPath, VIDEO_CAP_BYTES, type OutImage, type OutVideo } from "./prompit_images.ts";
 import { requestFilePath, requestFolderPath, officeRef, officeOf, OFFICE_SOURCE_RE, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
-import { isOfficeKind, PPTX_MAX_SLIDES, type OfficeKind } from "./prompit_office.ts";
+import { isOfficeKind, officeWord, PPTX_MAX_SLIDES, type OfficeKind } from "./prompit_office.ts";
 import { PROP_GOAL_MAX } from "./prompit_propstate.ts";
 
 export const OUTBOX_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,118}\.json$/;
@@ -131,8 +131,8 @@ function outboxFile(v: unknown, img: { image?: string }, vid: { video?: string }
   if (fol && (img.image || vid.video || gif.gif || rel)) return { error: oneOfWords };
   // A Markdown file sent as a Word or a PowerPoint file: "as" only beside a `file` that ends in .md or .txt.
   if (named(kind)) {
-    if (!isOfficeKind(kind)) return { error: 'as must be "docx" (a Word file) or "pptx" (a PowerPoint file)' };
-    if (!rel || !OFFICE_SOURCE_RE.test(rel)) return { error: `as goes only beside a "file" that ends in .md or .txt: PROMPIT writes the ${kind === "docx" ? "Word" : "PowerPoint"} file from it` };
+    if (!isOfficeKind(kind)) return { error: 'as must be "docx" (a Word file), "pptx" (a PowerPoint file) or "pdf" (a PDF)' };
+    if (!rel || !OFFICE_SOURCE_RE.test(rel)) return { error: `as goes only beside a "file" that ends in .md or .txt: PROMPIT writes the ${officeWord(kind)} file from it` };
     return { file: rel, as: kind };
   }
   return rel ? { file: rel } : fol ? { folder: fol } : {};
@@ -150,7 +150,7 @@ export function docOf(item: OutboxItem): string | undefined {
 /** Files: how a reference from docOf is named to the Prop and in the audit. */
 export const docWords = (ref: string): string => {
   const office = officeOf(ref);
-  return office ? `its file ${office.rel} (as a ${office.as === "docx" ? "Word" : "PowerPoint"} file)` : ref.endsWith("/") ? `its folder ${ref.slice(0, -1)}` : `its file ${ref}`;
+  return office ? `its file ${office.rel} (as a ${officeWord(office.as)} file)` : ref.endsWith("/") ? `its folder ${ref.slice(0, -1)}` : `its file ${ref}`;
 };
 
 /** What a request that names two attachments is told: one of them goes, never two. */
@@ -829,7 +829,7 @@ export function outboxSummary(item: OutboxItem): string {
   // v12.53: which file goes with it, when one does. A path, never content. v12.85: an image's, or a video's.
   const pic = item.kind !== "notify" && item.image ? ` with the image ${item.image}` : item.kind !== "notify" && item.video ? ` with the video ${item.video}`
     : item.kind !== "notify" && item.gif ? ` with a GIF of ${item.gif}`
-    : item.kind !== "notify" && item.kind !== "slack" && item.file ? ` with the file ${item.file}${item.as ? ` as a ${item.as === "docx" ? "Word" : "PowerPoint"} file` : ""}` : item.kind !== "notify" && item.kind !== "slack" && item.folder ? ` with the folder ${item.folder}` : "";
+    : item.kind !== "notify" && item.kind !== "slack" && item.file ? ` with the file ${item.file}${item.as ? ` as a ${officeWord(item.as)} file` : ""}` : item.kind !== "notify" && item.kind !== "slack" && item.folder ? ` with the folder ${item.folder}` : "";
   if (item.kind === "email") return `email to ${item.to.length ? item.to.join(", ") : "the operator"} · ${item.subject}${pic}`;
   if (item.kind === "message") return `Discord message to ${item.to} (${item.text.length} chars)${pic}`;
   if (item.kind === "telegram") return `Telegram message (${item.text.length} chars)${pic}`;

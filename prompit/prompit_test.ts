@@ -68969,7 +68969,9 @@ Deno.test("office in: no new sentence anywhere: the protocol and every channel g
   // Re-measured (Prop: Send Word and PowerPoint files): its officeHowTo sentence changes the goals with every switch on.
   // Re-measured (8 December 2026, every file goes where its reply goes): the Videos sentence no longer says a video always
   // waits, and the Files sentence drops "A page waits for approval." (checked by a diff of the goal texts, nothing else).
-  assertEquals(await Promise.all(goals.map(hex)), ["14736d0df88859bd64af315fe2577551c0180a237722311dfb85fc12cbf5d803", "40ae2408acfd72599e4b50066509f9c04922999117f4ebcd8c86d12700594d6e", "7c7f6c5fd0a7443b8ccbbbb852116e6740a946b77831daf066b78c46fb746c5e"], "the goals, every switch on");
+  // Re-measured (the media plan's Wave 2): officeHowTo names a PDF too; with the old sentence put back, each goal hashes to
+  // what it did before (14736d0d..., 40ae2408..., 7c7f6c5f...).
+  assertEquals(await Promise.all(goals.map(hex)), ["5b43c28d5e8e0f56d355d8c7a8c8487502c65dfb95b2c56c6145bcd80fd67b5d", "fad3294c07b015336332b6f6e620864e851351f90650c9a822a7d44b7c57583e", "1fe9131c7d1e596c51bc3e9b1177c3a3f16a78a21f07b6e4e64ee6793d0bd098"], "the goals, every switch on");
   // Re-aimed (Prop: Send Word and PowerPoint files): its one sentence (officeHowTo) names them; nothing else does.
   for (const g of goals) assertEquals(g.split(SUP.officeHowTo()).length - 1, 1);
   for (const t of [...protos, ...goals.map((g) => g.replace(SUP.officeHowTo(), ""))]) assert(!/Word|PowerPoint|docx|pptx/.test(t), t);
@@ -69767,7 +69769,8 @@ Deno.test("files (office): \"as\" is docx or pptx, only beside a file that ends 
       assertEquals(OB7.docOf((got as { item: OB7.OutboxItem }).item), `${file}>${as}`);
     }
   }
-  for (const bad of ["doc", "DOCX", "pdf", "xlsx", 5, true, ["docx"]]) assertEquals(err({ kind: "telegram", text: "t", file: "a.md", as: bad }), 'as must be "docx" (a Word file) or "pptx" (a PowerPoint file)', String(bad));
+  // Re-aimed (the media plan's Wave 2): "pdf" is a kind now (held by the W2 tests), and the words name it.
+  for (const bad of ["doc", "DOCX", "PDF", "xlsx", 5, true, ["docx"]]) assertEquals(err({ kind: "telegram", text: "t", file: "a.md", as: bad }), 'as must be "docx" (a Word file), "pptx" (a PowerPoint file) or "pdf" (a PDF)', String(bad));
   const beside = 'as goes only beside a "file" that ends in .md or .txt: PROMPIT writes the Word file from it';
   for (const file of ["a.csv", "a.json", "a.html", "a.htm", "s.wav"]) assertEquals(err({ kind: "telegram", text: "t", file, as: "docx" }), beside, file);
   assertEquals(err({ kind: "telegram", text: "t", folder: "rep", as: "pptx" }), beside.replace("Word", "PowerPoint"));
@@ -69976,8 +69979,9 @@ Deno.test("files (office): the Prop is told what happens to its request (waits, 
   } finally { Deno.removeSync(root, { recursive: true }); }
   // The page's words (text only).
   const ui = pageSource();
-  assert(v1192Grab(ui, "fileRowWords").includes('if (f.kind === "office") return "with a " + (f.as === "pptx" ? "PowerPoint" : "Word") + " file ("'), "the row");
-  assert(ui.includes('f.kind === "office" ? "a " + (item.as === "pptx" ? "PowerPoint" : "Word") + " file PROMPIT writes from " + item.file'), "the approve window");
+  // Re-aimed (the media plan's Wave 2): and a PDF.
+  assert(v1192Grab(ui, "fileRowWords").includes('if (f.kind === "office") return "with a " + (f.as === "pptx" ? "PowerPoint" : f.as === "pdf" ? "PDF" : "Word") + " file ("'), "the row");
+  assert(ui.includes('f.kind === "office" ? "a " + (item.as === "pptx" ? "PowerPoint" : item.as === "pdf" ? "PDF" : "Word") + " file PROMPIT writes from " + item.file'), "the approve window");
 });
 
 Deno.test("files (office): end to end through the reader: a fenced or a missing source is refused; the window shows the source and the hash of the file written from it; a change refuses the approval; a held reply goes by the rule with its ticket; one copied in waits; an older courier gets none", async () => {
@@ -72519,6 +72523,119 @@ Deno.test("pdf (media plan W2): the PDFS note is short, sits right after PAGE RE
   assert(UPD_SIGN.INTEGRITY_SERVER_MODULES.includes("prompit_pdf.ts") && UPD_PKG.BUILD_ONLY.includes("prompit_pdf.ts"), "signed and built");
   const pdfSrc = Deno.readTextFileSync(new URL("./prompit_pdf.ts", import.meta.url));
   assert(!/from "\.\/prompit_(server|run|loop|api)\.ts"/.test(pdfSrc) && !/from "(npm:|jsr:|https?:)/.test(pdfSrc), "layering points down; nothing third-party imported");
+});
+
+import * as PDFW3 from "./prompit_pdfwriter.ts";
+
+/** The text a PDF PROMPIT wrote draws: its content streams inflated, as latin1. */
+async function pdfContent3(b: Uint8Array): Promise<string[]> {
+  const s = new TextDecoder("latin1").decode(b);
+  const out: string[] = [];
+  for (const m of s.matchAll(/<< \/Length (\d+) \/Filter \/FlateDecode >>\nstream\n/g)) {
+    const at = m.index! + m[0].length;
+    const packed = b.slice(at, at + Number(m[1]));
+    const r = new Blob([packed]).stream().pipeThrough(new DecompressionStream("deflate"));
+    out.push(new TextDecoder("latin1").decode(await new Response(r).arrayBuffer()));
+  }
+  return out;
+}
+
+Deno.test("pdf (media plan W2): PROMPIT writes a PDF from Markdown safe by construction: a catalog, pages, an info, the four standard fonts by name and packed text, nothing else; the same source gives the same bytes; every word stays inside its string", async () => {
+  const src = "# Title\n\nSome **bold**, *italic* and `code`, a [link](https://example.com/x).\n\n- one\n- two\n\n1. a\n1. b\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```\nx = (1)\n```\n\n> quoted\n\n---\n\n<!-- pagebreak -->\n\nEvil ) Tj /JavaScript (x) /URI (y) \\ end. Café 5 € → 漢字 😀\n";
+  const r = await PDFW3.markdownToPdf(src, "Report \u202e)");
+  assert(!("error" in r), JSON.stringify(r));
+  const again = await PDFW3.markdownToPdf(src, "Report \u202e)");
+  assert(!("error" in again) && again.bytes.length === r.bytes.length && again.bytes.every((x, i) => x === r.bytes[i]), "the same bytes");
+  assertEquals([r.pages, r.replaced], [2, 3], "the page break makes a second page; the two Chinese letters and the emoji are drawn as ?");
+  assertEquals(await PDFW3.pdfActiveContentRefusal(r.bytes), null, "it passes the check every placed PDF meets");
+  const text = new TextDecoder("latin1").decode(r.bytes);
+  assert(text.startsWith("%PDF-1.7\n%\xe2\xe3\xcf\xd3\n") && text.endsWith("\n%%EOF\n"), "a PDF's head and end");
+  // Every name outside the page contents: the fixed set.
+  const outside = text.replace(/stream\n[\s\S]*?\nendstream/g, "stream endstream");
+  const names = new Set([...outside.matchAll(/\/([A-Za-z0-9]+)/g)].map((m) => m[1]));
+  assert(names.size >= 25, "VALIDITY: the names were read: " + [...names].join(" "));
+  for (const n of names) assert(["BaseFont", "Catalog", "Contents", "Count", "F1", "F2", "F3", "F4", "Filter", "FlateDecode", "Font", "Courier", "Helvetica", "Info", "Kids", "Length", "MediaBox", "Page", "Pages", "Parent", "Producer", "Resources", "Root", "Size", "Subtype", "Title", "Type", "Type1", "Encoding", "WinAnsiEncoding"].includes(n), "only the fixed names: " + n);
+  assert(/\/BaseFont \/Helvetica-Bold /.test(text) && /\/BaseFont \/Helvetica-Oblique /.test(text) && !/FontFile|Annots|Action|\/S \/|XObject|EmbeddedFile|AcroForm|OpenAction/.test(outside), "no embedded font, annotation, action, picture or form");
+  assert(outside.includes("/Title <FEFF005200650070006F007200740020202E0029>"), "the title as UTF-16 hex: nothing in it is syntax");
+  const pages = await pdfContent3(r.bytes);
+  assertEquals(pages.length, 2);
+  const p2 = pages[1];
+  assert(p2.includes("(Evil \\) Tj /JavaScript \\(x\\) /URI \\(y\\) \\\\ end. Caf\\351 5 \\200 -> ?? ?) Tj"), p2);
+  assert(pages[0].includes("(link \\(https://example.com/x\\).) Tj") || pages[0].includes("https://example.com/x"), "a link is its words and its address, as text");
+  assert(pages[0].includes("(1.) Tj") && pages[0].includes("(2.) Tj") && pages[0].includes("(\\225) Tj"), "numbered from the first item; a bullet");
+  assert(pages[0].includes("/F2 20 Tf (Title) Tj") && pages[0].includes("/F2 11 Tf (bold) Tj") && pages[0].includes("/F3 11 Tf (italic) Tj") && pages[0].includes("/F4 11 Tf (code) Tj"), "the faces");
+  assert(pages[0].includes("(1 / 2) Tj") && p2.includes("(2 / 2) Tj"), "page numbers");
+  for (const p of pages) assert(!/[^\n\x20-\x7e]/.test(p), "every content stream is printable ASCII: other bytes are escapes");
+  // The widths: PDF.js 6.5.438's Core 14 metrics by WinAnsi code (spot values from Adobe's Helvetica.afm and Helvetica-Bold.afm).
+  const wsrc = Deno.readTextFileSync(new URL("./prompit_pdfwriter.ts", import.meta.url));
+  const tbl = (name: string) => /const NAME = "([\d,]+)"/.source.replace("NAME", name);
+  const hw = new RegExp(tbl("HELV_W")).exec(wsrc)![1].split(",").map(Number), hb = new RegExp(tbl("HELVB_W")).exec(wsrc)![1].split(",").map(Number);
+  assertEquals([hw.length, hb.length], [224, 224]);
+  assertEquals([hw[32 - 32], hw[65 - 32], hw[87 - 32], hw[105 - 32], hw[0x80 - 32], hb[65 - 32], hb[87 - 32], hb[105 - 32]], [278, 667, 944, 222, 556, 722, 944, 278]);
+  assert(Deno.readTextFileSync(new URL("./THIRD_PARTY_NOTICES.md", import.meta.url)).includes("`prompit_pdfwriter.ts` also holds numbers taken from PDF.js's source"), "credited");
+});
+
+Deno.test("pdf (media plan W2): a PDF from Markdown is refused with no words, past 200 pages; a long word is cut, a long table cell kept to a page, and lines stay within the margins", async () => {
+  assertEquals(await PDFW3.markdownToPdf(" \n\t\n\u0000", "x"), { error: "it holds no words to write" });
+  const many = await PDFW3.markdownToPdf(Array.from({ length: 201 }, (_, i) => `p${i}`).join("\n\n<!-- pagebreak -->\n\n"), "x");
+  assertEquals(many, { error: "it makes more than 200 pages, the most PROMPIT writes" });
+  const most = await PDFW3.markdownToPdf(Array.from({ length: 200 }, (_, i) => `p${i}`).join("\n\n<!-- pagebreak -->\n\n"), "x");
+  assert(!("error" in most) && most.pages === 200, "200 is the most");
+  assertEquals(PDFW3.PDF_WRITE_MAX_PAGES, 200);
+  const long = await PDFW3.markdownToPdf("x".repeat(5000) + "\n\n| a | " + "word ".repeat(9000) + "|\n", "x");
+  assert(!("error" in long), JSON.stringify(long));
+  const content = (await pdfContent3(long.bytes)).join("\n");
+  // Every text line starts inside the margins, and no string of 11 pt Helvetica x's is longer than a line holds (x is 500/1000 em).
+  for (const m of content.matchAll(/BT ([\d.]+) ([\d.]+) Td/g)) assert(Number(m[1]) >= 72 && Number(m[1]) < 540 && Number(m[2]) >= 30 && Number(m[2]) <= 720, m[0]);
+  for (const m of content.matchAll(/\/F1 11 Tf \((x+)\) Tj/g)) assert(m[1].length * 5.5 <= 468, `${m[1].length} x's`);
+  assert(content.includes("(\\205) Tj"), "a cell too long for a page ends in an ellipsis");
+});
+
+Deno.test("pdf (media plan W2): \"as\": \"pdf\" sends a Markdown file as the PDF PROMPIT writes; the courier sends only that, by its hash, named by \"as\", passing its own copy of the PDF check; a courier from before PDFs keeps none", async () => {
+  // The request.
+  assert(OFC.isOfficeKind("pdf") && OFC.OFFICE_KINDS.includes("pdf") && OFC.officeWord("pdf") === "PDF");
+  assertEquals([OF7.officeOf("n/r.md>pdf"), OF7.officeOf("n/r.pdf>pdf"), OF7.officeRef("n/r.md", "pdf")], [{ rel: "n/r.md", as: "pdf" }, null, "n/r.md>pdf"]);
+  assertEquals(OB7.docWords("n/r.md>pdf"), "its file n/r.md (as a PDF file)");
+  // The file: what markdownToPdf writes, under the Markdown file's name.
+  const src = "# Plan\n\nWords.";
+  const got = await OF7.prepareOffice("n/Plan.md", "pdf", te7.encode(src));
+  assert(!("error" in got), JSON.stringify(got));
+  const made = await PDFW3.markdownToPdf(src, "Plan");
+  assert(!("error" in made) && same1253(got.bytes, made.bytes) && got.kind === "office" && got.ext === "pdf" && got.name === "Plan.pdf" && got.sha256 === sha256HexBytes(made.bytes) && got.text === src && !got.link, "the writer's bytes, titled by the file's name");
+  assert((await OF7.prepareOffice("n/l.md", "pdf", te7.encode("see https://example.com")) as OF7.PreparedOut).link === true, "a web address in the source makes it wait, as a Word file's does");
+  assertEquals(await OF7.prepareOffice("n/r.csv", "pdf", te7.encode("a")), { error: "only a .md or a .txt file is sent as a PDF file" });
+  assertEquals(await OF7.prepareOffice("n/r.md", "pdf", te7.encode(" ")), { error: "it holds no words to write" });
+  // PROMPIT's and the courier's halves agree.
+  assertEquals([...CIMG7.DOC_EXTS], [...OF7.SENT_EXTS]);
+  assertEquals([CIMG7.DOC_MIME.pdf, CIMG7.PDF_MIME], ["application/pdf", "application/pdf"]);
+  assertEquals([CIMG7.docRefOf({ file: "n/r.md", as: "pdf" }), CIMG7.docRefOf({ file: "n/r.pdf" }), CIMG7.docRefOf({ file: "n/r.csv", as: "pdf" })], ["n/r.pdf", null, null]);
+  assertEquals(CIMG7.sentName(CIMG7.docRefOf({ file: "n/Plan.md", as: "pdf" }), "pdf"), "Plan.pdf", "the courier names it as PROMPIT did");
+  assertEquals(w0Block("courier/images.ts", "PDF SCAN"), w0Block("prompit_pdfwriter.ts", "PDF SCAN"), "the courier's copy of the PDF check");
+  // The courier's approval: the hash, then its own check of the bytes; named by "as" only.
+  const dir = Deno.makeTempDirSync({ prefix: "prompit_pdf_c_" }).replaceAll("\\", "/") + "/";
+  try {
+    Deno.mkdirSync(dir + "outbox-files");
+    const keep = (b: Uint8Array, ext: string) => { const sha = sha256HexBytes(b); Deno.writeFileSync(`${dir}outbox-files/${sha}.${ext}`, b); return sha; };
+    const o = { kind: "telegram", text: "x", file: "n/Plan.md", as: "pdf", file_sha256: keep(got.bytes, "pdf"), file_ext: "pdf", file_bytes: got.bytes.length };
+    const ok = await CIMG7.approvedFile(dir, o, true, "Telegram", CIMG7.FILE_CAP_BYTES.telegram, 0);
+    assert(ok && "file" in ok && ok.file.name === "Plan.pdf" && ok.file.ext === "pdf" && same1253(ok.file.bytes, got.bytes), JSON.stringify(ok));
+    const refused = async (over: Record<string, unknown>) => { const r = await CIMG7.approvedFile(dir, { ...o, ...over }, true, "Telegram", CIMG7.FILE_CAP_BYTES.telegram, 0); return r && "error" in r ? r.error : JSON.stringify(r); };
+    const notNamed = "the request's file is not named the way PROMPIT names one";
+    assertEquals(await refused({ as: undefined }), notNamed, "a PDF without \"as\"");
+    assertEquals(await refused({ as: "docx" }), notNamed, "another kind");
+    assertEquals(await refused({ file: "n/r.pdf", as: undefined }), notNamed, "a file that is itself a PDF (not yet)");
+    const scripted = te7.encode(new TextDecoder("latin1").decode(got.bytes).replace("<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Catalog /Pages 2 0 R /OpenAction 9 0 R >>"));
+    assertEquals(await refused({ file_sha256: keep(scripted, "pdf") }), "the file is not the kind its name says", "a PDF that would run something");
+    assertEquals(await refused({ file_sha256: keep(te7.encode("%PDF-1.7\nnot a pdf"), "pdf") }), "the file is not the kind its name says", "no end");
+    // PROMPIT keeps a PDF only for a courier that sends one.
+    const kept = { bytes: got.bytes, sha256: got.sha256, ext: "pdf" as const };
+    Deno.writeTextFileSync(dir + "images.ts", "export function officePartsOk(\n");
+    assertEquals(OF7.freezeFile(dir, kept), { ok: false, error: OF7.PDF_OLD_COURIER }, "an older courier");
+    assertEquals(OF7.writeFileTicket(dir, { project: "p", name: "a.json", request: te7.encode("{}"), f: kept }), { ok: false, error: OF7.PDF_OLD_COURIER }, "and no ticket either");
+    Deno.writeTextFileSync(dir + "images.ts", 'export function officePartsOk(\nexport const PDF_MIME = "application/pdf";\n');
+    assertEquals(OF7.freezeFile(dir, kept), { ok: true });
+    assert(OF7.courierKnowsPdf(dir) && Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)).includes('export const PDF_MIME = "application/pdf";'), "the courier's own code has the line PROMPIT asks for");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
 });
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
