@@ -739,6 +739,17 @@
           </span>
           <select id="eimg-tiling" onchange="imgSetupChanged().catch(oops)" title="Decodes the picture in tiles: less VRAM for large sizes"><option value="off">off</option><option value="on">on</option></select>
         </div>
+        <div class="g">
+          <span class="mb"><span class="lbl">SPEED</span>
+            <span class="hw"><button class="q" onclick="toggleHelp(event)">?</button><span class="pop">
+              <h4>SPEED</h4>
+              <p><b>Balanced</b> (default): enables CUDA SageAttention, Qwen-Image 2.1 Turbo sigmas and prefix cache when supported by sd-cli, and keeps models on the GPU via auto-fit when VRAM has room.</p>
+              <p><b>Fast</b>: also enables EasyCache step reuse on 6+ step runs for extra speed with minimal visual difference.</p>
+              <p><b>Off</b>: baseline flags only.</p>
+            </span></span>
+          </span>
+          <select id="eimg-fast" onchange="imgSetupChanged().catch(oops)" title="Speed optimizations probed from sd-cli"><option value="balanced">balanced</option><option value="fast">fast</option><option value="off">off</option></select>
+        </div>
       </div>
       <div class="mbrow eimg-gap">
         <span class="mb"><span class="lbl">TEXT MODEL</span>
@@ -992,6 +1003,17 @@
             </span></span>
           </span>
           <select id="evdo-tiling" onchange="vdoSetupChanged().catch(oops)" title="Decodes the frames in tiles: less VRAM"><option value="on">on</option><option value="off">off</option></select>
+        </div>
+        <div class="g">
+          <span class="mb"><span class="lbl">SPEED</span>
+            <span class="hw"><button class="q" onclick="toggleHelp(event)">?</button><span class="pop">
+              <h4>SPEED</h4>
+              <p><b>Balanced</b> (default): enables CUDA SageAttention, 512×512 VAE tiling, and conservative EasyCache step reuse on 16+ step runs when supported by sd-cli.</p>
+              <p><b>Fast</b>: uses stronger EasyCache step reuse on 10+ step runs for maximum speed.</p>
+              <p><b>Off</b>: baseline flags only.</p>
+            </span></span>
+          </span>
+          <select id="evdo-fast" onchange="vdoSetupChanged().catch(oops)" title="Speed optimizations probed from sd-cli"><option value="balanced">balanced</option><option value="fast">fast</option><option value="off">off</option></select>
         </div>
       </div>
       <div class="mbrow">

@@ -1901,22 +1901,22 @@ export async function sandboxRun(
   if (res.spawnError) return fail(`the sandbox could not start: ${res.spawnError}`);
   if (quotaHit) {
     return {
-      ok: false, code: res.code, stdout: res.stdout, stderr: "", timedOut: false,
+      ok: false, code: res.code !== 0 ? res.code : 1, stdout: res.stdout, stderr: "", timedOut: false,
       error: `the script wrote more than ${Math.round(SANDBOX_SCRATCH_MAX_BYTES / 1_000_000)} MB into ${SANDBOX_SCRATCH_DIR} and was stopped. That folder is scratch space, not storage: write what the check needs and no more.`,
     };
   }
   if (res.timedOut) {
-    return { ok: false, code: res.code, stdout: res.stdout, stderr: res.stderr, timedOut: true, error: `the script was still running after ${Math.round(timeoutMs / 1000)}s and was stopped` };
+    return { ok: false, code: res.code !== 0 ? res.code : 124, stdout: res.stdout, stderr: res.stderr, timedOut: true, error: `the script was still running after ${Math.round(timeoutMs / 1000)}s and was stopped` };
   }
   if (res.flooded) {
-    return { ok: false, code: res.code, stdout: res.stdout, stderr: res.stderr, timedOut: false, error: `the script printed more than ${SANDBOX_RUN_OUTPUT_CAP} bytes and was stopped` };
+    return { ok: false, code: res.code !== 0 ? res.code : 1, stdout: res.stdout, stderr: res.stderr, timedOut: false, error: `the script printed more than ${SANDBOX_RUN_OUTPUT_CAP} bytes and was stopped` };
   }
   // Off Windows the scope's limit ends the script by a kill that leaves no V8 frames
   // (v12.52), so the check below would never see it and the model would get a bare
   // exit 137. Typed arrays count here, as they do against Windows' job.
   if (res.memoryCapped) {
     return {
-      ok: false, code: res.code, stdout: res.stdout, stderr: "", timedOut: false,
+      ok: false, code: res.code !== 0 ? res.code : 1, stdout: res.stdout, stderr: "", timedOut: false,
       error: `the script used more than its ${Math.round(SANDBOX_JOB_MEMORY_BYTES / 1048576)} MB of memory and was stopped. If it holds a large structure in memory, work in smaller batches.`,
     };
   }

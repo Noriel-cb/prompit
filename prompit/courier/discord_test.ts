@@ -5,7 +5,7 @@ import {
   deliverDiscord, discordDelta, discordPost, discordStatus, discordTestPass, freshDiscordDay, isDiscordKind,
   DISCORD_TEST_TEXT, DISCORD_TESTS_PER_DAY, parseConnectorsFile, parseDiscordRequest,
   scrubAddresses, DISCORD_CLAIM_STALE_MS, DISCORD_MAX_RETRIES, SUPPRESS_EMBEDS, type ConnectorsFile, type DiscordPost,
-  DISCORD_WEBHOOK_RE, webhookProblem,
+  DISCORD_WEBHOOK_RE, webhookProblem, auditDiscordBot, forgetDiscordAudit, DISCORD_AUDIT_MS, DISCORD_AUDIT_RETRY_MS, scrubDiscordToken,
 } from "./discord.ts";
 import { deliverOutbox } from "./outbox.ts";
 import { courierCodeSha, courierHere, deliver, discordPass, loadConfig, placeWebhookPlaceholders, webhooksFrom, COURIER_CODE_FILES } from "./courier.ts";
@@ -2805,4 +2805,81 @@ Deno.test("discord v12.75 (addendum g5-C10): a rate limit on a receipt sets the 
     const later = await readChannel(dest, TOKEN1230, soon.rs, new Date(now.getTime() + 4000), dir, rec3.call, { on: false }, true);
     assertEquals([later.written.length, rec3.calls.filter((c) => c.method === "PUT").length, later.rs.receipt_retry_at], [1, 1, null], "past it: asked again, and the wait is cleared by the one that went");
   } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("discord security hardening: periodic bot guild audit exposes non-secret summary and raises a latched priority-8 Gotify alert when unexpected servers exist", async () => {
+  forgetDiscordAudit();
+  const root = tmp1230(); const inbox = `${root}/proj/inbox/discord`; const cpath = `${root}/connectors.json`;
+  try {
+    writeConn1230(cpath, inbox);
+    let guilds = [{ id: "777000000000000001", name: "My Private Server" }];
+    const api: DiscordBotCall = (method, path) => {
+      if (method === "GET" && path === "/users/@me") return Promise.resolve({ status: 200, body: { id: "555", username: "my_prop_bot" } });
+      if (method === "GET" && path === "/users/@me/guilds?limit=200") return Promise.resolve({ status: 200, body: guilds });
+      if (method === "GET" && /^\/channels\/\d+$/.test(path)) return Promise.resolve({ status: 200, body: { id: path.slice(10), type: 0, guild_id: "777000000000000001", last_message_id: null } });
+      if (method === "GET" && /\/messages/.test(path)) return Promise.resolve({ status: 200, body: [] });
+      return Promise.resolve({ status: 404, body: null });
+    };
+    // Clean: bot is only in the configured channel's server.
+    const a = await discordPass(cfg1230(), cpath, state1230(), now, recorder().post, undefined, () => true, api);
+    assertEquals(a.status.audit, { username: "my_prop_bot", guild_count: 1, extra_guilds: 0 });
+    assertEquals(a.messages.filter((m) => /unexpected server/i.test(m.title)).length, 0, "no alert when all guilds match configured channels");
+    // Unexpected server appears after cache expires -> priority-8 alert, latched on next pass.
+    guilds = [{ id: "777000000000000001", name: "My Private Server" }, { id: "888000000000000002", name: "Strangers Server" }];
+    const t2 = new Date(now.getTime() + DISCORD_AUDIT_MS + 1000);
+    const b = await discordPass(cfg1230(), cpath, a.state, t2, recorder().post, undefined, () => true, api);
+    assertEquals((b.status.audit as Record<string, unknown>).extra_guilds, 1);
+    assertEquals(b.messages.filter((m) => /unexpected server/i.test(m.title)).map((m) => m.priority), [8], "priority-8 alert on unexpected server");
+    assert(!JSON.stringify([b.status, b.messages]).includes("Strangers Server"), "foreign guild names are never stored in status or alerts");
+    const c = await discordPass(cfg1230(), cpath, b.state, new Date(t2.getTime() + DISCORD_AUDIT_MS + 1000), recorder().post, undefined, () => true, api);
+    assertEquals(c.messages.filter((m) => /unexpected server/i.test(m.title)).length, 0, "latched while unexpected server persists");
+    // Removed -> latch clears so a future unexpected server alerts again.
+    guilds = [{ id: "777000000000000001", name: "My Private Server" }];
+    const d = await discordPass(cfg1230(), cpath, c.state, new Date(t2.getTime() + 2 * DISCORD_AUDIT_MS + 2000), recorder().post, undefined, () => true, api);
+    assertEquals([(d.status.audit as Record<string, unknown>).extra_guilds, d.state.discord_guild_alert], [0, false]);
+    // Direct unit check on auditDiscordBot and scrubDiscordToken.
+    forgetDiscordAudit();
+    const direct = await auditDiscordBot(
+      { discord: { enabled: true, mine_daily_cap: 5, destinations: [{ name: "home", mine: true, kind: "bot", channel: CH1230 }] }, routes: [] },
+      TOKEN1230, {}, now, api,
+    );
+    assertEquals(direct?.extra_guilds, 0);
+    const scrubbed = scrubDiscordToken(`err https://discord.com/api/v10 token ${TOKEN1230} and another ${"A".repeat(24)}.GhJk3L.${"B".repeat(38)}`, TOKEN1230);
+    assert(!scrubbed.includes(TOKEN1230) && !scrubbed.includes("A".repeat(24)) && !scrubbed.includes("://"), scrubbed);
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test("discord security hardening (review): a self-audit that got no answer is not asked again on the next pass, only after DISCORD_AUDIT_RETRY_MS; one that answers is kept as before", async () => {
+  forgetDiscordAudit();
+  let calls = 0, up = false;
+  const api: DiscordBotCall = (_method, path) => {
+    calls++;
+    if (!up) return Promise.resolve({ status: 429, body: null, retryAfterMs: 5_000 });
+    if (path === "/users/@me") return Promise.resolve({ status: 200, body: { id: "555", username: "my_prop_bot" } });
+    if (path === "/users/@me/guilds?limit=200") return Promise.resolve({ status: 200, body: [{ id: "777000000000000001" }] });
+    return Promise.resolve({ status: 200, body: { guild_id: "777000000000000001" } });
+  };
+  const audit = (at: Date) => auditDiscordBot(
+    { discord: { enabled: true, mine_daily_cap: 5, destinations: [{ name: "home", mine: true, kind: "bot", channel: CH1230 }] }, routes: [] },
+    TOKEN1230, {}, at, api,
+  );
+  try {
+    assertEquals(await audit(now), null);
+    assertEquals(calls, 2, "VALIDITY: the audit asked, and Discord gave it nothing");
+    assertEquals(await audit(new Date(now.getTime() + 15_000)), null);
+    assertEquals(await audit(new Date(now.getTime() + DISCORD_AUDIT_RETRY_MS - 1)), null);
+    assertEquals(calls, 2, "not asked again inside the wait");
+    up = true;
+    const got = await audit(new Date(now.getTime() + DISCORD_AUDIT_RETRY_MS));
+    assertEquals([got?.username, got?.guild_count, got?.extra_guilds], ["my_prop_bot", 1, 0], "asked again once the wait is over");
+    const after = calls;
+    await audit(new Date(now.getTime() + DISCORD_AUDIT_RETRY_MS + 15_000));
+    assertEquals(calls, after, "an audit that answered is kept for DISCORD_AUDIT_MS, as before");
+    // A clock that moved back since the failure does not hold the audit off for ever.
+    forgetDiscordAudit();
+    up = false; calls = 0;
+    await audit(now);
+    await audit(new Date(now.getTime() - 3_600_000));
+    assertEquals(calls, 4, "asked again when the failure lies in the future");
+  } finally { forgetDiscordAudit(); }
 });

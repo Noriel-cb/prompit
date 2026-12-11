@@ -55,7 +55,7 @@ function prompitConfirm(title, body, okLabel, danger, alertOnly, withInput) {
     } else bodyEl.textContent = body;
     yes.textContent = okLabel || "OK";
     yes.className = "btn " + (danger === false ? "primary" : "danger");
-    // "cancel" (the desktop app's own update; VOLKS, 8 December 2026): the red question's two buttons with their colours
+    // "cancel" (the desktop app's own update; the operator, 8 December 2026): the red question's two buttons with their colours
     // swapped. The yes is plain and starts focused (the green ring); CANCEL takes the stop colour.
     if (danger === "cancel") yes.className = "btn";
     no.className = danger === "cancel" ? "btn danger" : "btn";
@@ -1118,7 +1118,7 @@ async function updAsk(st) {
 }
 
 /** The desktop app's own update: one question, in the window Close PROMPIT now asks in, its two buttons' colours swapped
- *  (VOLKS, 8 December 2026): UPDATE NOW plain with the green focus ring, CANCEL red. Refused while a run or a task is going (the server says which). On yes PROMPIT closes, the installer runs, and PROMPIT opens again. */
+ *  (the operator, 8 December 2026): UPDATE NOW plain with the green focus ring, CANCEL red. Refused while a run or a task is going (the server says which). On yes PROMPIT closes, the installer runs, and PROMPIT opens again. */
 async function updInstallAsk(version) {
   const r = await post("/api/update/repo/install", { version });
   if (!r.ok) { await updRefresh(); await prompitAlert(r.data.error || "PROMPIT was not updated", "NOT CLOSED"); return; }

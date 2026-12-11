@@ -1677,6 +1677,8 @@ export interface ImageOpts {
   /** Step 1 of the IMG families plan (3 November 2026): the model takes reference pictures with no vision projector
    *  (FLUX.2, FLUX.3: -r alone). Never true beside a VISION file, which wins. */
   visionBuiltIn: boolean;
+  /** Speed optimization preset: "off" (baseline), "balanced" (default: SageAttention, model-specific turbo sigmas/prefix cache, auto-fit VRAM), "fast" (+ EasyCache). */
+  fast?: "off" | "balanced" | "fast";
 }
 
 /** v12.85: the built-in video profile, "Videos": what sd-cli makes videos with (prompit_videogen.ts). A Prop on it makes
@@ -1731,6 +1733,8 @@ export interface VideoOpts {
   perTask: number;
   /** sd-cli's wall clock per video, in minutes. */
   minutes: number;
+  /** Speed optimization preset: "off" (baseline), "balanced" (default: SageAttention + tuned VAE tiling + conservative caching), "fast" (+ aggressive caching / late-step CFG schedule). */
+  fast?: "off" | "balanced" | "fast";
 }
 
 /** AUD: the audio model's settings (sanitizeAudioDraft in prompit_audio.ts is the one sanitiser). */
@@ -1964,10 +1968,17 @@ export interface TelegramState {
   /** Files: a reply may carry one file, which goes the way the reply goes (see `files` under ConnectorsState). */
   files?: true;
   daily_cap: number;
-  /** v12.50 hardening (B4): six digits made at each save, told to the courier. Someone not on the list who sends exactly
-   *  this to the bot is marked in the pairing list, and only they are offered **add**. Not a secret: it lets no one in. */
+  /** v12.50 hardening (B4): six digits made when pairing is open, told to the courier. Someone not on the list who sends
+   *  exactly this to the bot while pairing is open is marked in the pairing list, and only they are offered **add**. Not a
+   *  secret: it lets no one in. Omitted when pairing is closed (once someone is listed, unless reopened). */
   pair_code?: string;
+  /** When the current pairing window closes (ISO timestamp). Past this time the courier ignores pairing codes and clears
+   *  unlisted senders from `seen`. Absent when pairing is closed. */
+  pair_until?: string;
 }
+
+/** How long a Telegram pairing window stays open before closing automatically (10 minutes). */
+export const TELEGRAM_PAIR_WINDOW_MS = 10 * 60_000;
 
 /** A Telegram user's ID (v12.50): digits, never a name. */
 export const TELEGRAM_ID_RE = /^\d{1,15}$/;
@@ -2040,7 +2051,7 @@ export const EMAIL_DAILY_IN_MAX = 1000;
  *
  *  A reply's image goes out by the SAME rule its text goes by: without approval only where that connector's messages
  *  already go without approval (the same recipients, the same daily cap, never with a link), and it waits in OUTBOX
- *  everywhere else. From v12.54 that took a second switch, `images_auto`; on 8 December 2026 VOLKS asked for every
+ *  everywhere else. From v12.54 that took a second switch, `images_auto`; on 8 December 2026 the operator asked for every
  *  outbound file to go where its reply goes once approval is unticked, so the second switch is gone and a saved one is
  *  dropped when the settings are read. Nobody sees such a picture before it goes; what went is in the audit by its hash,
  *  and the courier asks for a ticket only PROMPIT can write (prompit_images.ts, writeRuleTicket). */
@@ -2051,7 +2062,7 @@ export const CONNECTOR_IMAGES_PER_MESSAGE = 4;
  *  it a message arrives with its images named and dropped, and says so. (An inbox is not in a project's rollback store:
  *  the walk leaves inbox/<app>/ out, so images there cost it nothing.) */
 export const CONNECTOR_IMAGES_PER_DAY = 40;
-/** Files in (VOLKS, 7 December 2026): with a connector's Files switch on, a text file that comes with a message is taken as
+/** Files in (the operator, 7 December 2026): with a connector's Files switch on, a text file that comes with a message is taken as
  *  a picture is, from the same people, with limits of its own counted apart from pictures (courier/images.ts
  *  FILE_IN_MAX_BYTES, FILES_IN_PER_MESSAGE, FILES_IN_PER_DAY, FILE_IN_EXTS; pinned by a test). */
 export const CONNECTOR_FILE_IN_MAX_BYTES = 4 * 1024 * 1024;
@@ -2071,11 +2082,11 @@ export const CONNECTOR_OFFICE_IN_MAX_BYTES = 20 * 1024 * 1024;
  *  v12.85, `videos` (the operator: videos out through the connectors, safety, sandboxing and monitoring first). One switch
  *  per connector, Discord, Telegram and Email, absent = off, kept only as the boolean true, as `images` is. On, a Prop's
  *  reply may carry ONE WebM video in its project. Until 8 December 2026 that reply always waited for the operator in
- *  OUTBOX; since then (VOLKS: every outbound file goes where its reply goes) it goes the way the reply goes, frozen and
+ *  OUTBOX; since then (the operator: every outbound file goes where its reply goes) it goes the way the reply goes, frozen and
  *  ticketed as an image is (prompit_images.ts, writeVideoTicket). Out only: no video is ever taken in. The sizes, the count and the
  *  checks are prompit_images.ts's (VIDEO_CAP_BYTES, VIDEOS_PER_DAY, readOutVideo), the courier's the same.
  *
- *  Files, `files` (VOLKS, 7 December 2026: files and folders out, safely). One switch per connector, Discord, Telegram and
+ *  Files, `files` (the operator, 7 December 2026: files and folders out, safely). One switch per connector, Discord, Telegram and
  *  Email, absent = off, kept only as the boolean true. On, a Prop's reply may carry ONE text file or page from its project
  *  (prompit_outfiles.ts), and it goes the way the reply goes: no second switch. */
 export interface ConnectorsState {
@@ -2244,6 +2255,7 @@ export function sanitizeTelegram(raw: unknown): TelegramState | null {
   // B3: only people on the list; a settings file from before the hardening has none, so nobody may command until ticked.
   const may_command = [...new Set((Array.isArray(t.may_command) ? t.may_command : []).map((x) => String(x ?? "").trim()).filter((x) => allow_ids.includes(x)))];
   const pair_code = typeof t.pair_code === "string" && /^\d{6}$/.test(t.pair_code) ? t.pair_code : "";
+  const pair_until = pair_code && typeof t.pair_until === "string" && t.pair_until.length <= 40 && Number.isFinite(Date.parse(t.pair_until)) ? t.pair_until : "";
   const members: HallMember[] = [];
   const seenP = new Set<string>(), seenA = new Set<string>();
   for (const x of Array.isArray(t.members) ? t.members : []) {
@@ -2268,7 +2280,7 @@ export function sanitizeTelegram(raw: unknown): TelegramState | null {
     ...(t.progress === true ? { progress: true as const } : {}),
     ...(t.videos === true ? { videos: true as const } : {}),
     ...(t.files === true ? { files: true as const } : {}),
-    ...(pair_code ? { pair_code } : {}),
+    ...(pair_code ? { pair_code, ...(pair_until ? { pair_until } : {}) } : {}),
   };
 }
 

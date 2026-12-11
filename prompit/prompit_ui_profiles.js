@@ -777,6 +777,7 @@ function imgPaintSettings(d) {
   $("eimg-offload").value = s.offload === false ? "off" : "on";
   $("eimg-mmap").value = s.mmap === false ? "off" : "on";
   $("eimg-tiling").value = s.vaeTiling ? "on" : "off";
+  if ($("eimg-fast")) $("eimg-fast").value = s.fast === "off" || s.fast === "fast" ? s.fast : "balanced";
   $("eimg-keep").value = s.keepChat ? "on" : "off";
   if (document.activeElement !== $("eimg-sd")) $("eimg-sd").value = d.sd_set || "";
   $("eimg-sd").placeholder = d.sd ? "found: " + d.sd : "sd-cli's full path, or empty to look for it";
@@ -872,6 +873,7 @@ async function imgSetupChanged() {
     size: $("eimg-size").value, steps: Number($("eimg-steps").value), cfg: Number($("eimg-cfg").value), flowShift: Number($("eimg-shift").value),
     perTask: Number($("eimg-per").value), minutes: Number($("eimg-min").value),
     offload: $("eimg-offload").value === "on", mmap: $("eimg-mmap").value === "on", vaeTiling: $("eimg-tiling").value === "on",
+    ...($("eimg-fast") ? { fast: $("eimg-fast").value } : {}),
     keepChat: $("eimg-keep").value === "on",
   };
   await imgSave({ setup }, "the image model's settings");
@@ -965,6 +967,7 @@ function vdoPaintSettings(d) {
   $("evdo-offload").value = s.offload === false ? "off" : "on";
   $("evdo-mmap").value = s.mmap === false ? "off" : "on";
   $("evdo-tiling").value = s.vaeTiling === false ? "off" : "on";
+  if ($("evdo-fast")) $("evdo-fast").value = s.fast === "off" || s.fast === "fast" ? s.fast : "balanced";
   const sd = $("evdo-sd");
   sd.textContent = d.sd ? d.sd : "not found: set its path under IMG";
   sd.title = d.sd ? d.sd : (d.sd_note || "");
@@ -1024,6 +1027,7 @@ function vdoFields() {
     size: $("evdo-size").value, fps: Number($("evdo-fps").value), seconds: Number($("evdo-sec").value), steps: Number($("evdo-steps").value), cfg: Number($("evdo-cfg").value),
     perTask: Number($("evdo-per").value), minutes: Number($("evdo-min").value),
     offload: $("evdo-offload").value === "on", mmap: $("evdo-mmap").value === "on", vaeTiling: $("evdo-tiling").value === "on",
+    ...($("evdo-fast") ? { fast: $("evdo-fast").value } : {}),
   };
 }
 /** Any field but the family changed: all of it is sent, as the fields show it. */

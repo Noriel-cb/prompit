@@ -40,6 +40,7 @@ import { broadcast } from "./prompit_wire.ts";
 import {
   imageModelName, imageModelPath, sdBinary, sdSearchNote, runSd, sdProgressOf, sdOutOfMemory, imageSeed, imageFailureKey,
   takeCardTurn, holdCard, cardChanged, giveBackEngine, letGoOfCard, type ImageJob, isJobPicture, pictureRefsRefusal,
+  sdHelpCaps, type SdHelpCaps,
 } from "./prompit_imagegen.ts";
 
 export type { VideoOpts, VideoFamily };
@@ -143,6 +144,7 @@ export function sanitizeVideoDraft(raw: unknown): VideoOpts {
     // v12.85: off unless the operator says the model takes a start frame (or a start and an end one).
     frames: o.frames === "start" || o.frames === "both" ? o.frames : "off",
     clipVision: family === "wan" ? imageModelName(o.clipVision) : "",
+    ...(o.fast === "off" || o.fast === "fast" ? { fast: o.fast } : {}),
   };
 }
 
@@ -321,7 +323,7 @@ export const VIDEO_SCRATCH_DIR = joinPath(SCRIPT_DIR, ".prompit_videos");
 
 /** sd-cli's arguments for a video, PURE: the flags each family's documentation gives, every value PROMPIT's (resolved
  *  paths, clamped numbers, the prompt in a file). Pinned by a test. */
-export function videoArgs(o: VideoOpts, f: { files: ReturnType<typeof videoFiles>; promptFile: string; out: string; w: number; h: number; frames: number; seed: number; start?: string; end?: string; clipVision?: string }): string[] {
+export function videoArgs(o: VideoOpts, f: { files: ReturnType<typeof videoFiles>; promptFile: string; out: string; w: number; h: number; frames: number; seed: number; start?: string; end?: string; clipVision?: string; caps?: Partial<SdHelpCaps> }): string[] {
   const p = f.files;
   // v12.85: the start and end frames (the worker's copies in the job's folder) as each family's documentation gives them:
   // --init-img, and --end-img for both; Wan 2.1's image-to-video models take their CLIP vision file with them.
@@ -330,6 +332,17 @@ export function videoArgs(o: VideoOpts, f: { files: ReturnType<typeof videoFiles
     ...(f.end ? ["--end-img", f.end] : []),
     ...(o.family === "wan" && f.clipVision ? ["--clip_vision", f.clipVision] : []),
   ] : [];
+  const fast = o.fast ?? "balanced";
+  const caps = f.caps;
+  const opt: string[] = [];
+  if (fast !== "off" && caps) {
+    if (caps.sageAttn) opt.push("--sage-attn");
+    if (o.vaeTiling && caps.vaeTileSize) opt.push("--vae-tile-size", "512x512");
+    if (caps.cacheMode) {
+      if (fast === "balanced" && o.steps >= 16) opt.push("--cache-mode", "easycache", "--cache-option", "threshold=0.12,start=0.20,end=0.90");
+      else if (fast === "fast" && o.steps >= 10) opt.push("--cache-mode", "easycache", "--cache-option", "threshold=0.20,start=0.15,end=0.90");
+    }
+  }
   const family: string[] =
     o.family === "ltx" ? [
       "--llm", p.encoder!, "--audio-vae", p.audioVae!,
@@ -363,6 +376,7 @@ export function videoArgs(o: VideoOpts, f: { files: ReturnType<typeof videoFiles
     "--disable-image-metadata",
     "--lora-model-dir", "",
     "-o", f.out,
+    ...opt,
     ...(o.offload ? ["--offload-to-cpu"] : []),
     ...(o.mmap ? ["--mmap"] : []),
     ...(o.vaeTiling ? ["--vae-tiling"] : []),
@@ -410,6 +424,12 @@ export function videoArgsRefusal(args: string[], jobDir?: string | null): string
   if (o < 0 || !/\.webm$/i.test(args[o + 1] ?? "")) return "a video is written only as .webm";
   const at = args.indexOf("--lora-model-dir");
   if (at < 0 || args[at + 1] !== "") return "--lora-model-dir must be empty, or a prompt could make sd-cli open a file";
+  const cm = args.indexOf("--cache-mode");
+  if (cm >= 0 && !/^(easycache|ucache|dbcache|taylorseer|cache-dit|spectrum)$/.test(args[cm + 1] ?? "")) return "--cache-mode must be a known cache mode";
+  const co = args.indexOf("--cache-option");
+  if (co >= 0 && !/^[A-Za-z0-9_.,=+-]+$/.test(args[co + 1] ?? "")) return "--cache-option carries only safe key=value pairs";
+  const vt = args.indexOf("--vae-tile-size");
+  if (vt >= 0 && !/^\d{2,4}x\d{2,4}$/i.test(args[vt + 1] ?? "")) return "--vae-tile-size must be WxH";
   return null;
 }
 
@@ -858,6 +878,7 @@ export async function makeVideo(project: string | null, root: string, profile: {
       const args = videoArgs(o, {
         files, promptFile, out, w: size.w, h: size.h, frames: len.frames, seed,
         ...(start ? { start: joinPath(dir, "start.png") } : {}), ...(end ? { end: joinPath(dir, "end.png") } : {}), ...(clipAbs ? { clipVision: clipAbs } : {}),
+        caps: sdHelpCaps(help.text),
       });
       const argsWhy = videoArgsRefusal(args, dir);
       if (argsWhy) return fail(argsWhy);

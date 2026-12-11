@@ -164,8 +164,9 @@ The text engine is asked nothing else: no `/health`, `/slots`, `/tokenize` or `/
   figures.
 - A chunk carrying `error.message` ends the request with that message.
 
-**Tools** are offered only when the template mentions `tools` and `--help` lists `--jinja`, and never to Pro-Strata
-(`engineHoldsToolCalls` in `prompit_request.ts`, which parses tool calls without grammar constraints).
+**Tools** are offered when the template mentions `tools` and `--help` lists `--jinja` (on contexts of at least
+`LOOP_TOOLS_MIN_CTX` tokens), including Pro-Strata (`engineHoldsToolCalls` in `prompit_request.ts`; Pro-Strata latches
+Text Mode on parser drift and sends `timings_per_token` heartbeats while decoding). Fences are always accepted.
 
 **Thinking** is detected when the template mentions `<think>`, `thinking`, `reasoning_content` or `reasoning`.
 

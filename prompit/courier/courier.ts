@@ -43,14 +43,14 @@
 
 import { deliverOutbox, LEGACY_AUTO_DAILY_MAX } from "./outbox.ts";
 import { DISCORD_IMAGE_HOST, type ImageFetch } from "./images.ts";
-import { telegramPass, telegramSettingsFrom, telegramTokenFromText, withTelegramTokenPlaceholder, telegramWait, telegramTokenProblem, forgetTelegramBot, TELEGRAM_TOKEN_PLACEHOLDER, type TelegramState } from "./telegram.ts";
+import { telegramPass, telegramSettingsFrom, telegramTokenFromText, withTelegramTokenPlaceholder, telegramWait, telegramTokenProblem, forgetTelegramBot, forgetTelegramAudit, TELEGRAM_TOKEN_PLACEHOLDER, type TelegramState } from "./telegram.ts";
 import { slackPass, slackSettingsFrom, slackTokenFromText, withSlackTokenPlaceholder, forgetSlackWorkspace, SLACK_TOKEN_PLACEHOLDER, type SlackState } from "./slack.ts";
 import { emailPass, emailSettingsRead, emailPasswordFromText, withEmailPasswordPlaceholder, realEmailIO, forgetEmailAccount, EMAIL_PASSWORD_PLACEHOLDER, type EmailMemo, type EmailState } from "./email.ts";
 import { withSecret } from "./setup.ts";
 import { deliverDiscord, discordDelta, discordStatus, discordTestPass, freshDiscordDay, parseConnectorsFile, scrubAddresses, DISCORD_NAME_RE, DISCORD_TEST_FILE, type ConnectorsFile, type DiscordDay, type DiscordPost, type DiscordTest, discordPost,
   BOT_TOKEN_PLACEHOLDER, botTokenFrom, discordBotCall, deliverSupportReplies, freshReadState, readChannel, SUPPORT_IN_DIR, SUPPORT_OUT_DIR, type DiscordBotCall, type DiscordReadState, type DiscordUpload,
   deliverHallAnswers, deliverDiscordReminders, HALL_IN_DIR, HALL_OUT_DIR, deliverDiscordStatus, botReady, rateLimitHolds, type StatusBook,
-  deliverIssueReceipts, ISSUES_IN_DIR, ISSUES_OUT_DIR } from "./discord.ts";
+  deliverIssueReceipts, ISSUES_IN_DIR, ISSUES_OUT_DIR, auditDiscordBot, forgetDiscordAudit, type DiscordBotAudit } from "./discord.ts";
 
 export interface CourierConfig {
   /** Absolute path of PROMPIT's alerts.jsonl. */
@@ -146,6 +146,8 @@ export interface CourierState {
   discord_read?: Record<string, DiscordReadState>;
   /** v12.70: the status lines this courier posted in Discord, and today's counts (discord.ts, statusPass). */
   discord_status?: StatusBook;
+  /** Latched once when the Discord bot self-audit finds the bot in an unexpected server; cleared when gone or on reset. */
+  discord_guild_alert?: boolean;
 }
 /** Consecutive read failures before alerts_blocked latches and pages. */
 export const ALERTS_BLOCKED_AFTER = 2;
@@ -365,6 +367,8 @@ const GUARD_WORDS: Record<string, string> = {
   "image": "The model asked to make a picture from a file it is not allowed to read.",
   "video": "The model asked to make a video from a file it is not allowed to read.",
   "record": "The model asked to record a page with a sound file it is not allowed to read.",
+  "video-info": "The model asked to inspect a video file it is not allowed to read.",
+  "edit-video": "The model asked to edit a video with a file it is not allowed to read.",
 };
 
 /** One entry per kind PROMPIT raises: the title, what it means, what to do,
@@ -1213,9 +1217,22 @@ export async function discordPass(
     day = t.day;
     if (t.test) test = t.test;
   }
+  // Periodic Discord bot security self-audit (unexpected servers / Public Bot check), after reads and tests.
+  let botAudit: DiscordBotAudit | null = null;
+  if (conn && !("error" in conn) && net) {
+    botAudit = await auditDiscordBot(conn, token, reads, now, botCall);
+    if (botAudit && typeof botAudit.extra_guilds === "number") {
+      if (botAudit.extra_guilds > 0 && !st.discord_guild_alert) {
+        next.discord_guild_alert = true;
+        out.push({ title: "Discord bot is in an unexpected server", message: `Your Discord bot is in ${botAudit.extra_guilds} server(s) that none of your configured channels belong to. Switch OFF Public Bot in the Discord Developer Portal, remove the bot from unknown servers, and reset its token if unexpected.`, priority: 8 });
+      } else if (botAudit.extra_guilds === 0) {
+        next.discord_guild_alert = false;
+      }
+    }
+  }
   next.discord = day;
   next.discord_test = test;
-  const status = discordStatus(conn, webhooks, day, { net, unreadable, imagesNet }, test, { token, reads, ...(next.discord_status ? { status: next.discord_status } : {}) });
+  const status = discordStatus(conn, webhooks, day, { net, unreadable, imagesNet }, test, { token, reads, ...(next.discord_status ? { status: next.discord_status } : {}), ...(botAudit ? { audit: botAudit } : {}) });
   return { messages: out, state: next, status };
 }
 
@@ -1348,7 +1365,7 @@ export function forgetConnector(st: CourierState, c: ResetConnector): CourierSta
   if (c === "telegram") return st.telegram ? { ...st, telegram: forgetTelegramBot(st.telegram) } : st;
   if (c === "slack") return st.slack ? { ...st, slack: forgetSlackWorkspace(st.slack) } : st;
   if (c === "email") return st.email ? { ...st, email: forgetEmailAccount(st.email) } : st;
-  const { discord_read: _read, discord_test: _test, discord_net_wait: _wait, ...rest } = st;
+  const { discord_read: _read, discord_test: _test, discord_net_wait: _wait, discord_guild_alert: _ga, ...rest } = st;
   return { ...rest, ...(st.discord ? { discord: { ...st.discord, last_ok: null, last_error: null, retry_at: null, retries: {} } } : {}) };
 }
 
@@ -1489,7 +1506,8 @@ export async function main(): Promise<void> {
     // does it all again, which changes nothing the second time.
     for (const c of resetRequests(here)) {
       state = forgetConnector(state, c);
-      if (c === "telegram") tgToken = "";
+      if (c === "telegram") { tgToken = ""; forgetTelegramAudit(); }
+      if (c === "discord") forgetDiscordAudit();
       if (c === "slack") slToken = "";
       if (c === "email") { emPassword = ""; delete emMemo.refused; lastEmStatus = null; }
       let problem: string | null = cfgText === null ? "courier.json could not be read, so its secret was left as it is" : null;

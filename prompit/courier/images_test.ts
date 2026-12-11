@@ -426,7 +426,7 @@ Deno.test("telegram v12.53: with images on, a photo from someone on the list is 
     assertEquals(t1.calls.filter((c) => c.method === "getFile").map((c) => c.body.file_id), ["big_2", "big_2"], "the largest size, once each; the stranger's photo was never asked for");
     assertEquals(urls, [`https://api.telegram.org/file/bot${TG}/photos/file_7.jpg`, `https://api.telegram.org/file/bot${TG}/photos/file_7.jpg`], "from Telegram's own host, by the path Telegram answered");
     assertEquals([r1.state.images, r1.state.offset, r1.status.images], [2, 44, true]);
-    assert(r1.state.seen.some((s) => s.id === STRANGER), "the stranger is listed for pairing, as before");
+    assertEquals([r1.state.seen.length, r1.state.strangers_today], [0, 1], "pairing closed: the stranger is dropped without being recorded in seen");
     assert(!JSON.stringify([r1.status, r1.state, readJson(`${dir}${TELEGRAM_IN_DIR}/41.json`)]).includes(TG.split(":")[1]), "the token is in no file and no status");
     // OFF: exactly as before.
     const dir2 = tmp();

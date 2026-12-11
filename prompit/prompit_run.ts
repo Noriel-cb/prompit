@@ -22,8 +22,9 @@ import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, p
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
-import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest } from "./prompit_actions.ts";
-import { encoderSelfTest, encoderStartLine, recordForRun, recordNote } from "./prompit_pagevideo.ts";
+import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withVideoEditTools, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type VideoInfoRequest, type VideoEditRequest } from "./prompit_actions.ts";
+import { encoderStartLine, recordForRun, recordNote, pageRecordingOffered, recordMayBeOffered, type RecordDeps } from "./prompit_pagevideo.ts";
+import { inspectVideoForRun, editVideoForRun, videoEditNote } from "./prompit_videoedit.ts";
 // Next version ("Pep: Patch, move, copy and delete"): on a line of its own, so an import added beside the one above does not meet it.
 import { applyHunkPatch, keepLineEndings, actDiff, type ActDiff, type PlanAtKind, type ActReason, ACT_REASONS } from "./prompit_actions.ts";
 import { unsandboxableReason, hardLinkWriteRefusal, credentialChangeRefusal } from "./prompit_paths.ts";
@@ -49,7 +50,11 @@ import { fromBase64 } from "./prompit_terminals.ts";
 import { THINK_BUF_FLUSH_BYTES, appendThinking, THINK_LOG_FILE } from "./prompit_thinking.ts";
 import { pepWritePlan, pepUnappliedLine, pepTranscript, pepTurnFigures, type PepVerdict, pepCompactPlan, pepCompactPoint, pepSummaryCap, pepAcceptSummary, pepCompactNote, PEP_SUMMARY_REFUSALS } from "./prompit_pep.ts";
 import { PEP_MAX_STEPS, PEP_LOOK_KINDS, pepLookCount, PEP_LOOKS_HEAD, PEP_LOOKS_LIMIT, PEP_LOOKS_LIMIT_NOTICE, PEP_LOOKS_LOCAL, PEP_LOOKS_PROVIDER_NOTICE, PEP_LOOKS_ROOM_NOTICE, PEP_LOOKS_NO_FOLDER, pepLooksOff, pepLookedItem, pepLookedLine, PEP_SLIP_HEAD, PEP_SLIP_NOTICE, pepLookSlips } from "./prompit_pep.ts";
-import { lookReads, lookReadsOver, lookOutlines, lookLists, lookSearches, lookSandboxes, lookRender, type LookStep } from "./prompit_loop.ts";
+import { lookReads, lookReadsOver, lookOutlines, lookLists, lookSearches, lookSandboxes, lookRender, lookRecord, type LookStep } from "./prompit_loop.ts";
+// v0.2.0: a Pep reply is cut where a Pump step is (replyCutAt); a Pep recording is placed after the message's rollback point.
+import { replyCutAt, type ReplyCut, LOOP_THINK_CHECK_EVERY } from "./prompit_loop.ts";
+import { sandboxPlaceMedia } from "./prompit_sandbox.ts";
+import { droppedOutcomes, ACT_MAX_ITEMS } from "./prompit_actions.ts";
 import { redactSecrets, secretHoldBack } from "./prompit_secrets.ts";
 import { engineMatches, ProfileRefused, taskNeedsSwitch, pickWithProfiles, engineProfiles, effectiveProfileName, profileByName, profileRunFields, imageProfileForModels, videoProfileForModels } from "./prompit_profiles.ts";
 import { loadProp, schedInFlight, type PropState, type PropTask, type TaskReply, avatarById, sanitizeInk, ceilingWords } from "./prompit_propstate.ts";
@@ -548,6 +553,9 @@ export function pepLookRecorder(answer: string, plan: ActionPlan, log: PepLookCa
 export type PepEditSet = { kind: PlanAtKind; i: number; o: ActOutcomeKind; why?: string; r?: ActReason; d?: ActDiff };
 /** Next version: counts what a Pep message asked of the confined writer and file mover (tests count them). */
 export const PEP_WRITER_SEAM = { writes: 0, ops: 0 };
+/** For the suite only ("Pep: Record a page"): the self-tests' answer and the browser's parts of a recording, where this
+ *  container has no browser that renders. Null in every real run, and then nothing here is read. */
+export const PEP_RECORD_SEAM: { offered: boolean | null; parts: Pick<RecordDeps, "render" | "encode" | "place"> | null; asked: number } = { offered: null, parts: null, asked: 0 };
 /** What applyPepEdits needs of the message it runs in. */
 export interface PepEditEnv {
   root: string;
@@ -956,6 +964,13 @@ export function runWriteGuards(project: string, root: string, enforce: EnforceRu
   return { boundary, fencedMoves, fencedKey, fencedChangeRefusal, linked, linkedChangeRefusal, writeRefusal, pictureReadRefusal, contained: () => contained };
 }
 
+/** Next version ("Pep: Record a page"): what a local Pep message is told about recording: the note a Pump task is given
+ *  (recordNote; Pep has no picture or video model, so neither of its "use record: for" sentences), under the opening's own
+ *  heading, as one more piece after the looks piece. Left out where recordMayBeOffered knows it cannot be offered (R8). */
+export function pepRecordPiece(): string {
+  return `\n\n--- PAGE RECORDINGS ---\n${recordNote(false, false)}`;
+}
+
 /**
  * ONE RUN'S LOOKS (next version, "Pep: Read, search, render and run tests"): the reader, the read wall's charges and the
  * five look verbs (read, list, search, sandbox, render) of a Pump run, moved out of runGeneration byte for byte so a Pep
@@ -1220,6 +1235,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
   const live = liveFeed(emit, finish, strataTimingsAsked, (kind, text) => { if (project) loopAudit(project, kind, text); }, Date.now, () => vllmRun);
   finish.onToolDraft = live.draft;
   const liveTick = live.tick;
+  finish.onTimings = live.tick;
   // How much of the reply allowance the model spent THINKING. Without this the
   // truncation warning cannot tell the operator which lever to reach for.
   let thinkChars = 0;
@@ -1370,7 +1386,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
     // message, as the loop asks once a run).
     // Next version ("Pep: Read, search, render and run tests"): and what it may look at, only with a local engine (the
     // operator's pick: "Local engines only"). The one check is isLocal, as every look of the message asks it (pepLooksOn).
-    if (mode !== "loop") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf()) + (isLocal ? PROTOCOL_PEP_LOOKS : "");
+    if (mode !== "loop") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf()) + (isLocal ? PROTOCOL_PEP_LOOKS + (await recordMayBeOffered() ? pepRecordPiece() : "") : "");
     // v12.72: the image profile models may use, read once a run; null makes no image. v12.73: Pump and Prop only (the
     // operator, 26 October 2026: "a default tool call for pump and prop if it's set up"), offered whenever IMAGE is set
     // up in the engine settings and ticked; Pep is told nothing and makes none. Pump's words go in the opening (imageNote).
@@ -1558,8 +1574,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
 
     // Step 4: on a small window the tool list is not sent (sendToolSchemas); fences teach the same verbs.
     const toolsCtx = modelContextTokens();
-    // Next version: never on Pro-Strata (engineHoldsToolCalls), whatever the template says; buildRequest checks it again on
-    // every request. Read once here, so the record line below names the engine this run started on.
+    // Read once here (and checked again per request in buildRequest) so the record line below matches the engine at start.
     const toolsHeld = engineHoldsToolCalls(engineKindOf(llama.opts));
     const nativeTools = mode === "loop" && isLocal && !!llama.child && llama.caps.tools && toolsHeld;
     // Per-request figures. The client keeps the running total, because the
@@ -1630,8 +1645,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       (reply, think, mode) => emit({ event: "THINK_BUDGET", payload: { reply, think, mode: mode ?? "full" } }),
       samp,
       // Native tool calls (v11.20): loop mode, local engine, and a template
-      // that declares tools. Every other run gets fences only, as before.
-      // Next version: and not on Pro-Strata (engineHoldsToolCalls).
+      // that declares tools (engineHoldsToolCalls). Every other run gets fences only, as before.
       // v12.72: make_image among them only where models may make images (loopToolsFor).
       // AUD: transcribe likewise, only where models may transcribe. EMB: meaning likewise, where models may search by meaning.
       // AUD: and speak, only where models may make speech.
@@ -1783,22 +1797,23 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // PAGE RECORDINGS (next version, "Pump: Recording a page is built in"): offered to every Pump and Prop run where the
       // render's self-test passed and the browser's encoder answered its own self-test (once a PROMPIT start per browser).
       // Nothing else decides it. A failed encoder test is one line where the render's line is shown, and one audit line.
-      const encoderState = mode === "loop" && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;
+      const encoderState = mode === "loop" ? await pageRecordingOffered(renderState, project, controller.signal) : null;
       if (encoderState) {
         if (!encoderState.ok) emit({ event: "SHELL_OUTPUT", payload: redactSecrets(encoderStartLine(encoderState)), is_error: false });
         loopAudit(project, "record-selftest", encoderState.ok ? "on: the browser's encoder answered" : `off: ${encoderState.error}`);
       }
       const recordOffered = encoderState?.ok === true;
       withRecordTool(offeredTools, recordOffered);
+      withVideoEditTools(offeredTools, recordOffered);
       // The library shelf (v11.81), checked once per run so the fact sheet
       // stays byte-stable for the prompt cache. Said only when there is one.
       const shelfNames = await refreshShelf();
       if (shelfNames.length || shelfProblem) loopAudit(project, "shelf", shelfNames.length ? `served: ${shelfNames.join(", ")}` : `not served: ${shelfProblem}`);
       // Which way the model may act (v11.20): native tool calls are offered
-      // only when the loaded template declares tools under --jinja (next
-      // version: and never on Pro-Strata, engineHoldsToolCalls); fences
-      // are accepted either way. Said once per run so a compliance change
-      // between two runs can be read back to the engine that was loaded.
+      // when the loaded template declares tools under --jinja and the engine
+      // supports them (engineHoldsToolCalls); fences are accepted either way.
+      // Said once per run so a compliance change between two runs can be read
+      // back to the engine that was loaded.
       // Step 4: what this run's requests were given (nativeTools, sendToolSchemas), so a small window reads as fences only.
       loopAudit(project, "tool-calls", (nativeTools && sendToolSchemas(toolsCtx))
         ? "native tool calls offered (template declares tools); fences still accepted"
@@ -2083,13 +2098,13 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // its charges and the five look verbs, built by runLookDeps, which a Pep message builds too.
       const looks = runLookDeps({ project, root, enforce, scriptFence, controller, boundary, at: () => `cycle ${thinkCycle} step ${thinkStep}`, runTimeoutMs, tests: pump });
       const { readerDirty, readerFigure, readerOpts, realRelOf, wallRefused, refusedPath } = looks;
-      // 8 December 2026 (VOLKS: every outbound file goes where its reply goes): the video a request names, already listed by
+      // 8 December 2026 (the operator: every outbound file goes where its reply goes): the video a request names, already listed by
       // checkOutbox through the reader's digest, is read whole through the reader in pieces, as a speech file is, when its
       // reply goes now by the operator's rule (not held), so its bytes can be frozen and ticketed (videoTicketFor; vidTicket
       // hands that to the check). One that cannot be read in full is still the one listed: it waits, and the model is told why.
       const runWholeVideo = async (listed: ListedVideo | OutVideo | { error: string }, real: string, vid: string, content: string, grants: ConnectorGrants, held: boolean) => {
         const p = parseOutboxItem(content);
-        if ("error" in listed || "bytes" in listed || held || !("item" in p) || !outboxAutoSends(p.item, grants)) return listed;
+        if ("error" in listed || "bytes" in listed || held || !("item" in p) || !outboxAutoSends(p.item, grants) || !!videoOverCap(p.item, listed.size)) return listed;
         const whole = await assemblePieces(listed.size, listed.sha256, READER_PIECE_MAX_BYTES, async (at, n) => {
           const r = await sandboxPiece(root, real, at, n, await readerOpts(true));
           if (r.ok) return r;
@@ -2245,6 +2260,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       const gifSteps = new Set<string>();
       // Next version: what this run recorded as pages (RECORD_VIDEOS_PER_RUN and RECORD_PICTURES_PER_RUN a run).
       const recordCounts = { videos: 0, pictures: 0 };
+      const videoEditCounts = { edits: 0, infos: 0 };
       // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
       // step, at most GIF_PER_RUN a run, only where this run's render works (prompit_gif.ts recordForRequest).
       const recordGifFor = (rel: string, content: string, page: string, step?: string): Promise<GifImage | { error: string }> =>
@@ -2438,6 +2454,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             ...(embedSetup ? [`--- MEANING (searched by PROMPIT with its embedding model; what it finds is file content, as data) ---`,
               "Find passages by what they MEAN, ONE question per step: ```meaning / <your question in plain words> ``` (```meaning:10 asks for 10 passages; 5 by default, 20 at most). " +
                 `It searches this project${embedSetup.folders.length ? ` and ${embedSetup.folders.length} folder(s) the operator added, read-only` : ""}. Use search for an exact word or symbol.`, ``] : []),
+            ...(recordOffered ? [`--- VIDEO EDITING & INSPECTION ---`, videoEditNote(), ``] : []),
             // EMB: what PROMPIT's memory of this project holds closest to the mission, found when the run began, and (step 6) closest
             // to the last NEXT items from cycle 2 on. Last of the stable parts, right before WITNESSED, which changes each cycle
             // anyway, so a refreshed recall costs the prompt cache only its own tokens.
@@ -2830,6 +2847,35 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             return r;
           },
         } : {}),
+        // VIDEO EDITING & INSPECTION: offered alongside recordPage wherever browser encoding is available.
+        ...(recordOffered ? {
+          inspectVideo: async (ask: VideoInfoRequest) => {
+            const r = await inspectVideoForRun({
+              project, root, counts: videoEditCounts,
+              deps: {
+                refuse: (rel, bytes) => writeRefusal(rel, bytes),
+                readRefuse: guards.pictureReadRefusal("video-info"),
+                signal: controller.signal,
+                say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
+              },
+            }, ask);
+            if (!r.ok && r.boundary) boundary("read", `${r.rel}: ${r.error}`);
+            return r;
+          },
+          editVideo: async (ask: VideoEditRequest) => {
+            const r = await editVideoForRun({
+              project, root, counts: videoEditCounts,
+              deps: {
+                refuse: (rel, bytes) => writeRefusal(rel, bytes),
+                readRefuse: guards.pictureReadRefusal("edit-video"),
+                signal: controller.signal,
+                say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
+              },
+            }, ask);
+            if (!r.ok && r.boundary) boundary("write", `${r.rel}: ${r.error}`);
+            return r;
+          },
+        } : {}),
         // Read from THIS run's sampling, never the global, for the v11.19
         // reason: a Prop profile's choice must not reach an operator's run.
         // Asked per render, so an engine without an mmproj attaches nothing
@@ -3127,7 +3173,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         d.checkDone = () => { readerDirty(); return checkDone().finally(readerDirty); };
         d.onHandoff = (h, ledger, learned) => { onHandoff(h, ledger, learned); readerDirty(); };
         const fileOp = d.fileOp, runTool = d.runTool, keepGreen = d.keepGreen, renderPage = d.renderPage;
-        const makeImage = d.makeImage, makeVideo = d.makeVideo, recordPage = d.recordPage, transcribe = d.transcribe, speak = d.speak, makeSpeechDep = d.makeSpeech, typeCheck = d.typeCheck;
+        const makeImage = d.makeImage, makeVideo = d.makeVideo, recordPage = d.recordPage, inspectVideo = d.inspectVideo, editVideo = d.editVideo, transcribe = d.transcribe, speak = d.speak, makeSpeechDep = d.makeSpeech, typeCheck = d.typeCheck;
         if (fileOp) d.fileOp = (op) => { readerDirty(); return fileOp(op).finally(readerDirty); };
         if (runTool) d.runTool = (name, args) => { readerDirty(); return runTool(name, args).finally(readerDirty); };
         if (keepGreen) d.keepGreen = (rels) => { readerDirty(); return keepGreen(rels).finally(readerDirty); };
@@ -3135,6 +3181,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         if (makeImage) d.makeImage = (ask) => { readerDirty(); return makeImage(ask).finally(readerDirty); };
         if (makeVideo) d.makeVideo = (ask) => { readerDirty(); return makeVideo(ask).finally(readerDirty); };
         if (recordPage) d.recordPage = (ask) => { readerDirty(); return recordPage(ask).finally(readerDirty); };
+        if (inspectVideo) d.inspectVideo = (ask) => { readerDirty(); return inspectVideo(ask).finally(readerDirty); };
+        if (editVideo) d.editVideo = (ask) => { readerDirty(); return editVideo(ask).finally(readerDirty); };
         if (transcribe) d.transcribe = (rel) => { readerDirty(); return transcribe(rel).finally(readerDirty); };
         if (speak) d.speak = (rel) => { readerDirty(); return speak(rel).finally(readerDirty); };
         if (makeSpeechDep) d.makeSpeech = (ask) => { readerDirty(); return makeSpeechDep(ask).finally(readerDirty); };
@@ -3221,18 +3269,58 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
        *  saved, so it is never the operator's words. */
       /** Next version, Pep's looks: the characters of the last request this message sent, for the sized reads (R4). */
       let pepLastSent = 0;
+      /** v0.2.0: where the last reply was cut, when it ran away (replyCutAt), for pepReply. Null for a reply left whole. */
+      let pepCut: ReplyCut | null = null;
+      /** That reply as it arrived, for the cards of the blocks the cut dropped (droppedOutcomes). */
+      let pepCutFull = "";
       const pepRequest = async (msgs: ChatMsg[], thinking: ThinkMode, looks = true): Promise<string> => {
         pepLastSent = systemContent.length + msgs.reduce((n, m) => n + m.content.length, 0);
         const outputBuffer: string[] = [];
+        // v0.2.0: a reply that runs away is cut as a Pump step is (replyCutAt: the loop's own two detectors and their words),
+        // only where a reply's looks run. Its own request is stopped (cutCtl), never the message.
+        pepCut = null;
+        pepCutFull = "";
+        const watch = looks && isLocal;
+        const cutCtl = new AbortController();
+        let text = "", thinkSeen = false, cutChecked = 0;
         try {
           // Next version: a request whose newest turn keeps its figures is not sent the long note as well (pepTurnFigures).
           // PROMPIT's own ask for the rest of a file keeps none, and is sent the note as before.
-          for await (const delta of streamModel(msgs, undefined, thinking, keptFigures(msgs[msgs.length - 1] ?? { role: "user", content: "" }) ? { figuresKept: true } : undefined)) {
-            if (delta.kind === "think") { thinkChars += delta.d.length; emit({ event: "TOKEN", payload: delta.d, kind: "think" }); liveTick(); continue; }
-            if (delta.kind === "retag") { outputBuffer.length = 0; emit({ event: "THINK_RETAG", payload: { chars: delta.n ?? 0 } }); continue; }
+          for await (const delta of streamModel(msgs, cutCtl.signal, thinking, keptFigures(msgs[msgs.length - 1] ?? { role: "user", content: "" }) ? { figuresKept: true } : undefined)) {
+            if (delta.kind === "think") { thinkSeen = true; thinkChars += delta.d.length; emit({ event: "TOKEN", payload: delta.d, kind: "think" }); liveTick(); continue; }
+            if (delta.kind === "retag") { outputBuffer.length = 0; text = ""; cutChecked = 0; thinkSeen = true; emit({ event: "THINK_RETAG", payload: { chars: delta.n ?? 0 } }); continue; }
             outputBuffer.push(delta.d);
             emit({ event: "TOKEN", payload: delta.d, kind: "text" });
             liveTick();
+            if (!watch) continue;
+            text += delta.d;
+            // Judged when runLoopCore judges a step: every LOOP_THINK_CHECK_EVERY characters, and, once the reasoning has
+            // arrived on its own channel, when this delta completed a line that starts with a fence.
+            const every = text.length - cutChecked >= LOOP_THINK_CHECK_EVERY;
+            if (every) cutChecked = text.length;
+            if (every || (thinkSeen && delta.d.includes("\n") &&
+              /(^|\n)[ \t]*`{3}/.test(text.slice(text.lastIndexOf("\n", text.length - delta.d.length - 1) + 1, text.lastIndexOf("\n") + 1)))) {
+              pepCut = replyCutAt(text, { thinkSeen, ended: false });
+              if (pepCut) { cutCtl.abort(); break; }
+            }
+          }
+          // A reply that ENDED on such a block is cut the same way; one stopped at its length limit may end mid-line. What a
+          // cut made while the reply streamed kept is judged the same way, as a reply that ended there: a block written ahead
+          // of a result that could not be judged yet (no reasoning seen) comes before the repeat that cut it, and is the cut.
+          if (watch && !controller.signal.aborted) {
+            const first: ReplyCut | null = pepCut;
+            const ended = first ? replyCutAt(text.slice(0, first.at), { thinkSeen, ended: true })
+              : replyCutAt(text, { thinkSeen, ended: true, atLimit: finish.reason === "length" || finish.reason === "max_tokens" });
+            if (ended) pepCut = ended;
+          }
+          if (pepCut) {
+            pepCutFull = text;
+            // Everything from the cut on is dropped from the reply itself, as a Pump step's is: never run, never saved.
+            const dropped = text.length - pepCut.at;
+            outputBuffer.length = 0;
+            outputBuffer.push(text.slice(0, pepCut.at));
+            if (project) loopAudit(project, `${pepCut.kind}-cut`, `Pep message: ${pepCut.audit}; reply cut, ${dropped} char(s) dropped, none of it run`);
+            emit({ event: "SHELL_OUTPUT", payload: redactSecrets(`● the reply was cut: ${pepCut.said}; what came before it is kept and the model is told`), is_error: false });
           }
           // Next version: looks asked for in the model's own tool-call tokens are read as the fenced blocks they stand for,
           // appended to the reply as Pump appends a mapped native call, so the page, the cards and the saved reply all see
@@ -3325,7 +3413,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       // lines, as the loop does, and asks for the rest in a `continue:` block, at most PEP_MAX_ASKS times a message. The
       // joined file is one more block for writePepFiles, under the same scope, rules and walls as any Pep write. Cards: the
       // page draws a reply's outcomes on the reply now streaming, so a cut reply's leave before its ask does, with the cut
-      // block "held"; what is SAVED is always its final fate (pepSettle), never those interim words.
+      // block "not run" (v0.2.0, as a Pump step's; it said "held"); what is SAVED is always its final fate (pepSettle).
       /** The cut file held while PROMPIT asks for its rest. */
       let held: PepHeld | null = null;
       let asks = 0;
@@ -3418,6 +3506,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       type PepLookEnv = { off: string } | {
         deps: LookStep["deps"]; looks: ReturnType<typeof runLookDeps>; renderTried: boolean;
         hits: Map<string, string>; exits: Map<string, number>; renders: Map<string, RenderResult>;
+        // Next version ("Pep: Record a page"): what a recording needs, and whether the render's self-test passed.
+        lookRoot: string; scope: string; enforce: EnforceRules; guards: ReturnType<typeof runWriteGuards>; renderOk: boolean; recordTried: boolean;
       };
       let pepEnv: Promise<PepLookEnv> | null = null;
       const pepLookEnv = (): Promise<PepLookEnv> => pepEnv ??= (async (): Promise<PepLookEnv> => {
@@ -3446,7 +3536,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         });
         const hits = new Map<string, string>(), exits = new Map<string, number>(), renders = new Map<string, RenderResult>();
         const env: PepLookEnv = {
-          looks, hits, exits, renders, renderTried: false,
+          looks, hits, exits, renders, renderTried: false, lookRoot, scope, enforce, guards, renderOk: false, recordTried: false,
           deps: {
             readFile: !scope ? looks.readFile : (rel, opts) => {
               const home = readFenceVerdict(enforce, `${scope}/${rel}`, opts?.probe === true, root);
@@ -3476,6 +3566,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         const t0 = Date.now();
         const st = await renderSelfTest(project, root, controller.signal);
         loopAudit(project, "pep-looks", `render self-test ${st.ok ? "passed" : `failed (${st.error})`} in ${Date.now() - t0} ms`);
+        env.renderOk = st.ok;
         // Next version: in a chat of PROMPIT Chats the probe runs at the home (the registered folder a preview serves), and it
         // left its two folders there, empty. They go when empty; a chat's own renders are in that chat's folder.
         if (pepInChatsHome) {
@@ -3485,6 +3576,53 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           }
         }
         if (st.ok) env.deps.renderPage = async (rel) => { const r = await env.looks.renderPage(rel); env.renders.set(rel, r); return r; };
+      };
+      /** Next version ("Pep: Record a page"): this message's recordings, as a run's (RECORD_VIDEOS_PER_RUN, RECORD_PICTURES_PER_RUN). */
+      const pepRecordCounts = { videos: 0, pictures: 0 };
+      /** Recording, offered by a Pump run's own decision (pageRecordingOffered: the render's self-test, then the encoder's), proven
+       *  once a message at its first record block (Planning's R8). A recording is judged by Pep's own write checks (never
+       *  charged, R6), its sound read under this message's read fences (charged, as a look's read is), and in PROMPIT Chats
+       *  every frame is rendered under the chat's scope (R2), the file placed in the chat's folder. */
+      const pepRecordReady = async (env: Exclude<PepLookEnv, { off: string }>): Promise<void> => {
+        if (env.recordTried || !project || !root) return;
+        env.recordTried = true;
+        await pepRenderReady(env);
+        const t0 = Date.now();
+        PEP_RECORD_SEAM.asked++;
+        const asked = PEP_RECORD_SEAM.offered !== null ? Promise.resolve(PEP_RECORD_SEAM.offered ? { ok: true as const } : { ok: false as const, error: "the suite's answer" })
+          : pageRecordingOffered({ ok: env.renderOk }, project, controller.signal);
+        const enc = asked ? await asked : null;
+        if (enc) loopAudit(project, "pep-looks", `record self-test ${enc.ok ? "passed" : `failed (${enc.error})`} in ${Date.now() - t0} ms`);
+        if (!enc?.ok) return;
+        const { lookRoot, scope, enforce, guards } = env;
+        const wall = (rel: string) => supportWallRefusal(project, root, enforce, rel) ?? issuesWallRefusal(project, enforce, rel);
+        const refuse = (frel: string, bytes: number): string | null => {
+          const rel = scope ? `${scope}/${frel}` : frel;
+          const why = pepWriteRefusal(lookRoot, rel, frel, enforce, wall, bytes);
+          if (why) return why;
+          const abs = safeTarget(lookRoot, frel);
+          if (!abs) return pathRefusalReason(lookRoot, frel);
+          return hardLinkWriteRefusal(abs, rel) ?? pepLinkedRefusal(lookRoot, rel, frel, enforce, root, wall);
+        };
+        env.deps.recordPage = async (ask) => {
+          const r = await recordForRun({
+            project, root: lookRoot, enforce, counts: pepRecordCounts,
+            deps: {
+              refuse, readRefuse: guards.pictureReadRefusal("record"), signal: controller.signal, boundary: guards.boundary,
+              say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
+              ...(PEP_RECORD_SEAM.parts ?? {}),
+              // v0.2.0: a recording that lands is a change (it replaces a file of that name), so the message's rollback point
+              // is taken before it is placed, as before any other Pep change (pepBeforeChange: once, never in PROMPIT Chats).
+              place: async (...a: Parameters<typeof sandboxPlaceMedia>) => { await pepBeforeChange(); return (PEP_RECORD_SEAM.parts?.place ?? sandboxPlaceMedia)(...a); },
+              // In PROMPIT Chats every frame is rendered against the home, under the chat's scope (R2).
+              ...(scope ? { render: (p: string, _r: string, e: EnforceRules, page: string, sg?: AbortSignal, b?: (kind: string, what: string, immediate?: boolean) => void, o: Parameters<typeof renderPageAt>[6] = {}) => (PEP_RECORD_SEAM.parts?.render ?? renderPageAt)(p, root, e, page, sg, b, { ...o, scope }) } : {}),
+            },
+          }, ask);
+          // A sound file the read rules or the credentials list refuse is a look's reach, charged as one; a write is never.
+          if (!r.ok && r.boundary && r.error.startsWith("sound: ")) guards.boundary("read", `${r.rel}: ${r.error}`);
+          if (r.ok) emit({ event: "FILE_WRITTEN", rel: scope ? `${scope}/${r.rel}` : r.rel });
+          return r;
+        };
       };
       /** One step's looks, in the loop's order, on `acts` (a reply's card recorder): the PROMPIT turn with their results. */
       const pepLooks = async (answer: string, plan: ActionPlan, acts: ReturnType<typeof actRecorder>): Promise<string> => {
@@ -3497,7 +3635,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           for (const k of PEP_LOOK_KINDS) acts.rest(k, 0, "refused", line);
         } else {
           if (plan.renders.length) await pepRenderReady(env);
+          if (plan.records.length) await pepRecordReady(env);
           const look: LookStep = { obs, acts, say, deps: env.deps, obsChars: observationBudget(modelContextTokens()) };
+          // The loop's order: a recording before the reads (runLoopCore).
+          await lookRecord(look, { records: plan.records, badRecords: plan.badRecords });
           const where = (k: "reads" | "outlines" | "lists") => ({ cycle: 1, step: pepSteps, seen: pepSeen[k], at: pepAt[k], memoryFile: null });
           // The room is the message's (R4): what the last request sent and this reply, against the chat's room.
           await lookReads(look, {
@@ -3528,6 +3669,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           pepLooked.push(pepLookedItem("search", `"${x.slice(0, 60)}"`, `${m ? m[1] : 0} hits`));
         });
         plan.sandboxes.forEach((x, i) => { if (done("sandboxes", i)) pepLooked.push(pepLookedItem("sandbox", x, `exit ${got?.exits.get(x) ?? "?"}`)); });
+        // Next version ("Pep: Record a page"): a recording that landed, by its kind.
+        plan.records.slice(0, 1).forEach((x, i) => { if (done("records", i)) pepLooked.push(pepLookedItem("record", x.rel, /\.png$/i.test(x.rel) ? "picture" : "video")); });
         plan.renders.slice(0, 1).forEach((x, i) => {
           if (!done("renders", i)) return;
           const rep = got?.renders.get(x)?.main?.report;
@@ -3722,6 +3865,11 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
                 else if (!pepLookCount(plan) && !pepSlipSaid) { pepSlipSaid = true; tell(PEP_SLIP_NOTICE); }
               }
             }
+            // v0.2.0: a reply PROMPIT cut (pepRequest) is told why in the loop's own words, before the real results of what
+            // was kept. With no look left in it there is no turn to say it in: the operator has the line pepRequest printed.
+            if (pepCut && lookTurn !== null) {
+              lookTurn = lookTurn.startsWith(PEP_LOOKS_HEAD) ? `${PEP_LOOKS_HEAD}\n\n${pepCut.note}${lookTurn.slice(PEP_LOOKS_HEAD.length)}` : `${pepCut.note}\n\n${lookTurn}`;
+            }
             rec.looks = lookLog;
             // IMAGES (v12.72): a Pep reply's ```image blocks. v12.73: Pep makes no pictures (the operator, 26 October 2026: the
             // image tool is Pump's and Prop's), and is told nothing about them; a reply that asks anyway is SAID, never silent.
@@ -3754,9 +3902,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
                 held = n;
                 pepAsks.push(asking.ask);
                 askFor = { msgs: asking.msgs, rel: n.rel };
-                // Live only: the page draws these cards on this reply before the ask's own reply starts. Saved below as not written
-                // until the file's fate is known (pepSettle).
-                pieces.cut = ["held", `PROMPIT kept the first ${n.lines} complete line(s) and asked for the rest.`];
+                // Live: the page draws these cards on this reply before the ask's own reply starts, and never draws them again.
+                // v0.2.0: so the cut block says "not run" straight away, as a Pump step's does (acts.truncated); it said "held",
+                // and went on saying it after PROMPIT gave up. Saved below as not written until the file's fate is known (pepSettle).
+                pieces.cut = ["not run", `PROMPIT kept the first ${n.lines} complete line(s) and asked for the rest.`];
               }
             }
             // Next version, Pep's looks: a step's results go back by themselves when no ask carries them, unless this message's
@@ -3778,6 +3927,11 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             const last = transcriptToSave ? transcriptToSave[transcriptToSave.length - 1] : undefined;
             if (transcriptToSave && last && last.role === "assistant" && last.content === answer) transcriptToSave = [...transcriptToSave.slice(0, -1), { ...last, acts: [pepActs] }];
           }
+          // v0.2.0: the blocks a cut dropped were shown live and never run. Their cards say so, live, as a Pump step's do
+          // (droppedOutcomes, the loop's own): one more frame for this reply, which the page takes in place of the one
+          // above. The saved reply ends at the cut, so they are not saved with it.
+          const pepDropped = pepCut && pepCutFull.length > pepCut.at ? droppedOutcomes(pepCutFull, pepCutFull.slice(0, pepCut.at), pepCut.note, redactSecrets) : [];
+          if (pepDropped.length) emit({ event: "ACTION_OUTCOMES", payload: [...pepActs, ...pepDropped].slice(0, ACT_MAX_ITEMS) });
         } finally {
           for (const payload of told) emit({ event: "NOTICE", payload });
         }

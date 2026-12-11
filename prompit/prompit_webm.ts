@@ -192,3 +192,255 @@ export function writeWebm(o: WebmInput): Uint8Array {
   if (seek.length !== seekSize || cues.length !== cuesSize) throw new Error("the index changed size while it was written");
   return cat([head, el(ID.Segment, seek, info, tracks, cues, ...clusterBytes)]);
 }
+
+/* ---- Pure-TS WebM / Matroska demuxer (video inspect & video edit) ---- */
+
+/** One demuxed media packet: presentation time in microseconds, keyframe flag, and byte slice inside the source buffer. */
+export interface WebmPacket { tUs: number; key: boolean; offset: number; length: number }
+/** Demuxed metadata and packet index of a WebM/Matroska file. Pure data referencing slices of the input Uint8Array. */
+export interface ParsedWebm {
+  durationMs: number;
+  w: number; h: number; fps: number;
+  video: { track: number; codec: string; frames: WebmPacket[] };
+  audio: {
+    track: number; codec: string; sampleRate: number; channels: number; bitDepth: number;
+    preSkip: number; codecPrivate?: Uint8Array; packets: WebmPacket[];
+  } | null;
+}
+
+const DEMUX_MAX_ELEMENTS = 400_000;
+const DEMUX_MAX_PACKETS = 200_000;
+
+/** Demux a WebM/Matroska file into track metadata and packet slices. PURE, bounded, never throws. */
+export function parseWebm(b: Uint8Array): ParsedWebm | { error: string } {
+  if (!(b instanceof Uint8Array) || b.length < 16) return { error: "not a WebM file (too short)" };
+  if (b[0] !== 0x1a || b[1] !== 0x45 || b[2] !== 0xdf || b[3] !== 0xa3) return { error: "not a WebM file (missing EBML header)" };
+  const vint = (at: number, keepMarker: boolean, lim: number): { v: number; len: number; unknown: boolean } | null => {
+    if (at >= lim) return null;
+    const lead = b[at];
+    if (lead === 0) return null;
+    let len = 1;
+    while (len <= 8 && !(lead & (0x80 >> (len - 1)))) len++;
+    if (len > 8 || (keepMarker && len > 4) || at + len > lim) return null;
+    let v = keepMarker ? lead : lead & (0xff >> len);
+    let ones = v === (0xff >> len);
+    for (let i = 1; i < len; i++) { v = v * 256 + b[at + i]; if (b[at + i] !== 0xff) ones = false; }
+    return { v, len, unknown: !keepMarker && ones };
+  };
+  const readUint = (at: number, n: number): number => {
+    let v = 0;
+    for (let i = 0; i < n && i < 7; i++) v = v * 256 + b[at + i];
+    return v;
+  };
+  const readFloat = (at: number, n: number): number => {
+    const dv = new DataView(b.buffer, b.byteOffset + at, n);
+    if (n === 4) return dv.getFloat32(0);
+    if (n === 8) return dv.getFloat64(0);
+    return 0;
+  };
+  const readStr = (at: number, n: number): string => {
+    const slice = b.subarray(at, at + Math.min(n, 64));
+    let end = slice.length;
+    while (end > 0 && slice[end - 1] === 0) end--;
+    return new TextDecoder().decode(slice.subarray(0, end));
+  };
+
+  interface RawTrack {
+    num: number | null; type: number | null; codec: string; defaultDur: number; codecDelay: number;
+    codecPrivate?: Uint8Array; w: number; h: number; rate: number; ch: number; depth: number;
+  }
+  const tracks: RawTrack[] = [];
+  let docType = "";
+  let tsScale = 1_000_000;
+  let infoDuration = 0;
+  let elements = 0;
+  const rawBlocks: { track: number; tUs: number; key: boolean; offset: number; length: number }[] = [];
+
+  const pushBlock = (at: number, end: number, clusterTs: number, forceKey: boolean | null) => {
+    if (rawBlocks.length >= DEMUX_MAX_PACKETS) return;
+    const t = vint(at, false, end);
+    if (!t || at + t.len + 3 > end) return;
+    const relMs = ((b[at + t.len] << 8) | b[at + t.len + 1]) << 16 >> 16;
+    const flags = b[at + t.len + 2];
+    const key = forceKey !== null ? forceKey : (flags & 0x80) !== 0;
+    const lacing = (flags >> 1) & 0x03;
+    const tUs = Math.max(0, Math.round((clusterTs + relMs) * tsScale / 1000));
+    const payAt = at + t.len + 3;
+    const payLen = end - payAt;
+    if (payLen <= 0) return;
+    if (lacing === 0) {
+      rawBlocks.push({ track: t.v, tUs, key, offset: payAt, length: payLen });
+    } else if (lacing === 2 && payAt + 1 < end) {
+      // Fixed-size lacing
+      const n = b[payAt] + 1;
+      const bodyLen = end - (payAt + 1);
+      if (n > 0 && bodyLen % n === 0) {
+        const each = bodyLen / n;
+        for (let i = 0; i < n && rawBlocks.length < DEMUX_MAX_PACKETS; i++) {
+          rawBlocks.push({ track: t.v, tUs, key: key && i === 0, offset: payAt + 1 + i * each, length: each });
+        }
+      }
+    } else if (lacing === 1 && payAt + 1 < end) {
+      // Xiph lacing
+      const n = b[payAt] + 1;
+      let p = payAt + 1;
+      const sizes: number[] = [];
+      for (let i = 0; i < n - 1 && p < end; i++) {
+        let s = 0;
+        while (p < end) { const x = b[p++]; s += x; if (x !== 255) break; }
+        sizes.push(s);
+      }
+      let cur = p;
+      for (let i = 0; i < sizes.length && cur + sizes[i] <= end && rawBlocks.length < DEMUX_MAX_PACKETS; i++) {
+        if (sizes[i] > 0) rawBlocks.push({ track: t.v, tUs, key: key && i === 0, offset: cur, length: sizes[i] });
+        cur += sizes[i];
+      }
+      if (cur < end && rawBlocks.length < DEMUX_MAX_PACKETS) {
+        rawBlocks.push({ track: t.v, tUs, key: key && sizes.length === 0, offset: cur, length: end - cur });
+      }
+    }
+  };
+
+  const walk = (start: number, lim: number, ctx: "root" | "ebml" | "seg" | "info" | "tracks" | "track" | "video" | "audio" | "cluster" | "bgroup", clusterTs = 0) => {
+    let at = start;
+    let curClusterTs = clusterTs;
+    let bgBlock: { at: number; end: number } | null = null;
+    let bgHasRef = false;
+    while (at < lim && ++elements < DEMUX_MAX_ELEMENTS) {
+      const id = vint(at, true, lim);
+      if (!id) break;
+      const sz = vint(at + id.len, false, lim);
+      if (!sz) break;
+      const body = at + id.len + sz.len;
+      const end = sz.unknown ? lim : Math.min(lim, body + sz.v);
+      if (ctx === "root") {
+        if (id.v === 0x1a45dfa3) walk(body, end, "ebml");
+        else if (id.v === 0x18538067) walk(body, end, "seg");
+      } else if (ctx === "ebml") {
+        if (id.v === 0x4282) docType = readStr(body, end - body).toLowerCase();
+      } else if (ctx === "seg") {
+        if (id.v === 0x1549a966) walk(body, end, "info");
+        else if (id.v === 0x1654ae6b) walk(body, end, "tracks");
+        else if (id.v === 0x1f43b675) walk(body, end, "cluster", 0);
+      } else if (ctx === "info") {
+        if (id.v === 0x2ad7b1) { const v = readUint(body, end - body); if (v > 0) tsScale = v; }
+        else if (id.v === 0x4489) infoDuration = readFloat(body, end - body);
+      } else if (ctx === "tracks") {
+        if (id.v === 0xae) {
+          tracks.push({ num: null, type: null, codec: "", defaultDur: 0, codecDelay: 0, w: 0, h: 0, rate: 0, ch: 1, depth: 16 });
+          walk(body, end, "track");
+        }
+      } else if (ctx === "track") {
+        const tr = tracks[tracks.length - 1];
+        if (tr) {
+          if (id.v === 0xd7) tr.num = readUint(body, end - body);
+          else if (id.v === 0x83) tr.type = readUint(body, end - body);
+          else if (id.v === 0x86) tr.codec = readStr(body, end - body);
+          else if (id.v === 0x23e383) tr.defaultDur = readUint(body, end - body);
+          else if (id.v === 0x56aa) tr.codecDelay = readUint(body, end - body);
+          else if (id.v === 0x63a2 && end - body <= 4096) tr.codecPrivate = b.slice(body, end);
+          else if (id.v === 0xe0) walk(body, end, "video");
+          else if (id.v === 0xe1) walk(body, end, "audio");
+        }
+      } else if (ctx === "video") {
+        const tr = tracks[tracks.length - 1];
+        if (tr) {
+          if (id.v === 0xb0) tr.w = readUint(body, end - body);
+          else if (id.v === 0xba) tr.h = readUint(body, end - body);
+        }
+      } else if (ctx === "audio") {
+        const tr = tracks[tracks.length - 1];
+        if (tr) {
+          if (id.v === 0xb5) tr.rate = readFloat(body, end - body);
+          else if (id.v === 0x9f) tr.ch = readUint(body, end - body);
+          else if (id.v === 0x6264) tr.depth = readUint(body, end - body);
+        }
+      } else if (ctx === "cluster") {
+        if (id.v === 0xe7) curClusterTs = readUint(body, end - body);
+        else if (id.v === 0xa3) pushBlock(body, end, curClusterTs, null);
+        else if (id.v === 0xa0) walk(body, end, "bgroup", curClusterTs);
+        // Stop an unknown-size cluster if we encounter another top-level Segment element ID.
+        else if (sz.unknown && (id.v === 0x1f43b675 || id.v === 0x1c53bb6b || id.v === 0x1654ae6b || id.v === 0x1549a966)) break;
+      } else if (ctx === "bgroup") {
+        if (id.v === 0xa1) bgBlock = { at: body, end };
+        else if (id.v === 0xfb) bgHasRef = true;
+      }
+      if (sz.unknown) {
+        if (ctx === "root" || ctx === "seg") break;
+        at = end;
+      } else {
+        at = end;
+      }
+    }
+    if (ctx === "bgroup" && bgBlock) pushBlock(bgBlock.at, bgBlock.end, curClusterTs, !bgHasRef);
+  };
+
+  walk(0, b.length, "root");
+  if (docType && docType !== "webm" && docType !== "matroska") return { error: `unsupported container DocType "${docType}" (expected webm or matroska)` };
+  const vTr = tracks.find((t) => t.type === 1 && t.num !== null);
+  if (!vTr || vTr.num === null) return { error: "WebM has no video track" };
+  if (vTr.w < 16 || vTr.h < 16 || vTr.w > 4096 || vTr.h > 4096) return { error: `invalid video dimensions (${vTr.w}x${vTr.h})` };
+
+  const vFrames: WebmPacket[] = [];
+  const aTr = tracks.find((t) => t.type === 2 && t.num !== null) ?? null;
+  const aPackets: WebmPacket[] = [];
+  for (const blk of rawBlocks) {
+    if (blk.track === vTr.num) vFrames.push({ tUs: blk.tUs, key: blk.key, offset: blk.offset, length: blk.length });
+    else if (aTr && blk.track === aTr.num) aPackets.push({ tUs: blk.tUs, key: blk.key, offset: blk.offset, length: blk.length });
+  }
+  if (!vFrames.length) return { error: "WebM has no video frames" };
+  vFrames.sort((x, y) => x.tUs - y.tUs);
+  aPackets.sort((x, y) => x.tUs - y.tUs);
+
+  // Estimate fps from DefaultDuration, else median frame delta.
+  let fps = vTr.defaultDur > 0 ? Math.round(1e9 / vTr.defaultDur) : 0;
+  if (!(fps >= 1 && fps <= 120) && vFrames.length >= 2) {
+    const deltas: number[] = [];
+    for (let i = 1; i < Math.min(vFrames.length, 64); i++) {
+      const d = vFrames[i].tUs - vFrames[i - 1].tUs;
+      if (d > 0) deltas.push(d);
+    }
+    if (deltas.length) {
+      deltas.sort((x, y) => x - y);
+      const med = deltas[Math.floor(deltas.length / 2)];
+      if (med > 0) fps = Math.max(1, Math.min(120, Math.round(1e6 / med)));
+    }
+  }
+  if (!(fps >= 1 && fps <= 120)) fps = 24;
+
+  const lastFrameEndMs = vFrames[vFrames.length - 1].tUs / 1000 + 1000 / fps;
+  const durationMs = infoDuration > 0 ? Math.max(lastFrameEndMs, infoDuration * tsScale / 1e6) : lastFrameEndMs;
+
+  let audio: ParsedWebm["audio"] = null;
+  if (aTr && aTr.num !== null && aPackets.length) {
+    let preSkip = 0;
+    if (aTr.codecPrivate && aTr.codecPrivate.length >= 12 && String.fromCharCode(...aTr.codecPrivate.subarray(0, 8)) === "OpusHead") {
+      preSkip = aTr.codecPrivate[10] | (aTr.codecPrivate[11] << 8);
+    } else if (aTr.codecDelay > 0 && aTr.codec === "A_OPUS") {
+      preSkip = Math.round(aTr.codecDelay * OPUS_RATE / 1e9);
+    }
+    audio = {
+      track: aTr.num,
+      codec: aTr.codec || "unknown",
+      sampleRate: Math.round(aTr.rate) || (aTr.codec === "A_OPUS" ? OPUS_RATE : 48_000),
+      channels: aTr.ch || 1,
+      bitDepth: aTr.depth || 16,
+      preSkip,
+      ...(aTr.codecPrivate ? { codecPrivate: aTr.codecPrivate } : {}),
+      packets: aPackets,
+    };
+  }
+
+  return { durationMs: Math.round(durationMs), w: vTr.w, h: vTr.h, fps, video: { track: vTr.num, codec: vTr.codec || "unknown", frames: vFrames }, audio };
+}
+
+/** Human- and model-readable one-line summary of a demuxed WebM. PURE. */
+export function formatWebmSummary(p: ParsedWebm, bytes: number): string {
+  const keys = p.video.frames.filter((f) => f.key).length;
+  const mb = bytes >= 1024 * 1024 ? `${(bytes / 1048576).toFixed(2)} MB` : `${Math.round(bytes / 1024)} KB`;
+  const kbps = p.durationMs > 0 ? Math.round((bytes * 8) / p.durationMs) : 0;
+  const aud = p.audio
+    ? `${p.audio.codec} ${p.audio.sampleRate} Hz ${p.audio.channels}ch (${p.audio.packets.length} packets)`
+    : "silent";
+  return `${p.w}x${p.h}, ${(p.durationMs / 1000).toFixed(2)} s, ${p.fps} fps, ${p.video.frames.length} frames (${keys} keyframes), ${p.video.codec}, audio: ${aud}, ${mb} (~${kbps} kbps)`;
+}

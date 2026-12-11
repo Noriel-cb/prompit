@@ -31,7 +31,7 @@ function nextLineFileAt(lines, i) {
    one word of two or more characters no verb starts with and nothing it names is shown, and the rest is plainly a
    path. The server writes it only
    as a new file; the card cannot know which, so it says so. A test runs both. */
-const LABEL_NOT_A_FILE_RE = new RegExp("^(" + ["file", "continue", "patch", "image", "video", "record", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy",
+const LABEL_NOT_A_FILE_RE = new RegExp("^(" + ["file", "continue", "patch", "image", "video", "video-info", "edit-video", "record", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy",
   "delete", "skill", "search", "check", "sandbox", "render", "transcribe", "speak", "meaning", "diff", "udiff", "output", "console", "terminal", "stdout", "stderr", "log",
   "shell-session", "sh-session"].join("|") + ")", "i");
 function labelledFileInfo(info) {
@@ -49,10 +49,12 @@ function quotedHunk(body) {
   while (ha < all.length && !all[ha].trim()) ha++;
   while (hb > ha && !all[hb].trim()) hb--;
   const rows = all.slice(ha, hb + 1).map((l) => l.trim());
-  const mark = (ch, l) => new RegExp("^" + ch + "{4,}(?:\\s+\\S.*)?$").test(l || "");
-  const mid = rows.findIndex((l, i) => i > 0 && mark("=", l));
-  const close = mid === -1 ? -1 : rows.findIndex((l, i) => i > mid && mark(">", l));
-  return rows.length > 0 && mark("<", rows[0]) && mid !== -1 && close !== -1
+  const isOpen = (l) => /^(?:<{3,}(?:\s+\S.*)?|<<)$/.test(l || "");
+  const isMid = (l) => /^={3,}(?:\s+\S.*)?$/.test(l || "");
+  const isClose = (l) => /^(?:>{3,}(?:\s+\S.*)?|>>)$/.test(l || "");
+  const mid = rows.findIndex((l, i) => i > 0 && isMid(l));
+  const close = mid === -1 ? -1 : rows.findIndex((l, i) => i > mid && isClose(l));
+  return rows.length > 0 && isOpen(rows[0]) && mid !== -1 && close !== -1
     && rows.slice(1, mid).some((l) => l);          // a find to anchor on, as parseHunk requires
 }
 
@@ -136,7 +138,7 @@ function scanFences(content, finished = false, stray = null) {
   // make_image or make_video call, were drawn as prose and a stray "shown, not run" while the server made them. Never
   // inside a file block: there the server's extractFileFences reads such a line as the file's closer with prose after
   // it (three backticks) or as body (four or more), and the rules below go on doing the same.
-  const verbInfo = (s) => /^(run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|meaning|check|sandbox|render|image:|video:|record:|speech:)/.test(s);
+  const verbInfo = (s) => /^(run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|meaning|check|sandbox|render|image:|video:|video-info:|edit-video:|record:|speech:)/.test(s);
   // A bare ``` at depth zero inside a three-backtick file block: the file's
   // closer, or the opener of an unlabelled inner block? The server's
   // bareFenceOpensInner answers by lookahead (next bare fence with no blank
@@ -149,6 +151,37 @@ function scanFences(content, finished = false, stray = null) {
       if (lines[k].trim() === "") return false;
     }
     return false;
+  };
+  // The server's nextLinePatchAt, kept inside scanFences (like bareOpensInner) so standalone scanFences checks stay self-contained.
+  const nextLinePatchAt = (i) => {
+    const fm = /^\s*(`{3,})[ \t]*patch:?[ \t]*$/i.exec(lines[i] || "");
+    if (!fm) return null;
+    const raw = String(lines[i + 1] == null ? "" : lines[i + 1]).trim();
+    if (!raw) return null;
+    let target = null;
+    if (plainPathLine(raw)) target = raw;
+    else {
+      const pm = /^(.*\S)\s*:\s*(\d+)(?:\s*-\s*(\d+))?$/.exec(raw);
+      if (pm) {
+        const from = Number(pm[2]), to = pm[3] === undefined ? from : Number(pm[3]);
+        if (from >= 1 && to >= from && plainPathLine(pm[1].trim())) target = raw;
+      }
+    }
+    if (!target) return null;
+    const first = lines[i + 2];
+    if (first === undefined || /^\s*`{3,}/.test(first)) return null;
+    const openLen = fm[1].length;
+    const bodyLines = [];
+    let closed = false;
+    for (let k = i + 2; k < lines.length; k++) {
+      const cf = /^\s*(`{3,})([^`\n]*)$/.exec(lines[k]);
+      if (cf && (openLen >= 4 ? (cf[1].length >= openLen && cf[2].trim() === "") : cf[2].trim() === "")) { closed = true; break; }
+      bodyLines.push(lines[k]);
+    }
+    if (!closed) return null;
+    const body = bodyLines.join("\n");
+    if (/:\s*\d+(?:\s*-\s*\d+)?$/.test(target)) return body.trim() ? target : null;
+    return quotedHunk(body) ? target : null;
   };
   // One step past the last line: where a bare block still open in a finished message is dropped (see above).
   for (let li = 0; li <= lines.length; li++) {
@@ -186,9 +219,14 @@ function scanFences(content, finished = false, stray = null) {
       const below = cur && cur.isFile ? null : nextLineFileAt(lines, li);
       let pathBelow = below !== null;
       if (pathBelow) info = "file:" + below;
+      // Bare ```patch / ```patch: with a plain path (or path:from-to) on the next line (the server's nextLinePatchAt).
+      else if (!(cur && cur.isFile)) {
+        const pb = nextLinePatchAt(li);
+        if (pb !== null) { info = "patch:" + pb; pathBelow = true; }
+      }
       // v12.101: and ```html: with nothing after the colon and its path on the next line (the server's
       // labelledNextLineAt, the same rule): the label and the path read together by labelledFileInfo, content under them.
-      else if (!(cur && cur.isFile) && /^[A-Za-z][A-Za-z0-9+#_-]{1,23}:$/.test(info)) {
+      if (!pathBelow && !(cur && cur.isFile) && /^[A-Za-z][A-Za-z0-9+#_-]{1,23}:$/.test(info)) {
         const p = lines[li + 1], first = lines[li + 2];
         const lab = p !== undefined && first !== undefined && plainPathLine(p) && first.trim() !== "" && !/^\s*`{3,}/.test(first)
           ? labelledFileInfo(info + p.trim()) : null;
@@ -1072,6 +1110,20 @@ function actionPhrase(info, body) {
     const meta = /\.png$/i.test(h) ? [size].filter(Boolean) : [size, secs].filter(Boolean);
     return meta.length ? { verb: "recorded the page", target: h, meta, media: true } : { verb: "recorded the page", target: h, media: true };
   }
+  if ((m = /^video-info:([^`\n]*)$/.exec(s))) {
+    const h = m[1].trim();
+    if (!h) return { verb: "not run (the path goes on the fence line)", target: "" };
+    if (slip(h, false)) return notRun(h);
+    return { verb: "inspected the video", target: h, media: true };
+  }
+  if ((m = /^edit-video:([^`\n]*)$/.exec(s))) {
+    let h = m[1].trim(), size = "";
+    const sz = sizeTail(h);
+    if (sz) { size = sz[2].replace(/\s+/g, ""); h = sz[1].trim(); }
+    if (!h) return { verb: "not run (the path goes on the fence line)", target: "" };
+    if (slip(h, false)) return notRun(h);
+    return size ? { verb: "edited the video", target: h, meta: size, media: true } : { verb: "edited the video", target: h, media: true };
+  }
   if ((m = /^speech:([^`\n]*)$/.exec(s))) {
     let h = m[1].trim(), voice = "", lang = "";
     for (let i = 0; i < 2; i++) {
@@ -1173,7 +1225,7 @@ function actionPhrase(info, body) {
  *  index.html · 12.3k characters so far · still arriving…". The verb is PROMPIT's own; the name and the target come from
  *  the model and are only ever set as textContent. */
 const LIVE_TOOL_VERBS = {
-  write_file: "writing", patch_lines: "patching", patch_text: "patching", read_file: "reading", outline: "outlining",
+  write: "writing", write_file: "writing", patch: "patching", patch_lines: "patching", patch_text: "patching", read: "reading", read_file: "reading", outline: "outlining",
   search: "searching for", list: "listing", sandbox: "running", skill: "loading the skill", move: "moving", copy: "copying",
   delete: "deleting", view: "attaching", tool: "running the tool", make_image: "making the image", make_video: "making the video", make_speech: "making the speech", record_page: "recording",
   transcribe: "transcribing", speak: "speaking", meaning: "searching by meaning for", task_complete: "declaring the task complete",
@@ -1478,6 +1530,34 @@ function renderBody(container, content, streaming, think, parts, liveTool, work,
     shaped.push(sp);
   }
   flushRun();
+  // Collapse wrapper-only foreign tool tags (<tool_call>, <function=...>, </parameter>, </tool_call>) around executed
+  // action groups, AND collapse cleanly-closed recovered PROMPIT tool-call payloads followed by an executed action
+  // group, while keeping any genuinely ignored/unmapped tool-call payload visible.
+  {
+    const openOnly = /^(?:\s*<(?:tool_call|function(?:[=_>\s][^>\n]*)?|parameter(?:[=_>\s][^>\n]*)?|invoke(?:[=_>\s][^>\n]*)?|\|tool[_▁]?call\|?)>\s*)+$/i;
+    const closeOnly = /^(?:\s*<\/(?:tool_call|function|parameter|invoke|\|tool[_▁]?call\|?|tool[_▁]?call\|)>\s*)+$/i;
+    const KNOWN_TOOLS = "write|write_file|patch|patch_lines|patch_text|read|read_file|outline|search|list|sandbox|skill|move|copy|delete|view|tool|render|make_image|make_video|transcribe|speak|make_speech|record_page|video_info|edit_video|meaning|task_complete";
+    const recoveredXml = new RegExp("^\\s*(?:<tool_call>\\s*)?<function=[\"']?(?:" + KNOWN_TOOLS + ")[\"']?\\s*>[\\s\\S]*<\\/function>(?:\\s*<\\/tool_call>)?\\s*$", "i");
+    const recoveredJson = new RegExp("^\\s*<tool_call>\\s*\\{[\\s\\S]*\"name\"\\s*:\\s*\"(?:" + KNOWN_TOOLS + ")\"[\\s\\S]*\\}\\s*<\\/tool_call>\\s*$", "i");
+    const recoveredGemma = /^\s*<\|tool[_▁]?call\|?>\s*call:(?:read|outline|list|search|sandbox|render)\b[\s\S]*<tool[_▁]?call\|>\s*$/i;
+    const realAct = (s) => !!(s && s.kind === "agrp" && s.items.some((c) => !c.shown));
+    const kept = /** @type {any[]} */ ([]);
+    for (let i = 0; i < shaped.length; i++) {
+      const sp = shaped[i];
+      if (sp.kind === "para" && sp.foreign) {
+        const prev = kept[kept.length - 1];
+        const prev2 = kept[kept.length - 2];
+        const next = shaped[i + 1];
+        if (openOnly.test(sp.text) && realAct(next)) continue;
+        if (closeOnly.test(sp.text) && (realAct(prev) || (prev && prev.kind === "para" && prev.foreign)
+            || (prev && prev.kind === "agrp" && prev2 && prev2.kind === "para" && prev2.foreign))) continue;
+        if ((recoveredXml.test(sp.text) || recoveredJson.test(sp.text) || recoveredGemma.test(sp.text))
+            && shaped.slice(i + 1).some(realAct)) continue;
+      }
+      kept.push(sp);
+    }
+    shaped.splice(0, shaped.length, ...kept);
+  }
   // Next version: WORKING NOTES. In a Pump or Prop reply (`work`) a run of paragraphs followed by anything else is the
   // model working things out on the way to an action, and drawn in full it buried the action lines. Such a stretch folds
   // into one card, THINKING's look and its fold, all but its last paragraph, which stays readable beneath it. Only when

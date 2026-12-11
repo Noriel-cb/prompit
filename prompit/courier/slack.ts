@@ -231,6 +231,8 @@ export interface SlackState {
   status?: StatusBook;
   receipt_problem?: string | null;
   receipt_retry_at?: string | null;
+  /** Latched once when Slack refuses the bot token; cleared when auth.test succeeds or on reset. */
+  alert_auth?: boolean;
 }
 
 export function freshSlackState(): SlackState {
@@ -241,7 +243,7 @@ export function freshSlackState(): SlackState {
  *  the messages it can reply to, and the waits; the numbering starts again in a new epoch. The day's counts stay, so
  *  neither lends a fresh daily allowance. */
 export function forgetSlackWorkspace(st: SlackState): SlackState {
-  return { ...st, team: undefined, team_name: undefined, bot_user: undefined, dms: {}, oldest: {}, refs: {}, next: 1, retry_at: null, retries: {}, last_ok: null, last_error: null, receipt_problem: null, receipt_retry_at: null, epoch: newEpoch() };
+  return { ...st, team: undefined, team_name: undefined, bot_user: undefined, dms: {}, oldest: {}, refs: {}, next: 1, retry_at: null, retries: {}, last_ok: null, last_error: null, receipt_problem: null, receipt_retry_at: null, epoch: newEpoch(), alert_auth: false };
 }
 
 /** A token checked by auth.test, kept in memory only (never written): its workspace, and when it was checked. */
@@ -334,6 +336,12 @@ export async function slackPass(
   const fail = (why: string) => { st.last_error = `${now.toISOString()} ${why}`.slice(0, 300); status.last_error = st.last_error; };
   const limited = (a: SlackAnswer) => { st.retry_at = new Date(now.getTime() + (a.retryAfterMs ?? 5_000)).toISOString(); };
 
+  const authRefused = () => {
+    if (st.alert_auth) return;
+    st.alert_auth = true;
+    messages.push({ title: "Slack refused bot token", message: "Slack rejected your bot token (revoked, expired, or mistyped). Check your Slack app and enter the current Bot User OAuth Token in PROMPIT DEPLOY.", priority: 8 });
+  };
+
   // ---- the token: which workspace and bot, checked again every SLACK_AUTH_MS ----
   let who = authed.get(token);
   if (!who || now.getTime() - who.at >= SLACK_AUTH_MS || now.getTime() < who.at) {
@@ -344,10 +352,12 @@ export async function slackPass(
     const bot = ok && typeof ok.user_id === "string" && SLACK_MEMBER_RE.test(ok.user_id) ? ok.user_id : "";
     if (!team || !bot) {
       authed.delete(token);
+      if (TOKEN_REFUSED.has(slackError(a))) authRefused();
       fail(ok ? "Slack's answer to the token check named no workspace or bot" : slackCallProblem(a));
       status.reading = false;
       return { state: st, messages, status };
     }
+    st.alert_auth = false;
     // The workspace's name is the operator's own words, shown in DEPLOY: one line, no control character, short.
     // deno-lint-ignore no-control-regex
     const name = (typeof ok!.team === "string" ? ok!.team : "").replace(FORMAT_CHARS_RE, "").replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 80);
@@ -358,6 +368,7 @@ export async function slackPass(
   if ((st.team && st.team !== who.team) || (st.bot_user && st.bot_user !== who.bot_user)) {
     Object.assign(st, forgetSlackWorkspace(st));
     status.team_changed = true;
+    messages.push({ title: "Slack workspace or app changed", message: "Your Slack bot token now points to a different workspace or app, so previous DM cursors were reset. If you did not switch apps, revoke the token in Slack and check courier.json.", priority: 8 });
   }
   st.team = who.team; st.team_name = who.team_name; st.bot_user = who.bot_user;
   status.team = who.team_name || who.team;
@@ -378,7 +389,7 @@ export async function slackPass(
       const c = ok && ok.channel && typeof ok.channel === "object" ? String((ok.channel as Record<string, unknown>).id ?? "") : "";
       if (!SLACK_DM_RE.test(c)) {
         fail(`${person}: ${ok ? "Slack opened no DM" : slackCallProblem(o)}`);
-        if (TOKEN_REFUSED.has(slackError(o))) { authed.delete(token); stop = true; reading = false; }
+        if (TOKEN_REFUSED.has(slackError(o))) { authed.delete(token); authRefused(); stop = true; reading = false; }
         continue;
       }
       ch = c;
@@ -390,7 +401,7 @@ export async function slackPass(
       if (h.status === 429) { limited(h); stop = true; break; }
       const ok = slackOk(h);
       const list = ok && Array.isArray(ok.messages) ? ok.messages as Record<string, unknown>[] : null;
-      if (!list) { fail(`${person}: ${slackCallProblem(h)}`); if (TOKEN_REFUSED.has(slackError(h))) { authed.delete(token); stop = true; reading = false; } continue; }
+      if (!list) { fail(`${person}: ${slackCallProblem(h)}`); if (TOKEN_REFUSED.has(slackError(h))) { authed.delete(token); authRefused(); stop = true; reading = false; } continue; }
       const top = list.map((m) => String(m?.ts ?? "")).filter((t) => SLACK_TS_RE.test(t)).sort(slackTsCompare).pop();
       st.oldest[ch] = top ?? `${Math.floor(now.getTime() / 1000)}.000000`;
       continue;
@@ -405,7 +416,7 @@ export async function slackPass(
       if (h.status === 429) { limited(h); stop = true; broke = true; break; }
       const ok = slackOk(h);
       const list = ok && Array.isArray(ok.messages) ? ok.messages as unknown[] : null;
-      if (!list) { fail(`${person}: ${slackCallProblem(h)}`); if (TOKEN_REFUSED.has(slackError(h))) { authed.delete(token); stop = true; reading = false; } broke = true; break; }
+      if (!list) { fail(`${person}: ${slackCallProblem(h)}`); if (TOKEN_REFUSED.has(slackError(h))) { authed.delete(token); authRefused(); stop = true; reading = false; } broke = true; break; }
       for (const m of list) if (m && typeof m === "object" && !Array.isArray(m)) got.push(m as Record<string, unknown>);
       const meta = ok!.response_metadata && typeof ok!.response_metadata === "object" ? ok!.response_metadata as Record<string, unknown> : {};
       cursor = typeof meta.next_cursor === "string" ? meta.next_cursor : "";

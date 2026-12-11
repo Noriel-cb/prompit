@@ -5537,18 +5537,36 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
     writes a `restart` marker and closes.
   - **For the shell:** everything under "Self-install (`--shell-update`)" (§5), then pass the argument. Until then
     nothing changes.
-- **Next version: "Connectors: Every file goes where its reply goes". No new route, port, network destination, file or
-  permission. The courier's code changes (`courier/images.ts`, `discord.ts`, `telegram.ts`, `email.ts`), so every courier
-  needs UPDATE CODE.**
-  - A reply's picture (or GIF), video, file (text, zip, speech, Word or PowerPoint) and page now goes the way the reply
-    goes: where that connector's replies go without approval (no link in the words, within the daily count) and its
-    Images, Videos or Files tick is on, it goes unseen; everything else waits in OUTBOX as before. Approval stays ticked
-    and the three ticks stay off by default.
-  - `images_auto` (v12.54's second box under Images) is gone: dropped from `prompit_state.json` when it is read and no
-    longer written to the courier's `connectors.json`. The DEPLOY windows lose that box.
-  - A video by the rule is read whole through the reader (in pieces), frozen in `<courier>/outbox-videos/` and ticketed
-    in `<courier>/outbox-videos/by-rule/`: one more folder of the courier's own, nothing secret in it, cleared an hour
-    after its request has gone.
-  - A courier on older code: a picture, video or page that would go by the rule waits in OUTBOX instead, and PROMPIT says
-    to press update code.
-  - **For the shell:** nothing to change.
+- **v0.2.0: PRs #23-#47 (the "Next version" entries above), the connector hardening, the review's fixes, and "Connectors: Every file goes where its reply goes". No new
+  route, port, network destination, file or permission. The courier's code changes (`DISCORD_USER_AGENT` 0.2.0, and its
+  own changes under `courier/`), so every courier needs UPDATE CODE (a signed install does it at its next start, as before).**
+  - **Every file goes where its reply goes:** a reply's picture (or GIF), video, file (text, zip, speech, Word or
+    PowerPoint) and page now goes the way the reply goes: where that connector's replies go without approval (no link in
+    the words, within the daily count) and its Images, Videos or Files tick is on, it goes unseen; everything else waits
+    in OUTBOX as before. Approval stays ticked and the three ticks stay off by default. `images_auto` (v12.54's second
+    box under Images) is gone: dropped from `prompit_state.json` when it is read and no longer written to the courier's
+    `connectors.json`. A video by the rule is read whole through the reader (in pieces), frozen in `<courier>/outbox-videos/`
+    and ticketed in `<courier>/outbox-videos/by-rule/` (cleared an hour after its request has gone). A courier on older
+    code leaves a picture, video or page that would go by the rule waiting in OUTBOX, and PROMPIT says to press update code.
+  - **Connectors:** the courier checks each bot on the hosts it already reaches (Telegram `getMe` and
+    `getWebhookInfo`, Discord `GET /users/@me` and `GET /users/@me/guilds`, Slack's `auth.test` as before), every 10
+    minutes, and pages once for a refused token, a second reader, a webhook, or a server none of the configured
+    channels belongs to. Telegram pairing is a 10-minute window (`pair_until` beside `pair_code` in
+    `connectors.json`; `open_pairing` and `close_pairing` on `POST /api/deploy/telegram`); outside it an unlisted
+    account is ignored and not listed.
+  - **The courier's folder on Windows:** **set up** and **update code** (the one at start-up included) set its
+    permissions to SYSTEM, Administrators and the account PROMPIT runs as (`icacls /inheritance:r /grant:r`), as
+    `deploy/setup-butler-user.ps1` does. Skipped for a drive, a system folder, a profile or one of its standard
+    folders; the audit line `courier-acl` says which happened.
+  - **Pro-Strata tool calls, streaming heartbeats & loop/patch reliability:** native tool schemas are offered to Pro-Strata
+    (`engineHoldsToolCalls`) with short tool aliases (`read`, `write`, `patch`); timings-only SSE chunks (`timings_per_token`)
+    advance step-clock liveness and drive `SPEED_LIVE` without inflating `streamedChars`; cleanly-closed raw `<tool_call>`
+    payloads outside fences recover onto fenced blocks through the same guards and deduplicate against fences already in the
+    reply while malformed/unknown calls stay refused; bare ```` ```patch ```` / ```` ```patch: ```` with plain path or
+    `path:from-to` on the next line runs and renders in lockstep with `scanFences`; short hunk markers (`<<<`/`===`/`>>>`,
+    bare `<<`/`>>`) and file-aware divider-only `====` recovery on code files prevent literal `====` corruption while leaving
+    Markdown Setext headings untouched; unique trimmed-line indentation recovery is enabled for non-indent-sensitive files while
+    Python/YAML/Makefiles stay strictly uniform-indent; `copy`/`move` carries ledger state only for already-known sources; and
+    timed-out or killed sandbox tests are never adopted or declared passing.
+  - **For the shell:** this is the first desktop build that passes `--shell-update` and carries the shell's half of
+    "Self-install" (§5). Nothing else to change.
