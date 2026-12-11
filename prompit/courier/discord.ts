@@ -123,7 +123,7 @@ export const DISCORD_MAX_RETRIES = 5;
  */
 export const DISCORD_API = "https://discord.com/api/v10";
 /** Discord asks HTTP clients to name themselves in this form. */
-export const DISCORD_USER_AGENT = "DiscordBot (prompit-courier, 0.1.111)";
+export const DISCORD_USER_AGENT = "DiscordBot (prompit-courier, 0.2.0)";
 /** A Discord ID (a channel, a message, a user). */
 export const DISCORD_SNOWFLAKE_RE = /^\d{17,20}$/;
 /** The first second of 2015, where Discord's IDs count from. */
@@ -208,10 +208,16 @@ export interface DiscordBotAnswer { status: number; body: unknown; retryAfterMs?
  *  only ever the edit of a status line this courier posted (botEdit). */
 export type DiscordBotCall = (method: "GET" | "POST" | "DELETE" | "PUT" | "PATCH", path: string, token: string, body?: unknown) => Promise<DiscordBotAnswer>;
 
+/** Remove a Discord bot token (by value and by Discord's three-segment token pattern) plus any URLs from error strings. */
+export function scrubDiscordToken(s: string, token = ""): string {
+  return scrubAddresses(token.length >= 20 ? s.split(token).join("<token withheld>") : s)
+    .replace(/[A-Za-z0-9_-]{20,100}\.[A-Za-z0-9_-]{4,20}\.[A-Za-z0-9_-]{20,200}/g, "<token withheld>");
+}
+
 export const discordBotCall: DiscordBotCall = async (method, path, token, body) => {
   // The token is never in a message: Deno's errors quote the URL (no token in it) and never the
-  // headers; it is removed by value as well, in case anything ever echoes it.
-  const scrub = (s: string) => scrubAddresses(token.length >= 20 ? s.split(token).join("<token withheld>") : s);
+  // headers; it is removed by value and by pattern as well, in case anything ever echoes it.
+  const scrub = (s: string) => scrubDiscordToken(s, token);
   try {
     const r = await fetch(DISCORD_API + path, {
       method,
@@ -759,7 +765,7 @@ export type DiscordUpload = (
  *  every post; the error names no address and no token. */
 export const discordUpload: DiscordUpload = async (target, body, img) => {
   const token = "token" in target ? target.token : "";
-  const scrub = (s: string) => scrubAddresses(token.length >= 20 ? s.split(token).join("<token withheld>") : s);
+  const scrub = (s: string) => scrubDiscordToken(s, token);
   // v12.85: what the refusals call the file.
   const what = img.ext === "webm" || img.ext === "mp4" ? "video" : isDocExt(img.ext) ? "file" : "image";
   try {
@@ -1149,6 +1155,73 @@ export interface DiscordReadState {
   /** An issue desk: today's counts (the local day, as `written`): follow-ups taken, follow-ups past a ticket's cap, tickets
    *  refused by the person's limit, by the account's age, and by the channel's day; receipts are counted in DiscordDay. */
   issue_day?: IssueDay;
+  /** The Discord server (guild) ID this channel belongs to, learned when placing the channel. Used by the bot self-audit. */
+  guild_id?: string;
+}
+
+/** How long a Discord bot security self-audit (/users/@me + /users/@me/guilds) is cached in memory before re-checking. */
+export const DISCORD_AUDIT_MS = 10 * 60_000;
+/** Non-secret security metadata from Discord's bot self-audit. */
+export interface DiscordBotAudit {
+  at: number;
+  channels_sig: string;
+  username?: string;
+  guild_count?: number;
+  extra_guilds?: number;
+}
+const dcAudited = new Map<string, DiscordBotAudit>();
+/** How long a self-audit that got no answer waits before it is asked again: never on every pass, which would add two
+ *  calls a pass while Discord is rate limiting the bot or cannot be reached. */
+export const DISCORD_AUDIT_RETRY_MS = 60_000;
+const dcAuditFailed = new Map<string, number>();
+/** For the test suite: forget every cached Discord bot self-audit. */
+export function forgetDiscordAudit(): void { dcAudited.clear(); dcAuditFailed.clear(); }
+
+/** Periodic Discord bot self-audit: verifies the bot's username and checks whether the bot is in any server beyond the
+ *  guild(s) of the configured bot channels (catches Public Bot abuse or token compromise). Cached in memory for
+ *  DISCORD_AUDIT_MS; fails open on transient errors and never blocks message delivery. */
+export async function auditDiscordBot(
+  conn: ConnectorsFile, token: string, reads: Record<string, DiscordReadState>, now: Date, call: DiscordBotCall = discordBotCall,
+): Promise<DiscordBotAudit | null> {
+  if (!conn.discord.enabled || botReady(token)) return null;
+  const botChs = [...new Set(conn.discord.destinations.filter((d) => d.kind === "bot" && d.channel && DISCORD_SNOWFLAKE_RE.test(d.channel)).map((d) => d.channel!))].sort();
+  if (!botChs.length) return null;
+  const sig = botChs.join(",");
+  const cached = dcAudited.get(token);
+  if (cached && cached.channels_sig === sig && now.getTime() - cached.at < DISCORD_AUDIT_MS && now.getTime() >= cached.at) return cached;
+  const failedAt = dcAuditFailed.get(token);
+  if (failedAt !== undefined && now.getTime() >= failedAt && now.getTime() - failedAt < DISCORD_AUDIT_RETRY_MS) return null;
+  const next: DiscordBotAudit = { at: now.getTime(), channels_sig: sig };
+  let gotAny = false;
+  const me = await call("GET", "/users/@me", token);
+  if (me.status === 200 && me.body && typeof me.body === "object" && !Array.isArray(me.body)) {
+    const u = cleanLine((me.body as Record<string, unknown>).username, 64);
+    if (u) { next.username = u; gotAny = true; }
+  }
+  const gs = await call("GET", "/users/@me/guilds?limit=200", token);
+  if (gs.status === 200 && Array.isArray(gs.body)) {
+    const guilds = [...new Set((gs.body as unknown[]).map((g) => g && typeof g === "object" ? String((g as Record<string, unknown>).id ?? "") : "").filter((id) => DISCORD_SNOWFLAKE_RE.test(id)))];
+    next.guild_count = guilds.length;
+    gotAny = true;
+    // Resolve the guild of each configured bot channel (reusing guild_id already learned during placement).
+    const expected = new Set<string>();
+    let allResolved = true;
+    for (const ch of botChs) {
+      const known = reads[ch]?.guild_id;
+      if (known && DISCORD_SNOWFLAKE_RE.test(known)) { expected.add(known); continue; }
+      const c = await call("GET", `/channels/${ch}`, token);
+      const gid = c.status === 200 && c.body && typeof c.body === "object" && !Array.isArray(c.body) ? String((c.body as Record<string, unknown>).guild_id ?? "") : "";
+      if (DISCORD_SNOWFLAKE_RE.test(gid)) expected.add(gid);
+      else { allResolved = false; break; }
+    }
+    if (allResolved && expected.size > 0) {
+      next.extra_guilds = guilds.filter((g) => !expected.has(g)).length;
+    }
+  }
+  if (!gotAny) { dcAuditFailed.set(token, now.getTime()); return null; }
+  dcAuditFailed.delete(token);
+  dcAudited.set(token, next);
+  return next;
 }
 
 /** What the courier keeps of one ticket on an issue desk: its author, its time, its follow-ups, the receipt's ID, and the
@@ -1370,6 +1443,7 @@ export async function readChannel(
     }
     // No message ever: every message from now on is after "0".
     rs.after = last === null ? "0" : last as string;
+    if (typeof body.guild_id === "string" && DISCORD_SNOWFLAKE_RE.test(body.guild_id)) rs.guild_id = body.guild_id;
     delete rs.unplaced;
   }
   const a = await call("GET", `/channels/${dest.channel}/messages?after=${rs.after}&limit=${DISCORD_READ_PAGE}`, token);
@@ -2396,7 +2470,7 @@ export function discordStatus(
   // is on) and this process may not reach the host they are downloaded from (it started before the switch).
   conn: ConnectorsFile | { error: string } | null, webhooks: Record<string, string>, day: DiscordDay, permitted: { net: boolean; unreadable: string[]; imagesNet?: boolean }, test: DiscordTest | null = null,
   // v12.30: the bot token's state (never the token) and each read channel's state. v12.70: and the status lines' book.
-  bot: { token: string; reads: Record<string, DiscordReadState>; status?: StatusBook } = { token: "", reads: {} },
+  bot: { token: string; reads: Record<string, DiscordReadState>; status?: StatusBook; audit?: DiscordBotAudit | null } = { token: "", reads: {} },
 ): Record<string, unknown> {
   if (!conn) return { enabled: false, connectors: "no connectors.json yet (PROMPIT writes it when you apply the Connectors settings)" };
   if ("error" in conn) return { enabled: false, connectors: conn.error };
@@ -2419,6 +2493,7 @@ export function discordStatus(
         ...(webhooks[d.name] && !DISCORD_WEBHOOK_RE.test(webhooks[d.name]) ? { why: webhookProblem(webhooks[d.name]) } : {}),
       }),
     ...(anyBot ? { bot_token: tokenState, ...(bot.token && botTokenProblem(bot.token) ? { bot_token_why: botTokenProblem(bot.token) } : {}) } : {}),
+    ...(anyBot && bot.audit ? { audit: { ...(bot.audit.username ? { username: bot.audit.username } : {}), ...(bot.audit.guild_count !== undefined ? { guild_count: bot.audit.guild_count } : {}), ...(bot.audit.extra_guilds !== undefined ? { extra_guilds: bot.audit.extra_guilds } : {}) } } : {}),
     routes: conn.routes.map((r) => ({ project: r.project, allow: r.allow })),
     mine_daily_cap: conn.discord.mine_daily_cap,
     today: { day: day.day, sent: day.sent, failed: day.failed, auto: day.auto },

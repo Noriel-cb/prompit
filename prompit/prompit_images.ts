@@ -15,7 +15,7 @@
 // frozen one.
 //
 // OUT BY THE OPERATOR'S RULE (v12.54). Where a connector's images are on, a reply's image goes out the way its text goes,
-// with nobody looking first (since 8 December 2026 there is no second switch: VOLKS, "all outbound files"). The bytes still never come from the project at sending time: PROMPIT
+// with nobody looking first (since 8 December 2026 there is no second switch: the operator, "all outbound files"). The bytes still never come from the project at sending time: PROMPIT
 // reads the file under the run's own read rules when the request is ready to go, freezes those bytes as an approval
 // does, and leaves a TICKET beside them in the courier's folder, which names the request by the hash of its own bytes.
 // The courier sends a pending request's image only with such a ticket, and only while its own copy of the switch says
@@ -376,7 +376,7 @@ export function sweepFrozenImages(courierDir: string, named: Set<string>, now = 
  * The operator, 12 October 2026, after the first image came back through Telegram: "the image-attached messages can be
  * sent without approval too". So a reply's image goes out the way its text already does: only where that connector's
  * messages go without approval, to the same recipients, within the same daily cap, never with a link. Until 8 December
- * 2026 that took a second switch per connector (`images_auto`); VOLKS then asked for every outbound file to go where its
+ * 2026 that took a second switch per connector (`images_auto`); the operator then asked for every outbound file to go where its
  * reply goes once approval is unticked, so the Images switch alone decides.
  *
  * What does not change is where the bytes come from. The courier may read a project's outbox and nothing else of a
@@ -517,7 +517,7 @@ export function courierKnowsTickets(courierDir: string): boolean {
  *   - A request may name ONE video (`video`, a .webm path in its project) instead of an image; never both.
  *   - Only through a connector the operator ticked Videos for (DEPLOY), which every install starts with off.
  *   - It waits for a person in OUTBOX unless its reply goes without approval. Until 8 December 2026 it always waited;
- *     VOLKS then asked for every outbound file to go where its reply goes. Where it does, PROMPIT reads the whole file
+ *     the operator then asked for every outbound file to go where its reply goes. Where it does, PROMPIT reads the whole file
  *     through the reader (in pieces), freezes those bytes and writes a ticket for exactly that request, as for an image
  *     (writeVideoTicket); the courier sends it only with that ticket (courier/images.ts ruledVideo).
  *   - What the operator approves is the file OUTBOX listed, by the hash of its bytes; THOSE bytes are frozen in the

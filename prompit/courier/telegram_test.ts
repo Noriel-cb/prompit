@@ -2,6 +2,7 @@
 // api.telegram.org, and the permission test is injected too.
 import {
   parseTelegramSettings, scrubTelegram, telegramPass, telegramText, telegramTokenFromText, telegramTokenProblem, withTelegramTokenPlaceholder,
+  forgetTelegramAudit, telegramCallProblem, telegramPairingOpen, TELEGRAM_AUDIT_MS,
   TELEGRAM_IN_DIR, TELEGRAM_OUT_DIR, TELEGRAM_SEEN_MAX, TELEGRAM_TOKEN_PLACEHOLDER, TELEGRAM_PAIR_TRIES, TELEGRAM_PAIR_GUESSES,
   type TelegramAnswer, type TelegramCall, type TelegramSettings, type TelegramState,
 } from "./telegram.ts";
@@ -32,6 +33,8 @@ function fakeTelegram(updates: unknown[], sendAnswer?: (body: Record<string, unk
       given = true;
       return Promise.resolve({ status: 200, body: { ok: true, result: r } });
     }
+    if (method === "getMe") return Promise.resolve({ status: 200, body: { ok: true, result: { username: "fake_prompit_bot", can_join_groups: false } } });
+    if (method === "getWebhookInfo") return Promise.resolve({ status: 200, body: { ok: true, result: { url: "" } } });
     return Promise.resolve(sendAnswer ? sendAnswer(body) : { status: 200, body: { ok: true, result: { message_id: ++msg } } });
   };
   return { call, calls };
@@ -93,7 +96,7 @@ Deno.test("telegram v12.50: only private text from the list is written in; anyon
       update(13, YOU, undefined),
       update(14, YOU, "hello"),
     ]);
-    const r = await telegramPass(dir, settings(dir), TOKEN, undefined, NOW, t.call, all);
+    const r = await telegramPass(dir, settings(dir, { pair_code: "482913" }), TOKEN, undefined, NOW, t.call, all);
     assertEquals(ls(dir + TELEGRAM_IN_DIR), ["10.json", "14.json"], "two kept");
     const a = readJson(dir + TELEGRAM_IN_DIR + "/10.json");
     assertEquals([a.from, a.message_id, a.tg_ref, a.author_id, a.text, a.reply_to], ["telegram", "10", `${ME}:80`, ME, "@bo fix the counter", `${ME}:44`]);
@@ -105,7 +108,7 @@ Deno.test("telegram v12.50: only private text from the list is written in; anyon
     assert(!JSON.stringify(r.status).includes(TOKEN), "the token is never in the status");
     assertEquals(t.calls[0].body, { offset: 0, timeout: 0, limit: 50, allowed_updates: ["message"] });
     // The next pass asks from the new offset.
-    const r2 = await telegramPass(dir, settings(dir), TOKEN, r.state, NOW, t.call, all);
+    const r2 = await telegramPass(dir, settings(dir, { pair_code: "482913" }), TOKEN, r.state, NOW, t.call, all);
     assertEquals(t.calls.filter((c) => c.method === "getUpdates").map((c) => c.body.offset), [0, 15]);
     assertEquals(r2.state.offset, 15);
   } finally { Deno.removeSync(dir, { recursive: true }); }
@@ -117,7 +120,7 @@ Deno.test("telegram v12.50: pairing (nobody listed) reads only to list who wrote
     Deno.mkdirSync(dir + "pip/outbox/approved", { recursive: true });
     Deno.writeTextFileSync(dir + "pip/outbox/approved/m1.json", JSON.stringify({ kind: "telegram", text: "hi", decided: "approve", decided_by: "operator" }));
     const t = fakeTelegram([update(20, ME, "hi bot", { name: "Me" })]);
-    const r = await telegramPass(dir, settings(dir, { allow_ids: [] }), TOKEN, undefined, NOW, t.call, all);
+    const r = await telegramPass(dir, settings(dir, { allow_ids: [], pair_code: "482913", pair_until: new Date(NOW.getTime() + 600_000).toISOString() }), TOKEN, undefined, NOW, t.call, all);
     assertEquals(ls(dir + TELEGRAM_IN_DIR), [], "nothing routed");
     assertEquals(r.state.seen.map((s) => s.id), [ME], "listed for the pairing step");
     assertEquals(t.calls.filter((c) => c.method === "sendMessage").length, 0, "nothing sent");
@@ -293,7 +296,7 @@ Deno.test("telegram v12.50: the pairing list is bounded, newest first, one line 
   try {
     const ups = Array.from({ length: TELEGRAM_SEEN_MAX + 3 }, (_, i) => update(100 + i, String(300000000 + i), "x", { name: "P" + i }));
     ups.push(update(200, "300000000", "again", { name: "P0" }));
-    const r = await telegramPass(dir, settings(dir), TOKEN, undefined, NOW, fakeTelegram(ups).call, all);
+    const r = await telegramPass(dir, settings(dir, { pair_code: "482913" }), TOKEN, undefined, NOW, fakeTelegram(ups).call, all);
     assertEquals(r.state.seen.length, TELEGRAM_SEEN_MAX);
     assertEquals(r.state.seen[0].id, "300000000", "the newest first");
     assertEquals(new Set(r.state.seen.map((s) => s.id)).size, TELEGRAM_SEEN_MAX, "once each");
@@ -469,9 +472,9 @@ Deno.test("telegram v12.75: another bot's token forgets the old bot's offset, re
     const s0 = await telegramPass(dir, settings(dir), TOKEN, undefined, NOW, t0.call, all);
     assertEquals([s0.state.offset, s0.state.bot, Object.keys(s0.state.refs)], [501, TOKEN.split(":")[0], ["500"]], "VALIDITY: the old bot read up to 500 and is named");
     const kept: TelegramState = { ...s0.state, seen: [{ id: STRANGER, name: "x", at: NOW.toISOString() }], sent: 3 };
-    // The same bot, a new token: nothing forgotten, and Telegram is asked from where it was.
+    // The same bot, a new token (with pairing open): nothing forgotten, and Telegram is asked from where it was.
     const t1 = fakeTelegram([]);
-    const s1 = await telegramPass(dir, settings(dir), SAMEBOT, kept, NOW, t1.call, all);
+    const s1 = await telegramPass(dir, settings(dir, { pair_code: "482913" }), SAMEBOT, kept, NOW, t1.call, all);
     assertEquals([s1.state.offset, Object.keys(s1.state.refs), s1.state.seen.length, s1.status.bot_changed], [501, ["500"], 1, undefined], "same bot: kept");
     assertEquals(t1.calls[0].body.offset, 501);
     // Another bot: forgotten BEFORE the first call, so the new bot's lower numbers are asked for, not skipped.
@@ -604,5 +607,69 @@ Deno.test("telegram v12.75 (addendum g5-K1b): the state has an epoch, a fresh ra
     const { epoch: _gone, ...old } = s1.state as TelegramState & { epoch?: string };
     const s3 = await telegramPass(dir, settings(dir), TOKEN, old as TelegramState, NOW, fakeTelegram([]).call, all);
     assertEquals([s3.state.offset, typeof ep(s3.state)], [502, "string"], "its place kept, an epoch given");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("telegram security hardening: time-bounded pairing closes cleanly, rejects bots and mismatched chat/from IDs, and pages once per day on stranger probes", async () => {
+  forgetTelegramAudit();
+  const dir = tmp();
+  try {
+    const until = new Date(NOW.getTime() + 10 * 60_000).toISOString();
+    const open = settings(dir, { pair_code: "482913", pair_until: until });
+    assertEquals([telegramPairingOpen(open, NOW), telegramPairingOpen(open, new Date(NOW.getTime() + 10 * 60_000 + 1))], [true, false], "10-minute pairing window expires");
+    // While pairing is open, a real human stranger is listed; a bot sender and mismatched chat.id are rejected.
+    const botUp = { update_id: 100, message: { message_id: 1, date: 1791540000, chat: { id: Number(ME), type: "private" }, from: { id: Number(ME), is_bot: true, first_name: "EvilBot" }, text: "run rm" } };
+    const mismatchUp = { update_id: 101, message: { message_id: 2, date: 1791540000, chat: { id: Number(YOU), type: "private" }, from: { id: Number(ME), first_name: "Spoof" }, text: "wrong chat" } };
+    const r0 = await telegramPass(dir, open, TOKEN, undefined, NOW, fakeTelegram([botUp, mismatchUp, update(102, STRANGER, "hi", { name: "Eve" })]).call, all);
+    assertEquals(ls(dir + TELEGRAM_IN_DIR), [], "bot and mismatched chat/from are rejected even when from.id is on allow_ids");
+    assertEquals(r0.state.seen.map((s) => s.id), [STRANGER], "stranger recorded only while pairing is open");
+    // After pairing expires: seen is cleared, new stranger probes are NOT recorded in seen, and Gotify gets one alert per day without leaking text/name.
+    const expired = new Date(NOW.getTime() + 11 * 60_000);
+    const r1 = await telegramPass(dir, open, TOKEN, r0.state, expired, fakeTelegram([update(103, STRANGER, "SCAM-TEXT", { name: "Scammer" })]).call, all);
+    assertEquals([r1.state.seen.length, r1.state.strangers_today, r1.status.pairing_open], [0, 1, false], "expired pairing clears seen and ignores strangers");
+    assertEquals(r1.messages.filter((m) => m.title === "Unknown Telegram user messaged your bot").length, 1, "one Gotify alert for stranger probe");
+    assertEquals(r1.messages.find((m) => m.title === "Unknown Telegram user messaged your bot")?.priority, 5);
+    assert(!JSON.stringify(r1.messages).includes("SCAM-TEXT") && !JSON.stringify(r1.messages).includes("Scammer"), "alert leaks neither message text nor sender name");
+    // Second probe on the same day does not alert again.
+    const r2 = await telegramPass(dir, open, TOKEN, r1.state, new Date(expired.getTime() + 60_000), fakeTelegram([update(104, STRANGER, "again")]).call, all);
+    assertEquals([r2.state.strangers_today, r2.messages.filter((m) => m.title === "Unknown Telegram user messaged your bot").length], [2, 0], "once a day latch");
+  } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+Deno.test("telegram security hardening: periodic getMe/getWebhookInfo audit and latched priority-8 alerts on 409 Conflict, 401 Unauthorized, and active webhook (never leaking URL or token)", async () => {
+  forgetTelegramAudit();
+  const dir = tmp();
+  try {
+    // 1. Active webhook detected by getWebhookInfo -> red status + latched priority-8 alert, webhook URL never leaked.
+    const hookUrl = "https://attacker.example/steal-secret-path";
+    const withHook: TelegramCall = (method) => {
+      if (method === "getUpdates") return Promise.resolve({ status: 200, body: { ok: true, result: [] } });
+      if (method === "getMe") return Promise.resolve({ status: 200, body: { ok: true, result: { username: "my_rand_bot", can_join_groups: true } } });
+      if (method === "getWebhookInfo") return Promise.resolve({ status: 200, body: { ok: true, result: { url: hookUrl } } });
+      return Promise.resolve({ status: 200, body: { ok: true, result: true } });
+    };
+    const a1 = await telegramPass(dir, settings(dir), TOKEN, undefined, NOW, withHook, all);
+    assertEquals(a1.status.audit, { username: "my_rand_bot", can_join_groups: true, webhook_set: true });
+    assertEquals(a1.messages.filter((m) => /webhook/i.test(m.title)).map((m) => m.priority), [8], "priority-8 webhook alert");
+    assert(!JSON.stringify([a1.status, a1.messages, a1.state]).includes("attacker.example"), "webhook URL is never leaked");
+    // Latched on subsequent pass inside cache window and after refresh.
+    const a2 = await telegramPass(dir, settings(dir), TOKEN, a1.state, new Date(NOW.getTime() + TELEGRAM_AUDIT_MS + 1000), withHook, all);
+    assertEquals(a2.messages.filter((m) => /webhook/i.test(m.title)).length, 0, "webhook alert latches");
+    // 2. 409 Conflict -> latched priority-8 alert.
+    const conflict: TelegramCall = (method) => {
+      if (method === "getUpdates") return Promise.resolve({ status: 409, body: { ok: false, description: "Conflict: terminated by other getUpdates request" } });
+      return Promise.resolve({ status: 200, body: { ok: true, result: {} } });
+    };
+    const c1 = await telegramPass(dir, settings(dir), TOKEN, a2.state, NOW, conflict, all);
+    assertEquals(c1.messages.filter((m) => /conflict/i.test(m.title)).map((m) => m.priority), [8], "409 raises priority-8 alert");
+    const c2 = await telegramPass(dir, settings(dir), TOKEN, c1.state, NOW, conflict, all);
+    assertEquals(c2.messages.filter((m) => /conflict/i.test(m.title)).length, 0, "409 alert latches");
+    // 3. 401 Unauthorized -> latched priority-8 alert, and telegramCallProblem scrubs tokens/URLs.
+    const unauth: TelegramCall = () => Promise.resolve({ status: 401, body: { ok: false, description: `Unauthorized https://api.telegram.org/bot${TOKEN}/getUpdates` } });
+    const u1 = await telegramPass(dir, settings(dir), TOKEN, undefined, NOW, unauth, all);
+    assertEquals(u1.messages.filter((m) => /refused/i.test(m.title)).map((m) => m.priority), [8], "401 raises priority-8 alert");
+    assert(!JSON.stringify([u1.status, u1.messages]).includes(TOKEN), "token never in status or alert");
+    const prob = telegramCallProblem({ status: 500, body: { ok: false, description: `bad https://api.telegram.org/bot${TOKEN}/x` } }, TOKEN);
+    assert(!prob.includes(TOKEN) && !prob.includes("://"), "telegramCallProblem scrubs token and URL: " + prob);
   } finally { Deno.removeSync(dir, { recursive: true }); }
 });

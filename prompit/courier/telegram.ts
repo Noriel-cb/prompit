@@ -70,10 +70,13 @@ export interface TelegramSettings {
   default: string;
   daily_cap: number;
   auto_send: boolean;
-  /** v12.50 hardening (B4): six digits PROMPIT makes at each Save & apply, or "". A person not on the list who sends
-   *  exactly this is marked in the pairing list, so DEPLOY offers **add** beside them and not beside a stranger who only
-   *  took the operator's name. It lets no one in by itself. */
+  /** v12.50 hardening (B4): six digits PROMPIT makes when pairing is open, or "". A person not on the list who sends
+   *  exactly this while pairing is open is marked in the pairing list, so DEPLOY offers **add** beside them and not beside
+   *  a stranger who only took the operator's name. It lets no one in by itself. */
   pair_code: string;
+  /** When the pairing window closes (ISO timestamp), or "". Past this time pairing is closed and unlisted senders are not
+   *  stored in `seen`. */
+  pair_until?: string;
   /** v12.53: the operator switched images on for Telegram. Off, a photo is ignored as before, and no image is sent. */
   images: boolean;
   /** v12.70: receipts and status lines go without approval (discord.ts, "progress"). Absent = off. */
@@ -102,9 +105,10 @@ export function parseTelegramSettings(raw: unknown): TelegramSettings | null {
   // Nobody listed yet is pairing: messages are read only to list who wrote, and nothing is sent.
   if (!members.length) return null;
   const cap = Math.floor(Number(t.daily_cap));
-  const pair = typeof t.pair_code === "string" ? t.pair_code : "";
+  const pair = typeof t.pair_code === "string" && /^\d{6}$/.test(t.pair_code) ? t.pair_code : "";
+  const pairUntil = pair && typeof t.pair_until === "string" && t.pair_until.length <= 40 && Number.isFinite(Date.parse(t.pair_until)) ? t.pair_until : "";
   return { allow_ids, members, default: String(t.default ?? members[0].project), daily_cap: Number.isFinite(cap) && cap >= 1 ? Math.min(200, cap) : 20, auto_send: t.auto_send === true,
-    pair_code: /^\d{6}$/.test(pair) ? pair : "", images: t.images === true, progress: t.progress === true, videos: t.videos === true, files: t.files === true };
+    pair_code: pair, ...(pairUntil ? { pair_until: pairUntil } : {}), images: t.images === true, progress: t.progress === true, videos: t.videos === true, files: t.files === true };
 }
 
 /** Telegram's section of connectors.json, read again every pass, so switching it off applies at once. */
@@ -132,8 +136,9 @@ export function telegramText(v: unknown): { text: string } | { error: string } {
 
 export interface TelegramAnswer { status: number; body: unknown; retryAfterMs?: number; error?: string }
 /** One call to Telegram's bot API. Injected in tests. v12.70: setMessageReaction is only ever the receipt, and
- *  editMessageText only ever the edit of a status line this courier sent. */
-export type TelegramCall = (method: "getUpdates" | "sendMessage" | "getFile" | "setMessageReaction" | "editMessageText", token: string, body: Record<string, unknown>) => Promise<TelegramAnswer>;
+ *  editMessageText only ever the edit of a status line this courier sent. getMe and getWebhookInfo are read-only
+ *  security self-audits (verified username, group-join flag, and confirming no webhook is set). */
+export type TelegramCall = (method: "getUpdates" | "sendMessage" | "getFile" | "setMessageReaction" | "editMessageText" | "getMe" | "getWebhookInfo", token: string, body: Record<string, unknown>) => Promise<TelegramAnswer>;
 /** One upload to Telegram's bot API (v12.53): a photo, or a file. Injected in tests. v12.85: or a video (sendVideo). */
 export type TelegramUpload = (method: "sendPhoto" | "sendDocument" | "sendVideo", token: string, form: FormData) => Promise<TelegramAnswer>;
 /** What a pass uses for images: the upload, and the download of a file Telegram named. A test hands in its own. */
@@ -188,14 +193,14 @@ export const telegramUpload: TelegramUpload = async (method, token, form) => {
   } catch (e) { return telegramNoAnswer(e, token); }
 };
 
-/** What a refused call means, in fixed words (never an address). */
-export function telegramCallProblem(a: TelegramAnswer): string {
+/** What a refused call means, in fixed words (never an address, never the token). */
+export function telegramCallProblem(a: TelegramAnswer, token = ""): string {
   if (a.status === 0) return `could not reach Telegram: ${a.error ?? "no answer"}`;
   const d = a.body && typeof a.body === "object" ? String((a.body as Record<string, unknown>).description ?? "") : "";
   if (a.status === 401) return "Telegram refused the bot token: it was revoked or mistyped. Enter the current one (BotFather, /token)";
   if (a.status === 403) return "the person blocked the bot, or never opened it: they must open the bot and press Start";
   if (a.status === 409) return "another program is reading this bot's messages (a webhook or a second courier): only one may";
-  return `Telegram answered ${a.status}${d ? `: ${scrubAddresses(d).slice(0, 120)}` : ""}`;
+  return `Telegram answered ${a.status}${d ? `: ${scrubTelegram(d, token).slice(0, 120)}` : ""}`;
 }
 
 /** The courier's memory for Telegram, in courier.state.json. */
@@ -235,6 +240,35 @@ export interface TelegramState {
    *  PROMPIT. New whenever the numbering starts from the beginning (a state made afresh, another bot, a reset): PROMPIT keeps
    *  where it had read to, and files a message of another epoch above that place and every name it has filed. */
   epoch?: string;
+  /** Latched security alerts: paged once to Gotify until cleared. */
+  alert_conflict?: boolean;
+  alert_auth?: boolean;
+  alert_webhook?: boolean;
+  /** Unauthorized private messages received today while pairing is closed, and the day the phone was last alerted. */
+  strangers_today?: number;
+  stranger_alert_day?: string;
+}
+
+/** How long a bot security self-audit (getMe + getWebhookInfo) is cached in memory before re-checking. */
+export const TELEGRAM_AUDIT_MS = 10 * 60_000;
+/** Non-secret security metadata returned by Telegram's getMe and getWebhookInfo (never a webhook URL or token). */
+export interface TelegramAudit {
+  at: number;
+  username?: string;
+  can_join_groups?: boolean;
+  supports_inline_queries?: boolean;
+  webhook_set?: boolean;
+}
+const tgAudited = new Map<string, TelegramAudit>();
+/** For the test suite: forget every cached Telegram bot self-audit. */
+export function forgetTelegramAudit(): void { tgAudited.clear(); }
+
+/** Whether the pairing window in `settings` is open at `now`. Pure. */
+export function telegramPairingOpen(settings: Pick<TelegramSettings, "pair_code" | "pair_until">, now: Date): boolean {
+  if (!settings.pair_code) return false;
+  if (!settings.pair_until) return true;
+  const until = Date.parse(settings.pair_until);
+  return Number.isFinite(until) && until > now.getTime();
 }
 
 /** v12.75: a bot's own ID from its token, or null. */
@@ -248,7 +282,7 @@ export function telegramBotId(token: string): string | null {
  *  fresh daily allowance; so do the status lines' book and the pairing-guess count (kept by pairing code). */
 export function forgetTelegramBot(st: TelegramState): TelegramState {
   // v12.75 (review g5 K1): and a new epoch, since the numbering starts from the beginning.
-  return { ...st, offset: 0, refs: {}, seen: [], retry_at: null, retries: {}, last_ok: null, last_error: null, receipt_problem: null, receipt_retry_at: null, bot: undefined, epoch: newEpoch() };
+  return { ...st, offset: 0, refs: {}, seen: [], retry_at: null, retries: {}, last_ok: null, last_error: null, receipt_problem: null, receipt_retry_at: null, bot: undefined, epoch: newEpoch(), alert_conflict: false, alert_auth: false, alert_webhook: false };
 }
 
 /** v12.69 (S19): wrong codes one person may send for one pairing code, and wrong codes from everyone together, before a
@@ -320,7 +354,7 @@ export async function telegramPass(
   const today = localDay(now);
   // A day stamped later than today (the clock moved back since) keeps its counts, relabelled as today (keepsDay).
   const st: TelegramState = keepsDay(st0.day, today) ? { ...st0, day: today, refs: { ...st0.refs }, seen: [...st0.seen], retries: { ...st0.retries } }
-    : { ...st0, day: today, sent: 0, failed: 0, auto: 0, ignored: 0, images: 0, videos: 0, files: 0, files_in: 0, refs: { ...st0.refs }, seen: [...st0.seen], retries: {} };
+    : { ...st0, day: today, sent: 0, failed: 0, auto: 0, ignored: 0, images: 0, videos: 0, files: 0, files_in: 0, strangers_today: 0, refs: { ...st0.refs }, seen: [...st0.seen], retries: {} };
   const upload = io.upload ?? telegramUpload;
   const messages: { title: string; message: string; priority: number }[] = [];
   const tokenState = !token ? "missing" : telegramTokenProblem(token) ? "not a token" : "pasted";
@@ -344,6 +378,7 @@ export async function telegramPass(
   const bot = telegramBotId(token);
   if (bot && st.bot && st.bot !== bot) {
     Object.assign(st, forgetTelegramBot(st));
+    tgAudited.clear();
     status.bot_changed = true;
     status.seen = st.seen;
   }
@@ -352,15 +387,30 @@ export async function telegramPass(
   st.retry_at = null;
   const fail = (why: string) => { st.last_error = `${now.toISOString()} ${why}`.slice(0, 300); status.last_error = st.last_error; };
 
+  const pairOpen = telegramPairingOpen(settings, now);
+  if (!pairOpen && st.seen.length) { st.seen = []; status.seen = st.seen; }
+  status.pairing_open = pairOpen;
+  if (pairOpen && settings.pair_until) status.pair_until = settings.pair_until;
+
   // ---- in: new messages ----
   const up = await call("getUpdates", token, { offset: st.offset, timeout: 0, limit: 50, allowed_updates: ["message"] });
   if (up.status === 429) { st.retry_at = new Date(now.getTime() + (up.retryAfterMs ?? 5_000)).toISOString(); return { state: st, messages, status }; }
   const result = up.status === 200 && up.body && typeof up.body === "object" && Array.isArray((up.body as Record<string, unknown>).result) ? (up.body as { result: unknown[] }).result : null;
+  const freshConflict = up.status === 409 && !st.alert_conflict;
   if (!result) {
-    fail(telegramCallProblem(up));
+    fail(telegramCallProblem(up, token));
     status.reading = false;
+    if (up.status === 409 && !st.alert_conflict) {
+      st.alert_conflict = true;
+      messages.push({ title: "Telegram bot conflict (409)", message: "Another program or webhook is reading your Telegram bot's messages. PROMPIT never sets a webhook. If you did not start a second courier, revoke the bot token in @BotFather (/revoke) and enter a new one.", priority: 8 });
+    } else if (up.status === 401 && !st.alert_auth) {
+      st.alert_auth = true;
+      messages.push({ title: "Telegram refused bot token (401)", message: "Telegram rejected your bot token (revoked or mistyped). Enter the current token in PROMPIT DEPLOY or check @BotFather.", priority: 8 });
+    }
   } else {
     status.reading = true;
+    st.alert_conflict = false;
+    st.alert_auth = false;
     const inDir = dir + TELEGRAM_IN_DIR;
     let next = st.offset;
     for (const u of result) {
@@ -371,10 +421,21 @@ export async function telegramPass(
       const chat = m && typeof m.chat === "object" ? m.chat as Record<string, unknown> : null;
       const from = m && typeof m.from === "object" ? m.from as Record<string, unknown> : null;
       const fromId = from ? String(from.id ?? "") : "";
-      if (!m || !chat || chat.type !== "private" || !/^\d{1,15}$/.test(fromId)) { st.ignored++; next = Math.max(next, uid + 1); continue; }
+      if (!m || !chat || !from || chat.type !== "private" || from.is_bot === true || !/^\d{1,15}$/.test(fromId) || String(chat.id ?? "") !== fromId) { st.ignored++; next = Math.max(next, uid + 1); continue; }
       if (!settings.allow_ids.includes(fromId)) {
-        // Listed for the pairing step: who, never what. B4: a message that is exactly the current code marks them, and the
-        // mark stays through their later messages; a mark from an older code no longer matches anything PROMPIT offers.
+        if (!pairOpen) {
+          // Pairing is closed: drop unlisted senders without storing their profile in seen, count them, and alert Gotify once a day.
+          st.strangers_today = (st.strangers_today ?? 0) + 1;
+          if (st.stranger_alert_day !== today) {
+            st.stranger_alert_day = today;
+            messages.push({ title: "Unknown Telegram user messaged your bot", message: "An unlisted Telegram account messaged your private bot while pairing is closed. Its message was ignored and not stored. Check that your bot username is unguessable and /setjoingroups is disabled in @BotFather.", priority: 5 });
+          }
+          st.ignored++;
+          next = Math.max(next, uid + 1);
+          continue;
+        }
+        // Pairing is open: list who wrote (never what). B4: a message that is exactly the current code marks them, and the
+        // mark stays through their later messages while pairing stays open; a mark from an older code no longer matches.
         const prev = st.seen.find((s) => s.id === fromId);
         // v12.69 (S19): a code is taken only while this person and everyone together have guessed fewer times than the
         // limits allow; any other six digits are a guess, counted for the current code only.
@@ -491,7 +552,7 @@ export async function telegramPass(
       if (settings.progress && fresh && Number.isSafeInteger(chatId) && Number.isSafeInteger(msgId) && !rateLimitHolds(st.receipt_retry_at, now)) {
         const r = await call("setMessageReaction", token, { chat_id: chatId, message_id: msgId, reaction: [{ type: "emoji", emoji: RECEIPT_EMOJI }] });
         if (r.status === 200) { st.receipt_problem = null; st.receipt_retry_at = null; }
-        else if (r.status === 400 || r.status === 403) { st.receipt_problem = `the receipt was refused: ${telegramCallProblem(r)}`.slice(0, 200); st.receipt_retry_at = new Date(now.getTime() + RECEIPT_RETRY_MS).toISOString(); }
+        else if (r.status === 400 || r.status === 403) { st.receipt_problem = `the receipt was refused: ${telegramCallProblem(r, token)}`.slice(0, 200); st.receipt_retry_at = new Date(now.getTime() + RECEIPT_RETRY_MS).toISOString(); }
         else if (r.status === 429) st.receipt_retry_at = new Date(now.getTime() + (r.retryAfterMs ?? 5_000)).toISOString();
       }
     }
@@ -548,7 +609,7 @@ export async function telegramPass(
     }
     if (a.status === 429) return { ok: false, retryAfterMs: a.retryAfterMs, error: "rate-limited by Telegram" };
     const res = a.status === 200 && a.body && typeof a.body === "object" ? (a.body as Record<string, unknown>).result as Record<string, unknown> | undefined : undefined;
-    if (!res || !Number.isSafeInteger(Number(res.message_id))) return { ok: false, error: telegramCallProblem(a) };
+    if (!res || !Number.isSafeInteger(Number(res.message_id))) return { ok: false, error: telegramCallProblem(a, token) };
     return { ok: true, ref: `${where.chat}:${Number(res.message_id)}` };
   };
   const nameOk = (n: string) => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,118}\.json$/.test(n);
@@ -736,10 +797,10 @@ export async function telegramPass(
   // person's chat. An edit goes to the chat and the message Telegram answered the courier's own send with.
   const answerOf = (a: TelegramAnswer): { ok: true; id: string } | { ok: false; error: string; retryAfterMs?: number; keep?: boolean } => {
     if (a.status === 429) return { ok: false, error: "rate-limited by Telegram", retryAfterMs: a.retryAfterMs ?? 5_000 };
-    if (a.status === 0) return { ok: false, error: telegramCallProblem(a), keep: true };
+    if (a.status === 0) return { ok: false, error: telegramCallProblem(a, token), keep: true };
     const res = a.status === 200 && a.body && typeof a.body === "object" ? (a.body as Record<string, unknown>).result : undefined;
     const id = res && typeof res === "object" ? Number((res as Record<string, unknown>).message_id) : NaN;
-    return a.status === 200 ? { ok: true, id: Number.isSafeInteger(id) ? String(id) : "" } : { ok: false, error: telegramCallProblem(a) };
+    return a.status === 200 ? { ok: true, id: Number.isSafeInteger(id) ? String(id) : "" } : { ok: false, error: telegramCallProblem(a, token) };
   };
   st.status = await statusPass({
     dir, via: "telegram", on: settings.progress === true, book: st.status, now, prefix: "PROMPIT: ",
@@ -777,9 +838,48 @@ export async function telegramPass(
   if (settings.images) status.images = true;
   if (settings.videos) status.videos = true;   // v12.85, and its count today above
   if (settings.files) status.files = true;   // Files, and its count today above
+  // Periodic bot security self-audit (getMe + getWebhookInfo, cached in memory for TELEGRAM_AUDIT_MS): runs after
+  // messages and answers so it never delays delivery, and fails open on transient errors. Never records a webhook URL.
+  if (result || up.status === 409) {
+    let audit = tgAudited.get(token);
+    if (!audit || now.getTime() - audit.at >= TELEGRAM_AUDIT_MS || now.getTime() < audit.at || freshConflict) {
+      const nextAudit: TelegramAudit = { at: now.getTime() };
+      const me = await call("getMe", token, {});
+      const meRes = me.status === 200 && me.body && typeof me.body === "object" ? (me.body as Record<string, unknown>).result as Record<string, unknown> | undefined : undefined;
+      if (meRes && typeof meRes === "object") {
+        if (typeof meRes.username === "string" && /^[A-Za-z0-9_]{3,64}$/.test(meRes.username)) nextAudit.username = meRes.username;
+        if (typeof meRes.can_join_groups === "boolean") nextAudit.can_join_groups = meRes.can_join_groups;
+        if (typeof meRes.supports_inline_queries === "boolean") nextAudit.supports_inline_queries = meRes.supports_inline_queries;
+      }
+      const wh = await call("getWebhookInfo", token, {});
+      const whRes = wh.status === 200 && wh.body && typeof wh.body === "object" ? (wh.body as Record<string, unknown>).result as Record<string, unknown> | undefined : undefined;
+      if (whRes && typeof whRes === "object" && typeof whRes.url === "string") {
+        nextAudit.webhook_set = whRes.url.trim().length > 0;
+      }
+      if (meRes || (whRes && typeof whRes.url === "string")) {
+        audit = nextAudit;
+        tgAudited.set(token, audit);
+      }
+    }
+    if (audit) {
+      if (audit.webhook_set === true && !st.alert_webhook) {
+        st.alert_webhook = true;
+        messages.push({ title: "Telegram bot has an active webhook", message: "Your Telegram bot has a webhook configured. PROMPIT never uses webhooks, so another program may be intercepting messages. Revoke the bot token in @BotFather (/revoke) and enter a new one.", priority: 8 });
+      } else if (audit.webhook_set === false) {
+        st.alert_webhook = false;
+      }
+      const pub: Record<string, unknown> = {};
+      if (audit.username) pub.username = audit.username;
+      if (audit.can_join_groups !== undefined) pub.can_join_groups = audit.can_join_groups;
+      if (audit.supports_inline_queries !== undefined) pub.supports_inline_queries = audit.supports_inline_queries;
+      if (audit.webhook_set !== undefined) pub.webhook_set = audit.webhook_set;
+      if (Object.keys(pub).length) status.audit = pub;
+    }
+  }
   status.seen = st.seen;
+  if (st.strangers_today) status.strangers_today = st.strangers_today;
   // v12.69 (S19): the current code was guessed at too often, so it marks nobody until the next save makes a new one.
-  if (settings.pair_code && st.pair_guesses?.code === settings.pair_code && st.pair_guesses.n >= TELEGRAM_PAIR_GUESSES) status.pair_closed = true;
+  if (pairOpen && settings.pair_code && st.pair_guesses?.code === settings.pair_code && st.pair_guesses.n >= TELEGRAM_PAIR_GUESSES) status.pair_closed = true;
   status.last_ok = st.last_ok;
   return { state: st, messages, status };
 }

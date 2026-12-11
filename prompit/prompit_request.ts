@@ -238,8 +238,8 @@ export function buildRequest(
         ...(slots2Active() ? { id_slot: 0 } : {}),
         // v12.55: THINKING's top step goes out under the name the LOADED model's template gives it.
         ...samplingPayload(true, sampling, llama.effortTop, loadedModelSampling(), llama.effortLevels),
-        // Next version: never to Pro-Strata, read off the engine running as this request goes out (engineHoldsToolCalls), so
-        // an engine restarted under a run as Pro-Strata is not handed the list the run was given at its start.
+        // Offered to every local engine whose loaded template declares tools under --jinja (engineHoldsToolCalls),
+        // read off the running engine on each request.
         ...(tools && tools.length && engineHoldsToolCalls(engineKindOf(llama.opts)) ? { tools, tool_choice: "auto" } : {}),
         // v12.100: Unbiased Strata only, its own timings on every streamed chunk, for its live speed (strataTimingsAsked).
         // llama.cpp's request is unchanged: its speed is in llama-server's own log lines.
@@ -635,6 +635,9 @@ export interface FinishBox {
    *  FAR. DISPLAY ONLY: the call is still yielded, and acted on, only whole, when the stream ends, so nothing half
    *  written is ever run. Unset (every caller but a run), nothing is called. */
   onToolDraft?: (index: number, name: string, args: string) => void;
+  /** Called whenever a streamed chunk carries engine timings (Pro-Strata `timings_per_token`), including timings-only
+   *  heartbeat chunks emitted while the engine's tool-call parser is still buffering. DISPLAY ONLY. */
+  onTimings?: () => void;
   /** v12.101: how much of THIS request has streamed, every piece counted (reasoning, answer, and native tool-call
    *  arguments, which are never yielded until the stream ends), and when the first and the latest piece arrived
    *  (Date.now()). The loop's step clock reads them to tell a reply that is still being written from one that
@@ -705,13 +708,11 @@ export function readTimings(t: Record<string, any> | undefined | null): EngineTi
   return { ...(p ? { prompt: p } : {}), ...(g ? { gen: { n: g.n, steps: Math.max(0, g.n - 1), ms: g.ms } } : {}) };
 }
 
-/** Next version: whether an engine may be offered tool schemas. llama.cpp's grammar holds a tool call it has started to the
- *  call's shape, so its calls are read whole. Pro-Strata reads tool calls without holding the model to their shape (its
- *  front end parses only and never constrains sampling); when a call stops matching its reader, the rest of the reply is
- *  held back and the call is lost. So Pro-Strata is never offered them, for every model it runs, and the model writes
- *  fences. The engine's kind alone decides, never the model. vLLM is as it was. Pure. */
+/** Whether an engine may be offered tool schemas. llama.cpp constrains tool calls with a grammar, vLLM uses its
+ *  configured tool parser, and Pro-Strata latches Text Mode on parser drift and sends timings heartbeats while
+ *  decoding so tokens are never silently lost. Pure. */
 export function engineHoldsToolCalls(kind: TextEngineKind): boolean {
-  return kind !== "strata";
+  return kind === "llama" || kind === "strata" || kind === "vllm";
 }
 
 /** v12.100: whether a request goes to Unbiased Strata, PROMPIT's own child on the engine port: the one engine asked for
@@ -810,7 +811,16 @@ export async function* parseOpenAI(lines: AsyncIterable<string>, box: FinishBox 
     if (box.usage && Number.isFinite(cacheN) && cacheN >= 0) box.usage.cached = cacheN;
     // The same block carries the engine's speed figures (SPEED): taken as reported, checked, never estimated.
     const timed = readTimings(chunk.timings);
-    if (timed) box.timings = timed;
+    if (timed) {
+      const prevGenN = box.timings?.gen?.n ?? 0;
+      if (timed.gen && timed.gen.n > prevGenN) {
+        const now = Date.now();
+        if (!box.firstPieceAt) box.firstPieceAt = now;
+        box.lastPieceAt = now;
+      }
+      box.timings = timed;
+      if (box.onTimings) { try { box.onTimings(); } catch { /* a display hint never breaks a reply */ } }
+    }
     // Next version, vLLM: its own timing rides on the final usage chunk (--enable-per-request-metrics).
     const vm = readVllmMetrics(chunk.metrics);
     if (vm) box.vllmMetrics = vm;

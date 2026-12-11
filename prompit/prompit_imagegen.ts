@@ -113,7 +113,55 @@ export function sanitizeImageDraft(raw: unknown): ImageOpts {
     vision: imageModelName(o.vision),
     // Step 1 of the IMG families plan: -r with no vision projector; a VISION file wins, so the two are never both on.
     visionBuiltIn: o.visionBuiltIn === true && !imageModelName(o.vision),
+    ...(o.fast === "off" || o.fast === "fast" ? { fast: o.fast } : {}),
   };
+}
+
+/** Optional speed-acceleration capabilities probed from `sd-cli --help`. PURE. */
+export interface SdHelpCaps {
+  sageAttn: boolean;
+  qwenTurboSigmas: boolean;
+  qwenPrefixCache: boolean;
+  cacheMode: boolean;
+  autoFit: boolean;
+  vaeTileSize: boolean;
+  extraSampleArgs: boolean;
+  resMultistep: boolean;
+}
+
+/** Parse optional speed-acceleration capabilities from `sd-cli --help` output. PURE. */
+export function sdHelpCaps(help: string): SdHelpCaps {
+  const known = new Set(help.match(/--[A-Za-z0-9][A-Za-z0-9_-]*/g) ?? []);
+  return {
+    sageAttn: known.has("--sage-attn"),
+    qwenTurboSigmas: known.has("--sigmas") && help.includes("qwen-image-2.1-turbo"),
+    qwenPrefixCache: known.has("--model-args") && help.includes("qwen_image_2_1_prefix_cache"),
+    cacheMode: known.has("--cache-mode") && known.has("--cache-option"),
+    autoFit: known.has("--auto-fit"),
+    vaeTileSize: known.has("--vae-tile-size"),
+    extraSampleArgs: known.has("--extra-sample-args") && help.includes("guidance_schedule"),
+    resMultistep: /\bres_multistep\b/.test(help),
+  };
+}
+
+const imgHelpCache = new Map<string, string>();
+/** Read `sd-cli --help` once per binary size+mtime for optional capability probing (never fails a run). */
+async function probeSdHelpQuiet(bin: string): Promise<string> {
+  const st = statSafe(bin);
+  const key = `${bin}|${st?.size ?? 0}|${st?.mtime?.getTime() ?? 0}`;
+  const kept = imgHelpCache.get(key);
+  if (kept !== undefined) return kept;
+  let child: Deno.ChildProcess;
+  try { child = new Deno.Command(bin, { args: ["--help"], stdin: "null", stdout: "piped", stderr: "piped", env: ENGINE_ENV_BLANKS }).spawn(); }
+  catch { return ""; }
+  const lease = await confineEngine(child.pid).catch(() => null);
+  const timer = setTimeout(() => { try { child.kill("SIGKILL"); } catch { /* gone */ } }, 15_000);
+  try {
+    const out = await child.output();
+    const text = (new TextDecoder().decode(out.stdout) + "\n" + new TextDecoder().decode(out.stderr)).slice(0, 200_000);
+    if (text.trim()) { if (imgHelpCache.size > 8) imgHelpCache.clear(); imgHelpCache.set(key, text); }
+    return text;
+  } catch { return ""; } finally { clearTimeout(timer); try { lease?.release(); } catch { /* done */ } }
 }
 
 /** Inside a registered project, by its own path or the path it really resolves to. A model can write there, and what is
@@ -372,8 +420,17 @@ export const IMAGE_SCRATCH_DIR = joinPath(SCRIPT_DIR, ".prompit_images");
  *  documentation gives them (docs/qwen_image_2.1.md); without, the line is as it was. Step 1 of the IMG families plan:
  *  with `refs` and no `vision` (VISION "built into the model"), the `-r` lines alone, as FLUX.2's and FLUX.3's
  *  documentation gives them (docs/flux2.md, docs/flux3.md). */
-export function sdArgs(o: ImageOpts, f: { gen: string; encoder: string; vae: string; promptFile: string; out: string; w: number; h: number; seed: number; refs?: string[]; vision?: string }): string[] {
+export function sdArgs(o: ImageOpts, f: { gen: string; encoder: string; vae: string; promptFile: string; out: string; w: number; h: number; seed: number; refs?: string[]; vision?: string; caps?: Partial<SdHelpCaps>; skipOffload?: boolean }): string[] {
   const refs = f.refs ?? [];
+  const fast = o.fast ?? "balanced";
+  const caps = f.caps;
+  const opt: string[] = [];
+  if (fast !== "off" && caps) {
+    if (caps.sageAttn) opt.push("--sage-attn");
+    if (caps.qwenTurboSigmas && /qwen[-_]?image[-_]?2\.1[-_]?turbo/i.test(o.gen) && o.steps <= 12) opt.push("--sigmas", "qwen-image-2.1-turbo");
+    if (caps.qwenPrefixCache && /qwen[-_]?image[-_]?2\.1/i.test(o.gen)) opt.push("--model-args", "qwen_image_2_1_prefix_cache=true");
+    if (fast === "fast" && caps.cacheMode && o.steps >= 6) opt.push("--cache-mode", "easycache", "--cache-option", "threshold=0.15,start=0.25,end=0.85");
+  }
   return [
     "--diffusion-model", f.gen, "--vae", f.vae, "--llm", f.encoder,
     ...(refs.length && f.vision ? ["--llm_vision", f.vision] : []),
@@ -386,7 +443,8 @@ export function sdArgs(o: ImageOpts, f: { gen: string; encoder: string; vae: str
     "--disable-image-metadata",
     "--lora-model-dir", "",
     "-o", f.out,
-    ...(o.offload ? ["--offload-to-cpu"] : []),
+    ...opt,
+    ...(o.offload && !f.skipOffload ? ["--offload-to-cpu"] : []),
     ...(o.mmap ? ["--mmap"] : []),
     ...(o.vaeTiling ? ["--vae-tiling"] : []),
   ];
@@ -417,6 +475,10 @@ export function sdArgsRefusal(args: string[], jobDir?: string | null): string | 
   }
   const at = args.indexOf("--lora-model-dir");
   if (at < 0 || args[at + 1] !== "") return "--lora-model-dir must be empty, or a prompt could make sd-cli open a file";
+  const cm = args.indexOf("--cache-mode");
+  if (cm >= 0 && !/^(easycache|ucache|dbcache|taylorseer|cache-dit|spectrum)$/.test(args[cm + 1] ?? "")) return "--cache-mode must be a known cache mode";
+  const ma = args.indexOf("--model-args");
+  if (ma >= 0 && !/^[A-Za-z0-9_]+=[A-Za-z0-9_.,-]+$/.test(args[ma + 1] ?? "")) return "--model-args carries only safe key=value flags";
   return null;
 }
 
@@ -785,6 +847,10 @@ export function letGoOfCard(release: () => void): void {
   try { idleHook(); } catch { /* the desk wakes on its own tick anyway */ }
 }
 
+function runSdOffloadFallback(bin: string, args: string[], cwd: string, timeoutMs: number, signal: AbortSignal, onLine: (line: string) => void) {
+  return runSd(bin, args, cwd, timeoutMs, signal, onLine);
+}
+
 /**
  * Make one image and write it into the project. Every caller comes through here: the loop's `image` verb (Pump and a
  * Prop's task) and a Prop on Pictures (v12.73: Pep makes none, and the IMAGE window is gone). In order: the request's own refusals (the name, the
@@ -934,7 +1000,22 @@ export async function makeImage(project: string | null, root: string, profile: {
       Deno.writeTextFileSync(promptFile, ask.prompt);
       const out = joinPath(dir, `out.${fmt}`);
       const seed = imageSeed();
-      const args = sdArgs(o, { ...files, promptFile, out, w: size.w, h: size.h, seed, ...(refs.length ? { refs: refFiles, vision: visionAbs } : {}) });
+      const caps = (o.fast ?? "balanced") === "off" ? undefined : sdHelpCaps(await probeSdHelpQuiet(bin));
+      // Measured on RTX 3080 20 GB (Qwen-Image 2.1 Turbo, 12.35 GB total): skipping --offload-to-cpu when all models fit
+      // with >=3.5 GiB VRAM headroom lets sd-cli's --auto-fit keep weights on GPU and cuts wall time by ~33%.
+      let skipOffload = false;
+      if ((o.fast ?? "balanced") !== "off" && o.offload && !job.keepChat && caps?.autoFit) {
+        const bytes = imageFileBytes(o);
+        const free = bytes ? await queryFreeVramMib().catch(() => null) : null;
+        if (bytes && free !== null) {
+          const totalMib = (bytes.gen + bytes.encoder + bytes.vae) / (1024 * 1024);
+          if (free >= totalMib + 3584) {
+            skipOffload = true;
+            deps.say?.("● image models fit in VRAM: using sd-cli auto-fit instead of CPU offload");
+          }
+        }
+      }
+      const args = sdArgs(o, { ...files, promptFile, out, w: size.w, h: size.h, seed, ...(refs.length ? { refs: refFiles, vision: visionAbs } : {}), ...(caps ? { caps } : {}), ...(skipOffload ? { skipOffload: true } : {}) });
       const argsWhy = sdArgsRefusal(args, dir);
       if (argsWhy) return fail(argsWhy);
 
@@ -949,6 +1030,16 @@ export async function makeImage(project: string | null, root: string, profile: {
         }
       };
       let ran = await runSd(bin, args, work, o.minutes * 60_000, controller.signal, onLine);
+      // If smart auto-fit ran out of memory, cleanly fall back once to explicit --offload-to-cpu.
+      if (ran.error && !controller.signal.aborted && skipOffload && sdOutOfMemory(ran.error, ran.tail, ran.code ?? null)) {
+        deps.say?.("● auto-fit ran out of VRAM; retrying with CPU offload");
+        try { Deno.removeSync(work, { recursive: true }); } catch { /* gone */ }
+        try { Deno.removeSync(out); } catch { /* none */ }
+        Deno.mkdirSync(work, { recursive: true });
+        const fallbackArgs = sdArgs(o, { ...files, promptFile, out, w: size.w, h: size.h, seed, ...(refs.length ? { refs: refFiles, vision: visionAbs } : {}), ...(caps ? { caps } : {}) });
+        job.stage = "loading"; job.step = 0; job.secsPerStep = null; broadcastImage();
+        ran = await runSdOffloadFallback(bin, fallbackArgs, work, o.minutes * 60_000, controller.signal, onLine);
+      }
       // v12.74: kept beside the chat model, and memory ran out. Remembered for this text model and setup (so the next
       // picture unloads it first), and made ONCE more with the engine stopped, unless another run is using it.
       if (ran.error && !controller.signal.aborted && sdOutOfMemory(ran.error, ran.tail, ran.code ?? null) && job.keepChat && llama.child && llama.opts) {

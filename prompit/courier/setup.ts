@@ -262,7 +262,9 @@ async function main(): Promise<void> {
     if ((yes ?? "").trim().toLowerCase() !== "y") { await out("Cancelled: nothing was changed.\r\n"); await close(); return; }
   }
   const r = saveSecret(cfgPath, field, c.value);
-  await out("ok" in r ? `Saved. ${words.after}\r\n` : `Not saved: ${r.error}\r\n`);
+  await out("ok" in r
+    ? `Saved. ${words.after}\r\nSecurity tip: clear your clipboard (and Windows Clipboard History, Win+V) so the secret does not stay copied.\r\n`
+    : `Not saved: ${r.error}\r\n`);
   await close();
 }
 

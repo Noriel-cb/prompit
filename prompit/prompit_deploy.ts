@@ -6,12 +6,12 @@
 // never meet a binding in its temporal dead zone.
 
 import { joinPath, isFile, parentDir, statSafe, isAbsolutePath, isDir, normAbs, exists, sha256HexBytes, sha256HexSync, writeFileAtomic, IS_WIN, baseName, isFilesystemRoot } from "./prompit_core.ts";
-import { state, appendAlert, loopDirFor, ALERTS_FILE, cleanPathInput, sanitizeDeployDirs, deployPathRefusal, mutateState, SEAL_FP_RE, sealPin, chatKey, sanitizeConnectors, CONNECTOR_MINE_CAP_DEFAULT, DISCORD_ID_RE, type ConnectorsState, CONNECTOR_NAME_RE, HALL_MEMBERS_MAX, readProjectsOf, TELEGRAM_ID_RE, TELEGRAM_ALLOW_MAX, SLACK_ID_RE, SLACK_ALLOW_MAX, EMAIL_ADDRESS_RE, EMAIL_MINE_MAX, CONNECTOR_IMAGE_MAX_BYTES, CONNECTOR_IMAGES_PER_MESSAGE, CONNECTOR_IMAGES_PER_DAY, CONNECTOR_FILE_IN_MAX_BYTES, CONNECTOR_FILES_IN_PER_MESSAGE, CONNECTOR_FILES_IN_PER_DAY, FILE_IN_EXTS, CONNECTOR_READ_LIMITS, stateIsReadOnly, foreignStateOwner } from "./prompit_state.ts";
+import { state, appendAlert, loopDirFor, ALERTS_FILE, cleanPathInput, sanitizeDeployDirs, deployPathRefusal, mutateState, SEAL_FP_RE, sealPin, chatKey, sanitizeConnectors, CONNECTOR_MINE_CAP_DEFAULT, DISCORD_ID_RE, type ConnectorsState, CONNECTOR_NAME_RE, HALL_MEMBERS_MAX, readProjectsOf, TELEGRAM_ID_RE, TELEGRAM_ALLOW_MAX, TELEGRAM_PAIR_WINDOW_MS, SLACK_ID_RE, SLACK_ALLOW_MAX, EMAIL_ADDRESS_RE, EMAIL_MINE_MAX, CONNECTOR_IMAGE_MAX_BYTES, CONNECTOR_IMAGES_PER_MESSAGE, CONNECTOR_IMAGES_PER_DAY, CONNECTOR_FILE_IN_MAX_BYTES, CONNECTOR_FILES_IN_PER_MESSAGE, CONNECTOR_FILES_IN_PER_DAY, FILE_IN_EXTS, CONNECTOR_READ_LIMITS, stateIsReadOnly, foreignStateOwner } from "./prompit_state.ts";
 import { VIDEO_CAP_BYTES, VIDEOS_PER_DAY } from "./prompit_images.ts";
 import { FILES_PER_DAY, courierKnowsFiles } from "./prompit_outfiles.ts";
 import { SCRIPT_DIR, LOOP_DIR, readEnvVar, userProfileDir } from "./prompit_config.ts";
 import { systemRoot } from "./prompit_sandbox.ts";
-import { windowsTool, WINDOWS_PROGRAMS } from "./prompit_secrets.ts";
+import { windowsTool, WINDOWS_PROGRAMS, envGranted } from "./prompit_secrets.ts";
 import { json, broadcast, sessions } from "./prompit_wire.ts";
 import { loopAudit } from "./prompit_record.ts";
 import { safeTarget, isInsideRoot } from "./prompit_paths.ts";
@@ -945,9 +945,9 @@ export function connectorsPlan(conn: ConnectorsState | null | undefined, project
         ...(tg.videos ? { videos: true } : {}),
         // Files: a Prop's file out with a reply, only when the operator switched Files on. No host: Telegram's own.
         ...(tg.files ? { files: true } : {}),
-        // v12.50 hardening (B4): the pairing code the courier marks a sender by. Who may COMMAND is PROMPIT's to decide,
-        // so the courier is never told it.
-        ...(tg.pair_code ? { pair_code: tg.pair_code } : {}) };
+        // v12.50 hardening (B4): the pairing code and its expiry when pairing is open. Who may COMMAND is PROMPIT's to decide,
+        // so the courier is never told it. Omitted once pairing is closed.
+        ...(tg.pair_code ? { pair_code: tg.pair_code, ...(tg.pair_until ? { pair_until: tg.pair_until } : {}) } : {}) };
     } else refused.push({ project: "telegram", why: "none of its Props' projects is registered any more" });
   }
   // Slack, as Telegram: the courier is told its Props by NAME with their outbox, the default, who is read, the rule and its
@@ -1119,6 +1119,59 @@ export function courierDirRefusal(dir: string): string | null {
   if (isFilesystemRoot(dir)) return `the courier's folder (${dir}) is a whole drive, and the courier may write all of its folder; choose a folder of its own`;
   if (isInsideRoot(dir, SCRIPT_DIR)) return `the courier's folder (${dir}) holds PROMPIT's own folder (${SCRIPT_DIR}), and the courier may write all of its folder; choose a folder outside it`;
   return null;
+}
+
+/** Whether `dir` is safe to lock with owner-only Windows NTFS ACLs (`icacls /inheritance:r`). Never touches a drive root,
+ *  PROMPIT's install, Windows/Program Files, a user profile root, or a standard top-level user folder. Pure. */
+export function courierAclSafe(dir: string, profile: string | null = null): boolean {
+  if (!dir || courierDirRefusal(dir)) return false;
+  // normAbs normalizes separators to forward slashes (and lowercases on Windows); also lowercase here so tests work on any OS.
+  const n = normAbs(dir).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+  // Require a concrete local Windows drive path (never UNC shares, device paths, or relative paths).
+  if (!/^[a-z]:\/.+/.test(n)) return false;
+  if (/^[a-z]:\/(?:windows|program files|program files \(x86\)|programdata|users)(?:\/|$)/.test(n)) {
+    // Allow dedicated subfolders under C:\Users\<user>\<sub...>, but never C:\Users, C:\Users\<user>, or standard shell folders.
+    if (!/^[a-z]:\/users\/[^/]+\/[^/]+/.test(n)) return false;
+  }
+  const topShell = ["desktop", "documents", "downloads", "appdata", "appdata/local", "appdata/roaming", "appdata/locallow", "appdata/local/temp", "pictures", "videos", "music", "onedrive", "contacts", "favorites", "links", "searches"];
+  if (profile) {
+    const p = normAbs(profile).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+    if (n === p) return false;
+    for (const f of topShell) if (n === `${p}/${f}`) return false;
+  }
+  const m = /^[a-z]:\/users\/[^/]+\/(.+)$/.exec(n);
+  if (m && topShell.includes(m[1])) return false;
+  return true;
+}
+
+/** Parse a Windows user SID from `whoami /user /fo csv /nh` (or plain `whoami /user`) output, or null. Pure. */
+export function windowsCurrentUserSid(out: string): string | null {
+  const m = /\b(S-1-5-21(?:-\d+){4,})\b/.exec(String(out ?? ""));
+  return m ? m[1] : null;
+}
+
+/** Lock the courier folder on Windows to SYSTEM, Administrators, and the current user (removing inherited Users/Authenticated
+ *  Users grants from C:\). Best-effort and synchronous so deployCourierInstallEndpoint stays synchronous; never blocks setup. */
+function lockCourierDirWindowsSync(dir: string): { locked: boolean; note: string } {
+  if (!IS_WIN) return { locked: true, note: "posix" };
+  try { if (Deno.permissions.querySync({ name: "run" }).state !== "granted") return { locked: false, note: "run permission not granted" }; } catch { return { locked: false, note: "run permission check failed" }; }
+  const profile = envGranted("USERPROFILE") ? Deno.env.get("USERPROFILE") ?? null : null;
+  if (!courierAclSafe(dir, profile)) return { locked: false, note: "skipped (broad or system folder)" };
+  try {
+    const sr = systemRoot();
+    if (!sr) return { locked: false, note: "no system root" };
+    const who = new Deno.Command(joinPath(joinPath(sr, "System32"), "whoami.exe"), { args: ["/user", "/fo", "csv", "/nh"], stdout: "piped", stderr: "null", stdin: "null" }).outputSync();
+    if (!who.success) return { locked: false, note: "whoami failed" };
+    const sid = windowsCurrentUserSid(new TextDecoder().decode(who.stdout));
+    if (!sid) return { locked: false, note: "could not parse user SID" };
+    const r = new Deno.Command(windowsTool(WINDOWS_PROGRAMS.icacls), {
+      args: [dir, "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", `*${sid}:(OI)(CI)F`],
+      stdout: "null", stderr: "null", stdin: "null",
+    }).outputSync();
+    return r.success ? { locked: true, note: "owner-only NTFS ACL applied" } : { locked: false, note: `icacls exited ${r.code}` };
+  } catch (e) {
+    return { locked: false, note: e instanceof Error ? e.name : "error" };
+  }
 }
 
 export function rewriteCourierBat(text: string, loopDir: string, gotifyHostPort: string, deno: string | null = null): string {
@@ -1776,11 +1829,19 @@ export async function deployTelegramSaveEndpoint(req: Request): Promise<Response
   }
   if (problems.length) return json({ error: [...new Set(problems)].join("; ") }, 400);
   const cur = state().connectors;
+  // Time-bounded pairing window: open automatically on initial setup (no allow_ids yet) or when explicitly requested
+  // (`open_pairing: true`), and closed automatically once allow_ids is populated (or when `close_pairing: true` / off).
+  const openPair = t.enabled === true && t.close_pairing !== true && (ids.length === 0 || t.open_pairing === true);
+  const pairCode = openPair ? newPairCode() : "";
+  const pairUntil = openPair ? new Date(Date.now() + TELEGRAM_PAIR_WINDOW_MS).toISOString() : "";
   const next = sanitizeConnectors({
     discord: cur?.discord ?? { enabled: false, destinations: [], mine_daily_cap: CONNECTOR_MINE_CAP_DEFAULT },
     grants: cur?.grants ?? {}, applied: cur?.applied ?? null,
-    // B4: a new pairing code at every save; one sent to the bot before it no longer marks anyone.
-    telegram: { enabled: t.enabled === true, allow_ids: ids, may_command: cmds, members, project: projects[dflt] ? chatKey(dflt) : "", daily_cap: t.daily_cap, auto_send: t.auto_send === true, pair_code: newPairCode(), images: t.images === true, progress: t.progress === true, videos: t.videos === true, files: t.files === true },
+    telegram: {
+      enabled: t.enabled === true, allow_ids: ids, may_command: cmds, members, project: projects[dflt] ? chatKey(dflt) : "",
+      daily_cap: t.daily_cap, auto_send: t.auto_send === true,
+      ...(pairCode ? { pair_code: pairCode, pair_until: pairUntil } : {}),
+      images: t.images === true, progress: t.progress === true, videos: t.videos === true, files: t.files === true },
     email: cur?.email, slack: cur?.slack,
   });
   if (!next || !next.telegram) return json({ error: "no Telegram settings in the request" }, 400);
@@ -1797,7 +1858,7 @@ export async function deployTelegramSaveEndpoint(req: Request): Promise<Response
   const { plan, installed, lineChanged, lineRefused } = applied;
   const tg = next.telegram;
   loopAudit("_install", "connectors-applied",
-    `telegram ${tg.enabled ? "on" : "off"} · ${tg.members.length} Prop(s) · ${tg.allow_ids.length} person(s) may write, ${tg.may_command.length} may command · cap ${tg.daily_cap}/day · ` +
+    `telegram ${tg.enabled ? "on" : "off"} · ${tg.members.length} Prop(s) · ${tg.allow_ids.length} person(s) may write, ${tg.may_command.length} may command · cap ${tg.daily_cap}/day · ${tg.pair_code ? "pairing open (10 min)" : "pairing closed"} · ` +
     (installed ? (lineRefused ? "run line hand-edited, left alone" : lineChanged ? "run line regenerated" : "run line unchanged") : "courier not installed") +
     (nowAuto ? " · replies and PROMPIT's answers go out without approval" : "") +
     (plan.refused.length ? ` · refused: ${plan.refused.map((r) => r.project).join(", ")}` : ""));
@@ -2349,6 +2410,10 @@ export function deployCourierInstallEndpoint(): Response {
       }, null, 2) + "\n");
       // It will hold the token: its owner's alone, like the folder (v12.12, measured 664 before).
       if (!IS_WIN) Deno.chmodSync(cfg, 0o600);
+    }
+    if (IS_WIN) {
+      const acl = lockCourierDirWindowsSync(courier);
+      loopAudit("_install", "courier-acl", `${courier}: ${acl.note}`);
     }
   } catch (e) { return json({ error: `could not set up the courier folder: ${(e as Error).message}` }, 500); }
   loopAudit("_install", "courier-installed", `${courier}; deno ${launcherDeno ?? `from PATH (this Deno's path cannot be written into ${F.file} safely)`}`);

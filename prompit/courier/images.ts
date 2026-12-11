@@ -14,7 +14,7 @@
 // hash and the type again. It never reads an image out of a project: a model could have changed one since.
 //
 // OUT BY THE OPERATOR'S RULE (v12.54): where the connector's images are on (`images`), a PENDING request's image goes
-// the way its text already goes (VOLKS, 8 December 2026: every file goes where its reply goes; no second switch). The picture is still never read from the project. PROMPIT
+// the way its text already goes (the operator, 8 December 2026: every file goes where its reply goes; no second switch). The picture is still never read from the project. PROMPIT
 // froze the bytes and left a TICKET in this courier's folder (outbox-images/by-rule/) that names the request by the hash
 // of its own bytes; the courier sends the frozen file only with such a ticket (ruleImage). A model can write a request;
 // it cannot write here.
@@ -433,7 +433,7 @@ export async function takeImages(dir: string, stem: string, candidates: ImageCan
 
 /* ---- Files in: text files that come with a message -------------------------------------------------------------------
  *
- * With a connector's Files switch on (VOLKS, 7 December 2026), everything a picture does on the way in, a text file does
+ * With a connector's Files switch on (the operator, 7 December 2026), everything a picture does on the way in, a text file does
  * too: only with a message from someone who may already give that Prop instructions, named by the courier
  * (<message id>-f<n>.<ext>, never by its sender), read up to the cap and no further, written once and never over a file.
  * A file is taken when its sender's name ends in .txt, .md, .csv or .json and its bytes are real text: valid UTF-8, no NUL
@@ -780,7 +780,7 @@ export async function ruledImage(dir: string, on: boolean, project: string, name
  * (readOutVideo, freezeVideo), which says why; the walls are the image's, with two more:
  *
  *   - A video goes with the operator's approval (PROMPIT adds `video_sha256`, `video_bytes` then), or, since 8 December
- *     2026 (VOLKS: every file goes where its reply goes), by the rule its text goes by where this connector's videos are
+ *     2026 (the operator: every file goes where its reply goes), by the rule its text goes by where this connector's videos are
  *     on, and only with PROMPIT's ticket for exactly that request (outbox-videos/by-rule/, ruledVideo). Without one, a
  *     pending request that names a video is left in the outbox for a person.
  *   - The bytes are the ones PROMPIT froze, in this courier's own folder (outbox-videos/<sha256>.webm).
@@ -927,7 +927,7 @@ export async function ruledVideo(dir: string, on: boolean, project: string, name
 
 /* ---- Files: one file out ---------------------------------------------------------------------------------------------
  *
- * A Prop's reply may carry ONE text file or ONE page (VOLKS, 7 December 2026), under this connector's Files switch, off until
+ * A Prop's reply may carry ONE text file or ONE page (the operator, 7 December 2026), under this connector's Files switch, off until
  * the operator ticks it. PROMPIT's half is prompit_outfiles.ts, which says why; the walls are the video's, with one
  * difference: a file goes the way its reply goes. Where the reply waits for approval, the operator approves it in OUTBOX
  * and PROMPIT freezes the bytes then (`file_sha256`, `file_ext`, `file_bytes` beside the request). Where the operator's
@@ -1322,7 +1322,7 @@ export async function fileTicketName(project: string, name: string, requestSha: 
 export async function ruledFile(dir: string, on: boolean, project: string, name: string, request: Uint8Array, o: Record<string, unknown>, cap: number, label: string, sentToday: number): Promise<{ file: FrozenDoc; sha256: string } | null> {
   if (!on || sentToday >= FILES_PER_DAY) return null;
   if (!docRefOf(o) || "file_sha256" in o || "file_ext" in o || "file_bytes" in o || namesImage(o) || namesVideo(o)) return null;
-  // A page goes by the rule too (VOLKS, 8 December 2026, replacing ruling R2 of 7 December): its lock still holds, but
+  // A page goes by the rule too (the operator, 8 December 2026, replacing ruling R2 of 7 December): its lock still holds, but
   // Chrome and Edge ignore its `webrtc 'block'`, so a script in it can reach a server once someone opens it.
   const requestSha = await sha256Hex(request);
   const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_FILES_DIR}/${FILE_TICKETS_DIR}/${await fileTicketName(project, name, requestSha)}`;

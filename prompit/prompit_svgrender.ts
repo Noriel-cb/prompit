@@ -159,7 +159,7 @@ export interface SvgDeps {
   reader: () => Promise<ReaderOpts>;
   signal?: AbortSignal;
   stage?: typeof sandboxStageMedia;
-  encode?: (project: string, job: Pick<EncodeJob, "page" | "csp" | "frames" | "sound" | "cap" | "assets" | "libs">, signal?: AbortSignal) => Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }>;
+  encode?: (project: string, job: Pick<EncodeJob, "page" | "csp" | "frames" | "sound" | "cap" | "libs"> & { assets?: readonly string[] }, signal?: AbortSignal) => Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }>;
   place?: typeof sandboxPlaceMedia;
 }
 export type SvgOutcome =

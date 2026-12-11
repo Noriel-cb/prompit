@@ -2223,6 +2223,10 @@ DCN when it is set up with routing ticked. Point at one to read which.
 - **MINUTES**: sd-cli is stopped if one picture takes longer.
 - **OFFLOAD** to the CPU: less VRAM, a little slower. **MMAP**, and **VAE TILING** (less
   VRAM for large sizes).
+- **SPEED**: **Balanced** (default), **Fast**, or **Off**. Balanced uses SageAttention (`--sage-attn`),
+  Qwen-Image 2.1 Turbo's dedicated sigmas + prefix cache, and automatic VRAM fit (skips CPU offload when the
+  full model fits comfortably in free VRAM, with automatic OOM fallback to CPU offload). Fast adds EasyCache
+  step caching. Off passes only the baseline flags. Only flags reported by `sd-cli --help` are passed.
 - **TEXT MODEL**: unloaded while a picture is drawn, or **stays loaded when it fits** (see
   below).
 - **SD-CLI**: its full path, or empty to look for it.
@@ -2537,7 +2541,10 @@ IMG, switching only changes which settings you see, and VDO has no START.
   not a tested limit. Not verified with the real sd-cli through PROMPIT, nor on Windows.
 - **STEPS**, **CFG** (each family has its own default), **A TASK** (at most 4 videos a run
   or task; 1 by default), **MINUTES** (sd-cli is stopped past it; 60 by default),
-  **OFFLOAD**, **MMAP** and **VAE TILING** (all three on by default).
+  **OFFLOAD**, **MMAP**, **VAE TILING** (all three on by default), and **SPEED** (**Balanced** default,
+  **Fast**, or **Off**; Balanced turns on `--sage-attn`, 512×512 VAE tiles for ~4× fewer tiles, and
+  conservative EasyCache step caching on 16+ step runs; Fast lowers the EasyCache threshold and applies on
+  10+ step runs; Off uses baseline flags only; only flags supported by `sd-cli --help` are passed).
 - **SD-CLI** shows the sd-cli IMG found or was given.
 - **START FRAME** (v12.85): **Off** (the default) makes videos from words alone. **Start
   frame** lets a model begin a video on a picture from the project, and **Start and end
@@ -2713,9 +2720,12 @@ sound when `sound:` names a `.wav`), where this machine's browser can encode the
 it once a start). Chrome on Linux has been seen with H.264 but no AAC encoder: there an `.mp4`
 is made only without `sound:`. Where it cannot, the block is refused before
 a frame is recorded, saying to record a `.webm` instead, and the task's opening mentions the
-`.mp4` only where one can be made. The Shell pane's encoder line says which. Sizes: 1280x720 (the default), 640x360, 720x1280, 360x640. A video lasts 1
+`.mp4` only where one can be made. The Shell pane's encoder line says which. Sizes: 1280x720 (the default), 1280x736, 640x360, 720x1280, 736x1280, 360x640, 1024x1024, 1920x1080. A video lasts 1
 to 20 seconds (5 when left out) at 24 frames a second, or 12 with `fps: 12`. `page:` is a
 `.html` page in the project, read under the project's read rules as the render reads one.
+Pages are captured at 1:1 DPI with scrollbars hidden so recordings stay sharp and centered,
+with frames rendered in small parallel batches and a pre-flight check that refuses pages
+embedding `<video>` (directing the model to `edit-video:` instead) and reports overflow.
 `sound:` is a plain 16-bit `.wav` in the project (as `speech:` writes them), 32 MB at most,
 read under the same rules and cut where the video ends; the video has no other sound, and
 nothing the page plays is recorded. A picture shows the page at its 4th second, or at `at: 2s`
@@ -2753,6 +2763,27 @@ goes. A recorded `.mp4` goes the same way.
 
 The audit log records each recording (`record`: the page, the size, the length, the frames
 and rate, sound or silent, bytes, seconds) or why there is none (`record-refused`).
+
+### Editing and inspecting videos (`video-info:`, `edit-video:`)
+
+Wherever headless Chrome can encode WebM (the same check that offers `record:`), Pump and
+Prop models can inspect and patch-edit existing `.webm` clips directly without regenerating
+whole videos or wrapping `<video>` inside an HTML page. Zero external tools or ffmpeg are
+needed: PROMPIT demuxes VP8/VP9 + Opus/PCM WebM in TypeScript and composites edits inside
+the same sandboxed, CSP-pinned local encode page before writing outputs through the run's
+read/write fences and sandboxed writer.
+
+- **Inspect (`video-info:` / `video_info`)**: reads resolution, codec, duration, frame count,
+  and audio track info; optionally writes a single full-resolution PNG (`frame: 2.5s out.png`)
+  or a 6-frame labelled contact sheet (`grid: out.png`) so the model can visually inspect
+  existing footage and pick exact timestamps.
+- **Edit (`edit-video:` / `edit_video`)**: takes one or more `from:` `.webm` sources and
+  supports `trim:`, `cut:` (removable spans), `replace:` (surgical time-range patching with a
+  replacement `.webm`), `transition:` (`crossfade` / `fade-black`), `speed:`, `crop:`, `fit:`,
+  `fade-in:` / `fade-out:`, timed PNG `overlay:` layers, `srt:` or inline `caption:` burn-in
+  with responsive sizing, and `audio:` (`keep`, `mute`, `replace`, `mix`, `duck`). Audio from
+  LTX-2.5 clips (48 kHz stereo PCM) and Opus clips is preserved and encoded to Opus alongside
+  limited-range BT.709 VP9 video.
 
 ### Reading, inspecting and drawing PDFs (next version)
 
@@ -6022,8 +6053,9 @@ whole.
   (a stopped run writes nothing). The transcript then says which file and why. A `continue:`
   block counts only in the answer to that ask, and only for that file. Each answer is saved
   as one more reply to your message. PROMPIT's ask is never saved as yours. While the run is
-  live, the cut block's card says **held** (PROMPIT kept the first lines and asked for the
-  rest). Open the chat again and the card says what became of the file.
+  live, the cut block's card says **not run** (PROMPIT kept the first lines and asked for
+  the rest), as in a Pump run, and the card of the reply that finishes the file says what
+  became of it. Open the chat again and the cut block's card says it too.
 - **One copy of each file.** Once a later reply has written a file, by PROMPIT's own record,
   each earlier version of it in the chat is sent as one line: `[PROMPIT: an earlier version
   of <path> stood here. The newest one is further down.]` A block that was refused, held,
@@ -6097,6 +6129,25 @@ as the block it stands for and adds that block under the reply, so you see what 
 that is not a look (a write, a delete) is never run from those tokens, and a look block that
 opens in the middle of a line is not read either: the model is told why and gets one more
 turn, and where no step is left you are told with a NOTICE.
+
+**A Pep reply that runs away is cut (local engines only).** A reply that asks for a read, a
+list, an outline or a search and then writes a block of its own before PROMPIT has returned
+the result, or that sends the same action block three times, is stopped there, exactly as a
+Pump step is. What came before the cut is kept and run. The rest is dropped: never run,
+never saved. The model is told why, with the real results, and you see
+`● the reply was cut: ...`. Text already on screen stays there until the chat is opened
+again, and each block in it that was dropped has a card that says **not run**.
+
+**Pep records a page (local engines only).** A `record:` block in a Pep reply is
+a step too, recorded exactly as in a Pump run (a `.webm` video or a `.png` picture of a page in
+the project, one a step, at most 4 videos and 12 pictures a message), and judged first by the
+same checks as any Pep write. The model is told how, in the same short note a Pump task gets,
+unless PROMPIT already knows recording cannot work here (no Chrome found, or this start's
+encoder check failed). The render's and the encoder's self-tests run at the message's first
+`record:` block; if either fails, the block is refused and says so. In the PROMPIT Chats
+folder every frame is rendered from the chat's own subfolder, and the file lands there.
+A recording replaces a file of the same name, so the message's rollback point is taken
+before its first recording lands (not in the PROMPIT Chats folder, which has no rollback).
 
 **In the PROMPIT Chats folder, paths are relative to that chat's own subfolder** (§5), and
 a path that tries to climb out of it is refused with the same message an escape from a
@@ -9649,7 +9700,8 @@ Telegram and Email rows had them too).
 - **On Linux** the window opens in the first terminal found: GNOME Terminal, Konsole,
   Xfce Terminal, the desktop's default terminal, or xterm. With none of those, DEPLOY
   shows the command to run in a terminal yourself.
-- **Pasting still works.** **open courier.json** is unchanged; use whichever you prefer.
+- **Pasting still works.** **open courier.json** is unchanged; use whichever you prefer. Avoid saving bot tokens in Notepad or cloud-synced notes, and clear your clipboard (and Windows Clipboard History, Win+V) after pasting a token.
+- **Folder permissions on Windows.** Setting up the courier on Windows also restricts the courier folder's NTFS permissions (via `icacls`) to your user account, Administrators, and SYSTEM (removing inherited broad access, matching the `700` owner-only lock on Linux). PROMPIT skips this if you pointed the courier at a broad system or user-shell folder.
 
 **open Discord's guide** opens Discord's own page on it in your
 browser. The row turns green once the courier
@@ -9733,15 +9785,16 @@ courier.json** section shows each secret's line under its own name: **Bot token*
   - in Discord's Developer Portal (discord.com/developers/applications; the step's link opens it, v12.34):
     - **Create the bot**: **New Application**, a name, **Create**; on **General
       Information** copy the **Application ID** and paste it under **Application ID** in the
-      window (26 November 2026); then **Bot**, and under **Token** press **Reset Token** and
-      copy it. Discord shows it only once;
+      window (26 November 2026); then **Bot**, switch **Public Bot** OFF so nobody else can invite
+      your bot to another server, and under **Token** press **Reset Token** and copy it. Discord
+      shows it only once;
     - **Paste the bot token** over the `PASTE-…` text in `courier.json`;
     - **Invite the bot** (26 November 2026): under **Application ID** the window shows the
       link that adds the bot, `https://discord.com/oauth2/authorize?client_id=<the ID>&scope=bot&permissions=68608`
       (**View Channels**, **Send Messages** and **Read Message History**), or
       `permissions=76800` with **Manage Messages** too when a support channel is answered
       in private (v12.34) or an issue desk takes tickets in private (if the bot is in your
-      server already, open the link again to give it). Press **copy** under it, open it in your browser, pick your server, press
+      server already, open the link again to give it). Press **copy** under it, open it in your browser, pick your server (for private Props, use a dedicated private 1-person server rather than sharing one bot between private Props and public Support/Issues servers), press
       **Continue**, leave those permissions ticked and press **Authorize**. PROMPIT only
       shows the link: it opens nothing and contacts nothing. The Application ID is not a
       secret; it is kept with the Discord settings (17 to 20 digits, else refused), never
@@ -9751,6 +9804,11 @@ courier.json** section shows each secret's line under its own name: **Bot token*
       Channel**, **Permissions**, the **+** beside **Roles/Members**, add the bot, and set
       **View Channel**, **Send Messages** and **Read Message History** (and **Manage
       Messages** for a support channel answered in private) to the green tick;
+    - **Periodic server audit.** Every 10 minutes the courier checks Discord's `GET /users/@me`
+      and `GET /users/@me/guilds` to verify the bot's identity and confirm it is only in servers
+      that host your configured channels. If it finds unexpected servers, it shows a red warning
+      in the Discord window and sends a high-priority Gotify alert so you can turn **Public Bot**
+      OFF, remove the bot from unknown servers, and rotate its token.
     - **Message Content Intent**: back on the **Bot** page, under **Privileged Gateway
       Intents**. Reading needs it. Then write a plain message in the channel, not a reply and
       with no @mention: Discord shows the bot those even with the intent off, so they prove
@@ -9872,20 +9930,28 @@ bot of your own. It follows a Discord hall's rules (above):
   and waits for the next check (a command not run yet can still run; one run twice, a
   second `/stop`, cannot be taken back). The same holds for a Discord hall.
 - **Who is read.** Only the people on the bot's list, at most ten: it is a private
-  channel. Only private chats with the bot count; a group the bot is added to is
-  ignored. Anyone else who writes to the bot is listed in the Telegram window by first
-  name, @username and ID, never by what they wrote, and nothing they send reaches a Prop
-  or is kept.
-- **The pairing code.** While Telegram is on, its window shows a six-digit pairing code,
-  new at every **Save & apply**. Someone who sends exactly that code to the bot is marked
-  in the list, and **add** appears only beside them: a stranger can call themselves by
-  your name, not send your code. The courier keeps the code they sent and nothing else
-  of what they wrote, and a crowd of strangers writing to the bot cannot push the code's
-  sender off the list. The code lets no one in by itself, so it is not a secret. You can
-  still type anyone's ID into **Who may write** by hand. Since v12.69 a code can no longer be
-  found by trying: any other six digits sent to the bot is a guess, and after three wrong
-  guesses from one person, or thirty from everyone together, the current code marks nobody
-  (the window says so) until the next **Save & apply** makes a new one.
+  channel. Only private chats with the bot count (other bots and messages where `chat.id` does
+  not match the sender's ID are ignored); a group the bot is added to is ignored.
+- **Time-bounded pairing (10 minutes).** Pairing opens automatically for 10 minutes when you
+  switch Telegram on with **Who may write** empty, and closes automatically as soon as you save
+  with at least one allowed user. To add another person later, press **open pairing (10 min)** in
+  the Telegram window (or **close pairing** / **new code (10 min)** while open). While pairing is
+  open, the window shows a six-digit pairing code and unlisted senders appear by first name,
+  @username and ID (never their message text); **add** appears only beside someone who sent the
+  current code. A crowd of strangers writing to the bot cannot push the code's sender off the
+  list, and after three wrong six-digit guesses from one person or thirty from everyone together
+  the code marks nobody until a new code is generated. Once pairing is closed (or the 10-minute
+  window expires), unlisted accounts are ignored without being stored, and the courier sends at
+  most one Gotify alert per day if unlisted accounts probe your bot. You can still type anyone's
+  ID into **Who may write** by hand.
+- **Periodic bot audit and tamper alerts.** Every 10 minutes the courier checks `getMe` and
+  `getWebhookInfo` on your Telegram bot. The Telegram window shows the verified `@username`,
+  warns in red (and sends a high-priority Gotify alert) if an unexpected webhook is configured on
+  the bot (PROMPIT never uses webhooks), and reminds you if the bot can still be added to groups
+  (`/setjoingroups` → Disable). The courier also sends latched high-priority Gotify alerts if
+  Telegram answers `409 Conflict` (another process polling your bot token) or `401 Unauthorized`
+  (token revoked or invalid). Webhook URLs and bot tokens are never written to status files or
+  Gotify alerts.
 - **Text as data.** A person's text and name lose the format characters a reader cannot see
   but a model reads (direction overrides, zero-width and tag characters) before a Prop gets
   them (v12.69), as Discord's and Email's already did. Emoji keep their joiners.
@@ -9946,22 +10012,30 @@ bot of your own. It follows a Discord hall's rules (above):
 the left and the form on the right, and one **Save & apply**, like Discord's. A step done in
 Telegram is tagged **telegram**:
 1. Set up the courier (under **PHONE ALERTS**).
-2. Make a bot: open **t.me/BotFather** (the step's link), Telegram's own bot for making
-   bots, and send it **/newbot**. It asks for a name, then a username: 5 to 32 letters,
-   digits or `_`, ending in `bot` (as `tetris_bot`). It answers with the bot's token.
-3. Enter its token: press **enter the token**, paste it into the courier's window (above)
-   and press Enter. The token never passes through PROMPIT.
-4. Add Props: a project for each, an `@address`, and one marked **default**.
-5. Tick **Telegram on** and press **Save & apply**. With nobody on the list yet the
-   courier only listens: it lists who writes to the bot, and routes and sends nothing.
-6. Message the bot: in Telegram, search for your bot's username and open its chat, press
-   **Start**, send it the **pairing code** shown under **Who may write**, then press
-   **↻ re-check** in the window.
-7. Add yourself: under **Who may write**, press **add** beside your name (it shows only
+2. Lock down Telegram privacy (optional, strongly recommended): in Telegram open **Settings** →
+   **Privacy and Security**; set **Phone Number** to **Nobody** and **Who can find me by my
+   number** to **My Contacts**; set **Groups & Channels** and **Invites** to **My Contacts** or
+   **Nobody**; enable **Two-Step Verification**; and check **Devices** for any unrecognized
+   session.
+3. Make a bot: open **t.me/BotFather** (the step's link), Telegram's own bot for making
+   bots, and send it **/newbot**. Give it a name and a random, unguessable username ending in
+   `bot` (for example `k7m3p9_prompit_bot` rather than a guessable handle). Right after, send
+   BotFather **/setjoingroups**, choose your bot, and press **Disable**. Copy the bot token.
+4. Enter its token: press **enter the token**, paste it into the courier's window (above)
+   and press Enter. The token never passes through PROMPIT. Clear your clipboard (and Win+V
+   clipboard history) afterward.
+5. Add Props: a project for each, an `@address`, and one marked **default**.
+6. Tick **Telegram on** and press **Save & apply**. With nobody on the list yet this opens a
+   10-minute pairing window; the courier routes and sends nothing until you add yourself.
+7. Message the bot: tap your bot's direct **t.me/...** link in BotFather's reply (avoid Telegram
+   global search, which can surface look-alike bots), press **Start**, send it the **pairing
+   code** shown under **Who may write** within 10 minutes, then press **↻ re-check** in the
+   window.
+8. Add yourself: under **Who may write**, press **add** beside your name (it shows only
    beside whoever sent the current code), then **Save & apply**. You are ticked under
-   **May command**; tick anyone else who should give commands. Telegram's apps do not
-   show your user ID; this is how it is found. An ID is not a secret.
-8. Try it: send the bot `/help`.
+   **May command**, and pairing closes automatically. Telegram's apps do not show your user ID;
+   this is how it is found. An ID is not a secret.
+9. Try it: send the bot `/help`.
 
 The row is green once the courier reports the token, the bot is read, nothing needs a
 restart and someone is on the list; until then its line names what is left. Telegram
@@ -9982,6 +10056,12 @@ OUTBOX unless you switch approval off for Slack (then up to a daily cap, never w
 - **Nothing listens on your machine.** The courier asks Slack for new messages every check; the
   app has no events, no socket mode and no public address. Only `slack.com:443` is added to the
   courier's permission line.
+- **Auth and workspace alerts.** The courier re-verifies the token every 10 minutes with
+  `auth.test` and sends a high-priority Gotify alert if Slack refuses the token (`invalid_auth`,
+  `token_revoked`, etc.) or if the token switches to a different workspace or bot user.
+- **Dedicated personal workspace.** Create the Slack app in a dedicated personal workspace with
+  **Public Distribution** left OFF — avoid employer or shared workspaces where workspace owners
+  can export direct messages.
 - **Telegram and Slack together.** Each keeps its own conversations, Props and record: a message
   in Slack goes to a Prop's `inbox/slack/`, its reply goes back to Slack, and the 30-minute
   "last Prop" is kept apart for each.
@@ -10240,6 +10320,7 @@ Enter each new secret with its **enter** button (see "Typing a secret in" in 9h)
 | Telegram bot token | In **@BotFather**, ask for a new token for the bot (`/revoke`, or `/token` as Telegram's own page names it). | On the courier's next pass. The same bot keeps its pairing list. |
 | Discord bot token | Developer Portal, your application, **Bot**, **Reset Token**. This invalidates every old token of the bot. | On the next pass. |
 | Discord webhook address | **Server Settings**, **Integrations**, **Webhooks**: delete the old webhook, make a new one for the same channel, and copy its URL. | On the next pass. The nickname stays the same. |
+| Slack bot token (`xoxb-`) | Open **api.slack.com/apps**, choose your app, open **OAuth & Permissions** (or **Install App**), revoke/reinstall the app to issue a fresh Bot User OAuth Token (`xoxb-`), and enter the new token via **enter the token**. | On the next pass. |
 | Gmail app password | Google's **App passwords** page (`myaccount.google.com/apppasswords`): **Remove** the old one, then make a new one. Changing the Google account's own password also removes every app password. | On the next mail pass (about a minute). |
 | Gotify token | In Gotify, **apps**: the key icon on the app's row makes a new token. Gotify 3 shows it only once. | **Restart the courier.** It reads this token only when it starts. |
 | `smtp` password (hand-written `smtp` section) | Wherever that mailbox was made. | Edit it with **open courier.json**, then **restart the courier**. |

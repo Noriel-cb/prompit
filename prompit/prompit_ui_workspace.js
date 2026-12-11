@@ -807,6 +807,7 @@ function depConnectorsRow(d, ctx) {
       }
       // v12.70: Show progress is on and the courier's report does not say it shows it: not picked up yet, or older code.
       if (conn.discord.progress && st.progress !== true) problems.push("the courier has not picked up Show progress yet: wait for its next check, then press ↻ re-check; if it stays, press Courier in DEPLOY, then update code");
+      if (st.audit && Number(st.audit.extra_guilds) > 0) problems.push("your Discord bot is in " + st.audit.extra_guilds + " unexpected server(s): turn Public Bot OFF in the Developer Portal and rotate the token if you did not add it");
     }
     if (st && st.restart_needed) problems.push("the courier's permission line changed: press Courier in DEPLOY, then restart, so it may reach Discord and the new folders");
     // An issue desk needs this PROMPIT's courier code: an older courier cannot read connectors.json with one in it, and then
@@ -1052,12 +1053,12 @@ function depConnSteps(d, draft) {
     // v12.31: a step PROMPIT cannot see is NOT done until the courier proves it (a pasted token, a
     // channel that reads). "Unknown" used to count as done once a later step was, which lit step 12
     // (paste the token) for an operator who had not made the bot yet.
-    { ok: !!tokenOk, go: true, group: 1, title: "Create the bot", tag: "bot", text: "Open the Discord Developer Portal, {{discord-portal}}, and press [[New Application]]. Type a name and press [[Create]]. On [[General Information]], copy the [[Application ID]] and paste it under [[Application ID]] here. In the sidebar on the left open [[Bot]]; under [[Token]] press [[Reset Token]] and copy the token. Discord shows it only once",
-      help: "Creates your own Discord bot account. Its token acts like a password, is shown only once, and is stored privately in courier.json." },
+    { ok: !!tokenOk, go: true, group: 1, title: "Create the bot", tag: "bot", text: "Open the Discord Developer Portal, {{discord-portal}}, and press [[New Application]]. Type a name and press [[Create]]. On [[General Information]], copy the [[Application ID]] and paste it under [[Application ID]] here. In the sidebar on the left open [[Bot]]; switch [[Public Bot]] OFF so only you can invite it, then under [[Token]] press [[Reset Token]] and copy the token. Discord shows it only once",
+      help: "Creates your own Discord bot account. Keeping Public Bot OFF prevents strangers from adding your bot to other servers. Its token acts like a password, is shown only once, and is stored privately in courier.json." },
     { ok: !!tokenOk, group: 1, title: "Paste the bot token", tag: "bot", text: "Here, under [[Secrets in courier.json]], press [[enter]] beside the bot token. In the window that opens, paste the token and press [[Enter]]; it shows as stars (or press [[open courier.json]] and paste it over PASTE-THE-DISCORD-BOT-TOKEN, keeping the quotes). The courier reads it within 15 seconds; then press [[↻ re-check]] at the top of this window to see it tick",
-      help: "Saves your bot token directly through the courier's own window into courier.json, which PROMPIT never reads. You can also paste it manually using open courier.json." },
-    { ok: invited, group: 1, title: "Invite the bot", tag: "bot", text: "Under [[Application ID]] here, press [[copy]] under the link and open the link in your browser. Pick your server and press [[Continue]]. Leave " + invitePerms + ". If the channel shows a lock beside its name, hover over it in Discord and click its gear ([[Edit Channel]]). Open [[Permissions]], press the [[+]] beside [[Roles/Members]] and add the bot. Set " + lockPerms + " to the green tick. If Discord shows [[Save Changes]], press it. It ticks once the bot reads the channel or a test goes through it: press [[↻ re-check]] at the top of this window to see it tick",
-      help: "Adds your bot to your Discord server with only the minimum permissions needed. The courier will access only the channels you configure here." },
+      help: "Saves your bot token directly through the courier's own window into courier.json, which PROMPIT never reads. Avoid saving tokens in Notepad or cloud-synced notes, and clear your clipboard (and Windows Clipboard History, Win+V) after pasting." },
+    { ok: invited, group: 1, title: "Invite the bot", tag: "bot", text: "Under [[Application ID]] here, press [[copy]] under the link and open the link in your browser. Pick your server (for private Props, use a dedicated private server with only you) and press [[Continue]]. Leave " + invitePerms + ". If the channel shows a lock beside its name, hover over it in Discord and click its gear ([[Edit Channel]]). Open [[Permissions]], press the [[+]] beside [[Roles/Members]] and add the bot. Set " + lockPerms + " to the green tick. If Discord shows [[Save Changes]], press it. It ticks once the bot reads the channel or a test goes through it: press [[↻ re-check]] at the top of this window to see it tick",
+      help: "Adds your bot to your Discord server with only the minimum permissions needed. Use a dedicated private 1-person server for private Props rather than sharing one bot between private Props and public Support/Issues servers. The courier accesses only the channels you configure here." },
     ...(reads.length ? [{ ok: textSeenAny && !intentOff, group: 1, title: "Message Content Intent", tag: "reading", text: "Back in the Developer Portal ({{discord-portal}}), open [[Bot]] again. Under [[Privileged Gateway Intents]] switch on [[Message Content Intent]] and save the change. Then write a plain message in the channel (not a reply, no @mention): this ticks once the courier reads it with its text. Wait 15 seconds, then press [[↻ re-check]] at the top of this window to see it tick. If it never ticks, check the bot has [[Read Message History]] in that channel: without it Discord sends the bot no messages at all",
       help: "Allows your bot to read the actual text of messages in the channel. Without this Discord setting, incoming messages arrive blank." }] : []),
     // An issue desk: Discord's own walls, set in Discord, which PROMPIT cannot see. Menu names from a 2026 third-party guide.
@@ -2403,6 +2404,13 @@ function depConnEditor(d, mk, act) {
     if (d.courier.installed && d.courier.line === "hand-edited") {
       right.appendChild(mk("div", "cw-note", (d.courier.launcher || "courier.bat") + "'s run line was edited by hand, so PROMPIT leaves it alone: Save & apply stores your settings but cannot change what the courier may reach."));
     }
+    const dcSt = d.courier.status && d.courier.status.discord;
+    if (dcSt && dcSt.audit && Number(dcSt.audit.extra_guilds) > 0) {
+      const who = typeof dcSt.audit.username === "string" && dcSt.audit.username && dcSt.audit.username !== "(withheld)" ? " (" + dcSt.audit.username + ")" : "";
+      right.appendChild(mk("div", "cw-note bad", "Security warning: your Discord bot" + who + " is in " + dcSt.audit.extra_guilds + " unexpected server(s) (" + dcSt.audit.guild_count + " total). Turn Public Bot OFF in the Discord Developer Portal, remove it from unknown servers, and rotate its token if you did not invite it there."));
+    } else if (dcSt && dcSt.audit && typeof dcSt.audit.username === "string" && dcSt.audit.username && dcSt.audit.username !== "(withheld)") {
+      right.appendChild(mk("div", "cw-sub", "Verified Discord bot: " + dcSt.audit.username + " · in " + Number(dcSt.audit.guild_count || 0) + " server(s), no unexpected servers."));
+    }
     const onF = mk("label", "cw-field cw-row");
     const onT = mk("span", "cw-grow");
     const onLab = mk("span", "cw-label", "Discord on");
@@ -2616,7 +2624,7 @@ function depConnEditor(d, mk, act) {
     // its PASTE-… text. A block pasted beside the courier's own would have been a second
     // "discord_webhooks", and JSON keeps only the last.
     // v12.34: "Secrets in courier.json", each secret on its own labelled line.
-    const wF = field("Secrets in courier.json", "Tokens and webhook URLs work like passwords, so they are stored only in courier.json, which PROMPIT never reads. Press enter beside a secret to type it directly into the courier's own window.", "cw-sep", "In the file, replace only the underlined text, keep the quotes, then save it.");
+    const wF = field("Secrets in courier.json", "Tokens and webhook URLs work like passwords, so they are stored only in courier.json, which PROMPIT never reads. Press enter beside a secret to type it directly into the courier's own window. Avoid saving tokens in Notepad or cloud-synced notes, and clear your clipboard (and Windows Clipboard History, Win+V) after pasting.", "cw-sep", "In the file, replace only the underlined text, keep the quotes, then save it.");
     // v12.30: a webhook line per webhook destination; a bot channel has the one bot token instead.
     const saved = d.connectors.discord.destinations.filter((x) => x.kind !== "bot");
     const savedBots = d.connectors.discord.destinations.filter((x) => x.kind === "bot");
@@ -2832,8 +2840,9 @@ function depTgSaved(d) {
     videos: !!t.videos,
     // Files out: one text file or locked page with a reply; off until ticked.
     files: !!t.files,
-    // B4: the pairing code PROMPIT made at the last save, shown in the window; not a setting.
+    // B4: the pairing code PROMPIT made when pairing opened, shown in the window; not a setting.
     code: /^\d{6}$/.test(String(t.pair_code || "")) ? String(t.pair_code) : "",
+    pair_until: typeof t.pair_until === "string" ? t.pair_until : "",
   };
 }
 
@@ -2886,18 +2895,20 @@ function depTgSteps(d, draft) {
   return [
     { ok: !!d.courier.installed, title: "Set up the courier", text: "Set up the courier under PHONE ALERTS",
       help: "All Telegram traffic passes through the courier, just like Discord. PROMPIT never connects to Telegram directly, and Props have no internet access." },
-    { ok: token === "pasted" ? true : null, title: "Make a bot", tag: "telegram", text: "Open {{telegram-botfather}}, Telegram's own bot for making bots, and send it [[/newbot]]. It asks for a name for your bot, then a username: 5 to 32 letters, digits or _, ending in bot (as tetris_bot). It answers with the bot's token",
-      help: "Creates the Telegram bot your Props will communicate through. Using this link ensures you reach the official BotFather. The bot token works like a password." },
+    { ok: null, optional: true, title: "Lock down Telegram privacy", tag: "telegram", text: "In Telegram, open [[Settings]] → [[Privacy and Security]]: set [[Phone Number]] to [[Nobody]] and [[Who can find me by my number]] to [[My Contacts]], set [[Groups & Channels]] and [[Invites]] to [[My Contacts]] or [[Nobody]], enable [[Two-Step Verification]], and check [[Devices]] for any session you do not recognize",
+      help: "Spam and scam bots watch public Telegram handles and new accounts. Tightening these account settings before creating a bot helps keep strangers from messaging or inviting you." },
+    { ok: token === "pasted" ? true : null, title: "Make a bot", tag: "telegram", text: "Open {{telegram-botfather}}, Telegram's own bot for making bots, and send it [[/newbot]]. Give it a name and a random, unguessable username ending in bot (for example k7m3p9_prompit_bot). Right after, send BotFather [[/setjoingroups]], choose your bot, and press [[Disable]]. Copy the token from BotFather's answer",
+      help: "Creates the Telegram bot your Props will communicate through. Using this link ensures you reach the official BotFather, a random username avoids automated bot scanners, and disabling groups keeps the bot strictly in private chats. The bot token works like a password." },
     { ok: token === "pasted", title: "Enter its token", text: "Press [[enter the token]]. In the window that opens, paste the token from BotFather's answer and press [[Enter]]; it shows as stars",
-      help: "Saves your bot token directly through the courier's own window into courier.json, so PROMPIT never reads or handles the token." },
+      help: "Saves your bot token directly through the courier's own window into courier.json, so PROMPIT never reads or handles the token. Avoid saving tokens in Notepad or cloud-synced notes, and clear your clipboard (and Windows Clipboard History, Win+V) after pasting." },
     { ok: props, title: "Add Props", text: "Under Props, choose a project for each Prop, give it an @address, and mark one as the default",
       help: "Start a message with @address to reach a specific Prop (for example, \"@pip fix the counter\"). Messages without an address go to the Prop you replied to, the one you messaged in the last 30 minutes, or the default Prop." },
     { ok: saved.enabled && !dirty, title: "Switch it on and save", text: "Tick [[Telegram on]], then press [[Save & apply]]",
-      help: "Starts checking the bot for new messages. Until you add someone to Who may write, the courier only records who messaged for pairing and sends nothing to Props." },
-    { ok: saved.ids.length > 0 || seen.some((s) => depTgHoldsCode(s, saved.code)), title: "Message the bot", tag: "telegram", text: "In Telegram, search for your bot's username and open its chat. Press [[Start]], send the bot the [[pairing code]] shown under Who may write, then press [[↻ re-check]] here",
-      help: "Unlisted users who message the bot appear here by name, username, and ID (never their message text). Requiring the current pairing code ensures a stranger cannot impersonate you." },
+      help: "Starts checking the bot for new messages and opens a 10-minute pairing window while Who may write is empty. Nothing reaches Props until you add yourself." },
+    { ok: saved.ids.length > 0 || seen.some((s) => depTgHoldsCode(s, saved.code)), title: "Message the bot", tag: "telegram", text: "In BotFather's reply, tap your bot's direct [[t.me/...]] link to open its chat (avoid global search, which can show look-alike bots). Press [[Start]], send the bot the [[pairing code]] shown under Who may write within 10 minutes, then press [[↻ re-check]] here",
+      help: "During the 10-minute pairing window, unlisted users who message the bot appear here by name, username, and ID (never their message text). Requiring the current pairing code ensures a stranger cannot impersonate you." },
     { ok: saved.ids.length > 0 && !dirty, title: "Add yourself", text: "Under Who may write, press [[add]] beside your name, then [[Save & apply]]",
-      help: "Controls who can message your Props (up to " + DEP_TG_IDS_MAX + " people for this private channel). The first person added also gets command permissions; every save generates a fresh pairing code." },
+      help: "Controls who can message your Props (up to " + DEP_TG_IDS_MAX + " people for this private channel). The first person added also gets command permissions, and saving closes pairing automatically until you open it again." },
     { ok: null, optional: true, title: "Try it", tag: "telegram", text: "Send the bot [[/help]]. PROMPIT answers with its commands" + (saved.auto ? "" : ", once you approve the answer in the default Prop's OUTBOX"),
       help: "Control commands (/props, /status, /profile <name>, /load <name>, /stop, and /help) are handled directly by PROMPIT's own code, never by an AI model." },
   ];
@@ -2926,6 +2937,7 @@ function depTelegramRow(d, ctx) {
       // cannot give the receipt.
       if (t.progress && st.reading === true && st.progress !== true) problems.push("the courier has not picked up Show progress yet: wait for its next check, then press ↻ re-check; if it stays, press Courier in DEPLOY, then update code");
       else if (t.progress && said(st.receipt_problem)) problems.push("no receipt: " + st.receipt_problem);
+      if (st.audit && st.audit.webhook_set === true) problems.push("a Telegram webhook is set on this bot, which can intercept messages: revoke the bot token in BotFather (/revoke) and enter the new token");
     }
     if (d.courier.line === "hand-edited") problems.push((d.courier.launcher || "courier.bat") + " was edited by hand, so PROMPIT left it alone");
     if (!(t.allow_ids || []).length) problems.push("nobody is on the list yet: message the bot, then add yourself in the Telegram window");
@@ -2944,7 +2956,7 @@ function depTelegramRow(d, ctx) {
   const acts = [edit];
   row(state, "Telegram", [
     "Sets up a private chat with your Props through your own Telegram bot. Start a message with @address to reach a specific Prop; messages without one go to the Prop you replied to, the one you last messaged, or your default Prop.",
-    "*Only approved users are read. Anyone else who messages the bot is listed only by name and ID (never their message text), and their messages never reach a Prop.",
+    "*Only approved users are read. Pairing stays open only for 10 minutes while adding someone and closes automatically once saved; outside pairing, unlisted accounts are ignored without being stored, and their messages never reach a Prop.",
     "*Replies wait for your approval by default. Every Prop reply stays in OUTBOX until you approve it and sends when the task ends, unless you turn off approval for Telegram (within your daily limit, and never with web links). Props never access the internet; the courier delivers all messages.",
     "Control commands (/props, /status, /profile, /load, /stop, /help) work only for users checked under May command and are answered directly by PROMPIT's code, never by an AI model.",
   ], sub, acts, !!(t && t.enabled), null, { guide: depTgSteps(d), list: false, nextPrefix: "Press [[edit]], then: " });
@@ -3064,6 +3076,14 @@ function depTgEditor(d, mk, act) {
     if (d.courier.installed && d.courier.line === "hand-edited") {
       right.appendChild(mk("div", "cw-note", (d.courier.launcher || "courier.bat") + "'s run line was edited by hand, so PROMPIT leaves it alone: Save & apply stores your settings but cannot change what the courier may reach."));
     }
+    if (st && st.audit && st.audit.webhook_set === true) {
+      right.appendChild(mk("div", "cw-note bad", "Security warning: this Telegram bot has an active webhook configured. PROMPIT never uses webhooks — someone else may have your bot token. Open BotFather, run /revoke for this bot, then enter the new token here."));
+    } else if (st && st.audit && st.audit.can_join_groups === true) {
+      right.appendChild(mk("div", "cw-note", "Reminder: your Telegram bot can still be added to groups. In BotFather, send /setjoingroups, choose your bot, and press Disable so it stays restricted to private chats."));
+    }
+    if (st && st.audit && typeof st.audit.username === "string" && st.audit.username && st.audit.username !== "(withheld)") {
+      right.appendChild(mk("div", "cw-sub", "Verified Telegram bot: @" + st.audit.username + (st.audit.webhook_set === false ? " · no webhook" : "") + (st.audit.can_join_groups === false ? " · groups disabled" : "")));
+    }
 
     const onF = mk("label", "cw-field cw-row");
     const onT = mk("span", "cw-grow");
@@ -3146,25 +3166,48 @@ function depTgEditor(d, mk, act) {
     ids.setAttribute("data-cw", "tg-ids");
     ids.oninput = () => { draft.ids = depConnIds(ids.value); refresh(); };
     wF.appendChild(ids);
-    // B4: the pairing code, while Telegram is saved on. A new one at every save.
-    if (saved.enabled && saved.code) {
+    // B4 + time-bounded pairing: open for 10 min only when requested (or while Who may write is empty); closed once saved with IDs.
+    const pairUntilMs = saved.pair_until ? Date.parse(saved.pair_until) : NaN;
+    const pairOpen = !!(saved.enabled && saved.code && (!saved.pair_until || (Number.isFinite(pairUntilMs) && pairUntilMs > Date.now())));
+    const dirtyNow = depTgDirty(d, draft);
+    if (saved.enabled && pairOpen) {
+      // A code saved before the window existed has no end time: no minutes are named for it.
+      const minsLeft = Number.isFinite(pairUntilMs) ? Math.max(1, Math.ceil((pairUntilMs - Date.now()) / 60000)) : 0;
       const pc = mk("div", "cw-sub");
-      pc.appendChild(document.createTextNode("Pairing code: "));
+      pc.appendChild(document.createTextNode("Pairing open" + (minsLeft ? " (" + minsLeft + " min left)" : "") + " · code: "));
       pc.appendChild(mk("b", "", saved.code));
-      pc.appendChild(document.createTextNode(". Send exactly this to the bot from your own Telegram account, then press ↻ re-check: add appears beside you. Every save makes a new one."));
+      pc.appendChild(document.createTextNode(". Open your bot via BotFather's t.me link, send exactly this code, then press ↻ re-check so add appears beside your name."));
       wF.appendChild(pc);
+      const pa = mk("div", "cw-acts");
+      const nb = mk("button", "btn sm", "new code (10 min)");
+      nb.type = "button";
+      nb.disabled = depTgSaving || dirtyNow;
+      nb.title = nb.disabled ? "Save or discard your changes first" : "Generate a fresh 10-minute pairing code";
+      nb.onclick = () => depTgSave(draft, { open_pairing: true }).catch(oops);
+      pa.appendChild(nb);
+      const cb = mk("button", "btn sm", "close pairing");
+      cb.type = "button";
+      cb.disabled = depTgSaving || dirtyNow;
+      cb.title = cb.disabled ? "Save or discard your changes first" : "Close pairing now so unlisted accounts are ignored";
+      cb.onclick = () => depTgSave(draft, { close_pairing: true }).catch(oops);
+      pa.appendChild(cb);
+      wF.appendChild(pa);
       // v12.69 (S19): the courier stops taking a code that was guessed at too often (three wrong ones a person, thirty in all).
       if (st && st.pair_closed) {
-        const pz = mk("div", "cw-note", "People not on the list sent this bot too many wrong codes, so this one marks nobody now. new code makes another (a save does too).");
-        const nb = mk("button", "btn sm", "new code");
-        nb.type = "button";
-        nb.disabled = depTgSaving || depTgDirty(d, draft);
-        nb.title = nb.disabled ? "Save or discard your changes first: a save makes a new code too" : "Save the same settings again, which makes a new pairing code";
-        nb.onclick = () => depTgSave(draft).catch(oops);
-        pz.appendChild(document.createTextNode(" "));
-        pz.appendChild(nb);
+        const pz = mk("div", "cw-note", "People not on the list sent this bot too many wrong codes, so this one marks nobody now. Press new code (10 min) above to generate a fresh code.");
         wF.appendChild(pz);
       }
+    } else if (saved.enabled) {
+      const probes = st && Number(st.strangers_today) > 0 ? " " + Number(st.strangers_today) + " unlisted probe(s) ignored today." : "";
+      wF.appendChild(mk("div", "cw-sub", "Pairing is closed: unlisted accounts are ignored without being recorded." + probes));
+      const pa = mk("div", "cw-acts");
+      const ob = mk("button", "btn sm", "open pairing (10 min)");
+      ob.type = "button";
+      ob.disabled = depTgSaving || dirtyNow;
+      ob.title = ob.disabled ? "Save or discard your changes first" : "Open a 10-minute pairing window with a fresh code to add another user";
+      ob.onclick = () => depTgSave(draft, { open_pairing: true }).catch(oops);
+      pa.appendChild(ob);
+      wF.appendChild(pa);
     }
     const seen = (st && Array.isArray(st.seen) ? st.seen : []).filter((s) => s && /^\d{1,15}$/.test(String(s.id)) && !draft.ids.includes(String(s.id)));
     if (seen.length) {
@@ -3271,7 +3314,7 @@ function depTgEditor(d, mk, act) {
     // v12.70: receipts and status lines, off until ticked.
     right.appendChild(depProgressField(field, mk, draft, "Telegram", "tg-progress", refresh, " In Telegram, this applies only to private chats with users on your allowed list."));
 
-    const sF = field("Secret in courier.json", "Your bot token works like a password, so it is stored only in courier.json, which PROMPIT never reads. Press enter the token to type it directly into the courier's own window.");
+    const sF = field("Secret in courier.json", "Your bot token works like a password, so it is stored only in courier.json, which PROMPIT never reads. Press enter the token to type it directly into the courier's own window. Avoid saving tokens in Notepad or cloud-synced notes, and clear your clipboard (and Windows Clipboard History, Win+V) after pasting.");
     const sc = mk("div", "cw-secret");
     sc.appendChild(mk("div", "cw-seclab", "Bot token" + (st && st.token === "pasted" ? " (entered)" : "")));
     const code = mk("div", "cw-code");
@@ -3332,7 +3375,7 @@ function depTgFoot(d, draft, mk) {
 
 /** Save & apply: checked here first, said in the window, then sent by NAME; the courier restarted when its
  *  permission line changed, as Discord's save does. */
-async function depTgSave(draft) {
+async function depTgSave(draft, opts) {
   if (depTgSaving) return;
   const fail = (msg) => { if (!depTgOpen) return; depTgResult = { bad: true, notes: [msg] }; depTgScrollTop = true; depTgRedraw(); };
   const members = draft.members.filter((m) => m.project || m.address).map((m) => ({ project: m.project, address: String(m.address || "").trim().toLowerCase() }));
@@ -3352,7 +3395,7 @@ async function depTgSave(draft) {
   depTgRedraw();
   let res;
   try {
-    res = await post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } });
+    res = await post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files, ...(opts && opts.open_pairing ? { open_pairing: true } : {}), ...(opts && opts.close_pairing ? { close_pairing: true } : {}) } });
   } catch (e) {
     depTgSaving = false;
     fail("Not saved: " + (e && e.message ? e.message : "PROMPIT did not answer."));
@@ -3474,12 +3517,12 @@ function depSlSteps(d, draft) {
   return [
     { ok: !!d.courier.installed, title: "Set up the courier", text: "Set up the courier under PHONE ALERTS",
       help: "All Slack messages pass through the courier, just like Telegram. PROMPIT never connects to Slack directly, and Props have no internet access." },
-    { ok: token === "pasted" ? true : null, title: "Make the app", tag: "slack", text: "Press [[copy]] under App manifest. Open {{slack-apps}}, press [[Create New App]] if Slack shows it, choose [[From a manifest]], pick your workspace, paste the manifest over what is there, then [[Next]] and [[Create]]",
-      help: "The manifest requests only four permissions: reading, opening, and replying in direct messages with the app, and adding the 👀 mark there (used only with Show progress). It cannot read workspace channels and needs no public server address." },
+    { ok: token === "pasted" ? true : null, title: "Make the app", tag: "slack", text: "Press [[copy]] under App manifest. Open {{slack-apps}}, press [[Create New App]] if Slack shows it, choose [[From a manifest]], pick your workspace (use a dedicated personal workspace rather than a shared or employer workspace), paste the manifest over what is there, then [[Next]] and [[Create]]",
+      help: "The manifest requests only four permissions: reading, opening, and replying in direct messages with the app, and adding the 👀 mark there (used only with Show progress). It cannot read workspace channels and needs no public server address. Keep Public Distribution OFF, and avoid employer or shared workspaces where workspace owners can export DMs." },
     { ok: token === "pasted" ? true : null, title: "Install it", tag: "slack", text: "In the app's settings, open [[Install App]], press [[Install to Workspace]] and allow it. Copy the [[Bot User OAuth Token]] it shows (it starts with xoxb-)",
       help: "Installs the app into your workspace (requiring admin approval if your workspace restricts apps). The bot token works like a password." },
     { ok: token === "pasted", title: "Enter its token", text: "Press [[enter the token]]. In the window that opens, paste the token and press [[Enter]]; it shows as stars",
-      help: "Saves your Slack bot token directly through the courier's own window into courier.json, so PROMPIT never reads or handles the token." },
+      help: "Saves your Slack bot token directly through the courier's own window into courier.json, so PROMPIT never reads or handles the token. Avoid saving tokens in Notepad or cloud-synced notes, and clear your clipboard (and Windows Clipboard History, Win+V) after pasting." },
     { ok: props, title: "Add Props", text: "Under Props, choose a project for each Prop, give it an @address, and mark one as the default",
       help: "Start a message with @address to reach a specific Prop (for example, \"@pip fix the counter\"). Messages without an address go to the Prop you messaged in the last 30 minutes, or the default Prop." },
     { ok: ids.length > 0 && ids.every((v) => DEP_SL_ID.test(v)), title: "Add yourself", tag: "slack", text: "In Slack, open your profile, press [[⋮]] (More), then [[Copy member ID]]. Paste it under Who may write",
@@ -3839,7 +3882,7 @@ function depSlEditor(d, mk, act) {
     // Receipts and status lines, off until ticked: the same switch as Discord's and Telegram's.
     right.appendChild(depProgressField(field, mk, draft, "Slack", "sl-progress", refresh, " In Slack: only in the direct messages of the people on the list."));
 
-    const sF = field("Secret in courier.json", "Your bot token works like a password, so it is stored only in courier.json, which PROMPIT never reads. Press enter the token to type it directly into the courier's own window.");
+    const sF = field("Secret in courier.json", "Your bot token works like a password, so it is stored only in courier.json, which PROMPIT never reads. Press enter the token to type it directly into the courier's own window. Avoid saving tokens in Notepad or cloud-synced notes, and clear your clipboard (and Windows Clipboard History, Win+V) after pasting.");
     const sc = mk("div", "cw-secret");
     sc.appendChild(mk("div", "cw-seclab", "Bot token" + (st && st.token === "pasted" ? " (entered)" : "")));
     const code = mk("div", "cw-code");
@@ -4972,7 +5015,7 @@ async function decideOutbox(name, decision, item, sha, owner, video, rem) {
           yes = await prompitConfirm("Send this, with this file?",
             where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : f.kind === "office" ? (item.as === "pptx" ? "a PowerPoint" : item.as === "pdf" ? "a PDF" : item.as === "xlsx" ? "an Excel" : "a Word") + " file PROMPIT writes from " + item.file : f.kind === "pdf" ? "a PDF of this project, sent as it is" : "text") + ", " + f.bytes + " bytes)\n\n" + body +
             "\n\n" + after + (f.kind === "office" ? " The file is written from the text below, and kept for the courier when you approve. This cannot be unsent.\n\n" : f.kind === "pdf" ? " The PDF is what goes, byte for byte, kept for the courier when you approve. PROMPIT checked that it holds no scripts, actions, links or attached files. This cannot be unsent.\n\n" : " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n") +
-            // Ruling R2 (VOLKS, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
+            // Ruling R2 (the operator, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
             (f.kind === "page" ? "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.\n\n" : "") +
             String(f.text) + packedWords(f.packed),
             "APPROVE");

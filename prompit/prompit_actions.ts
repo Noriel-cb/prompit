@@ -96,11 +96,25 @@ export function withRenderTool(tools: unknown[] | undefined, render: boolean): v
  *  (toolCallToFence), so it reaches nothing that fence does not. */
 export const RECORD_TOOL: unknown = { type: "function", function: { name: "record_page", description: "Record one .html page of the project as a video (.webm or .mp4) or a picture (.png) and write it at path. Size, length and the optional lines from the PAGE RECORDINGS note in the opening. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, page: { type: "string" }, size: { type: "string" }, seconds: { type: "number" }, sound: { type: "string" }, fps: { type: "number" }, at: { type: "string" } }, required: ["path", "page"] } } };
 
+/** Video inspection and patch-like video editing tools, offered wherever browser encoding is available. */
+export const VIDEO_INFO_TOOL: unknown = { type: "function", function: { name: "video_info", description: "Inspect a .webm video's metadata (dimensions, duration, fps, frames, codec, audio) and optionally extract a 6-frame contact sheet PNG (grid) or a single frame PNG (frame_at + frame_out) you can view or pass as make_video start/end. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, grid: { type: "string" }, frame_at: { type: "string" }, frame_out: { type: "string" } }, required: ["path"] } } };
+export const EDIT_VIDEO_TOOL: unknown = { type: "function", function: { name: "edit_video", description: "Edit/patch an existing .webm video without regenerating it: trim, cut, replace a time range with a patch clip, concat clips with transitions, speed, crop/fit, burn SRT or inline captions, overlay PNGs, and keep/mute/mix/replace audio. Preserves native size and original audio by default. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, src: { type: "string" }, size: { type: "string" }, fps: { type: "number" }, trim: { type: "string" }, cuts: { type: "array", items: { type: "string" } }, replaces: { type: "array", items: { type: "string" } }, concats: { type: "array", items: { type: "string" } }, transition: { type: "string" }, speed: { type: "number" }, fit: { type: "string" }, crop: { type: "string" }, captions: { type: "string" }, cues: { type: "array", items: { type: "string" } }, caption_style: { type: "string" }, overlays: { type: "array", items: { type: "string" } }, audio: { type: "string" }, sound: { type: "string" }, fade: { type: "string" } }, required: ["path", "src"] } } };
+
 /** The run's tool list with `record_page` added, when `on` and the list is sent at all; in place, as withRenderTool. */
 export function withRecordTool(tools: unknown[] | undefined, on: boolean): void {
   if (!tools || !on || tools.includes(RECORD_TOOL)) return;
   const at = tools.findIndex((t) => (t as { function?: { name?: string } }).function?.name === "task_complete");
   if (at < 0) tools.push(RECORD_TOOL); else tools.splice(at, 0, RECORD_TOOL);
+}
+
+/** Add `video_info` and `edit_video` to the run's tool list when browser encoding is available. */
+export function withVideoEditTools(tools: unknown[] | undefined, on: boolean): void {
+  if (!tools || !on) return;
+  for (const tool of [VIDEO_INFO_TOOL, EDIT_VIDEO_TOOL]) {
+    if (tools.includes(tool)) continue;
+    const at = tools.findIndex((t) => (t as { function?: { name?: string } }).function?.name === "task_complete");
+    if (at < 0) tools.push(tool); else tools.splice(at, 0, tool);
+  }
 }
 
 /** v12.72: the tools a run is offered. make_image only where the operator lets models make images (v12.73: IMAGE in the engine settings), so
@@ -150,10 +164,17 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
   const path = (k: string) => { const v = str(k); return v && v.trim() && !/[\r\n`]/.test(v) ? v.trim() : null; };
   const f3 = "```";
   switch (name) {
-    case "write_file": { const p = path("path"), c = str("content"); if (!p || c === null) return { error: "write_file needs path and content" }; const f = fenceFor(c); return { text: `${f}file:${p}\n${c}\n${f}` }; }
+    case "write":
+    case "write_file": { const p = path("path"), c = str("content"); if (!p || c === null) return { error: `${name} needs path and content` }; const f = fenceFor(c); return { text: `${f}file:${p}\n${c}\n${f}` }; }
+    case "patch": {
+      if (a.find !== undefined || a.replace !== undefined) return toolCallToFence("patch_text", argsJson);
+      if (a.from !== undefined || a.to !== undefined) return toolCallToFence("patch_lines", argsJson);
+      return { error: "patch needs path and either (find, replace) or (from, to, content)" };
+    }
     case "patch_lines": { const p = path("path"), from = int("from"), to = int("to"), c = str("content"); if (!p || from === null || to === null || c === null) return { error: "patch_lines needs path, from, to, content" }; if (fenceUnsafe(c)) return { error: "patch_lines: the content contains a code fence, which this form cannot carry — send it as a file: block, or as patch_text" }; const f = fenceFor(c); return { text: `${f}patch:${p}:${from}-${to}\n${c}\n${f}` }; }
     case "patch_text": { const p = path("path"), find = str("find"), rep = str("replace"); if (!p || !find || rep === null) return { error: "patch_text needs path, find, replace" }; if (fenceUnsafe(find + rep)) return { error: "patch_text: the find or replace text contains a code fence, which this form cannot carry — send the whole file as a file: block" }; const f = fenceFor(find + rep); return { text: `${f}patch:${p}\n${HUNK_OPEN}\n${find}\n${HUNK_MID}\n${rep}\n${HUNK_CLOSE}\n${f}` }; }
-    case "read_file": { const p = path("path"); if (!p) return { error: "read_file needs path" }; const from = int("from"), to = int("to"); return { text: `${f3}read\n${p}${from !== null && to !== null ? `:${from}-${to}` : ""}\n${f3}` }; }
+    case "read":
+    case "read_file": { const p = path("path"); if (!p) return { error: `${name} needs path` }; const from = int("from"), to = int("to"); const hasRange = /:\d+(?:\s*-\s*\d+)?$/.test(p); return { text: `${f3}read\n${p}${!hasRange && from !== null && to !== null ? `:${from}-${to}` : ""}\n${f3}` }; }
     case "outline": case "sandbox": case "view": case "delete": case "transcribe": case "render": {
       const p = path("path"); if (!p) return { error: `${name} needs path` };
       // T5 (media plan Wave 3): a render's steps, one a line after the page; each one line with no backticks, as a path is.
@@ -346,6 +367,47 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
       if (a.width !== undefined && a.width !== null && !(typeof a.width === "number" && Number.isInteger(a.width))) return { error: "render_svg: width is a whole number of pixels" };
       return { text: `\`\`\`render-svg:${p}\nsrc: ${src}\n${typeof a.width === "number" ? `width: ${a.width}\n` : ""}\`\`\`` };
     }
+    case "video_info": {
+      const p = path("path");
+      if (!p) return { error: "video_info needs path" };
+      const lines: string[] = [];
+      const grid = path("grid");
+      if (a.grid !== undefined && a.grid !== null && a.grid !== "" && !grid) return { error: "video_info: grid is a .png path" };
+      if (grid) lines.push(`grid: ${grid}`);
+      const fo = path("frame_out"), fa = str("frame_at");
+      if (fo) {
+        const t = fa && fa.trim() && !/[`\r\n]/.test(fa) ? fa.trim() : "0s";
+        lines.push(`frame: ${t} ${fo}`);
+      }
+      return { text: `\`\`\`video-info:${p}\n${lines.map((l) => l + "\n").join("")}\`\`\`` };
+    }
+    case "edit_video": {
+      const p = path("path"), src = path("src");
+      if (!p || !src) return { error: "edit_video needs path and src" };
+      const raw = str("size"), sz = raw === null ? null : raw.trim().replace(/^[[(<]\s*|\s*[\])>]$/g, "");
+      if (sz !== null && sz.trim() && !/^\d{3,4}\s*[x×*]\s*\d{3,4}$/i.test(sz.trim())) return { error: "edit_video: size is width x height, such as 1280x720" };
+      const lines: string[] = [`src: ${src}`];
+      const pushOne = (k: string, v: unknown): string | null => {
+        if (v === undefined || v === null || v === "") return null;
+        const t = typeof v === "number" && Number.isFinite(v) ? String(v) : typeof v === "string" ? v.trim() : null;
+        if (!t || /[`\r\n]/.test(t)) return `edit_video: ${k} must be a single line without backticks`;
+        lines.push(`${k}: ${t}`);
+        return null;
+      };
+      const pushMany = (k: string, arr: unknown): string | null => {
+        if (arr === undefined || arr === null) return null;
+        if (!Array.isArray(arr)) return `edit_video: ${k} must be a list of strings`;
+        for (const it of arr) { const err = pushOne(k, it); if (err) return err; }
+        return null;
+      };
+      for (const err of [
+        pushOne("trim", a.trim), pushMany("cut", a.cuts), pushMany("replace", a.replaces), pushMany("concat", a.concats),
+        pushOne("transition", a.transition), pushOne("speed", a.speed), pushOne("fit", a.fit), pushOne("crop", a.crop),
+        pushOne("captions", a.captions), pushMany("caption", a.cues), pushOne("caption-style", a.caption_style),
+        pushMany("overlay", a.overlays), pushOne("audio", a.audio), pushOne("sound", a.sound), pushOne("fade", a.fade), pushOne("fps", a.fps),
+      ]) if (err) return { error: err };
+      return { text: `\`\`\`edit-video:${p}${sz && sz.trim() ? " " + sz.trim().replace(/\s+/g, "") : ""}\n${lines.map((l) => l + "\n").join("")}\`\`\`` };
+    }
     case "task_complete": return { text: "[TASK_COMPLETE]" };
     default: return { error: `${name}: not a PROMPIT tool` };
   }
@@ -480,8 +542,11 @@ export const HUNK_OPEN = "<<<<", HUNK_MID = "====", HUNK_CLOSE = ">>>>";
  *  What does NOT change is the safety. The find text must still occur exactly
  *  once at line boundaries, so a body this misreads refuses rather than
  *  writing the wrong thing. */
-const hunkLine = (ch: string) => new RegExp("^" + ch + "{4,}(?:\\s+\\S.*)?$");
-const HUNK_OPEN_RE = hunkLine("<"), HUNK_MID_RE = hunkLine("="), HUNK_CLOSE_RE = hunkLine(">");
+// 3+ chars with optional label (<<< SEARCH, ===, >>> REPLACE), plus bare 2-char << / >> (no trailing words)
+// so short hunk markers models actually emit work without matching code expressions like `a << b`.
+const HUNK_OPEN_RE = /^(?:<{3,}(?:\s+\S.*)?|<<)$/;
+const HUNK_MID_RE = /^={3,}(?:\s+\S.*)?$/;
+const HUNK_CLOSE_RE = /^(?:>{3,}(?:\s+\S.*)?|>>)$/;
 
 export function parseHunk(body: string): { find: string; replace: string } | null {
   const all = body.replace(/\r\n/g, "\n").split("\n");
@@ -597,16 +662,16 @@ export type HunkPatchResult = {
 
 /** Apply a patch body of one or more quoted hunks (T1): each in turn against the text the ones before it left, all or none.
  *  A lone hunk is applyOneHunk's answer exactly. */
-export function applyHunkPatch(body: string, hunk: string, within?: { from: number; to: number }): HunkPatchResult {
+export function applyHunkPatch(body: string, hunk: string, within?: { from: number; to: number }, allowUnevenIndent = false): HunkPatchResult {
   const parts = hunkBodies(hunk);
-  if (parts.length === 1) return applyOneHunk(body, hunk, within);
+  if (parts.length === 1) return applyOneHunk(body, hunk, within, allowUnevenIndent);
   const none = { next: body, count: 0, at: 0, find: "", replace: "" };
   if (parts.length > PATCH_MAX_HUNKS) return { ...none, tooMany: true };
   if (within) return { ...none, ranged: true };
   let cur = body, reindented: { file: string; quote: string } | undefined;
   const finds: string[] = [], replaces: string[] = [];
   for (const [k, part] of parts.entries()) {
-    const r = applyOneHunk(cur, part);
+    const r = applyOneHunk(cur, part, undefined, allowUnevenIndent);
     if (r.leaked || r.at <= 0) return { ...r, next: body, hunkOf: { n: k + 1, of: parts.length } };
     cur = r.next; finds.push(r.find); replaces.push(r.replace);
     reindented ??= r.reindented;
@@ -621,7 +686,7 @@ export function applyHunkPatch(body: string, hunk: string, within?: { from: numb
 }
 
 function applyOneHunk(
-  body: string, hunk: string, within?: { from: number; to: number },
+  body: string, hunk: string, within?: { from: number; to: number }, allowUnevenIndent = false,
 ): HunkPatchResult {
   const splits = hunkSplits(hunk);
   if (!splits.length) return { next: body, count: 0, at: 0, find: "", replace: "" };
@@ -657,6 +722,23 @@ function applyOneHunk(
   }
   if (splits.some((sp) => leaks(sp) && applyIndentShifted(body, sp.find, sp.replace))) {
     return { next: body, count: 0, at: 0, find: splits[0].find, replace: splits[0].replace, leaked: true };
+  }
+  // Opt-in fallback for non-indentation-sensitive files (.js/.ts/.html/.css/etc.): when trimmed lines
+  // match uniquely once (and meet the substance floor), apply with anchor re-indentation under the
+  // exact same leak rule. Indent-sensitive files (Python, YAML, Makefile, ...) never pass true here.
+  if (allowUnevenIndent) {
+    let trimmed: { next: string; at: number; find: string; replace: string; file: string; quote: string } | null = null;
+    for (const sp of splits) {
+      if (leaks(sp)) continue;
+      const t = applyTrimmedUnique(body, sp.find, sp.replace, within);
+      if (t && (!trimmed || sp.find.length > trimmed.find.length)) trimmed = { ...t, find: sp.find, replace: sp.replace };
+    }
+    if (trimmed) {
+      return { next: trimmed.next, count: 0, at: trimmed.at, find: trimmed.find, replace: trimmed.replace, reindented: { file: trimmed.file, quote: trimmed.quote } };
+    }
+    if (splits.some((sp) => leaks(sp) && applyTrimmedUnique(body, sp.find, sp.replace, within))) {
+      return { next: body, count: 0, at: 0, find: splits[0].find, replace: splits[0].replace, leaked: true };
+    }
   }
   const { ok: _ok, ...first } = tryOne(splits[0]);
   return { ...first, find: splits[0].find, replace: splits[0].replace };
@@ -942,13 +1024,124 @@ export function applyIndentShifted(body: string, find: string, replace: string):
   return { next: spliceTextAt(body, text, idx, block, moved.join("\n")), at: hit + 1, file, quote };
 }
 
+/** Files whose indentation carries semantics (Python, YAML, Makefiles, indentation-scoped templates
+ *  and languages). Text patches on these files stay strictly on exact or uniform-shift matching;
+ *  non-indent-sensitive files (.js, .ts, .html, .css, etc.) may also use applyTrimmedUnique. PURE. */
+const INDENT_SENSITIVE_EXT_RE = /\.(?:py|pyw|pyi|ya?ml|pug|jade|sass|coffee|litcoffee|haml|slim|nim|hs|lhs|fs|fsx|fsi|ml|mli|mk|makefile)$/i;
+const INDENT_SENSITIVE_NAME_RE = /(?:^|[/\\])(?:Makefile|GNUmakefile|makefile|Dockerfile|Justfile|Procfile|Vagrantfile|Rakefile)$/i;
+export function isIndentSensitivePath(rel: string): boolean {
+  return INDENT_SENSITIVE_EXT_RE.test(rel) || INDENT_SENSITIVE_NAME_RE.test(rel);
+}
+
+/** Unique trimmed-line match for non-indentation-sensitive files when exact and uniform-shift failed.
+ *  Guards:
+ *  - same 400,000 comparison ceiling as applyIndentShifted;
+ *  - substance floor: at least 2 non-blank lines, or 1 non-blank line with >= 12 non-whitespace chars
+ *    and an alphanumeric identifier (never matches a lone `}` or `);`);
+ *  - unique match (once inside `within` if given, else once in the whole file);
+ *  - replacement re-anchored to the matched block's minimum indent without slicing code characters. PURE. */
+export function applyTrimmedUnique(
+  body: string, find: string, replace: string, within?: { from: number; to: number },
+): { next: string; at: number; file: string; quote: string } | null {
+  const text = body.replace(/\r\n/g, "\n").replace(/\n$/, "");
+  const lines = text.split("\n");
+  const want = find.replace(/\r\n/g, "\n").split("\n");
+  if (!find.trim() || lines.length * want.length > 400_000) return null;
+  const b = want.map((s) => s.trim());
+  const solid = b.filter(Boolean);
+  if (solid.length === 1) {
+    const dense = solid[0].replace(/\s+/g, "");
+    if (dense.length < 12 || !/[A-Za-z0-9_]{3,}/.test(solid[0])) return null;
+  }
+  const a = lines.map((s) => s.trim());
+  const hits: number[] = [];
+  for (let i = 0; i + b.length <= a.length; i++) {
+    let ok = true;
+    for (let j = 0; j < b.length && ok; j++) ok = a[i + j] === b[j];
+    if (ok) hits.push(i);
+  }
+  let hit = -1;
+  if (within) {
+    const inside = hits.filter((i) => i + 1 + want.length - 1 >= within.from && i + 1 <= within.to);
+    if (inside.length === 1) hit = inside[0];
+    else if (hits.length === 1) hit = hits[0];
+  } else if (hits.length === 1) {
+    hit = hits[0];
+  }
+  if (hit === -1) return null;
+  const minLead = (arr: string[]): string => {
+    let best: string | null = null;
+    for (const l of arr) {
+      if (!l.trim()) continue;
+      const ld = leadOf(l);
+      if (best === null || ld.length < best.length) best = ld;
+    }
+    return best ?? "";
+  };
+  const fileMin = minLead(lines.slice(hit, hit + want.length));
+  const quoteMin = minLead(want);
+  const repLines = replace.replace(/\r\n/g, "\n").split("\n");
+  const repMin = minLead(repLines);
+  const moved = replace === "" ? "" : repLines.map((l) => {
+    if (!l.trim()) return l;
+    if (l.startsWith(quoteMin)) return fileMin + l.slice(quoteMin.length);
+    if (l.startsWith(repMin)) return fileMin + l.slice(repMin.length);
+    return fileMin + l.trimStart();
+  }).join("\n");
+  const block = lines.slice(hit, hit + want.length).join("\n");
+  const idx = hit === 0 ? 0 : lines.slice(0, hit).join("\n").length + 1;
+  return { next: spliceTextAt(body, text, idx, block, moved), at: hit + 1, file: fileMin, quote: quoteMin };
+}
+
+/** File-aware divider-only hunk (`old\n====\nnew`, with no `<<<<` / `>>>>`), used to safely recover
+ *  a ranged patch whose body accidentally used `====` as an old/new divider (which would otherwise
+ *  corrupt the file by writing literal `====` lines). Never touches Markdown/prose files where `====`
+ *  can be a Setext heading underline, and never fires if the existing target range already contains
+ *  a `====` line. PURE. */
+export function tryDividerOnlyHunk(
+  body: string, raw: string, within: { from: number; to: number }, allowUnevenIndent = false,
+): { next: string; at: number; find: string; replace: string; reindented?: { file: string; quote: string } } | null {
+  const lines = raw.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+  const mids: number[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (HUNK_OPEN_RE.test(t) || HUNK_CLOSE_RE.test(t)) return null;
+    if (/^={4,}$/.test(t)) mids.push(i);
+  }
+  if (mids.length !== 1) return null;
+  const mid = mids[0];
+  const find = lines.slice(0, mid).join("\n");
+  const replace = lines.slice(mid + 1).join("\n");
+  if (!find.trim()) return null;
+  const fileLines = body.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+  const slice = fileLines.slice(Math.max(0, within.from - 1), Math.min(fileLines.length, within.to));
+  if (slice.some((l) => /^={4,}$/.test(l.trim()))) return null;
+  const exact = applyTextPatchWithin(body, find, replace, within);
+  if (exact.applied) return { next: exact.next, at: exact.at, find, replace };
+  const shifted = applyIndentShifted(body, find, replace);
+  if (shifted) return { next: shifted.next, at: shifted.at, find, replace, reindented: { file: shifted.file, quote: shifted.quote } };
+  if (allowUnevenIndent) {
+    const trimmed = applyTrimmedUnique(body, find, replace, within);
+    if (trimmed) return { next: trimmed.next, at: trimmed.at, find, replace, reindented: { file: trimmed.file, quote: trimmed.quote } };
+  }
+  return null;
+}
+
 /** A plain text patch (the native `patch_text` tool's): exact first, as always; only when the quote
- *  occurs NOWHERE as written, the indentation-corrected match above (v12.57). */
-export function applyTextPatchOrShift(body: string, find: string, replace: string): { next: string; count: number; at: number; reindented?: { file: string; quote: string } } {
+ *  occurs NOWHERE as written, the indentation-corrected match above (v12.57), and when opted in for
+ *  non-indent-sensitive files, applyTrimmedUnique. */
+export function applyTextPatchOrShift(
+  body: string, find: string, replace: string, allowUnevenIndent = false,
+): { next: string; count: number; at: number; reindented?: { file: string; quote: string } } {
   const r = applyTextPatch(body, find, replace);
   if (r.count !== 0) return r;
   const s = applyIndentShifted(body, find, replace);
-  return s ? { next: s.next, count: 0, at: s.at, reindented: { file: s.file, quote: s.quote } } : r;
+  if (s) return { next: s.next, count: 0, at: s.at, reindented: { file: s.file, quote: s.quote } };
+  if (allowUnevenIndent) {
+    const t = applyTrimmedUnique(body, find, replace);
+    if (t) return { next: t.next, count: 0, at: t.at, reindented: { file: t.file, quote: t.quote } };
+  }
+  return r;
 }
 
 /**
@@ -1086,6 +1279,12 @@ export interface ActionPlan {
   svgs: SvgRequest[];
   /** render-svg blocks with no path on the fence line. */
   badSvgs: string[];
+  /** `video-info:<path.webm>` blocks: inspect metadata and optionally extract frame/contact-sheet PNGs. */
+  videoInfos: VideoInfoRequest[];
+  badVideoInfos: string[];
+  /** `edit-video:<out.webm> [WxH]` blocks: patch-like non-destructive video editing. */
+  videoEdits: VideoEditRequest[];
+  badVideoEdits: string[];
   /** `transcribe` (AUD): audio files to transcribe, one path per line, as `view` takes them. Parsed in every mode so the
    *  count is honest; transcribed only where the operator lets models transcribe, one per step. */
   transcribes: string[];
@@ -1255,17 +1454,39 @@ export function withPdfTools(tools: unknown[] | undefined, on: boolean): void {
   }
 }
 
+/** A ```video-info:<path.webm> block: metadata inspection + optional frame or 6-frame contact-sheet extraction. */
+export interface VideoInfoRequest {
+  rel: string;
+  frameAt: string | null;
+  frameOut: string | null;
+  gridOut: string | null;
+  stray?: string;
+}
+
+/** A ```edit-video:<out.webm> [WxH] block: declarative patch-like video editing. */
+export interface VideoEditRequest {
+  rel: string; size: string | null; src: string | null;
+  trim: string | null; cuts: string[]; replaces: string[]; concats: string[];
+  transition: string | null; speed: string | null; fit: string | null; crop: string | null;
+  captions: string | null; cues: string[]; captionStyle: string | null;
+  overlays: string[]; audio: string | null; sound: string | null; fade: string | null; fps: string | null;
+  stray?: string;
+}
+
+export const VIDEO_EDIT_FORM = "```edit-video:clips/final.webm [WxH], with src: clips/in.webm and optional lines " +
+  "(trim:, cut:, replace:, concat:, transition:, speed:, fit:, crop:, captions:, caption:, caption-style:, overlay:, audio:, sound:, fade:, fps:), then close the fence";
+
 /** The full form a refused or malformed record block is answered with (next version): everything the short PAGE
  *  RECORDINGS note leaves out. Its numbers are prompit_pagevideo.ts's (RECORD_SIZES, the seconds, RECORD_FPS, the counts
  *  per run), held equal to them by a test: this module sits below that one and imports nothing from it. */
 export const RECORD_FORM = "```record:clips/chart.webm 1280x720 8s, a line page: charts/sales.html below it, then close the fence. " +
-  ".webm is a video, .png a picture, .mp4 a video too (H.264, where this machine's browser can make one). Sizes: 1280x720 (the default), 640x360, 720x1280, 360x640. Length: 1 to 20 seconds " +
+  ".webm is a video, .png a picture, .mp4 a video too (H.264, where this machine's browser can make one). Sizes: 1280x720 (the default), 1280x736, 640x360, 720x1280, 736x1280, 360x640, 1024x1024, 1920x1080. Length: 1 to 20 seconds " +
   "(default 5). Optional lines: sound: clips/voice.wav (a .wav in the project, for a video), fps: 12 or 24 (default 24), " +
   "and for a picture at: 2s (a page time from 0 to 20 seconds). At most 4 videos and 12 pictures a run";
 
 /** Next version: the lists of an ActionPlan that hold items, each with its block lines (ActionPlan.at). */
 export type PlanAtKind = "files" | "continues" | "labelledFiles" | "patches" | "badPatches" | "searches" | "finds" | "meanings" | "runs" |
-  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "records" | "badRecords" | "pdfs" | "badPdfs" | "inspects" | "badInspects" | "svgs" | "badSvgs" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
+  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "records" | "badRecords" | "pdfs" | "badPdfs" | "inspects" | "badInspects" | "svgs" | "badSvgs" | "videoInfos" | "badVideoInfos" | "videoEdits" | "badVideoEdits" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
   "skills" | "lists" | "fileOps" | "badFileOps" | "sandboxes" | "rejectedRuns";
 export type PlanAt = Record<PlanAtKind, number[]>;
 
@@ -1323,6 +1544,33 @@ export function usedForeignToolSyntax(text: string): boolean {
   return FOREIGN_TOOL_RE.test(outsideFences) || FOREIGN_TOOL_TOKEN_RE.test(outsideFences);
 }
 
+/** Standalone XML/bar tool-call wrapper lines (e.g. `<tool_call>`, `<function=write_file>`, `<parameter=content>`,
+ *  `</parameter></function></tool_call>`) outside fenced blocks. Linear-time: each tag is delimited by `>`. */
+const FOREIGN_TOOL_WRAPPER_LINE_RE =
+  /^[ \t]*(?:<\/?(?:tool_call|function(?:[=_>\s][^>\n]*)?|parameter(?:[=_>\s][^>\n]*)?|invoke(?:[=_>\s][^>\n]*)?|\|tool[_▁]?call\|?|tool[_▁]?call\|)>[ \t]*)+$/i;
+
+/** Strip standalone foreign tool-call wrapper lines outside fenced code blocks so that when a reply's fenced actions
+ *  succeeded inside `<tool_call>` wrappers, the model's conversation history does not keep repeating those wrappers
+ *  in-context on every subsequent step. Code inside fenced blocks is never modified. PURE. */
+export function stripForeignToolWrappers(text: string): string {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let fenceLen = 0;
+  for (const raw of lines) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    const f = /^[ \t]*(`{3,})([^`\n]*)$/.exec(line);
+    if (fenceLen === 0) {
+      if (f) { fenceLen = f[1].length; out.push(raw); continue; }
+      if (FOREIGN_TOOL_WRAPPER_LINE_RE.test(line)) continue;
+      out.push(raw);
+    } else {
+      out.push(raw);
+      if (f && f[1].length >= fenceLen && f[2].trim() === "") fenceLen = 0;
+    }
+  }
+  return out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
 /** Next version (Windows check, 8 December 2026): the LOOKS a reply asked for in a chat template's own tool-call tokens,
  *  as the fenced blocks they stand for. Gemma 4 12B wrote `<|tool_call>call:render` ... `<tool_call|>` in five of nine
  *  messages when no tool list was sent, in three shapes: the paths on the lines under the name, `call:list{path:"."}`, and
@@ -1359,6 +1607,272 @@ export function nativeLookCallsToText(rawText: string): { text: string; n: numbe
     if (!blocks.includes(block) && blocks.length < 8) blocks.push(block);
   }
   return { text: blocks.join("\n"), n: blocks.length, unmapped };
+}
+
+/** Next version: recover cleanly-closed raw native tool calls emitted as text outside fenced code blocks
+ *  (Qwen `<tool_call><function=NAME><parameter=K>V</parameter></function></tool_call>`, JSON
+ *  `<tool_call>{"name":...,"arguments":...}</tool_call>`, bare `<function=NAME>...</function>`, and Gemma
+ *  `<|tool_call>call:...<tool_call|>`). Every recovered call is mapped through `toolCallToFence` onto the
+ *  exact same fenced block the model could have typed, so there is NO second executor and every guard
+ *  applies identically. Fenced code blocks are never scanned; `<tool_call>` wrapping an existing fenced block
+ *  is left alone for `stripForeignToolWrappers` / `FOREIGN_TOOL_BESIDE_NOTE`; malformed, unclosed or unknown
+ *  calls are counted in `unmapped` and stay in `stripped` so `remainingForeign` stays true. Duplicate calls
+ *  already present as fenced blocks in `rawText` are not emitted twice. PURE. */
+export function extractRawToolCalls(rawText: string): {
+  text: string;
+  recovered: number;
+  unmapped: string[];
+  stripped: string;
+  remainingForeign: boolean;
+} {
+  if (!usedForeignToolSyntax(rawText)) {
+    return { text: "", recovered: 0, unmapped: [], stripped: rawText, remainingForeign: false };
+  }
+  // Collect character spans outside every fenced code block, matching extractFileFences's 3-backtick nesting
+  // rule so a <tool_call> inside a written markdown file (even after an inner ```xml ... ``` block) is NEVER parsed.
+  const outsideSpans: { start: number; end: number }[] = [];
+  {
+    const lines = rawText.split("\n");
+    let fenceLen = 0, isFileFence = false, depth = 0, pos = 0, segStart = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      const lineLen = raw.length + (i < lines.length - 1 ? 1 : 0);
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      const f = /^[ \t]*(`{3,})([^`\n]*)$/.exec(line);
+      if (fenceLen === 0) {
+        if (f) {
+          if (segStart !== -1) { outsideSpans.push({ start: segStart, end: pos }); segStart = -1; }
+          fenceLen = f[1].length;
+          const info = f[2].trim();
+          isFileFence = /^(?:file|continue):/i.test(info) || labelledFileInfo(info) !== null || nextLineFileAt(lines, i) !== null;
+          depth = 0;
+        } else if (segStart === -1) {
+          segStart = pos;
+        }
+      } else if (f) {
+        const info = f[2].trim();
+        if (isFileFence && fenceLen === 3) {
+          if (fenceNests(info)) depth++;
+          else if (depth > 0) depth--;
+          else if (!info && bareFenceOpensInner(lines, i)) depth++;
+          else if (!info) { fenceLen = 0; isFileFence = false; }
+        } else if (f[1].length >= fenceLen && info === "") {
+          fenceLen = 0;
+          isFileFence = false;
+        }
+      }
+      pos += lineLen;
+    }
+    if (segStart !== -1) outsideSpans.push({ start: segStart, end: pos });
+  }
+  const stripEdgeNewline = (v: string): string => {
+    let s = v;
+    if (s.startsWith("\r\n")) s = s.slice(2); else if (s.startsWith("\n")) s = s.slice(1);
+    if (s.endsWith("\r\n")) s = s.slice(0, -2); else if (s.endsWith("\n")) s = s.slice(0, -1);
+    return s;
+  };
+  const coerceXmlArg = (tool: string, key: string, val: string): unknown => {
+    const t = tool.toLowerCase();
+    const k = key.toLowerCase();
+    if (k === "from" || k === "to" || k === "count" || k === "fps") {
+      if (/^[ \t]*-?\d+[ \t]*$/.test(val)) return Number(val.trim());
+    }
+    if (k === "seconds") {
+      if (/^[ \t]*\d+(?:\.\d+)?[ \t]*$/.test(val)) return Number(val.trim());
+    }
+    if (k === "replace" && (t === "move" || t === "copy")) {
+      if (/^[ \t]*(?:true|false)[ \t]*$/i.test(val)) return val.trim().toLowerCase() === "true";
+    }
+    if ((k === "references" || k === "place") && val.trim().startsWith("[")) {
+      try { const parsed = JSON.parse(val); if (Array.isArray(parsed)) return parsed; } catch { /* keep string */ }
+    }
+    return val;
+  };
+  const parseXmlFunctions = (body: string): { name: string; args: Record<string, unknown> }[] => {
+    const out: { name: string; args: Record<string, unknown> }[] = [];
+    let p = 0;
+    const lower = body.toLowerCase();
+    while (p < body.length) {
+      const fnIdx = lower.indexOf("<function=", p);
+      if (fnIdx === -1) break;
+      const gt = body.indexOf(">", fnIdx);
+      if (gt === -1) break;
+      const closeFn = lower.indexOf("</function>", gt + 1);
+      if (closeFn === -1) break;
+      const name = body.slice(fnIdx + 10, gt).trim().replace(/^["']|["']$/g, "");
+      const inner = body.slice(gt + 1, closeFn);
+      const innerLow = inner.toLowerCase();
+      const args: Record<string, unknown> = {};
+      let q = 0;
+      while (q < inner.length) {
+        const pi = innerLow.indexOf("<parameter=", q);
+        if (pi === -1) break;
+        const pgt = inner.indexOf(">", pi);
+        if (pgt === -1) break;
+        const pend = innerLow.indexOf("</parameter>", pgt + 1);
+        if (pend === -1) break;
+        const key = inner.slice(pi + 11, pgt).trim().replace(/^["']|["']$/g, "");
+        const rawVal = stripEdgeNewline(inner.slice(pgt + 1, pend));
+        if (key) args[key] = coerceXmlArg(name, key, rawVal);
+        q = pend + 12;
+      }
+      if (name) out.push({ name, args });
+      p = closeFn + 11;
+    }
+    return out;
+  };
+  const parseJsonCall = (body: string): { name: string; argsJson: string } | null => {
+    const t = body.trim();
+    if (!t.startsWith("{")) return null;
+    try {
+      const obj = JSON.parse(t) as Record<string, unknown>;
+      const name = typeof obj.name === "string" ? obj.name.trim() : "";
+      if (!name) return null;
+      const rawArgs = obj.arguments !== undefined ? obj.arguments : obj.parameters;
+      if (rawArgs === undefined) return { name, argsJson: "{}" };
+      if (typeof rawArgs === "string") return { name, argsJson: rawArgs };
+      if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) return { name, argsJson: JSON.stringify(rawArgs) };
+      return null;
+    } catch { return null; }
+  };
+
+  const existing = parseActions(rawText);
+  const alreadyPresent = (block: string): boolean => {
+    if (rawText.includes(block)) return true;
+    const p = parseActions(block);
+    if (p.reads.length === 1 && existing.reads.some((r) => r.rel === p.reads[0].rel && r.from === p.reads[0].from && r.to === p.reads[0].to)) return true;
+    if (p.outlines.length === 1 && existing.outlines.includes(p.outlines[0])) return true;
+    if (p.lists.length === 1 && existing.lists.includes(p.lists[0])) return true;
+    if (p.sandboxes.length === 1 && existing.sandboxes.includes(p.sandboxes[0])) return true;
+    if (p.renders.length === 1 && existing.renders.includes(p.renders[0])) return true;
+    if (p.views.length === 1 && existing.views.includes(p.views[0])) return true;
+    if (p.searches.length === 1 && existing.searches.includes(p.searches[0])) return true;
+    if (p.files.length === 1 && existing.files.some((f) => f.rel === p.files[0].rel && f.content === p.files[0].content)) return true;
+    if (p.patches.length === 1 && existing.patches.some((x) => x.rel === p.patches[0].rel && x.from === p.patches[0].from && x.to === p.patches[0].to && x.find === p.patches[0].find && x.content === p.patches[0].content)) return true;
+    if (p.fileOps.length === 1 && existing.fileOps.some((x) => x.kind === p.fileOps[0].kind && x.from === p.fileOps[0].from && x.to === p.fileOps[0].to && !!x.replace === !!p.fileOps[0].replace)) return true;
+    return false;
+  };
+
+  const blocks: string[] = [];
+  const unmapped: string[] = [];
+  const removeSpans: { start: number; end: number }[] = [];
+  let recovered = 0;
+
+  const pushBlock = (b: string) => {
+    recovered++;
+    if (!blocks.includes(b) && !alreadyPresent(b) && blocks.length < 16) blocks.push(b);
+  };
+
+  for (const span of outsideSpans) {
+    const seg = rawText.slice(span.start, span.end);
+    const low = seg.toLowerCase();
+    let p = 0;
+    while (p < seg.length) {
+      const iTc = low.indexOf("<tool_call>", p);
+      const iFn = low.indexOf("<function=", p);
+      const iGemma = (() => {
+        const r = /<\|tool[_▁]?call\|?>/gi;
+        r.lastIndex = p;
+        const m = r.exec(seg);
+        return m ? m.index : -1;
+      })();
+      const candidates = [
+        iTc >= 0 ? { kind: "tc" as const, at: iTc } : null,
+        iFn >= 0 ? { kind: "fn" as const, at: iFn } : null,
+        iGemma >= 0 ? { kind: "gemma" as const, at: iGemma } : null,
+      ].filter((x): x is { kind: "tc" | "fn" | "gemma"; at: number } => x !== null);
+      if (!candidates.length) break;
+      candidates.sort((a, b) => a.at - b.at);
+      const next = candidates[0];
+      if (next.kind === "tc") {
+        const close = low.indexOf("</tool_call>", next.at + 11);
+        if (close === -1) { p = next.at + 11; continue; }
+        const inner = seg.slice(next.at + 11, close);
+        const endPos = close + 12;
+        // Leave `<tool_call>\n```verb...\n```\n</tool_call>` untouched for wrapper stripping & FOREIGN_TOOL_BESIDE_NOTE.
+        if (/^[ \t]*`{3,}/m.test(inner)) { p = endPos; continue; }
+        const xmlCalls = parseXmlFunctions(inner);
+        if (xmlCalls.length) {
+          let allOk = true;
+          for (const c of xmlCalls) {
+            const r = toolCallToFence(c.name, JSON.stringify(c.args));
+            if ("text" in r) pushBlock(r.text);
+            else { unmapped.push(r.error); allOk = false; }
+          }
+          if (allOk) removeSpans.push({ start: span.start + next.at, end: span.start + endPos });
+          p = endPos;
+          continue;
+        }
+        const jc = parseJsonCall(inner);
+        if (jc) {
+          const r = toolCallToFence(jc.name, jc.argsJson);
+          if ("text" in r) {
+            pushBlock(r.text);
+            removeSpans.push({ start: span.start + next.at, end: span.start + endPos });
+          } else {
+            unmapped.push(r.error);
+          }
+          p = endPos;
+          continue;
+        }
+        // Empty wrapper `<tool_call></tool_call>` or unparseable body: leave for existing foreign-tool handling.
+        p = endPos;
+        continue;
+      }
+      if (next.kind === "fn") {
+        const close = low.indexOf("</function>", next.at + 10);
+        if (close === -1) { p = next.at + 10; continue; }
+        const endPos = close + 11;
+        const xmlCalls = parseXmlFunctions(seg.slice(next.at, endPos));
+        if (xmlCalls.length === 1) {
+          const r = toolCallToFence(xmlCalls[0].name, JSON.stringify(xmlCalls[0].args));
+          if ("text" in r) {
+            pushBlock(r.text);
+            removeSpans.push({ start: span.start + next.at, end: span.start + endPos });
+          } else {
+            unmapped.push(r.error);
+          }
+        }
+        p = endPos;
+        continue;
+      }
+      // Gemma bar-token call: `<|tool_call>call:NAME...<tool_call|>`
+      const closeMatch = /<tool[_▁]?call\|>/gi;
+      closeMatch.lastIndex = next.at + 1;
+      const cm = closeMatch.exec(seg);
+      if (!cm) { p = next.at + 1; continue; }
+      const endPos = cm.index + cm[0].length;
+      const piece = seg.slice(next.at, endPos);
+      const g = nativeLookCallsToText(piece);
+      if (g.n > 0 && g.unmapped === 0) {
+        for (const blk of g.text.split("\n```\n").map((s, idx, arr) => idx < arr.length - 1 ? s + "\n```" : s).filter(Boolean)) {
+          pushBlock(blk);
+        }
+        removeSpans.push({ start: span.start + next.at, end: span.start + endPos });
+      }
+      p = endPos;
+    }
+  }
+
+  let stripped = rawText;
+  if (removeSpans.length) {
+    removeSpans.sort((a, b) => a.start - b.start);
+    let out = "", cur = 0;
+    for (const s of removeSpans) {
+      if (s.start < cur) continue;
+      out += rawText.slice(cur, s.start);
+      cur = s.end;
+    }
+    out += rawText.slice(cur);
+    stripped = out.replace(/\n{3,}/g, "\n\n").trim();
+  }
+  return {
+    text: blocks.join("\n"),
+    recovered,
+    unmapped,
+    stripped,
+    remainingForeign: usedForeignToolSyntax(stripped),
+  };
 }
 
 /** Next version: the look verbs whose fence opens in the MIDDLE of a line, after other words ("...I will render it.```render").
@@ -1480,10 +1994,51 @@ export function nextLineFileAt(lines: string[], i: number): string | null {
   return path.trim();
 }
 
+/** A plain relative path (or `path:from-to` / `path:N` whose path is plain), for a `patch` block written
+ *  with its target on the line under the fence (same strictness as nextLineFileAt). PURE. */
+export function nextLinePatchTarget(line: string): string | null {
+  const s = String(line ?? "").trim();
+  if (!s) return null;
+  if (plainPathLine(s)) return s;
+  const spec = parsePatchTarget(s);
+  return spec && plainPathLine(spec.rel) ? s : null;
+}
+
+/** The target (`path` or `path:from-to`) of a bare ```` ```patch ```` / ```` ```patch: ```` block whose target
+ *  was written on the line under the fence, when PROMPIT executes it, or null:
+ *  - line `i` is a bare `patch` or `patch:` fence;
+ *  - line `i + 1` satisfies `nextLinePatchTarget`;
+ *  - the block closes before EOF (respecting fence length >= 4);
+ *  - if ranged (`path:from-to`), the body is non-blank; if rangeless (`path`), the body is a valid quoted hunk
+ *    (`parseHunk`). Shared rule with prompit_ui_chat.js so display and execution never drift. PURE. */
+export function nextLinePatchAt(lines: string[], i: number): string | null {
+  const fm = /^\s*(`{3,})[ \t]*patch:?[ \t]*$/i.exec(lines[i] ?? "");
+  if (!fm) return null;
+  const target = nextLinePatchTarget(lines[i + 1] ?? "");
+  if (!target) return null;
+  const first = lines[i + 2];
+  if (first === undefined || /^\s*`{3,}/.test(first)) return null;
+  const openLen = fm[1].length;
+  const bodyLines: string[] = [];
+  let closed = false;
+  for (let k = i + 2; k < lines.length; k++) {
+    const cf = /^\s*(`{3,})([^`\n]*)$/.exec(lines[k]);
+    if (cf && (openLen >= 4 ? (cf[1].length >= openLen && cf[2].trim() === "") : cf[2].trim() === "")) {
+      closed = true;
+      break;
+    }
+    bodyLines.push(lines[k]);
+  }
+  if (!closed) return null;
+  const body = bodyLines.join("\n");
+  if (parsePatchTarget(target)) return body.trim() ? target : null;
+  return parseHunk(body) ? target : null;
+}
+
 /** The words PROMPIT's verbs are read by (v12.73). Each verb's regex matches its word as the START of a fence's label
  *  (```runner is read as run), so none of them is ever a language label. A test reads the verb regexes in this file and
  *  fails on a word missing here. */
-export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "data-query", "archive-info", "doc-read", "image-info", "render-svg", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
+export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "video-info", "edit-video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "data-query", "archive-info", "doc-read", "image-info", "render-svg", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
 /** v12.74: tags that OPEN a line outside every fence and are named after a PROMPIT verb (`<render index.html>`,
  *  `<read a.js>`): an action in a form PROMPIT does not read, so nothing ran from it. Gemma 4 26B wrote `<render
  *  index.html>` after each page of a Pump run on the Windows VM (27 October 2026) and a made-up result under it, as if
@@ -1491,7 +2046,7 @@ export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", 
  *  reply, and nothing else matched (scratchpad v1274/scan-tags-1274.ts). The native tool-call tags are
  *  FOREIGN_TOOL_RE's, with their own note. Fenced bodies are left out as usedForeignToolSyntax leaves them: a file may
  *  hold anything. PURE: each tag as written (80 characters at most), at most three. */
-const VERB_TAG_RE = new RegExp("^\\s*<(" + [...FENCE_VERB_WORDS, "write", "read_file", "write_file", "make_image", "make_video", "make_speech", "record_page"].join("|") + ")(?=[\\s:/>])[^>\\n]{0,200}>", "i");
+const VERB_TAG_RE = new RegExp("^\\s*<(" + [...FENCE_VERB_WORDS, "write", "read_file", "write_file", "make_image", "make_video", "make_speech", "record_page", "video_info", "edit_video"].join("|") + ")(?=[\\s:/>])[^>\\n]{0,200}>", "i");
 export function inventedVerbTags(text: string): string[] {
   const out: string[] = [];
   for (const line of String(text ?? "").replace(/```[\s\S]*?(?:```|$)/g, "").split("\n")) {
@@ -1790,7 +2345,7 @@ export function parseActions(rawText: string): ActionPlan {
   const at: PlanAt = {
     files: [...longs.fileAt], continues: [...longs.continueAt], labelledFiles: [...longs.labelledAt], patches: [], badPatches: [],
     searches: [], finds: [], meanings: [], runs: [], reads: [], checks: [], outlines: [], views: [], renders: [], images: [], badImages: [],
-    videos: [], badVideos: [], records: [], badRecords: [], pdfs: [], badPdfs: [], inspects: [], badInspects: [], svgs: [], badSvgs: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
+    videos: [], badVideos: [], records: [], badRecords: [], pdfs: [], badPdfs: [], inspects: [], badInspects: [], svgs: [], badSvgs: [], videoInfos: [], badVideoInfos: [], videoEdits: [], badVideoEdits: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
   };
   const lineStarts: number[] = [0];
   for (let k = 0; k < text.length; k++) if (text.charCodeAt(k) === 10) lineStarts.push(k + 1);
@@ -1930,6 +2485,7 @@ export function parseActions(rawText: string): ActionPlan {
   //  - LEFT OPEN at the very end of the reply (no closing fence, nothing after the hunk's >>>> but blank lines and
   //    words parseHunk ignores). A reply cut off inside the hunk has no >>>> and still runs nothing.
   // The chat's scanFences reads both the same way (gluedPatchAt, and its end-of-reply rule).
+  const maskedLinesForPatch = text.split("\n");
   const patchRe = /^(?:[ \t]*|([^\n]*[^`\s])[ \t]*)(`{3,})patch:([^\n`]+)\n([\s\S]*?)(```|(?![\s\S]))/gm;
   while ((m = patchRe.exec(text)) !== null) {
     const glued = m[1] !== undefined, unclosed = m[5] === "";
@@ -1938,6 +2494,10 @@ export function parseActions(rawText: string): ActionPlan {
     if (m[5] === "```" && text.startsWith("patch:", m.index + m[0].length)) patchRe.lastIndex = text.lastIndexOf("\n", m.index + m[0].length - 1) + 1;
     if (glued && m[2].length !== 3) continue;
     const header = m[3];
+    if (!glued && !header.trim()) {
+      const mLine = text.slice(0, m.index).split("\n").length - 1;
+      if (nextLinePatchAt(maskedLinesForPatch, mLine) !== null) continue;
+    }
     let body = m[4];
     if ((glued || unclosed) && !parseHunk(body)) continue;       // never a fragment, never a refusal for prose
     // v12.75 (review): opened with four or more backticks, a patch ends only at a bare fence at least as long, the rule a
@@ -1967,6 +2527,42 @@ export function parseActions(rawText: string): ActionPlan {
     const rel = header.trim();
     if (hunk && rel && !/[\s:]$/.test(rel)) { patches.push({ rel, from: 0, to: 0, content: hunk.replace, find: hunk.find, hunk: body }); at.patches.push(lineOf(m.index)); }
     else { badPatches.push(rel); badPatchKinds.push(badPatchKind(body, !!hunk)); at.badPatches.push(lineOf(m.index)); }
+  }
+  // Bare ```patch / ```patch: with a plain path (or path:from-to) on the NEXT line (same family as v12.21's
+  // nextLineFileAt), scanned on the masked text so examples inside a file: block never run.
+  {
+    const maskedLines = text.split("\n");
+    const extra: { p: PatchRequest; at: number }[] = [];
+    for (let i = 0; i < maskedLines.length; i++) {
+      const target = nextLinePatchAt(maskedLines, i);
+      if (!target) continue;
+      const fm = /^\s*(`{3,})[ \t]*patch:?[ \t]*$/i.exec(maskedLines[i])!;
+      const openLen = fm[1].length;
+      const bodyLines: string[] = [];
+      let end = i + 2;
+      for (let k = i + 2; k < maskedLines.length; k++) {
+        const cf = /^\s*(`{3,})([^`\n]*)$/.exec(maskedLines[k]);
+        if (cf && (openLen >= 4 ? (cf[1].length >= openLen && cf[2].trim() === "") : cf[2].trim() === "")) { end = k; break; }
+        bodyLines.push(maskedLines[k]);
+      }
+      const body = bodyLines.join("\n");
+      const rawAt = longs.origin[i] ?? -1;
+      const spec = parsePatchTarget(target);
+      if (spec) {
+        const h = parseHunk(body);
+        if (h) extra.push({ p: { rel: spec.rel, from: 0, to: 0, content: h.replace, find: h.find, hunk: body, within: { from: spec.from, to: spec.to } }, at: rawAt });
+        else extra.push({ p: { ...spec, content: body.replace(/\n$/, "") }, at: rawAt });
+      } else {
+        const h = parseHunk(body);
+        if (h) extra.push({ p: { rel: target, from: 0, to: 0, content: h.replace, find: h.find, hunk: body }, at: rawAt });
+      }
+      i = end;
+    }
+    if (extra.length) {
+      const merged = patches.map((p, k) => ({ p, at: at.patches[k] })).concat(extra).sort((a, b) => a.at - b.at);
+      patches.length = 0; at.patches.length = 0;
+      for (const item of merged) { patches.push(item.p); at.patches.push(item.at); }
+    }
   }
   // T3 (the media plan's Wave 3): ```search:<glob> looks only in the files the glob names; a body whose first line is
   // `regex: <pattern>` searches by that pattern (one line). Anything else is the literal search it always was.
@@ -2146,6 +2742,64 @@ export function parseActions(rawText: string): ActionPlan {
     if (head) { svgs.push({ rel: head, body: m[2] }); at.svgs.push(lineOf(m.index)); }
     else { badSvgs.push("render-svg: (no path on the fence line)"); at.badSvgs.push(lineOf(m.index)); }
   }
+  // `video-info:<path.webm>`: inspect metadata and optionally extract a single frame or a 6-frame contact sheet.
+  const videoInfos: VideoInfoRequest[] = [];
+  const badVideoInfos: string[] = [];
+  const videoInfoRe = /^[ \t]*`{3,}video-info:([^`\n]*)\n([\s\S]*?)```/gm;
+  while ((m = videoInfoRe.exec(text)) !== null) {
+    const head = m[1].trim();
+    const got: VideoInfoRequest = { rel: head, frameAt: null, frameOut: null, gridOut: null };
+    for (const line of m[2].split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const kv = /^[ \t]*(grid|frame)[ \t]*:[ \t]*(\S.*?)[ \t]*$/i.exec(line);
+      if (!kv) { if (got.stray === undefined) got.stray = line.trim().slice(0, 120); continue; }
+      const k = kv[1].toLowerCase();
+      if (k === "grid") {
+        if (got.gridOut !== null || got.frameOut !== null) { if (got.stray === undefined) got.stray = line.trim().slice(0, 120); continue; }
+        got.gridOut = kv[2];
+      } else {
+        const fm = /^(\S+)\s+(.+)$/.exec(kv[2]);
+        if (!fm || got.frameOut !== null || got.gridOut !== null) { if (got.stray === undefined) got.stray = line.trim().slice(0, 120); continue; }
+        got.frameAt = fm[1]; got.frameOut = fm[2].trim();
+      }
+    }
+    if (head) { videoInfos.push(got); at.videoInfos.push(lineOf(m.index)); }
+    else { badVideoInfos.push("video-info: (no path on the fence line)"); at.badVideoInfos.push(lineOf(m.index)); }
+  }
+  // `edit-video:<out.webm> [WxH]`: declarative patch-like video editing.
+  const videoEdits: VideoEditRequest[] = [];
+  const badVideoEdits: string[] = [];
+  const videoEditVerb = "edit-video";
+  const videoEditRe = new RegExp("^[ \\t]*`{3,}" + videoEditVerb + ":([^`\\n]*)\\n([\\s\\S]*?)```", "gm");
+  while ((m = videoEditRe.exec(text)) !== null) {
+    let head = m[1].trim(), size: string | null = null;
+    const sz = /^(.*\S)\s+[[(<]?(\d{3,4}\s*[x×*]\s*\d{3,4})[\])>]?$/i.exec(head);
+    if (sz) { size = sz[2].replace(/\s+/g, ""); head = sz[1].trim(); }
+    const got: VideoEditRequest = {
+      rel: head, size, src: null, trim: null, cuts: [], replaces: [], concats: [],
+      transition: null, speed: null, fit: null, crop: null, captions: null, cues: [], captionStyle: null,
+      overlays: [], audio: null, sound: null, fade: null, fps: null,
+    };
+    for (const line of m[2].split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const kv = /^[ \t]*(src|trim|cut|replace|concat|transition|speed|fit|crop|captions|caption|caption-style|overlay|audio|sound|fade|fps)[ \t]*:[ \t]*(\S.*?)[ \t]*$/i.exec(line);
+      if (!kv) { if (got.stray === undefined) got.stray = line.trim().slice(0, 120); continue; }
+      const k = kv[1].toLowerCase(), v = kv[2];
+      if (k === "cut") got.cuts.push(v);
+      else if (k === "replace") got.replaces.push(v);
+      else if (k === "concat") got.concats.push(v);
+      else if (k === "caption") got.cues.push(v);
+      else if (k === "overlay") got.overlays.push(v);
+      else if (k === "caption-style") { if (got.captionStyle !== null) got.stray ??= line.trim().slice(0, 120); else got.captionStyle = v; }
+      else {
+        const key = k as "src" | "trim" | "transition" | "speed" | "fit" | "crop" | "captions" | "audio" | "sound" | "fade" | "fps";
+        if (got[key] !== null) got.stray ??= line.trim().slice(0, 120);
+        else got[key] = v;
+      }
+    }
+    if (head) { videoEdits.push(got); at.videoEdits.push(lineOf(m.index)); }
+    else { badVideoEdits.push("edit-video: (no path on the fence line)"); at.badVideoEdits.push(lineOf(m.index)); }
+  }
   // `speech:<path.wav> [female|male] [lang]` (AUD): coherent with `image:` and `video:`. Optional voice and language
   // trailing tokens in either order, optional `from: <script.txt|md>` directive at top of body, else inline words.
   const speech: ActionPlan["speech"] = [];
@@ -2269,8 +2923,9 @@ export function parseActions(rawText: string): ActionPlan {
       if (!next || /^`{3,}/.test(next)) continue;
       if (written && written.includes(lines[i].trim() + "\n" + lines[i + 1])) continue;
       const verb = f[1].toLowerCase();
-      // Written by the extractor above (v12.21), or the model's own file content.
+      // Written by the extractor above (v12.21), or next-line patch, or the model's own file content.
       if (verb === "file" && nextLineFileAt(lines, i) !== null) continue;
+      if (verb === "patch" && nextLinePatchAt(lines, i) !== null) continue;
       malformed.push(`${"```"}${verb} with the path on the next line runs nothing: the path goes on the fence line after a colon, as in ${"```"}${verb}:${next.slice(0, 120)}`);
     }
   }
@@ -2298,10 +2953,10 @@ export function parseActions(rawText: string): ActionPlan {
   const actionCount = files.length + continues.length + patches.length + badPatches.length + searches.length + finds.length +
     runs.length + reads.length + outlines.length + skillReqs.length + checks.length + sandboxes.length +
     rejectedRuns.length + lists.length + fileOps.length + badFileOps.length + renders.length + images.length + badImages.length +
-    videos.length + badVideos.length + records.length + badRecords.length + pdfs.length + badPdfs.length + inspects.length + badInspects.length + svgs.length + badSvgs.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
+    videos.length + badVideos.length + records.length + badRecords.length + pdfs.length + badPdfs.length + inspects.length + badInspects.length + svgs.length + badSvgs.length + videoInfos.length + badVideoInfos.length + videoEdits.length + badVideoEdits.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
   return {
     files, patches, badPatches, badPatchKinds, looseActions, malformed, searches, searchOpts, finds, meanings, runs, reads, outlines, views, tools: toolReqs, skills: skillReqs, checks, sandboxes,
-    renders, renderSteps, images, badImages, videos, badVideos, records, badRecords, pdfs, badPdfs, inspects, badInspects, svgs, badSvgs, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
+    renders, renderSteps, images, badImages, videos, badVideos, records, badRecords, pdfs, badPdfs, inspects, badInspects, svgs, badSvgs, videoInfos, badVideoInfos, videoEdits, badVideoEdits, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
     truncatedFile, truncatedBody, continues, taskComplete, actionCount, rejectedRuns, mappedRuns,
     nextLinePaths: longs.nextLine, labelledFiles, at, truncatedAt: longs.truncatedAt,
   };

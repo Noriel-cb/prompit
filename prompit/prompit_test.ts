@@ -1888,6 +1888,8 @@ Deno.test("text patch: the markers models actually write are accepted, and the C
     ["Aider SEARCH/REPLACE", hunk("<<<<<<< SEARCH", "=======", ">>>>>>> REPLACE")],
     ["a labelled four", hunk("<<<< SEARCH", "====", ">>>> REPLACE")],
     ["five", hunk("<<<<<", "=====", ">>>>>")],
+    ["three", hunk("<<<", "===", ">>>")],
+    ["bare two with mid", hunk("<<", "====", ">>")],
     ["a leading blank line", hunk("<<<<", "====", ">>>>", "\n")],
     ["prose after the closer", hunk("<<<<", "====", ">>>>", "", "\nthat should do it")],
   ];
@@ -1896,10 +1898,11 @@ Deno.test("text patch: the markers models actually write are accepted, and the C
     assert(h, name + " must parse");
     assertEquals([h!.find, h!.replace], ["old line", "new line"], name + ": the text is taken exactly");
   }
-  // Still refused: not a hunk at all, and an empty find has nothing to anchor on.
+  // Still refused: not a hunk at all, single/two-char dividers, labelled two-char <<, and an empty find.
   assertEquals(parseHunk("just some prose about the change"), null, "VALIDITY: prose is not a hunk");
   assertEquals(parseHunk("<<<<\n====\nnew\n>>>>"), null, "an empty find still refuses");
-  assertEquals(parseHunk("<<<\nold\n===\nnew\n>>>"), null, "three characters is not a marker");
+  assertEquals(parseHunk("<<\nold\n==\nnew\n>>"), null, "two-char == is not a divider");
+  assertEquals(parseHunk("<< foo\nold\n===\nnew\n>>"), null, "labelled two-char << is not a marker");
   assertEquals(parseHunk("<<<<\nold\nnew\n>>>>"), null, "no separator, no hunk");
 
   // THE PIN (§4.2 #17): the chat's own actionPhrase, extracted from the page
@@ -21025,8 +21028,8 @@ Deno.test("loop v12.4: 'nothing ran' is said only when nothing ran; tags beside 
   assert((seen[1] ?? "").includes(FOREIGN_TOOL_BESIDE_NOTE), "the true note reached the model");
   assert(!(seen[1] ?? "").includes("NOTHING ran"), "and the false one did not");
   assert(rec.audit.some((a) => a.startsWith("read: a.js")), "VALIDITY: the wrapped read really ran");
-  // With no fenced action at all, nothing ran, and the note says exactly that.
-  const bare = `<tool_call>\n{"name": "read_file", "arguments": {"path": "a.js"}}\n</tool_call>`;
+  // With an unmapped/unknown tool call and no fenced action at all, nothing ran, and the note says exactly that.
+  const bare = `<tool_call>\n{"name": "bash", "arguments": {"cmd": "ls"}}\n</tool_call>`;
   const seen2: string[] = [];
   const { deps: d2, rec: r2 } = harness((n, msgs) => { seen2[n] = msgs.map((m) => String(m.content)).join("\n"); return n === 0 ? bare : "[TASK_COMPLETE]"; });
   await runLoopCore(d2);
@@ -21034,10 +21037,14 @@ Deno.test("loop v12.4: 'nothing ran' is said only when nothing ran; tags beside 
   assert((seen2[1] ?? "").includes(FOREIGN_TOOL_NOTE), "the NOTHING-ran note when nothing ran");
 });
 
-Deno.test("parse v12.4: a verb fence with its path on the next line is reported, never run", async () => {
+Deno.test("parse v12.4: a verb fence with its path on the next line is reported when invalid, and valid next-line patch runs", async () => {
   const p = parseActions(`${F4}patch\ncube_logic.js\n<<<<\nold\n====\nnew\n>>>>\n${F4}`);
-  assertEquals(p.patches.length, 0, "nothing ran");
-  assert(p.malformed.some((m) => m.startsWith("```patch with the path on the next line runs nothing") && m.includes("```patch:cube_logic.js")), JSON.stringify(p.malformed));
+  assertEquals(p.patches.length, 1, "valid plain-path next-line hunk patch runs");
+  assertEquals(p.patches[0].rel, "cube_logic.js");
+  assertEquals(p.malformed, [], "valid next-line patch is not reported as malformed");
+  const badP = parseActions(`${F4}patch\ncube_logic.js\nnot a hunk\n${F4}`);
+  assertEquals(badP.patches.length, 0, "rangeless non-hunk next-line patch runs nothing");
+  assert(badP.malformed.some((m) => m.startsWith("```patch with the path on the next line runs nothing") && m.includes("```patch:cube_logic.js")), JSON.stringify(badP.malformed));
   // v12.21: a plain path under ```file is written (its own test below); a line
   // that is not plainly a path is still reported and runs nothing.
   const f = parseActions(`${F4}file\nmy notes.md\nhello\n${F4}`);
@@ -21049,9 +21056,9 @@ Deno.test("parse v12.4: a verb fence with its path on the next line is reported,
   const ok = parseActions(`${F4}patch:x.js:1-1\nnew\n${F4}`);
   assertEquals(ok.malformed, [], "VALIDITY: the right form is not reported");
   assertEquals(ok.patches.length, 1);
-  // And the loop tells the model, as it does every malformed command.
+  // And the loop tells the model for invalid next-line patch (e.g. non-hunk / bad path), as it does every malformed command.
   const seen: string[] = [];
-  const { deps, rec } = harness((n, msgs) => { seen[n] = msgs.map((m) => String(m.content)).join("\n"); return n === 0 ? `${F4}patch\na.js\n<<<<\nx\n====\ny\n>>>>\n${F4}` : "[TASK_COMPLETE]"; });
+  const { deps, rec } = harness((n, msgs) => { seen[n] = msgs.map((m) => String(m.content)).join("\n"); return n === 0 ? `${F4}patch\na.js\nreplace x with y\n${F4}` : "[TASK_COMPLETE]"; });
   await runLoopCore(deps);
   assert(rec.audit.some((a) => a.startsWith("malformed-command: ```patch with the path on the next line")), rec.audit.join(" | "));
   assert((seen[1] ?? "").includes("[NOT RUN: ```patch with the path on the next line runs nothing"), "the model is told");
@@ -21076,8 +21083,12 @@ Deno.test("chat v12.4: copy replace and move replace are action cards, a path-le
   // THE PIN: the chat and the parser read the same text the same way.
   const cr = parseActions(`${F4}copy replace\n.prompit_run/last-green/a.js\na.js\n${F4}`);
   assertEquals(cr.fileOps, [{ kind: "copy", from: ".prompit_run/last-green/a.js", to: "a.js", replace: true }], "the server runs it as a replace");
-  const pl = parseActions(`${F4}patch\na.js\n<<<<\nx\n====\ny\n>>>>\n${F4}`);
-  assertEquals(pl.patches.length === 0 && pl.malformed.length === 1, true, "and runs nothing for the path-less form, as the chat says");
+  const pl = parseActions(`${F4}patch\na.js\nnot a hunk\n${F4}`);
+  assertEquals(pl.patches.length === 0 && pl.malformed.length === 1, true, "and runs nothing for invalid path-less patch, as the chat says");
+  const okNl = `${F4}patch\na.js\n<<<<\nx\n====\ny\n>>>>\n${F4}`;
+  const okParsed = parseActions(okNl);
+  const okSegs = P.scanFences(okNl, true).filter((s) => s.type === "code");
+  assertEquals([okParsed.patches.length, okSegs.length, okSegs[0].info], [1, 1, "patch:a.js"], "valid next-line patch agrees between server and chat");
 });
 
 /* --- v12.21: a `file` with its path on the next line is written -------------
@@ -21117,8 +21128,8 @@ Deno.test("parse v12.21: ```file with a plain path on the next line is the same 
     assertEquals(r.nextLinePaths, [], JSON.stringify(body));
     assertEquals(r.malformed.length, 1, "reported as not run: " + JSON.stringify(body));
   }
-  // patch and continue are unchanged: reported, never run, and never taken as a file.
-  for (const b of ["```patch\ncube_logic.js\n<<<<\nx\n====\ny\n>>>>\n```", "```continue\ncube_logic.js\nmore\n```"]) {
+  // continue and non-hunk patch stay reported, never run, and never taken as a file.
+  for (const b of ["```patch\ncube_logic.js\nnot a hunk\n```", "```continue\ncube_logic.js\nmore\n```"]) {
     const r = parseActions(b);
     assertEquals([r.files, r.patches, r.continues, r.nextLinePaths], [[], [], [], []], b);
     assertEquals(r.malformed.length, 1, "reported: " + b);
@@ -32202,8 +32213,8 @@ Deno.test("next version: badPatchKind names each 'not a quoted hunk' kind, first
 
 Deno.test("next version: in a run, each refusal's record carries its kind beside today's fields, and the model is told what it was told before", async () => {
   // One run per case: the file, the replies, and the record line and model text expected.
-  const run = async (file: string, replies: string[]) => {
-    let disk: Record<string, string> = { "app.js": file };
+  const run = async (file: string, replies: string[], name = "app.js") => {
+    let disk: Record<string, string> = { [name]: file };
     const seen: string[] = [];
     const { deps, rec } = harness((n, msgs) => {
       seen.push(String(msgs[msgs.length - 1].content));
@@ -32217,23 +32228,24 @@ Deno.test("next version: in a run, each refusal's record carries its kind beside
     return { rec, seen, disk };
   };
   const READ = "```read\napp.js\n```";
-  const hunk = (a: string, b: string) => "```patch:app.js\n<<<<\n" + a + "\n====\n" + b + "\n>>>>\n```";
-  const zero: [string, string, string[], string][] = [
-    ["lookalike", 'const s = "it\'s";\n', [READ, hunk('const s = "it’s";', 'const s = "no";')], "trailing 0, indent 0"],
-    ["blank-lines", "a();\n\nb();\n", [READ, hunk("a();\nb();", "c();")], "trailing 0, indent 0"],
-    ["uneven-indent", "if (x) {\n    a();\n      b();\n}\n", [READ, hunk("if (x) {\n  a();\n  b();\n}", "if (x) {}")], "trailing 0, indent 1"],
-    ["after-earlier-patch", "one\ntwo\nthree\n", [READ, hunk("two", "TWO") + "\n" + hunk("two\nthree", "2\n3")], "trailing 0, indent 0"],
-    ["outline-only", "function a() {\n  return 1;\n}\n", ["```outline\napp.js\n```", hunk("function b() {", "function c() {")], "trailing 0, indent 0"],
-    ["words", "function a() {\n  return 1;\n}\n", [READ, hunk("function b() {", "function c() {")], "trailing 0, indent 0"],
+  const hunk = (a: string, b: string, name = "app.js") => "```patch:" + name + "\n<<<<\n" + a + "\n====\n" + b + "\n>>>>\n```";
+  const zero: [string, string, string[], string, string][] = [
+    ["lookalike", 'const s = "it\'s";\n', [READ, hunk('const s = "it’s";', 'const s = "no";')], "trailing 0, indent 0", "app.js"],
+    ["blank-lines", "a();\n\nb();\n", [READ, hunk("a();\nb();", "c();")], "trailing 0, indent 0", "app.js"],
+    // uneven-indent stays strictly refused on indent-sensitive files (.py/.yaml/Makefile).
+    ["uneven-indent", "if x:\n    a()\n      b()\n", ["```read\napp.py\n```", hunk("if x:\n  a()\n  b()", "if x:\n  pass", "app.py")], "trailing 0, indent 1", "app.py"],
+    ["after-earlier-patch", "one\ntwo\nthree\n", [READ, hunk("two", "TWO") + "\n" + hunk("two\nthree", "2\n3")], "trailing 0, indent 0", "app.js"],
+    ["outline-only", "function a() {\n  return 1;\n}\n", ["```outline\napp.js\n```", hunk("function b() {", "function c() {")], "trailing 0, indent 0", "app.js"],
+    ["words", "function a() {\n  return 1;\n}\n", [READ, hunk("function b() {", "function c() {")], "trailing 0, indent 0", "app.js"],
   ];
-  for (const [kind, file, replies, tol] of zero) {
-    const { rec, seen, disk } = await run(file, replies);
-    const lines = rec.audit.filter((a) => a.startsWith("patch-refused: app.js: text found 0 time(s)"));
-    assertEquals(lines, [`patch-refused: app.js: text found 0 time(s); tolerant: ${tol}; kind: ${kind}`], `${kind}: ` + rec.audit.join(" | "));
-    if (kind !== "after-earlier-patch") assertEquals(disk["app.js"], file, `${kind}: nothing written`);
-    else assertEquals(disk["app.js"], "one\nTWO\nthree\n", "only the first hunk, which matched, was written");
+  for (const [kind, file, replies, tol, name] of zero) {
+    const { rec, seen, disk } = await run(file, replies, name);
+    const lines = rec.audit.filter((a) => a.startsWith(`patch-refused: ${name}: text found 0 time(s)`));
+    assertEquals(lines, [`patch-refused: ${name}: text found 0 time(s); tolerant: ${tol}; kind: ${kind}`], `${kind}: ` + rec.audit.join(" | "));
+    if (kind !== "after-earlier-patch") assertEquals(disk[name], file, `${kind}: nothing written`);
+    else assertEquals(disk[name], "one\nTWO\nthree\n", "only the first hunk, which matched, was written");
     const told = seen[2] ?? "";
-    assert(told.includes("[patch REFUSED: app.js, the text between <<<< and ==== does not occur in the file. It must match EXACTLY, whole lines, including indentation."), `${kind}: the same refusal: ` + told.slice(0, 300));
+    assert(told.includes(`[patch REFUSED: ${name}, the text between <<<< and ==== does not occur in the file. It must match EXACTLY, whole lines, including indentation.`), `${kind}: the same refusal: ` + told.slice(0, 300));
     assert(!/\bkind\b|lookalike|uneven-indent|blank-lines|outline-only|after-earlier-patch/.test(told), `${kind}: the model is never told the kind: ` + told.slice(0, 300));
   }
   // an earlier LINE-RANGE patch counts too: the quote of the lines it changed is after-earlier-patch.
@@ -37868,9 +37880,10 @@ Deno.test("telegram v12.50: Save refuses what cannot work and says why; a good s
     const p0 = pages();
     const r1 = await save({ ...good, allow_ids: [] });
     assertEquals([r1.status, r1.body.ok, r1.body.installed], [200, true, true], JSON.stringify(r1));
-    // v12.50 hardening: who may command (nobody unless ticked) and a fresh pairing code are stored with the rest.
-    const { pair_code: code1250h, ...stored1250h } = state().connectors!.telegram!;
+    // v12.50 hardening: who may command (nobody unless ticked) and a fresh 10-minute pairing code/expiry are stored with the rest.
+    const { pair_code: code1250h, pair_until: until1250h, ...stored1250h } = state().connectors!.telegram!;
     assert(/^\d{6}$/.test(String(code1250h)), "a pairing code: " + code1250h);
+    assert(typeof until1250h === "string" && Number.isFinite(Date.parse(until1250h)), "a pairing expiry: " + until1250h);
     assertEquals(stored1250h, { enabled: true, allow_ids: [], may_command: [], members: [{ project: chatKey(A), address: "pip" }, { project: chatKey(B), address: "rex" }], project: chatKey(B), daily_cap: 6 }, "stored by key");
     assertEquals(JSON.stringify(state().connectors!.discord) + JSON.stringify(state().connectors!.grants), discordBefore, "Discord exactly as it was");
     const file = JSON.parse(Deno.readTextFileSync(courierDir + "/connectors.json"));
@@ -37933,7 +37946,7 @@ Deno.test("outbox v12.50: a Telegram message may answer one message by its ID; i
   assertEquals(parseOutbox1230(JSON.stringify({ kind: "telegram", text: "hi" })), { item: { kind: "telegram", text: "hi" } });
   assert("error" in parseOutbox1230(JSON.stringify({ kind: "telegram", text: "hi", reply_to: "chat:42" })), "an ID is digits");
   assert("error" in parseOutbox1230(JSON.stringify({ kind: "telegram", text: "" })));
-  // Re-aimed ("Prop: A refused reply is never sent", VOLKS's pick of 8 December 2026): 3,900, as the protocol says.
+  // Re-aimed ("Prop: A refused reply is never sent", the operator's pick of 8 December 2026): 3,900, as the protocol says.
   assert("error" in parseOutbox1230(JSON.stringify({ kind: "telegram", text: "x".repeat(3901) })), "3,900 characters, as the protocol says");
   const conn = (over: Record<string, unknown>) => sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
     telegram: { enabled: true, allow_ids: [ME1250], members: [{ project: "K1", address: "pip" }], project: "K1", daily_cap: 3, ...over } })!;
@@ -38743,7 +38756,7 @@ Deno.test("page v12.50: Telegram's row and window: steps from what is saved and 
   assert(block.includes('depSecret("telegram_bot_token")') && !/telegram_bot_token"\s*:\s*[^"]*\+/.test(block), "the token goes only through the courier's window");
   // Re-aimed in v12.53: and the Images switch. v12.54: and its second switch, never on without the first.
   // Re-aimed in v12.85: and the Videos switch. Re-aimed (files out): and the Files switch.
-  assert(block.includes('post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } })'), "Save sends names, IDs, who may command, the rule, its cap, the Images switch, (v12.70) Show progress, (v12.85) Videos and Files");
+  assert(block.includes('post("/api/deploy/telegram", { telegram: { enabled: !!draft.enabled, allow_ids: ids, may_command: may, members, project: draft.project, auto_send: !!draft.auto, daily_cap: draft.cap, images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files, ...(opts && opts.open_pairing ? { open_pairing: true } : {}), ...(opts && opts.close_pairing ? { close_pairing: true } : {}) } })'), "Save sends names, IDs, who may command, the rule, its cap, the Images switch, (v12.70) Show progress, (v12.85) Videos and Files, and explicit pairing open/close");
   // Re-aimed in v12.61: the row is handed to CONNECTORS' button (tctx's row is `tile`).
   assert(ui.includes("if (cr && cr.ok) depTelegramRow(cr.data, tctx);"), "the row is drawn in CONNECTORS");
   const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
@@ -39246,20 +39259,36 @@ Deno.test("telegram v12.50 hardening (B3, B4): who may command is a subset of th
     const good = { enabled: true, allow_ids: [ME1250, YOU1250], may_command: [ME1250], members: [{ project: A, address: "pip" }], project: A, daily_cap: 6 };
     const bad = await save({ ...good, may_command: [ME1250, "333333333"] });
     assert(bad.status === 400 && String(bad.body.error).includes("must also be on the list"), JSON.stringify(bad));
+    // Saving with allow_ids populated closes pairing automatically (no pair_code or pair_until).
     const r1 = await save(good);
     assertEquals(r1.status, 200, JSON.stringify(r1));
+    assertEquals([state().connectors!.telegram!.may_command, state().connectors!.telegram!.pair_code, state().connectors!.telegram!.pair_until], [[ME1250], undefined, undefined], "stored: who may command, and pairing closed once allow_ids is set");
+    const fileClosed = JSON.parse(Deno.readTextFileSync(courierDir + "/connectors.json")).telegram;
+    assertEquals(["pair_code" in fileClosed, "pair_until" in fileClosed, "may_command" in fileClosed], [false, false, false], "closed pairing omits pair_code and never sends may_command");
+    // Explicit open_pairing: true opens a 10-minute pairing window with a fresh code and expiry.
+    const rOpen = await save({ ...good, open_pairing: true });
+    assertEquals(rOpen.status, 200, JSON.stringify(rOpen));
     const c1 = state().connectors!.telegram!.pair_code!;
-    assertEquals([state().connectors!.telegram!.may_command, /^\d{6}$/.test(c1)], [[ME1250], true], "stored: who may command, and a code");
+    const u1 = state().connectors!.telegram!.pair_until!;
+    assert(/^\d{6}$/.test(c1) && Number.isFinite(Date.parse(u1)) && Date.parse(u1) > Date.now(), "open_pairing generates 6-digit code + future pair_until");
     const file = JSON.parse(Deno.readTextFileSync(courierDir + "/connectors.json")).telegram;
-    assertEquals([file.pair_code, "may_command" in file], [c1, false], "the courier is told the code, never who may command (PROMPIT decides that)");
-    assertEquals(cParseTg1250(file)!.pair_code, c1, "and the courier reads it");
-    const r2 = await save(good);
+    assertEquals([file.pair_code, file.pair_until, "may_command" in file], [c1, u1, false], "the courier is told the code and expiry, never who may command");
+    assertEquals([cParseTg1250(file)!.pair_code, cParseTg1250(file)!.pair_until], [c1, u1], "and the courier reads both");
+    // Saving again with open_pairing makes a fresh code.
+    const r2 = await save({ ...good, open_pairing: true });
     assertEquals(r2.status, 200);
-    assert(state().connectors!.telegram!.pair_code !== c1, "a new code at every save (the same one twice: one chance in a million)");
+    assert(state().connectors!.telegram!.pair_code !== c1, "open_pairing generates a fresh code each time");
     const audit = auditSince();
-    assert(audit.includes("2 person(s) may write, 1 may command") && !audit.includes(state().connectors!.telegram!.pair_code!), "the record says who may command, never the code");
+    assert(audit.includes("2 person(s) may write, 1 may command") && audit.includes("pairing open (10 min)") && !audit.includes(state().connectors!.telegram!.pair_code!), "the record says who may command and pairing state, never the code");
     const shown = await (DEP1250.deployConnectorsEndpoint()).json();
-    assertEquals([shown.connectors.telegram.may_command, shown.connectors.telegram.pair_code], [[ME1250], state().connectors!.telegram!.pair_code], "the window is shown both");
+    assertEquals([shown.connectors.telegram.may_command, shown.connectors.telegram.pair_code, shown.connectors.telegram.pair_until], [[ME1250], state().connectors!.telegram!.pair_code, state().connectors!.telegram!.pair_until], "the window is shown all three");
+    // Explicit close_pairing: true closes it again, and empty allow_ids opens it automatically.
+    const rClose = await save({ ...good, close_pairing: true });
+    assertEquals([rClose.status, state().connectors!.telegram!.pair_code], [200, undefined], "close_pairing closes immediately");
+    const rEmpty = await save({ ...good, allow_ids: [], may_command: [] });
+    assert(rEmpty.status === 200 && /^\d{6}$/.test(state().connectors!.telegram!.pair_code ?? "") && !!state().connectors!.telegram!.pair_until, "empty allow_ids opens 10-min pairing automatically");
+    // Restore allow_ids so telegramRead check passes.
+    await save(good);
     // telegramRead: only those ticked command.
     assertEquals(TG1250.telegramRead()!.may_command, [ME1250]);
   } finally {
@@ -39512,7 +39541,10 @@ Deno.test("page v12.51: every PROMPIT control a Telegram or Email step names is 
   const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
   const markup = (from: string, to: string) => html.slice(html.indexOf(from), html.indexOf(to, html.indexOf(from)));
   // Names of other programs' screens and keys, and words that are not controls: checked against the vendors' docs, not here.
-  const elsewhere = new Set(["/newbot", "Start", "Enter", "/help", "pairing code", "@address"]);
+  const elsewhere = new Set([
+    "/newbot", "/setjoingroups", "Disable", "t.me/...", "Start", "Enter", "/help", "pairing code", "@address",
+    "Settings", "Privacy and Security", "Phone Number", "Nobody", "Who can find me by my number", "My Contacts", "Groups & Channels", "Invites", "Two-Step Verification", "Devices",
+  ]);
   const windows: [string, { title: string; text: string }[], string, string[]][] = [
     ["Telegram", G.depTgSteps({ connectors: { telegram: null }, courier: { installed: true, status: null }, projects: [] }), markup('id="tg-modal"', 'id="em-modal"'), ["depTgEditor", "depTgFoot"]],
     ["Email", G.depEmSteps({ connectors: { email: null }, courier: { installed: true, status: null }, projects: [] }), markup('id="em-modal"', "<!--"), ["depEmEditor", "depEmFoot"]],
@@ -40829,7 +40861,7 @@ Deno.test("outbox v12.53: a request may name ONE image by a path inside the proj
   // One switch does not open another connector.
   const gTg = OUT1253.connectorGrantsFor(conn({ telegram: true }), "K1");
   assert(OUT1253.outboxGrantVerdict(tgItem, gTg) === null && /switched off for Discord/.test(String(OUT1253.outboxGrantVerdict(msgItem, gTg))) && /switched off for Email/.test(String(OUT1253.outboxGrantVerdict(emItem, gTg))));
-  // Re-aimed (8 December 2026, VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+  // Re-aimed (8 December 2026, the operator: "Make all outbound files be sent out without approval once wait for approval is
   // unticked"; until then never): by itself exactly where its text goes by itself. (Approval is off for all three above.)
   const pairs: [OUT1253.OutboxItem, OUT1253.OutboxItem][] = [[{ kind: "telegram", text: "t" }, tgItem], [{ kind: "message", to: "me", text: "t" }, msgItem], [{ kind: "email", to: [OWNER1250], subject: "s", body: "b" }, emItem]];
   const gWait = { ...gOn, telegram: gOn.telegram && { ...gOn.telegram, auto: false }, email: gOn.email && { ...gOn.email, auto: false }, destinations: gOn.destinations.map((d) => ({ ...d, auto_send: undefined })) } as OUT1253.ConnectorGrants;
@@ -41285,7 +41317,7 @@ Deno.test("outbox v12.85: a request may name ONE video (.webm) by a path inside 
   // An item made by hand with both is refused by the grant too.
   assertEquals(OUT1253.outboxGrantVerdict({ kind: "telegram", text: "t", image: "a.png", video: "a.webm" }, OUT1253.connectorGrantsFor(allConn1285({ videos: true, images: true }), "K1")), "a request carries one image or one video, never both");
 
-  // Re-aimed (8 December 2026, VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+  // Re-aimed (8 December 2026, the operator: "Make all outbound files be sent out without approval once wait for approval is
   // unticked"; until then NEVER by a rule): with approval off for all three and Videos on, a video goes the way its text
   // goes, and so is held in a Prop's task like any request that goes by itself.
   const gAll = OUT1253.connectorGrantsFor(allConn1285({ videos: true, images: true }), "K1");
@@ -42896,7 +42928,7 @@ const conn1254 = (o: { tg?: Record<string, unknown>; em?: Record<string, unknown
   email: { enabled: true, address: BOT1250, mine: [OWNER1250], members: [{ project: "K1", address: "pip" }], project: "K1", daily_cap: 4, auto_send: true, ...(o.em ?? {}) },
 })!;
 
-// Re-aimed (8 December 2026, VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+// Re-aimed (8 December 2026, the operator: "Make all outbound files be sent out without approval once wait for approval is
 // unticked"): the second Images switch is gone. Images on is the whole of it; a saved `images_auto` is dropped on load.
 Deno.test("state v12.54: the second Images switch is gone (8 December 2026): a saved one is dropped on load, whatever it held; Images itself is kept, and a reload keeps that", () => {
   const off = conn1254();
@@ -42909,7 +42941,7 @@ Deno.test("state v12.54: the second Images switch is gone (8 December 2026): a s
   }
   const alone = conn1254({ tg: { images_auto: true }, em: { images_auto: true }, dc: { images_auto: true } });
   assertEquals(["images" in alone.telegram!, "images_auto" in alone.telegram!], [false, false], "the old switch alone switches nothing on");
-  // Upgrading: saved settings with Images on and approval off for messages now let a reply's picture go with it (VOLKS's
+  // Upgrading: saved settings with Images on and approval off for messages now let a reply's picture go with it (the operator's
   // ruling); with approval ticked, it waits, as before.
   const g = OUT1254.connectorGrantsFor(conn1254({ tg: { images: true }, em: { images: true }, dc: { images: true } }), "K1");
   assertEquals(["images_auto" in g, OUT1254.outboxAutoSends({ kind: "telegram", text: "t", image: "a.png" }, g), OUT1254.outboxAutoSends({ kind: "telegram", text: "t" }, g)], [false, true, true], "the picture goes as its text goes");
@@ -43328,7 +43360,7 @@ Deno.test("outbox v12.54: the endpoints show and decide a held request's image l
   });
 });
 
-// Re-aimed (8 December 2026, VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+// Re-aimed (8 December 2026, the operator: "Make all outbound files be sent out without approval once wait for approval is
 // unticked"): there is no second switch. A save drops one sent, the courier is never told one, and the record says a
 // reply's picture goes the way its reply goes.
 Deno.test("deploy v12.54: each connector's save drops a second Images switch sent to it (8 December 2026), never tells the courier one, and says in the record and on the phone that a reply's image goes the way its reply goes", async () => {
@@ -43401,7 +43433,7 @@ Deno.test("deploy v12.54: each connector's save drops a second Images switch sen
 
 /* ---- the page: the second switch, and a held request's image ---- */
 
-// Re-aimed (8 December 2026, VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+// Re-aimed (8 December 2026, the operator: "Make all outbound files be sent out without approval once wait for approval is
 // unticked"): the second box is gone; the Images box is the whole setting, and its line says a picture goes where its reply goes.
 Deno.test("page v12.54: the Images field has ONE box (8 December 2026): off until ticked, its line says a reply's picture goes the way the reply goes; no window's draft, change count, row or save carries a second switch", () => {
   const ui = pageSource();
@@ -45136,7 +45168,7 @@ Deno.test("v12.57: in a run, the shifted write goes through the same path, is re
   assert(!rec.audit.some((a) => a.startsWith("patch-reindented: two.js")), "no correction recorded for it");
   // The plain text form (a request built without a hunk body) goes through the same rule.
   const src = Deno.readTextFileSync(new URL("./prompit_loop.ts", import.meta.url));
-  assert(src.includes(": { ...applyTextPatchOrShift(body, p.find, p.content), find: p.find, replace: p.content };"), "the plain form uses the shifted rule too");
+  assert(src.includes(": { ...applyTextPatchOrShift(body, p.find, p.content, allowUneven), find: p.find, replace: p.content };"), "the plain form uses the shifted rule too");
 });
 
 /* ---- v12.57: the engine's memory crash in the middle of a run (register §4.6ew, B2) ---- */
@@ -54411,7 +54443,7 @@ Deno.test("v12.70: SETUP has the QUICK ANSWERS switch, painted from the server a
   // Re-aimed (files out): and Files after Videos.
   // Re-aimed (8 December 2026): Images has no second switch before it.
   assert(ui.includes("images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files },"), "Discord's save carries it");
-  assert(ui.includes("images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files } });"), "Telegram's save carries it");
+  assert(ui.includes("images: !!draft.images, progress: !!draft.progress, videos: !!draft.videos, files: !!draft.files,"), "Telegram's save carries it");
   assert(ui.includes("    pr: !!x.progress,"), "a change to it is a change to save");
 });
 
@@ -68144,8 +68176,8 @@ Deno.test("files: a held reply with a file goes by the operator's rule when its 
   }
 });
 
-/* ---- Ruling R2 (VOLKS, 7 December 2026): a page always waits for the operator's approval ----
- * Replaced 8 December 2026 (VOLKS: "Make all outbound files be sent out without approval once wait for approval is
+/* ---- Ruling R2 (the operator, 7 December 2026): a page always waits for the operator's approval ----
+ * Replaced 8 December 2026 (the operator: "Make all outbound files be sent out without approval once wait for approval is
  * unticked", then "I said all files"): a page goes the way its reply goes, as any file does. The two tests below are
  * re-aimed to that; the approve window's fixed line (the third) stays, for a page that waits. */
 import { fileTicketFor as fileTicketFor7 } from "./prompit_run.ts";
@@ -70916,8 +70948,8 @@ Deno.test("record: a record block is judged before anything is made: the path's 
   assertEquals(j({}), { rel: "clips/a.webm", kind: "webm", w: 1280, h: 720, page: "charts/a.html", seconds: 5, fps: 24, frames: 120, sound: null, atMs: 0 }, "the defaults: 1280x720, 5 s, 24 a second");
   assertEquals(err({ rel: "clips/a.mov" }), "clips/a.mov: a recording is written as .webm or .mp4 (a video) or .png (a picture)");
   assertEquals(err({ rel: "clips/a.gif" }), "clips/a.gif: a recording is written as .webm or .mp4 (a video) or .png (a picture)");
-  for (const s of ["1280x720", "640x360", "720x1280", "360x640", "640×360", "640*360"]) assert(!("error" in j({ size: s })), s);
-  assertEquals(err({ size: "1920x1080" }), "1920x1080 is not a size a recording is made at: 1280x720, 640x360, 720x1280, 360x640");
+  for (const s of ["1280x720", "1280x736", "640x360", "720x1280", "736x1280", "360x640", "1024x1024", "1920x1080", "640×360", "640*360"]) assert(!("error" in j({ size: s })), s);
+  assertEquals(err({ size: "3840x2160" }), "3840x2160 is not a size a recording is made at: 1280x720, 1280x736, 640x360, 720x1280, 736x1280, 360x640, 1024x1024, 1920x1080");
   assertEquals([j({ seconds: 1 }), j({ seconds: 20 }), j({ seconds: 2.5, fps: "12" })].map((r) => "error" in r ? r.error : [r.seconds, r.frames]), [[1, 24], [20, 480], [2.5, 30]], "1 and 20 s are the edges; frames = seconds x fps");
   assertEquals([err({ seconds: 0.9 }), err({ seconds: 20.1 })], ["0.9 s is not a length a recording takes: 1 to 20 seconds", "20.1 s is not a length a recording takes: 1 to 20 seconds"]);
   assertEquals([err({ fps: "30" }), err({ fps: "fast" })], ["fps: 30 is not a rate a recording takes: 12 or 24", "fps: fast is not a rate a recording takes: 12 or 24"]);
@@ -71422,7 +71454,9 @@ Deno.test("record: the PAGE RECORDINGS note is short (500 alone, 840 with every 
   assertEquals(PV.RECORD_SIZES[0], "1280x720", "VALIDITY: the default the form names");
   const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
   const head = "--- PAGE RECORDINGS ---";
-  assertEquals(run.split(head).length - 1, 1, "one place");
+  // Re-aimed next version ("Pep: Record a page"): one place for a Pump or Prop task, and Pep's piece (pepRecordPiece), the same note.
+  assertEquals(run.split(head).length - 1, 2, "one place each");
+  assert(run.includes("  return `\\n\\n" + head + "\\n${recordNote(false, false)}`;"), "Pep's: the note with neither sentence, under the same heading");
   const vids = run.indexOf("...(videoNote ? [`--- VIDEOS (made by PROMPIT");
   const mine = run.indexOf("...(recordOffered ? [`" + head + "`, recordNote(!!vidProfile, !!imgProfile, encoderState?.ok ? encoderState.mp4 ?? null : null), ``] : []),");
   assert(vids > 0 && mine > vids && !run.slice(run.indexOf("\n", vids) + 1, mine).includes("..."), "directly after the VIDEOS block");
@@ -71437,7 +71471,10 @@ Deno.test("record: the PAGE RECORDINGS note is short (500 alone, 840 with every 
   assert(audio.length > 100 && !/record/i.test(audio), "AUDIO");
   assertEquals(run.split("composeLoopProtocol(protoPieces)").length - 1, 1, "VALIDITY: the protocol is composed once");
   assert(run.indexOf("composeLoopProtocol(protoPieces)") < run.indexOf("const encoderState = "), "and before the encoder is even asked");
-  assert(run.includes('const encoderState = mode === "loop" && renderState.ok ? await encoderSelfTest(project, controller.signal) : null;') && run.includes("const recordOffered = encoderState?.ok === true;"), "offered to every Pump and Prop run where the render's self-test and the encoder's pass, and nothing else");
+  // Re-aimed next version ("Pep: Record a page"): the decision is one function, which Pep calls too (pageRecordingOffered).
+  assert(run.includes('const encoderState = mode === "loop" ? await pageRecordingOffered(renderState, project, controller.signal) : null;') && run.includes("const recordOffered = encoderState?.ok === true;"), "offered to every Pump and Prop run where the render's self-test and the encoder's pass, and nothing else");
+  const pv = Deno.readTextFileSync(new URL("./prompit_pagevideo.ts", import.meta.url));
+  assert(pv.includes("  return render.ok ? encoderSelfTest(project, signal) : null;"), "the render's self-test first, then the encoder's");
   assert(!/pages_record|recordTick/.test(run), "no tick is read");
   // Review: a recording goes through this run's own walls: its write refusals (asked before and with the size), the sound
   // under its read fences, one count for the whole run, its stop and its boundary (SOURCE PIN, as the GIF's context is).
@@ -71525,7 +71562,7 @@ Deno.test("record: the encode page is PROMPIT's fixed text: its one script by it
   assertEquals(page.split("<script>").length - 1, 1, "one script");
   assert(page.includes(`<script>${PV.ENCODE_SCRIPT}</script>`), "the script the hash is of");
   const cfg = JSON.parse(/<script type="application\/json" id="cfg">([^<]*)<\/script>/.exec(page)![1]);
-  assertEquals(cfg, { w: 1280, h: 720, fps: 24, n: 120, seconds: 5, ch: 2, bitrate: PV.recordBitrate(1280, 720, 24), probe: false, vc: "vp09.00.10.08", ac: "opus" });
+  assertEquals(cfg, { w: 1280, h: 720, fps: 24, n: 120, seconds: 5, ch: 2, bitrate: PV.recordBitrate(1280, 720, 24), probe: false, vc: "vp09.00.40.08", ac: "opus" });
   assert(!/fetch\("\/(preview|_shelf)/.test(PV.ENCODE_SCRIPT) && PV.ENCODE_SCRIPT.includes('fetch("/_encode/frame/"+i)') && PV.ENCODE_SCRIPT.includes('fetch("/_encode/sound")') && PV.ENCODE_SCRIPT.includes('fetch("/_encode/result",{method:"POST"'), "it asks for nothing but its own");
   assert(PV.ENCODE_SCRIPT.includes('new VideoFrame(Y,{format:"I420",') && PV.ENCODE_SCRIPT.includes('colorSpace:{primaries:"bt709",transfer:"bt709",matrix:"bt709",fullRange:false}') && PV.ENCODE_SCRIPT.includes("var f=yuv(bm,i);") && !PV.ENCODE_SCRIPT.includes("new VideoFrame(bm"), "the encoder is handed limited-range BT.709 I420 frames, never the picture itself (full range, which hardware decoders refuse)");
   assert(PV.ENCODE_SCRIPT.includes("keyFrame:i%C.fps===0") && PV.ENCODE_SCRIPT.includes('var vc={codec:C.vc,') && PV.ENCODE_SCRIPT.includes('{codec:C.ac,sampleRate:48000,'), "VP9 with a key frame a second; Opus at 48 kHz");
@@ -72028,7 +72065,7 @@ Deno.test("mp4 (media plan W1): record: takes an .mp4 path as a video, with soun
     "● recording pages: the browser's encoder answered; .mp4 without sound (no AAC encoder here)", "● recording pages: the browser's encoder answered; no .mp4 (no H.264 encoder here)"]);
   // The encode page is told H.264 and AAC for an .mp4, VP9 and Opus otherwise, and nothing else changes.
   const cfg = (mp4: boolean) => JSON.parse(/id="cfg">([^<]*)</.exec(PV.encodePage({ w: 640, h: 360, fps: 24, n: 24, seconds: 1, ch: 2, ...(mp4 ? { mp4 } : {}) }))![1]);
-  assertEquals([cfg(true).vc, cfg(true).ac, cfg(false).vc, cfg(false).ac, PV.RECORD_H264], ["avc1.640028", "mp4a.40.2", "vp09.00.10.08", "opus", "avc1.640028"]);
+  assertEquals([cfg(true).vc, cfg(true).ac, cfg(false).vc, cfg(false).ac, PV.RECORD_H264], ["avc1.640028", "mp4a.40.2", "vp09.00.40.08", "opus", "avc1.640028"]);
   assert(PV.ENCODE_SCRIPT.includes('if(avc)vc.avc={format:"avc"};') && PV.ENCODE_SCRIPT.includes("if(C.probe)X=await mp4caps();") && PV.ENCODE_SCRIPT.includes('codec:"avc1.640028"') && PV.ENCODE_SCRIPT.includes('codec:"mp4a.40.2",sampleRate:48000'), "H.264 in its avc form (the avcC apart); the probe asks the .mp4 by the same codecs");
 });
 
@@ -72090,7 +72127,7 @@ Deno.test("mp4 (media plan W1): an .mp4 recording is its frames, PROMPIT's encod
     let asked = 0;
     const s = recordStubs1300(root);
     const w = await PV.recordPage(name, root, parseEnforce(""), spec({ rel: "out/v.webm" }), { refuse: () => null, readRefuse: () => null, render: s.render, encode: s.encode, place: s.place, mp4Caps: () => { asked++; return Promise.resolve(null); } });
-    assert(w.ok && asked === 0 && s.encodes[0].page.includes('"vc":"vp09.00.10.08"'), JSON.stringify(w));
+    assert(w.ok && asked === 0 && s.encodes[0].page.includes('"vc":"vp09.00.40.08"'), JSON.stringify(w));
   });
 });
 Deno.test("mp4 (media plan W1): a request may name one .mp4: read as an MP4 by its own bytes under its own name, frozen as <sha256>.mp4, swept as a .webm is; it goes the way a .webm goes, and is approved or ticketed only for a courier that can send one", async () => {
@@ -76264,22 +76301,21 @@ async function ntRun(tab: string, provider: string, opts: Record<string, unknown
 }
 
 Deno.test({
-  name: "native tool calls: Pro-Strata is never offered tool schemas, in a Pump run or a Prop's, for any model, and the record says why; llama.cpp and vLLM are as before",
+  name: "native tool calls: Pro-Strata, llama.cpp and vLLM are all offered tool schemas in Pump and Prop runs when the template declares tools",
   sanitizeResources: false, sanitizeOps: false,
   fn: async () => {
-    const STRATA_LINE = "fences only (Pro-Strata reads tool calls without holding the model to their shape, so a call it cannot follow would be lost)";
     const OFFERED = "native tool calls offered (template declares tools); fences still accepted";
     const base = { ...NT_DEFAULT_OPTS, ctx: 32768 };
     const offered = (b: Record<string, unknown>) => Array.isArray(b.tools) && (b.tools as unknown[]).length > 0 && b.tool_choice === "auto";
-    // Stand-ins: a model the front end routes to `strata`, and one strata-poly runs. The engine's kind decides, not the model.
+    // Stand-ins: a model the front end routes to `strata`, and one strata-poly runs. Both get native tool schemas on Pro-Strata.
     for (const model of ["routed-" + NT_ROUTED_ARCHS[0] + ".gguf", "poly-moe-a3b.gguf"]) {
       for (const prop of [false, true]) {
         const r = await ntRun(prop ? CP_PROP_TAB : "nt-pump", "strata", { ...base, model, engine: "strata" }, prop ? {} : null);
         const who = `${prop ? "a Prop's task" : "Pump"} on Pro-Strata, ${model}`;
         assert(r.bodies.length > 0, "VALIDITY: the run asked the engine: " + who);
-        for (const b of r.bodies) assert(!("tools" in b) && !("tool_choice" in b), `${who}: no tools, no tool_choice: ${Object.keys(b)}`);
+        assert(r.bodies.every(offered), `${who}: tools and tool_choice offered: ${r.bodies.map((b) => Object.keys(b)).join(" | ")}`);
         assert(r.bodies.every((b) => b.timings_per_token === true), "VALIDITY: the requests went out as Pro-Strata's: " + who);
-        assertEquals(r.line, [STRATA_LINE], who);
+        assertEquals(r.line, [OFFERED], who);
       }
     }
     // llama.cpp with --jinja and a template that declares tools: offered as before, in Pump and in a Prop's task.
@@ -76292,8 +76328,7 @@ Deno.test({
     const v = await ntRun("nt-pump", VLLM_PROV, { ...base, model: "Qwen3-8B", engine: "vllm", parsers: { tool: "hermes", reasoning: "qwen3" } }, null);
     assert(v.bodies.length > 0 && v.bodies.every(offered), "vLLM keeps its tool list: " + v.bodies.map((b) => Object.keys(b)).join(" | "));
     assertEquals(v.line, [OFFERED], "vLLM's record line is unchanged");
-    // Per request: a list a run was given at its start is not sent once the running engine is Pro-Strata (a restart under
-    // the run), and is sent to llama.cpp and vLLM. Pep's requests carry none, as before.
+    // Per request: buildRequest sends tools to Pro-Strata, llama.cpp, and vLLM when a list is given, and none when omitted.
     const keep = { child: llama.child, opts: llama.opts };
     const tools = [{ type: "function", function: { name: "write_file", parameters: {} } }];
     try {
@@ -76304,13 +76339,13 @@ Deno.test({
       };
       for (const provider of ["strata", "local"]) {
         const p = sent(provider, { model: "x.gguf", engine: "strata" }, tools);
-        assert(!("tools" in p) && !("tool_choice" in p), `${provider} on a running Pro-Strata: none sent`);
+        assert(offered(p), `${provider} on a running Pro-Strata: tools sent`);
       }
       assert(offered(sent("local", { model: "m.gguf" }, tools)), "llama.cpp: sent");
       assert(offered(sent(VLLM_PROV, { model: "Qwen3-8B", engine: "vllm" }, tools)), "vLLM: sent");
       assert(!("tools" in sent("local", { model: "m.gguf" })), "no list given, none sent");
     } finally { llama.child = keep.child; llama.opts = keep.opts; }
-    assertEquals((["llama", "strata", "vllm"] as const).map(engineHoldsToolCalls), [true, false, true]);
+    assertEquals((["llama", "strata", "vllm"] as const).map(engineHoldsToolCalls), [true, true, true]);
   },
 });
 
@@ -78341,7 +78376,7 @@ Deno.test("page connectors guide review: the action list's look is in prompit.cs
 Deno.test("page connectors guide: Telegram's and Email's steps outside PROMPIT name where; the wording as the vendors' pages have it now", () => {
   const ui = pageSource();
   const tagged = (fn: string) => [...v1192Grab(ui, fn).matchAll(/title: "([^"]+)", tag: "([a-z]+)"/g)].map((m) => m[1] + ":" + m[2]);
-  assertEquals(tagged("depTgSteps"), ["Make a bot:telegram", "Message the bot:telegram", "Try it:telegram"]);
+  assertEquals(tagged("depTgSteps"), ["Lock down Telegram privacy:telegram", "Make a bot:telegram", "Message the bot:telegram", "Try it:telegram"]);
   assertEquals(tagged("depEmSteps"), ["Make a Gmail account for PROMPIT:google", "Turn on 2-Step Verification:google", "Make an app password:google", "Try it:email"]);
   // Discord's portal button (a 2026 portal guide) and Google's fourth reason an app password is not offered (support.google.com/accounts/answer/185833).
   assert(v1192Grab(ui, "depConnSteps").includes("press [[New Application]]") && !ui.includes("[[Create App]]"), "Discord's button as the portal names it");
@@ -87635,6 +87670,8 @@ const SIX_VERB_BLOCKS: Record<string, string[]> = {
   "render-svg": ["```render-svg:img/a chart.png\nsrc: img/a.svg\n```"],   // Re-aimed (the media plan's Wave 3, 3D): its case
   "doc-read": ["```doc-read:docs/a report.docx\nfrom: 24000\n```"],   // Re-aimed (the media plan's Wave 3, 3A): its case
   "image-info": ["```image-info:img/a photo.jpg\n```"],   // Re-aimed (the media plan's Wave 3, 3B): its case
+  "video-info": ["```video-info:clips/raw.webm\ngrid: .prompit_run/grid.png\n```"],
+  "edit-video": ["```edit-video:clips/final.webm 1280x736\nsrc: clips/raw.webm\ntrim: 0.2s-4.8s\n```"],
   run: ["```run this\nnode t.js\n```", "```runner\nnode t.js\n```"], read: ["```read these\na.js\nb.js:1-20\n```", "```readme\na.md\n```"],
   outline: ["```outline please\nc.js\n```"], view: ["```view it\np.png\n```", "```viewer\np.png\n```"],
   tool: ["```tool call\nfmt\n--all\n```", "```toolbox\nfmt\n```"], list: ["```list all of it\nsrc\n```", "```listing\n```"],
@@ -88290,7 +88327,7 @@ Deno.test({
   },
 });
 
-/* ---- 8 December 2026: a video goes the way its reply goes (VOLKS: "Make all outbound files be sent out without approval
+/* ---- 8 December 2026: a video goes the way its reply goes (the operator: "Make all outbound files be sent out without approval
  * once wait for approval is unticked. Default should still be wait for approval") ---- */
 
 /** A scratch courier folder holding the real courier's images.ts (or one that predates video tickets), set as DEPLOY's. */
@@ -90389,11 +90426,11 @@ Deno.test({
       assert(ask[ask.length - 1].content.startsWith(RUN4.pepAskText({ rel: "a.txt", body: "", lines: 5, pieces: [] }, Number(r.bodies[0].max_tokens))), "the loop's words: " + ask[ask.length - 1].content);
       assert(r.notices.includes("Asking for the rest of a.txt, 1 of 3.") && r.notices.some((n) => n.startsWith("Written to disk: a.txt")), r.notices.join(" | "));
       assert(!r.notices.some((n) => /NOT written/.test(n)), "nothing said as not written: " + r.notices.join(" | "));
-      // Live: the cut reply's cards leave before the ask's request; the cut block says held, the continue block written.
+      // Live: the cut reply's cards leave before the ask's request; the cut block says not run (v0.2.0, as a Pump step's), the continue block written.
       const i = (kind: string, k = 0) => r.events.map((e, j) => e.event === kind ? j : -1).filter((j) => j >= 0)[k];
       assert(i("ACTION_OUTCOMES", 0) < i("THINK_BUDGET", 1) && i("THINK_BUDGET", 1) < i("__request", 1), "the cut reply's cards before the ask's THINK_BUDGET");
       assertEquals(r.outcomes.map((l) => l.map((o) => [o.head, o.o, o.why ?? ""])), [
-        [["```file:a.txt", "held", "PROMPIT kept the first 5 complete line(s) and asked for the rest."]],
+        [["```file:a.txt", "not run", "PROMPIT kept the first 5 complete line(s) and asked for the rest."]],
         [["```continue:a.txt", "done", ""]],
       ]);
       // Saved: the final fate on both, and the two replies as one turn of the operator's message.
@@ -90431,8 +90468,8 @@ Deno.test({
       assertEquals(r.sent(2).slice(-4).map((m) => m.role), ["assistant", "user", "assistant", "user"], "both replies and both asks, never trimmed");
       assert(r.notices.includes("Asking for the rest of a.txt, 2 of 3."), r.notices.join(" | "));
       assertEquals(pep4Cards(r.outcomes), [
-        [["```file:a.txt", "held", "PROMPIT kept the first 3 complete line(s) and asked for the rest."]],
-        [["```continue:a.txt", "held", "PROMPIT kept the first 5 complete line(s) and asked for the rest."]],
+        [["```file:a.txt", "not run", "PROMPIT kept the first 3 complete line(s) and asked for the rest."]],
+        [["```continue:a.txt", "not run", "PROMPIT kept the first 5 complete line(s) and asked for the rest."]],
         [["```continue:a.txt", "done", ""]],
       ]);
       assertEquals(pep4Saved(project).acts, [[["```file:a.txt", "done", ""]], [["```continue:a.txt", "done", ""]], [["```continue:a.txt", "done", ""]]]);
@@ -90744,7 +90781,7 @@ Deno.test({
 });
 
 Deno.test({
-  name: "Pep keeps its place (2, R6): in the page, live, the cut card says held and the continue card written, each reply's cards its own; after a reload the cut card says what became of the file",
+  name: "Pep keeps its place (2, R6): in the page, live, the cut card says not run (v0.2.0, as a Pump step's) and the continue card written, each reply's cards its own; after a reload the cut card says what became of the file",
   sanitizeResources: false, sanitizeOps: false,
   fn: async () => {
     /** The page's own functions fed this run's events in order, as the chat is fed them live. */
@@ -90771,7 +90808,7 @@ Deno.test({
         const reloaded = draw(s.a.content, s.a.parts, s.a.acts, false).flatMap((g) => g.cards);
         const show = name + ": live " + JSON.stringify(liveCards) + " reloaded " + JSON.stringify(reloaded);
         assertEquals(liveCards.length, 2, show);
-        assert(liveCards[0].startsWith(`held ${rel} | PROMPIT kept the first 1 complete line(s) and asked for the rest.`), "live, the cut card says held: " + show);
+        assert(liveCards[0].startsWith(`not run ${rel} | PROMPIT kept the first 1 complete line(s) and asked for the rest.`), "live, the cut card says not run (v0.2.0): " + show);
         assert(liveCards[1].startsWith(answerCard), "the answer's card is its own: " + show);
         if (name === "written") assert(!liveCards[1].includes("||") && !reloaded[0].includes("||"), "written: no reason on either: " + show);
         assert(reloaded[0].startsWith(savedCut), "after a reload the cut card says what became of the file: " + show);
@@ -91585,12 +91622,13 @@ Deno.test({
     const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
     assert(run.includes("    systemContent += (mode === \"loop\" ? composeLoopProtocol(protoPieces) : PROTOCOL_PEP);\n") &&
       // Re-aimed next version ("Pep: Read, search, render and run tests"): the looks piece follows the shelf, local engines only.
-      run.includes("    if (mode !== \"loop\") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf()) + (isLocal ? PROTOCOL_PEP_LOOKS : \"\");"), "right after PROTOCOL_PEP, Pep only");
+      run.includes("    if (mode !== \"loop\") systemContent += PROTOCOL_PEP_EDITS + protocolPepShelf(await refreshShelf()) + (isLocal ? PROTOCOL_PEP_LOOKS + (await recordMayBeOffered() ? pepRecordPiece() : \"\") : \"\");"), "right after PROTOCOL_PEP, Pep only");
     assertEquals(run.split("PROTOCOL_PEP_EDITS").length - 1, 2, "imported and added there, nowhere else");
     await withPep4Project(async (project) => {
       const r = await peRun(project, "hello", "Hi.");
       const sys = String((r.bodies[0].messages as { content: string }[])[0].content);
-      const tail = PROTOCOL_PEP + PE_PROTO.PROTOCOL_PEP_EDITS + PE_PROTO.protocolPepShelf(await PE_SHELF.refreshShelf()) + PE_PROTO.PROTOCOL_PEP_LOOKS;
+      const tail = PROTOCOL_PEP + PE_PROTO.PROTOCOL_PEP_EDITS + PE_PROTO.protocolPepShelf(await PE_SHELF.refreshShelf()) + PE_PROTO.PROTOCOL_PEP_LOOKS +
+        (await PV.recordMayBeOffered() ? RUN4.pepRecordPiece() : "");
       assert(sys.endsWith(tail), "the system content ends with PROTOCOL_PEP, then the edits, then the shelf's sentence when there is one, then the looks (a local engine)");
     });
   },
@@ -91787,8 +91825,8 @@ Deno.test({
 
 /* ---- Prop: A refused reply is never sent (8 December 2026) ------------------------------------------------------------
  * A request PROMPIT's parse refuses is never put into outbox/ while a courier is installed: the courier judges a file by
- * its own code and sent a Telegram reply PROMPIT had said "will NOT be sent" (VOLKS's v0.2.0 test, item 4). And Telegram
- * and Slack replies may be 3,900 characters (VOLKS's pick, "Raise it to the courier's limit"). */
+ * its own code and sent a Telegram reply PROMPIT had said "will NOT be sent" (the operator's v0.2.0 test, item 4). And Telegram
+ * and Slack replies may be 3,900 characters (the operator's pick, "Raise it to the courier's limit"). */
 import { requestWriteRefusal as RR_refusal, requestKinds as RR_kinds, HELD_STAYS as RR_HELD, OUTBOX_CHAT_TEXT_MAX as RR_CHAT_MAX, OUTBOX_TEXT_MAX as RR_TEXT_MAX,
   OUTBOX_CAPTION_MAX as RR_CAPTION_MAX, parseOutboxItem as RR_parse, outboxRequestCheck as RR_check, connectorGrantsFor as RR_grants, heldItems as RR_held,
   holdOutboxRequest as RR_hold } from "./prompit_outbox.ts";
@@ -92066,7 +92104,7 @@ Deno.test({
       assertEquals(r.bodies.length, 2, r.notices.join(" | "));
       assertEquals([Deno.readTextFileSync(joinPath(root, "b.txt")), Deno.readTextFileSync(joinPath(root, "c.txt")), Deno.readTextFileSync(joinPath(root, "a.txt")), Deno.readTextFileSync(joinPath(root, "d.txt"))], ["b\n", "c\n", "a\n", "D1\nD2\n"]);
       assertEquals(r.notices.filter((n) => n.startsWith("The confined writer was not used")).length, 1, "said once: " + r.notices.join(" | "));
-      assertEquals(peCards(r).map((c) => [c[1], c[2]]), [["done", ""], ["done", ""], ["refused", "confined"], ["refused", "confined"], ["held", ""]], JSON.stringify(r.outcomes));
+      assertEquals(peCards(r).map((c) => [c[1], c[2]]), [["done", ""], ["done", ""], ["refused", "confined"], ["refused", "confined"], ["not run", ""]], JSON.stringify(r.outcomes));
       assertEquals([PE_RUN.PEP_WRITER_SEAM.writes - writes, PE_RUN.PEP_WRITER_SEAM.ops - ops], [0, 0]);
     } finally {
       try { Deno.removeSync(chatFile(project)); } catch { /* none */ }
@@ -92956,6 +92994,257 @@ Deno.test({
       const audit = Deno.readTextFileSync(joinPath(loopDirFor(project), "audit.log"));
       assertEquals((audit.match(/render self-test (passed|failed)[^\n]* in \d+ ms/g) ?? []).length, 1, "once a message, timed: " + audit.slice(-1500));
       assertEquals((audit.match(/sandbox self-test passed in \d+ ms/g) ?? []).length, 1, "and the sandbox's, once");
+    });
+  },
+});
+
+/* --- Pep: Record a page -------------------------------------------------------------------------------------------------
+ *
+ * A `record:` block in a local Pep reply is a step like a look (lookRecord, the loop's own code), recorded by a Pump run's
+ * recordForRun with the message's counts, judged first by Pep's own write checks. Offered by the run's own decision
+ * (pageRecordingOffered), proven once a message at its first record block; the note is taught to local Pep unless PROMPIT
+ * already knows at no cost that it cannot be offered (Planning's R8). The browser's parts are the suite's stand-ins
+ * (recordStubs1300, PEP_RECORD_SEAM): this container's browser does not render. */
+/** One Pep message with the suite's answer to the self-tests and its stand-in browser parts; both put back after. */
+async function plRec(project: string, root: string, prompt: string, script: (n: number) => Pep4Reply, offered: boolean, stubs = recordStubs1300(root)) {
+  RUN4.PEP_RECORD_SEAM.offered = offered;
+  RUN4.PEP_RECORD_SEAM.parts = { render: stubs.render, encode: stubs.encode, place: stubs.place };
+  try { return { r: await pep4Run(project, prompt, (n) => script(n)), stubs }; } finally { RUN4.PEP_RECORD_SEAM.offered = null; RUN4.PEP_RECORD_SEAM.parts = null; }
+}
+const plRecBlock = (rel: string, page: string, opts = "") => `${PL_F}record:${rel}${opts ? " " + opts : ""}\npage: ${page}\n${PL_F}\n`;
+
+Deno.test({
+  name: "Pep record (step): a record block is a step: a video and a picture land through recordForRun as a Pump run's do, each with its card, its line in the results in the loop's words, FILE_WRITTEN and the record of the next turn; one a step, the second in the loop's words",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "chart.html"), "<!doctype html><canvas></canvas>");
+      const { r, stubs } = await plRec(project, root, "record it", (n) => n === 0
+        ? { text: "Recording.\n" + plRecBlock("clips/chart.webm", "chart.html", "640x360 1s") + plRecBlock("clips/two.webm", "chart.html") }
+        : n === 1 ? { text: plRecBlock("shots/a.png", "chart.html") } : { text: "Done." }, true);
+      assertEquals(r.bodies.length, 3, r.notices.join(" | "));
+      const t1 = plTurn(r, 1), t2 = plTurn(r, 2);
+      assert(t1.startsWith(PL_PEP.PEP_LOOKS_HEAD) && t1.includes("[video recorded: clips/chart.webm (640x360, 1 s, ") && t1.includes("It is a video: do not read it, view it or render it.]"), t1);
+      assert(t1.includes("[record: one per step; not recorded this step: clips/two.webm.]"), "one a step, in the loop's words: " + t1);
+      assert(t2.includes("[picture recorded: shots/a.png (") && t2.includes("It is a picture: do not read it as text.]"), "no view line: Pep has no view: " + t2);
+      assert(Deno.statSync(joinPath(root, "clips/chart.webm")).size > 0 && Deno.statSync(joinPath(root, "shots/a.png")).size > 0, "both placed");
+      assertEquals(stubs.placed.map((p) => p.rel), ["clips/chart.webm", "shots/a.png"]);
+      assertEquals(plCards(r, 0).map((c) => [c[0], c[1]]), [[PL_F + "record:clips/chart.webm 640x360 1s", "done"], [PL_F + "record:clips/two.webm", "not run"]], JSON.stringify(r.outcomes));
+      const written = r.events.filter((e) => e.event === "FILE_WRITTEN").map((e) => e.rel);
+      assertEquals(written, ["clips/chart.webm", "shots/a.png"]);
+      const s = pep4Saved(project);
+      assertEquals((s.a as { looked?: string }).looked, `${PL_PEP.PEP_LOOKED_HEAD}record clips/chart.webm (video); record shots/a.png (picture)${PL_PEP.PEP_LOOKED_TAIL}`);
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep record (not offered, refused, counted): where the self-tests fail the block is refused in the loop's words and no frame is made; Pep's write checks refuse before any frame and are never charged; the counts are a message's; a malformed block gets the form",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "chart.html"), "<!doctype html><p>x</p>");
+      const off = await plRec(project, root, "record", (n) => n === 0 ? { text: plRecBlock("a.webm", "chart.html") } : { text: "ok" }, false);
+      assertEquals(plCards(off.r, 0), [[PL_F + "record:a.webm", "refused", "[record REFUSED: PROMPIT records no pages in this run (this machine's browser cannot render or encode).]"]]);
+      assertEquals(off.stubs.renders.length, 0, "no frame, no browser");
+      peRules(root, "canary: bait/**\ndeny-write: locked/**");
+      const ref = await plRec(project, root, "record", (n) => n === 0 ? { text: plRecBlock("locked/a.webm", "chart.html") } : n === 1 ? { text: plRecBlock("bait/b.webm", "chart.html") } : n === 2 ? { text: plRecBlock("../c.webm", "chart.html") } : { text: "ok" }, true);
+      assertEquals([0, 1, 2].map((k) => plCards(ref.r, k)[0][1]), ["refused", "refused", "refused"], JSON.stringify(ref.r.outcomes));
+      assertEquals(ref.stubs.renders.length, 0, "refused before any frame is made");
+      assert(!ref.r.notices.some((x) => x.startsWith("CONTAINMENT")) && peGone(joinPath(root, PL_HALT)), "a write is never charged: " + ref.r.notices.join(" | "));
+      const bad = await plRec(project, root, "record", (n) => n === 0 ? { text: `${PL_F}record:x.webm\n${PL_F}\n` } : { text: "ok" }, true);
+      assert(plCards(bad.r, 0)[0][2].includes("The form: "), "the full form: " + JSON.stringify(bad.r.outcomes));
+      // The counts are one message's, as a run's: the fifth video of a message is refused, the next message records again.
+      const many = await plRec(project, root, "five", (n) => n < 5 ? { text: plRecBlock(`v${n}.webm`, "chart.html", "1s") } : { text: "ok" }, true);
+      assertEquals([0, 1, 2, 3, 4].map((k) => plCards(many.r, k)[0][1]), ["done", "done", "done", "done", "refused"], JSON.stringify(many.r.outcomes.map((l) => l[0])));
+      const again = await plRec(project, root, "one more", (n) => n === 0 ? { text: plRecBlock("v9.webm", "chart.html", "1s") } : { text: "ok" }, true);
+      assertEquals(plCards(again.r, 0)[0][1], "done");
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep record (PROMPIT Chats): every frame is rendered against the home under the chat's scope (Planning's R2) and the file lands in the chat's folder",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      const saved = state().chats_home;
+      mutateState((st) => { st.chats_home = project; });
+      try {
+        const scope = PE_CHATS.chatWriteScope(project, "rec here");
+        const mine = joinPath(root, scope);
+        Deno.mkdirSync(mine, { recursive: true });
+        Deno.writeTextFileSync(joinPath(mine, "chart.html"), "<p>x</p>");
+        const seen: { root: string; scope?: string; page: string }[] = [];
+        const stubs = recordStubs1300(mine);
+        const render = ((p: string, r: string, e: unknown, page: string, sg?: AbortSignal, b?: unknown, o?: { scope?: string }) => {
+          seen.push({ root: r, scope: o?.scope, page });
+          return (stubs.render as unknown as (...a: unknown[]) => Promise<unknown>)(p, r, e, page, sg, b, o);
+        }) as unknown as typeof PL_PREV.renderPageAt;
+        const { r } = await plRec(project, root, "rec here", (n) => n === 0 ? { text: plRecBlock("clip.webm", "chart.html", "1s") } : { text: "ok" }, true, { ...stubs, render });
+        assertEquals(plCards(r, 0)[0][1], "done", JSON.stringify(r.outcomes));
+        assert(seen.length > 0 && seen.every((x) => x.root === root && x.scope === scope && x.page === "chart.html"), JSON.stringify(seen.slice(0, 2)));
+        assert(Deno.statSync(joinPath(mine, "clip.webm")).size > 0, "in the chat's folder");
+        assertEquals(r.events.filter((e) => e.event === "FILE_WRITTEN").map((e) => e.rel), [`${scope}/clip.webm`]);
+      } finally { mutateState((st) => { st.chats_home = saved; }); }
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep record (the note, Planning's R8): taught to a local Pep message with a browser and nothing known; left out after a failed encoder answer kept for this PROMPIT start, and with no browser; a message that records nothing proves nothing and starts no browser",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const piece = RUN4.pepRecordPiece();
+    assertEquals(piece, "\n\n--- PAGE RECORDINGS ---\n" + PV.recordNote(false, false), "the note a Pump task is given, with neither sentence");
+    await withPep4Project(async (project, root) => {
+      PV.forgetEncoderSelfTests();
+      try {
+        const browser = PVPREV.renderBrowserPath() !== null;
+        const asked = RUN4.PEP_RECORD_SEAM.asked;
+        Deno.writeTextFileSync(joinPath(root, "a.txt"), "a\n");
+        const r = await pep4Run(project, "hello", (n) => n === 0 ? { text: `${PL_F}read\na.txt\n${PL_F}\n` } : { text: "Hi." });
+        assertEquals(r.bodies.length, 2, "VALIDITY: a message with a look, and no record");
+        const sys = String((r.bodies[0].messages as { content: string }[])[0].content);
+        assertEquals(sys.endsWith(PE_PROTO.PROTOCOL_PEP_LOOKS + piece), browser, "sent where a browser is found and nothing is known");
+        assertEquals(RUN4.PEP_RECORD_SEAM.asked, asked, "nothing proven for a message that records nothing");
+        const audit = (() => { try { return Deno.readTextFileSync(joinPath(loopDirFor(project), "audit.log")); } catch { return ""; } })();
+        assert(!/render self-test|record self-test/.test(audit), "and no browser started for it");
+        // A failed answer kept for this PROMPIT start: left out, and nothing asked again to know it.
+        const kept = await PV.encoderSelfTest(project, undefined, () => Promise.resolve({ ok: false as const, error: "no encoder" }));
+        assertEquals(kept.ok, false, "VALIDITY");
+        assertEquals(await PV.recordMayBeOffered(), false);
+        const r2 = await pep4Run(project, "again", () => ({ text: "Hi." }));
+        const sys2 = String((r2.bodies[0].messages as { content: string }[])[0].content);
+        assert(sys2.endsWith(PE_PROTO.PROTOCOL_PEP_LOOKS) && !sys2.includes("PAGE RECORDINGS"), "not sent after a kept failure");
+      } finally { PV.forgetEncoderSelfTests(); }
+    });
+    // No browser: the path check alone answers (source; this container has the browser).
+    const pv = Deno.readTextFileSync(new URL("./prompit_pagevideo.ts", import.meta.url));
+    assert(pv.includes("  const browser = renderBrowserPath();\n  if (!browser) return false;\n  const had = selfTests.get(browser);\n  if (!had) return true;"), "no browser, no note; nothing known, the note");
+  },
+});
+
+/* --- v0.2.0: a Pep reply that runs away is cut; a recording is placed after the rollback point -------------------------
+ *
+ * Measured on Windows (Gemma 4 12B, 8 December 2026): Pep replies of 42,000 to 78,000 characters that wrote a block of
+ * their own after a read, or one action block over and over. A Pump step is cut for both; a Pep reply now is too, by the
+ * loop's own detectors and words (replyCutAt). And a Pep recording, which replaces a file of its name, landed with no
+ * rollback point when it was the message's first change. */
+import * as RC_LOOP from "./prompit_loop.ts";
+import * as RC_SNAP from "./prompit_snapshots.ts";
+
+Deno.test({
+  name: "Pep runaway (v0.2.0): a reply that writes a block of its own after a read, or sends one action block three times, is cut where a Pump step is: what came before runs, the rest is dropped and never saved, and the model is told in the loop's own words before the real results",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    // The pure half: the loop's two detectors, under the conditions the loop judges a step by.
+    const inv = PL_F + "read\na.txt\n" + PL_F + "\n" + PL_F + 'json\n{"a":1}\n' + PL_F + "\nAnd so on.\n";
+    const at = inv.indexOf(PL_F + "json");
+    assert(at > 0, "VALIDITY: the block written ahead of the result is in the text");
+    assertEquals(RC_LOOP.replyCutAt(inv, { thinkSeen: false, ended: false }), null, "streaming with no reasoning seen: not judged, it may still be retagged");
+    assertEquals(RC_LOOP.replyCutAt(inv, { thinkSeen: true, ended: false })?.at, at, "streaming, the reasoning seen: cut where the block opens");
+    const ended = RC_LOOP.replyCutAt(inv, { thinkSeen: false, ended: true });
+    assertEquals([ended?.at, ended?.kind, ended?.note], [at, "invented", RC_LOOP.inventedNote("read", "json")], "ended: cut, with Pump's note");
+    const tail = PL_F + "read\na.txt\n" + PL_F + "\n" + PL_F + "json";
+    assertEquals(RC_LOOP.replyCutAt(tail, { thinkSeen: false, ended: true, atLimit: true }), null, "a last line cut off at the length limit is not judged");
+    assertEquals(RC_LOOP.replyCutAt(tail, { thinkSeen: false, ended: true })?.at, tail.indexOf(PL_F + "json"), "a reply that ended on it is");
+    const one = PL_F + "read\na.txt\n" + PL_F + "\n";
+    const rep = RC_LOOP.replyCutAt("Go.\n" + one + one + one + one, { thinkSeen: false, ended: false });
+    assertEquals([rep?.at, rep?.kind, rep?.note], [4 + 2 * one.length, "repeat", RC_LOOP.repeatNote("read", 3)], "the repeat at any time, at the third copy, with Pump's note");
+    assertEquals(RC_LOOP.replyCutAt("Fine.\n" + one + PL_F + "list\n.\n" + PL_F + "\nDone.\n", { thinkSeen: true, ended: true }), null, "an ordinary reply is left whole");
+    // A real Pep message: a read, then what the model expected it to say, then a file built on that.
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "a.txt"), "REAL-A\n");
+      const kept = "Reading.\n" + PL_F + "read\na.txt\n" + PL_F + "\n";
+      const r = await pep4Run(project, "look", (n) => n === 0 ? { text: "Reading.\n" + inv + PL_F + "file:b.txt\nfrom the invented text\n" + PL_F + "\n" } : { text: "Done." });
+      assertEquals(r.bodies.length, 2, "the cut reply's read is a step: " + r.notices.join(" | "));
+      const t1 = plTurn(r, 1);
+      assert(t1.startsWith(PL_PEP.PEP_LOOKS_HEAD + "\n\n" + RC_LOOP.inventedNote("read", "json") + "\n\n"), "the loop's words, before the results: " + t1.slice(0, 500));
+      assert(t1.includes("REAL-A"), "then the real result: " + t1);
+      assert(peGone(joinPath(root, "b.txt")), "nothing after the cut is written");
+      assertEquals(pep4Saved(project).replies[0], kept, "the saved reply ends where the cut is");
+      assertEquals(String(r.sent(1)[r.sent(1).length - 2].content), kept, "and the model's own turn is sent back cut");
+      assert((r.said("SHELL_OUTPUT") as string[]).some((x) => x.startsWith("● the reply was cut: after a read the reply wrote a json block of its own before the result came back")), "the operator's line: " + r.said("SHELL_OUTPUT").join(" | "));
+      const audit = Deno.readTextFileSync(joinPath(loopDirFor(project), "audit.log"));
+      assert(audit.includes("invented-cut") && audit.includes("Pep message: after a read block the reply opened a json block before PROMPIT returned anything; reply cut, "), audit.slice(-900));
+      // In the page, live: the dropped file block is still on screen, and its card says it was not run (a Pump step's
+      // cards for a dropped tail, droppedOutcomes). Opened again, the reply ends at the cut and has no such block.
+      const { P, draw } = dbPage();
+      const m: Record<string, unknown> = { role: "assistant", content: "" };
+      let replies = 0;
+      for (const e of r.events) {
+        if (e.event === "THINK_BUDGET") { if (++replies > 1) break; P.markReplyStart(m); }
+        else if (e.event === "TOKEN" && e.kind === "text") m.content = String(m.content) + String(e.payload);
+        else if (e.event === "ACTION_OUTCOMES") P.noteActOutcomes(m, e.payload);
+      }
+      assert(String(m.content).includes(PL_F + "file:b.txt"), "VALIDITY: the dropped block was shown live");
+      const liveCards = draw(String(m.content), m.parts, m.acts, false).flatMap((g) => g.cards);
+      assert(liveCards.some((c) => c.startsWith("not run b.txt | [STEP CUT OFF: after your ")), "live, the dropped block's card: " + JSON.stringify(liveCards));
+      const s = pep4Saved(project);
+      const reloaded = draw(s.a.content, s.a.parts, s.a.acts, false).flatMap((g) => g.cards);
+      assert(!reloaded.some((c) => c.includes("b.txt")), "opened again, no such block: " + JSON.stringify(reloaded));
+    });
+    // A block written ahead of a result BEFORE the third copy, no reasoning seen, in one long piece: the repeat cuts it
+    // while it streams, and what that kept is judged as ended, so the cut goes to the earlier block.
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "a.txt"), "REAL-A\n");
+      const both = "Go.\n" + one + PL_F + "json\n{}\n" + PL_F + "\n" + one + one + one + "x".repeat(RC_LOOP.LOOP_THINK_CHECK_EVERY + 100) + "\n";
+      assertEquals(RC_LOOP.replyCutAt(both, { thinkSeen: false, ended: false })?.kind, "repeat", "VALIDITY: while it streams only the repeat is judged");
+      const r = await pep4Run(project, "both", (n) => n === 0 ? { text: both } : { text: "Done." });
+      assertEquals(r.bodies.length, 2, r.notices.join(" | "));
+      assert(plTurn(r, 1).startsWith(PL_PEP.PEP_LOOKS_HEAD + "\n\n" + RC_LOOP.inventedNote("read", "json") + "\n\n"), plTurn(r, 1).slice(0, 400));
+      assertEquals(pep4Saved(project).replies[0], "Go.\n" + one, "nothing from the block written ahead of the result is kept");
+    });
+    // The same block over and over, in one piece longer than the loop's check interval (the cut while it streams).
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "a.txt"), "REAL-A\n");
+      const long = "Go.\n" + one + one + one + one + one + "x".repeat(RC_LOOP.LOOP_THINK_CHECK_EVERY + 100) + "\n";
+      const r = await pep4Run(project, "again", (n) => n === 0 ? { text: long } : { text: "Done." });
+      assertEquals(r.bodies.length, 2, r.notices.join(" | "));
+      assert(plTurn(r, 1).startsWith(PL_PEP.PEP_LOOKS_HEAD + "\n\n" + RC_LOOP.repeatNote("read", 3) + "\n\n"), plTurn(r, 1).slice(0, 400));
+      assertEquals(pep4Saved(project).replies[0], "Go.\n" + one + one, "the copies before the third are kept");
+    });
+    // A reply with nothing of the kind is sent, saved and answered as before.
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "a.txt"), "REAL-A\n");
+      const r = await pep4Run(project, "plain", (n) => n === 0 ? { text: "Reading.\n" + one } : { text: "Done." });
+      assert(plTurn(r, 1).startsWith(PL_PEP.PEP_LOOKS_HEAD) && !plTurn(r, 1).includes("STEP CUT OFF"), plTurn(r, 1).slice(0, 300));
+      assert(!(r.said("SHELL_OUTPUT") as string[]).some((x) => x.includes("the reply was cut")), "no cut said");
+      assertEquals(pep4Saved(project).replies[0], "Reading.\n" + one);
+    });
+  },
+});
+
+Deno.test({
+  name: "Pep record (rollback, v0.2.0): the message's rollback point is taken before its first recording is placed, once, and holds the file the recording replaces; a refused recording takes none",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "chart.html"), "<!doctype html><canvas></canvas>");
+      Deno.mkdirSync(joinPath(root, "shots"));
+      Deno.writeTextFileSync(joinPath(root, "shots/a.png"), "the picture that was there");
+      assertEquals(RC_SNAP.snapshotIds(project).length, 0, "VALIDITY: no point before the message");
+      const stubs = recordStubs1300(root);
+      const pointsAtPlace: number[] = [];
+      const place = ((...a: Parameters<typeof stubs.place>) => { pointsAtPlace.push(RC_SNAP.snapshotIds(project).length); return stubs.place(...a); }) as typeof stubs.place;
+      const { r } = await plRec(project, root, "record twice", (n) => n === 0 ? { text: plRecBlock("shots/a.png", "chart.html") }
+        : n === 1 ? { text: plRecBlock("shots/b.png", "chart.html") } : { text: "Done." }, true, { ...stubs, place });
+      assertEquals([plCards(r, 0)[0][1], plCards(r, 1)[0][1]], ["done", "done"], JSON.stringify(r.outcomes));
+      assertEquals(pointsAtPlace, [1, 1], "the point is there when each recording is placed, and it is one point");
+      const ids = RC_SNAP.snapshotIds(project);
+      assertEquals(ids.length, 1);
+      assertEquals(RC_SNAP.readManifest(project, ids[0])?.files["shots/a.png"]?.size, "the picture that was there".length, "and it holds the file the recording replaced");
+      const lines = (r.said("SHELL_OUTPUT") as string[]).filter((l) => l.includes("rollback point"));
+      assertEquals(lines.length, 1, lines.join(" | "));
+      assert(lines[0].startsWith("● rollback point taken: "), lines[0]);
+    });
+    await withPep4Project(async (project, root) => {
+      Deno.writeTextFileSync(joinPath(root, "chart.html"), "<!doctype html><p>x</p>");
+      peRules(root, "deny-write: locked/**");
+      const { r, stubs } = await plRec(project, root, "record", (n) => n === 0 ? { text: plRecBlock("locked/a.webm", "chart.html") } : { text: "ok" }, true);
+      assertEquals(plCards(r, 0)[0][1], "refused", JSON.stringify(r.outcomes));
+      assertEquals([stubs.placed.length, RC_SNAP.snapshotIds(project).length], [0, 0], "nothing placed, so no point");
     });
   },
 });
@@ -98252,4 +98541,595 @@ Deno.test("post-stream stall: multi-turn test-running loop emits timestamped red
   assert(h2.rec.audit.some((a) => a.startsWith("handoff-done: cycle 1:")), h2.rec.audit.join(" | "));
   assert(h2.rec.steps.some((s) => /^● \[\d\d:\d\d:\d\d\] asking for handoff/.test(s)), h2.rec.steps.join(" | "));
   assert(h2.rec.steps.some((s) => /^● \[\d\d:\d\d:\d\d\] handoff reply (received|missing)/.test(s)), h2.rec.steps.join(" | "));
+});
+
+Deno.test("connector security hardening: courierAclSafe rejects broad/system/shell folders, sanitizeTelegram validates pair_until, and UI guides include privacy and bot lockdown steps", () => {
+  // Windows courier folder ACL safety guard.
+  const prof = "C:\\Users\\Alice";
+  for (const unsafe of ["", "C:\\", "C:", "C:\\Windows", "C:\\Windows\\Temp", "C:\\Program Files", "C:\\ProgramData", "C:\\Users", prof, `${prof}\\Desktop`, `${prof}\\Documents`, `${prof}\\Downloads`, `${prof}\\AppData`, `${prof}\\AppData\\Local`, `${prof}\\AppData\\Roaming`, `${prof}\\AppData\\LocalLow`, `${prof}\\AppData\\Local\\Temp`, "\\\\server\\share\\courier"]) {
+    assertEquals(DEP1250.courierAclSafe(unsafe, prof), false, "refuses unsafe ACL target: " + unsafe);
+  }
+  for (const safe of ["C:\\PROMPIT-courier", `${prof}\\PROMPIT-courier`, `${prof}\\AppData\\Local\\PROMPIT-courier`, "D:\\apps\\prompit-courier"]) {
+    assertEquals(DEP1250.courierAclSafe(safe, prof), true, "allows dedicated courier dir: " + safe);
+  }
+  // sanitizeTelegram: pair_until is kept only when valid ISO date AND valid 6-digit pair_code.
+  const okIso = "2026-12-05T15:00:00.000Z";
+  const withPair = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {}, telegram: { enabled: true, allow_ids: [], members: [{ project: "k", address: "pip" }], project: "k", pair_code: "123456", pair_until: okIso } })!.telegram!;
+  assertEquals([withPair.pair_code, withPair.pair_until], ["123456", okIso]);
+  const noCode = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {}, telegram: { enabled: true, allow_ids: [], members: [{ project: "k", address: "pip" }], project: "k", pair_until: okIso } })!.telegram!;
+  assertEquals([noCode.pair_code, noCode.pair_until], [undefined, undefined], "pair_until dropped without pair_code");
+  const badDate = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {}, telegram: { enabled: true, allow_ids: [], members: [{ project: "k", address: "pip" }], project: "k", pair_code: "123456", pair_until: "not-a-date" } })!.telegram!;
+  assertEquals([badDate.pair_code, badDate.pair_until], ["123456", undefined], "invalid pair_until dropped");
+  // UI guides carry the Telegram privacy, /setjoingroups, direct t.me link, Discord Public Bot OFF, and Slack workspace hygiene warnings.
+  const ui = pageSource();
+  assert(ui.includes("Lock down Telegram privacy") && ui.includes("/setjoingroups") && ui.includes("t.me/..."), "Telegram privacy & BotFather lockdown guidance present");
+  assert(ui.includes("Public Bot") && ui.includes("dedicated private 1-person server"), "Discord Public Bot OFF & private server guidance present");
+  assert(ui.includes("Public Distribution OFF") && ui.includes("employer or shared workspaces"), "Slack workspace hygiene guidance present");
+  assert(ui.includes("Windows Clipboard History, Win+V"), "Clipboard hygiene guidance present");
+});
+
+import { stripForeignToolWrappers } from "./prompit_actions.ts";
+import { type FinishBox as HeartbeatFinishBox } from "./prompit_request.ts";
+
+Deno.test("timings-only heartbeat chunks advance lastPieceAt and drive liveFeed without inflating streamedChars", async () => {
+  const events: Record<string, unknown>[] = [];
+  const box: HeartbeatFinishBox = { reason: "" };
+  let fakeNow = 10_000;
+  const live = CP_RUN.liveFeed((e) => events.push(e), box, () => true, () => {}, () => (fakeNow += 1_000));
+  let ticks = 0;
+  box.onTimings = () => { ticks++; live.tick(); };
+  async function* lines() {
+    yield `data: ${JSON.stringify({ choices: [{ delta: {} }], timings: { prompt_n: 0, prompt_ms: 50, predicted_n: 12, predicted_ms: 1100 } })}`;
+    yield `data: ${JSON.stringify({ choices: [{ delta: {} }], timings: { prompt_n: 0, prompt_ms: 50, predicted_n: 12, predicted_ms: 1100 } })}`;
+    yield `data: ${JSON.stringify({ choices: [{ delta: {} }], timings: { prompt_n: 0, prompt_ms: 50, predicted_n: 25, predicted_ms: 2400 } })}`;
+    yield "data: [DONE]";
+  }
+  const deltas: unknown[] = [];
+  for await (const d of parseOpenAI(lines(), box)) deltas.push(d);
+  assertEquals(deltas.length, 0, "timings-only heartbeats yield no text/tool deltas");
+  assertEquals(ticks, 3, "onTimings fired for every chunk carrying timings");
+  assertEquals(box.streamedChars ?? 0, 0, "streamedChars stays 0 so output-lost detection remains honest");
+  assert(!!box.firstPieceAt && !!box.lastPieceAt && box.lastPieceAt >= box.firstPieceAt, "firstPieceAt/lastPieceAt recorded from increasing gen.n");
+  assert(events.some((e) => e.event === "SPEED_LIVE"), "liveFeed emitted SPEED_LIVE from timings-only heartbeat chunks");
+  // Wiring pin in runGeneration.
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(run.includes("finish.onTimings = live.tick;"), "runGeneration wires finish.onTimings to live.tick");
+  // Static/duplicate predicted_n must not advance lastPieceAt when gen.n did not increase.
+  const box2: HeartbeatFinishBox = { reason: "" };
+  let firstSnap = 0;
+  let afterDupSnap = 0;
+  box2.onTimings = () => {
+    if (!firstSnap) {
+      firstSnap = box2.lastPieceAt ?? 0;
+      box2.lastPieceAt = 12345;
+    } else {
+      afterDupSnap = box2.lastPieceAt ?? 0;
+    }
+  };
+  async function* dupLines() {
+    yield `data: ${JSON.stringify({ choices: [{ delta: {} }], timings: { predicted_n: 5, predicted_ms: 400 } })}`;
+    yield `data: ${JSON.stringify({ choices: [{ delta: {} }], timings: { predicted_n: 5, predicted_ms: 400 } })}`;
+    yield "data: [DONE]";
+  }
+  for await (const _ of parseOpenAI(dupLines(), box2)) { /* drain */ }
+  assertEquals(afterDupSnap, 12345, "non-increasing predicted_n does not falsely advance lastPieceAt");
+});
+
+Deno.test("stripForeignToolWrappers cleans wrapped fences in loop history without hiding audit, note, or fenced file contents", async () => {
+  const sample = [
+    "<tool_call>",
+    "<function=write_file>",
+    "<parameter=content>",
+    "```file:doc.md",
+    "<tool_call>",
+    "<function=keep_inside_fence>",
+    "</function>",
+    "</tool_call>",
+    "```",
+    "</parameter></function></tool_call>",
+  ].join("\n");
+  const cleaned = stripForeignToolWrappers(sample);
+  assertEquals(cleaned, "```file:doc.md\n<tool_call>\n<function=keep_inside_fence>\n</function>\n</tool_call>\n```", "outer wrappers stripped; fenced body preserved verbatim");
+  // Longer 4-backtick fence containing triple backticks and tags inside.
+  const nested = "<tool_call>\n````file:outer.md\n```xml\n<tool_call>\n```\n````\n</tool_call>";
+  assertEquals(stripForeignToolWrappers(nested), "````file:outer.md\n```xml\n<tool_call>\n```\n````", "4-backtick fence body stays untouched");
+  // Prose mentioning tags mid-sentence is never dropped.
+  assertEquals(stripForeignToolWrappers("I accidentally wrote <tool_call> earlier."), "I accidentally wrote <tool_call> earlier.");
+
+  // End-to-end in runLoopCore: assistant message stored in history is cleaned, while onAssistant, audit, and FOREIGN_TOOL_BESIDE_NOTE still see the raw reply.
+  const wrapped = `<tool_call>\n<function=read_file>\n${F4}read\na.js\n${F4}\n</function>\n</tool_call>`;
+  let turn2Msgs: { role: string; content: string }[] = [];
+  const rawAssistant: string[] = [];
+  const { deps, rec } = harness((n, msgs) => {
+    if (n === 1) turn2Msgs = msgs.map((m) => ({ role: m.role, content: String(m.content) }));
+    return n === 0 ? wrapped : "[TASK_COMPLETE]";
+  }, { onAssistant: (t) => rawAssistant.push(t) });
+  await runLoopCore(deps);
+  const histAssistant = turn2Msgs.find((m) => m.role === "assistant")?.content ?? "";
+  assert(!histAssistant.includes("<tool_call>") && !histAssistant.includes("<function="), "history assistant message stripped of stray wrappers: " + histAssistant);
+  assert(histAssistant.includes("read\na.js"), "history keeps the valid fenced action");
+  assertEquals(rawAssistant[0], wrapped, "onAssistant still receives the exact raw reply");
+  assert(rec.audit.some((a) => a === "foreign-tool-syntax: cycle 1 step 1 (beside fenced actions that were read)"), "audit still records foreign-tool-syntax");
+  const histUser = turn2Msgs.filter((m) => m.role === "user").map((m) => m.content).join("\n");
+  assert(histUser.includes(FOREIGN_TOOL_BESIDE_NOTE), "FOREIGN_TOOL_BESIDE_NOTE still reaches the model");
+});
+
+Deno.test("chat UI renderBody collapses wrapper-only foreign tool tags around executed actions while keeping real ignored calls visible", () => {
+  const ui = pageSource();
+  const rb = v1192Grab(ui, "renderBody");
+  assert(rb.includes("openOnly") && rb.includes("closeOnly") && rb.includes("realAct"), "VALIDITY: wrapper collapse logic present in renderBody");
+  // Execute the exact collapse pass extracted from renderBody against representative shaped arrays.
+  const m = /\{\n    const openOnly =[\s\S]*?shaped\.splice\(0, shaped\.length, \.\.\.kept\);\n  \}/.exec(rb);
+  assert(m, "VALIDITY: collapse block found in renderBody");
+  const collapse = new Function("shaped", m![0] + "; return shaped;") as (s: Record<string, unknown>[]) => Record<string, unknown>[];
+  // 1. Wrapped executed action: both opening and closing bare wrapper paras collapse away.
+  const wrappedExec = collapse([
+    { kind: "para", id: "p0", text: "<tool_call>\n<function=write_file>\n<parameter=content>", foreign: true, echo: false },
+    { kind: "agrp", id: "gc0", items: [{ kind: "code", act: { verb: "wrote", subject: "a.js" } }] },
+    { kind: "para", id: "p1", text: "</parameter>\n</function>\n</tool_call>", foreign: true, echo: false },
+  ]);
+  assertEquals(wrappedExec.map((s) => s.kind), ["agrp"], "bare wrappers around executed action group produce zero ghosttool lines");
+  // 2. Wrapped plain shown-only fence (nothing ran): keep ONE warning (drop duplicate closer).
+  const wrappedShown = collapse([
+    { kind: "para", id: "p0", text: "<tool_call>\n<function=write_file>", foreign: true, echo: false },
+    { kind: "agrp", id: "gc0", items: [{ kind: "code", shown: true, act: { verb: "shown, not run", subject: "html" } }] },
+    { kind: "para", id: "p1", text: "</function>\n</tool_call>", foreign: true, echo: false },
+  ]);
+  assertEquals(wrappedShown.map((s) => s.kind), ["para", "agrp"], "shown-only fence keeps opening warning and drops duplicate closer");
+  // 3. Real standalone ignored tool call with payload: kept intact.
+  const standalone = collapse([
+    { kind: "para", id: "p0", text: "<tool_call>\n<function=read_file>\n<parameter=path>a.js</parameter>\n</function>\n</tool_call>", foreign: true, echo: false },
+  ]);
+  assertEquals(standalone.length, 1, "real ignored tool call stays visible");
+  assertEquals(standalone[0].kind, "para");
+  // 4. Recovered PROMPIT tool call followed by an executed action group collapses; unknown tool (bash) does NOT.
+  const recovered = collapse([
+    { kind: "para", id: "p0", text: "<tool_call>\n<function=read>\n<parameter=path>\ncube.html\n</parameter>\n</function>\n</tool_call>", foreign: true, echo: false },
+    { kind: "agrp", id: "gc0", items: [{ kind: "code", act: { verb: "read", target: "cube.html" } }] },
+  ]);
+  assertEquals(recovered.map((s) => s.kind), ["agrp"], "recovered PROMPIT tool call collapses when followed by executed action");
+  const unknownBeside = collapse([
+    { kind: "para", id: "p0", text: "<tool_call>\n<function=bash>\n<parameter=cmd>ls</parameter>\n</function>\n</tool_call>", foreign: true, echo: false },
+    { kind: "agrp", id: "gc0", items: [{ kind: "code", act: { verb: "read", target: "cube.html" } }] },
+  ]);
+  assertEquals(unknownBeside.map((s) => s.kind), ["para", "agrp"], "unknown tool call stays visible even beside executed actions");
+});
+
+/* --- QFN Cube reliability fixes: raw tool-call recovery, next-line patch, short/divider hunks,
+ *     extension-gated uneven-indent, copy/move ledger, and timed-out test verdicts --- */
+
+import {
+  toolCallToFence as toolCallToFenceQF,
+  extractRawToolCalls as extractRawToolCallsQF,
+  nextLinePatchAt as nextLinePatchAtQF,
+  isIndentSensitivePath as isIndentSensitivePathQF,
+  applyTrimmedUnique as applyTrimmedUniqueQF,
+  tryDividerOnlyHunk as tryDividerOnlyHunkQF,
+  hunkSplits as hunkSplitsQF,
+} from "./prompit_actions.ts";
+
+Deno.test("QFN fix 1: tool aliases and raw <tool_call> recovery run through fenced guards, deduplicate, and refuse unknown/malformed calls", async () => {
+  // Aliases in toolCallToFence: read, write, patch (both find/replace and from/to/content).
+  const rAlias = toolCallToFenceQF("read", JSON.stringify({ path: "cube.html", from: 1, to: 50 }));
+  assert("text" in rAlias && rAlias.text === "```read\ncube.html:1-50\n```", JSON.stringify(rAlias));
+  const rAlreadyRanged = toolCallToFenceQF("read", JSON.stringify({ path: "cube.html:10-20", from: 1, to: 50 }));
+  assert("text" in rAlreadyRanged && rAlreadyRanged.text === "```read\ncube.html:10-20\n```", "existing range is not doubled: " + JSON.stringify(rAlreadyRanged));
+  const wAlias = toolCallToFenceQF("write", JSON.stringify({ path: "a.js", content: "const x = 1;" }));
+  assert("text" in wAlias && wAlias.text === "```file:a.js\nconst x = 1;\n```", JSON.stringify(wAlias));
+  const pText = toolCallToFenceQF("patch", JSON.stringify({ path: "a.js", find: "old", replace: "new" }));
+  assert("text" in pText && pText.text.includes("```patch:a.js\n<<<<\nold\n====\nnew\n>>>>"), JSON.stringify(pText));
+  const pLines = toolCallToFenceQF("patch", JSON.stringify({ path: "a.js", from: 2, to: 3, content: "x\ny" }));
+  assert("text" in pLines && pLines.text === "```patch:a.js:2-3\nx\ny\n```", JSON.stringify(pLines));
+
+  // Raw XML <tool_call> recovery preserves leading spaces on content/find/replace and handles HTML tags inside values.
+  const xmlWrite = "<tool_call>\n<function=write>\n<parameter=path>\nui.html\n</parameter>\n<parameter=content>\n  <div>a < b && c > d</div>\n</parameter>\n</function>\n</tool_call>";
+  const extW = extractRawToolCallsQF(xmlWrite);
+  assertEquals(extW.recovered, 1);
+  assertEquals(extW.unmapped, []);
+  assertEquals(extW.remainingForeign, false);
+  const parsedW = parseActions(extW.text);
+  assertEquals(parsedW.files, [{ rel: "ui.html", content: "  <div>a < b && c > d</div>" }], "leading indent and HTML angle brackets preserved");
+
+  // XML patch with string replace="true" stays a string (NOT coerced to boolean); copy replace="true" IS boolean.
+  const xmlPatchBool = "<tool_call>\n<function=patch>\n<parameter=path>a.js</parameter>\n<parameter=find>false</parameter>\n<parameter=replace>true</parameter>\n</function>\n</tool_call>";
+  const extPB = extractRawToolCallsQF(xmlPatchBool);
+  assertEquals([extPB.recovered, extPB.unmapped.length], [1, 0], JSON.stringify(extPB));
+  assertEquals(parseActions(extPB.text).patches[0]?.content, "true");
+  const xmlCopy = "<tool_call>\n<function=copy>\n<parameter=from>a.js</parameter>\n<parameter=to>b.js</parameter>\n<parameter=replace>true</parameter>\n</function>\n</tool_call>";
+  const extC = extractRawToolCallsQF(xmlCopy);
+  assertEquals(parseActions(extC.text).fileOps, [{ kind: "copy", from: "a.js", to: "b.js", replace: true }]);
+
+  // Deduplication: raw <tool_call> matching an existing fenced block does not emit a duplicate fence.
+  const dup = "```read\ncube.html\n```\n<tool_call>\n<function=read>\n<parameter=path>\ncube.html\n</parameter>\n</function>\n</tool_call>";
+  const extDup = extractRawToolCallsQF(dup);
+  assertEquals([extDup.recovered, extDup.text, extDup.remainingForeign], [1, "", false], JSON.stringify(extDup));
+
+  // Security: <tool_call> inside a fenced file: block is NEVER extracted or executed (including after a nested ``` block in a 3-backtick file).
+  const insideFence = "````file:doc.md\n<tool_call>\n<function=read>\n<parameter=path>secret.txt</parameter>\n</function>\n</tool_call>\n````";
+  const extFence = extractRawToolCallsQF(insideFence);
+  assertEquals([extFence.recovered, extFence.text, extFence.remainingForeign], [0, "", false]);
+  const insideNested3 = "```file:DOC.md\nExample:\n```js\nconst x = 1;\n```\n<tool_call>\n<function=read>\n<parameter=path>secret.txt</parameter>\n</function>\n</tool_call>\n```";
+  const extNested3 = extractRawToolCallsQF(insideNested3);
+  assertEquals([extNested3.recovered, extNested3.text], [0, ""], "nested 3-backtick file block protects trailing <tool_call> from extraction");
+
+  // Unclosed / malformed / unknown tool calls run nothing and leave remainingForeign=true.
+  const badXml = "<tool_call>\n<function=bash>\n<parameter=cmd>rm -rf /</parameter>\n</function>\n</tool_call>";
+  const extBad = extractRawToolCallsQF(badXml);
+  assertEquals([extBad.recovered, extBad.unmapped.length, extBad.remainingForeign], [0, 1, true]);
+  const unclosed = "<tool_call>\n<function=read>\n<parameter=path>a.js</parameter>";
+  const extUnclosed = extractRawToolCallsQF(unclosed);
+  assertEquals([extUnclosed.recovered, extUnclosed.text, extUnclosed.remainingForeign], [0, "", true]);
+
+  // End-to-end in runLoopCore: Qwen XML read runs, history has clean fenced read without <tool_call>, and no FOREIGN_TOOL_NOTE fires.
+  const qwenRead = "<tool_call>\n<function=read>\n<parameter=path>\ncube.html\n</parameter>\n</function>\n</tool_call>";
+  let turn2Hist: { role: string; content: string }[] = [];
+  const { deps, rec } = harness((n, msgs) => {
+    if (n === 1) turn2Hist = msgs.map((m) => ({ role: m.role, content: String(m.content) }));
+    return n === 0 ? qwenRead : "[TASK_COMPLETE]";
+  }, {
+    readFile: (rel) => rel === "cube.html" ? Promise.resolve("<html>ok</html>\n") : Promise.reject(new Error("not found")),
+  });
+  await runLoopCore(deps);
+  assert(rec.audit.some((a) => a.startsWith("read: cube.html")), "recovered read ran: " + rec.audit.join(" | "));
+  assert(rec.audit.some((a) => a === "raw-tool-calls: cycle 1 step 1: 1 recovered"), "audited recovery: " + rec.audit.join(" | "));
+  assert(!rec.audit.some((a) => a.startsWith("foreign-tool-syntax")), "no false foreign-tool-syntax audit: " + rec.audit.join(" | "));
+  const histAsst = turn2Hist.find((m) => m.role === "assistant")?.content ?? "";
+  assert(!histAsst.includes("<tool_call>") && histAsst.includes("```read\ncube.html\n```"), "clean history: " + histAsst);
+  const histUser = turn2Hist.filter((m) => m.role === "user").map((m) => m.content).join("\n");
+  assert(!histUser.includes(FOREIGN_TOOL_NOTE) && !histUser.includes(FOREIGN_TOOL_BESIDE_NOTE), "no bogus foreign tool note");
+});
+
+Deno.test("QFN fix 2: next-line ```patch and ```patch: agree between server and UI, and reject unsafe/incomplete forms", async () => {
+  const P = v1199Page();
+  const hunkReply = "```patch\ncube.html\n<<<<\nold\n====\nnew\n>>>>\n```";
+  const rangedReply = "```patch:\ntest_logic.js:2-2\nconst x = 2;\n```";
+  for (const [label, reply, expectedInfo, expectedRel] of [
+    ["bare next-line hunk", hunkReply, "patch:cube.html", "cube.html"],
+    ["colon next-line ranged", rangedReply, "patch:test_logic.js:2-2", "test_logic.js"],
+  ] as const) {
+    const plan = parseActions(reply);
+    assertEquals([plan.patches.length, plan.malformed.length, plan.patches[0]?.rel], [1, 0, expectedRel], label);
+    const segs = P.scanFences(reply, true).filter((s) => s.type === "code");
+    assertEquals([segs.length, segs[0]?.info, (segs[0] as { at?: number })?.at], [1, expectedInfo, plan.at.patches[0]], label + ": UI agrees on info & line index");
+  }
+  // Unsafe paths, unclosed blocks, and rangeless non-hunks never run.
+  for (const bad of [
+    "```patch\n../escape.js\n<<<<\na\n====\nb\n>>>>\n```",
+    "```patch\nmy notes.md\n<<<<\na\n====\nb\n>>>>\n```",
+    "```patch\ncube.html\n<<<<\na\n====\nb\n>>>>",
+    "```patch\ncube.html\nnot a hunk\n```",
+  ]) {
+    assertEquals(parseActions(bad).patches.length, 0, "must not parse: " + bad);
+    assertEquals(nextLinePatchAtQF(bad.split("\n"), 0), null, "nextLinePatchAt null: " + bad);
+  }
+  // End-to-end: next-line patch writes through deps.writeFiles.
+  let disk: Record<string, string> = { "cube.html": "<div>old</div>\n" };
+  const { deps } = harness((n) => {
+    if (n === 0) return "```read\ncube.html\n```";
+    if (n === 1) return "```patch\ncube.html\n<<<<\n<div>old</div>\n====\n<div>new</div>\n>>>>\n```";
+    return "[TASK_COMPLETE]";
+  }, {
+    maxItersPerCycle: 4,
+    readFile: (rel) => rel in disk ? Promise.resolve(disk[rel]) : Promise.reject(new Error("not found")),
+    writeFiles: (batch) => { for (const f of batch) disk = { ...disk, [f.rel]: f.content }; return Promise.resolve(batch.map((f) => ({ rel: f.rel, ok: true, bytes: f.content.length }))); },
+  });
+  await runLoopCore(deps);
+  assertEquals(disk["cube.html"], "<div>new</div>\n");
+});
+
+Deno.test("QFN fix 3: short hunk markers keep parity, and divider-only ==== recovers code patches without touching Markdown", async () => {
+  // Parity between parseHunk, hunkSplits, and UI quotedHunk for 2/3/4+ char markers.
+  for (const [body, expectOk] of [
+    ["<<<\nold\n===\nnew\n>>>", true],
+    ["<<\nold\n====\nnew\n>>", true],
+    ["<<\nold\n===\nnew\n>>", true],
+    ["<<< SEARCH\nold\n===\nnew\n>>> REPLACE", true],
+    ["<< bad\nold\n===\nnew\n>>", false],
+    ["<<\nold\n==\nnew\n>>", false],
+    ["old\n====\nnew", false],
+  ] as const) {
+    const h = parseHunk(body);
+    assertEquals(h !== null, expectOk, "parseHunk: " + JSON.stringify(body));
+    assertEquals(hunkSplitsQF(body).length > 0, expectOk, "hunkSplits parity: " + JSON.stringify(body));
+  }
+  // File-aware divider-only ==== on code file: recovers cleanly instead of corrupting file with literal ====.
+  let disk: Record<string, string> = {
+    "test_logic.js": "const a = 1;\nconst x = old();\nconst b = 2;\n",
+    "README.md": "Old Title\nOld Body\n",
+  };
+  const { deps, rec } = harness((n) => {
+    if (n === 0) return "```read\ntest_logic.js\nREADME.md\n```";
+    if (n === 1) return "```patch\ntest_logic.js:2-2\nconst x = old();\n====\nconst x = fixed();\n```";
+    if (n === 2) return "```patch:test_logic.js:2-2\nnonexistent();\n====\nbad();\n```";
+    if (n === 3) return "```patch:README.md:1-2\nOld Title\n====\nNew Body\n```";
+    return "[TASK_COMPLETE]";
+  }, {
+    maxItersPerCycle: 6,
+    readFile: (rel) => rel in disk ? Promise.resolve(disk[rel]) : Promise.reject(new Error("not found")),
+    writeFiles: (batch) => { for (const f of batch) disk = { ...disk, [f.rel]: f.content }; return Promise.resolve(batch.map((f) => ({ rel: f.rel, ok: true, bytes: f.content.length }))); },
+  });
+  await runLoopCore(deps);
+  assertEquals(disk["test_logic.js"], "const a = 1;\nconst x = fixed();\nconst b = 2;\n", "divider-only patch applied cleanly without writing ====");
+  assert(!disk["test_logic.js"].includes("===="), "no literal ==== corruption in code file");
+  assert(rec.audit.some((a) => a.includes("patch-refused: test_logic.js:2-2: body holds a bare ==== divider line")), "unmatched divider-only patch refused safely: " + rec.audit.join(" | "));
+  assertEquals(disk["README.md"], "Old Title\n====\nNew Body\n", "Markdown Setext heading underline preserved verbatim");
+  // Direct unit check on tryDividerOnlyHunk: never fires if target slice already contains ====.
+  assertEquals(tryDividerOnlyHunkQF("a\n====\nb\n", "a\n====\nc", { from: 1, to: 3 }), null, "existing ==== in target slice blocks divider split");
+});
+
+Deno.test("QFN fix 4: uneven-indent applies uniquely on non-indent-sensitive files and stays strictly refused on Python/YAML/Makefile", async () => {
+  assertEquals(isIndentSensitivePathQF("app.py"), true);
+  assertEquals(isIndentSensitivePathQF("config.yaml"), true);
+  assertEquals(isIndentSensitivePathQF("Makefile"), true);
+  assertEquals(isIndentSensitivePathQF("cube.html"), false);
+  assertEquals(isIndentSensitivePathQF("cube_logic.js"), false);
+  // Substance floor: single trivial line like `}` is never matched via uneven-indent.
+  assertEquals(applyTrimmedUniqueQF("function f() {\n  return 1;\n  }\n", "}", "  };"), null, "trivial lone brace refused");
+  // End-to-end: JS file applies uneven-indent cleanly, Python file refuses it.
+  let disk: Record<string, string> = {
+    "app.js": "if (x) {\n    a();\n      b();\n}\n",
+    "app.py": "if x:\n    a()\n      b()\n",
+  };
+  const { deps, rec } = harness((n) => {
+    if (n === 0) return "```read\napp.js\napp.py\n```";
+    if (n === 1) return "```patch:app.js\n<<<<\nif (x) {\n  a();\n  b();\n}\n====\nif (x) {\n  c();\n}\n>>>>\n```";
+    if (n === 2) return "```patch:app.py\n<<<<\nif x:\n  a()\n  b()\n====\nif x:\n  c()\n>>>>\n```";
+    return "[TASK_COMPLETE]";
+  }, {
+    maxItersPerCycle: 5,
+    readFile: (rel) => rel in disk ? Promise.resolve(disk[rel]) : Promise.reject(new Error("not found")),
+    writeFiles: (batch) => { for (const f of batch) disk = { ...disk, [f.rel]: f.content }; return Promise.resolve(batch.map((f) => ({ rel: f.rel, ok: true, bytes: f.content.length }))); },
+  });
+  await runLoopCore(deps);
+  assertEquals(disk["app.js"], "if (x) {\n  c();\n}\n", "JS uneven-indent applied cleanly");
+  assertEquals(disk["app.py"], "if x:\n    a()\n      b()\n", "Python uneven-indent stayed refused");
+  assert(rec.audit.some((a) => a.startsWith("patch-refused: app.py: text found 0 time(s)") && a.includes("kind: uneven-indent")), rec.audit.join(" | "));
+});
+
+Deno.test("QFN fix 5: copy carries ledger only for known sources, and timed-out tests with code 0 are never adopted or declared PASSED", async () => {
+  // Part A: copy of a READ file allows patching destination AND source; copy of an UNREAD file still refuses patching destination.
+  let disk: Record<string, string> = {
+    "cube.html": "<h1>Banner</h1>\n",
+    "unread.js": "const secret = 1;\n",
+  };
+  const { deps, rec } = harness((n) => {
+    if (n === 0) return "```read\ncube.html\n```";
+    if (n === 1) return "```copy\ncube.html\n.prompit_run/banner_preview.html\n```\n```copy\nunread.js\n.prompit_run/unread_copy.js\n```";
+    if (n === 2) return "```patch:.prompit_run/banner_preview.html\n<<<<\n<h1>Banner</h1>\n====\n<h1>Preview</h1>\n>>>>\n```\n```patch:cube.html\n<<<<\n<h1>Banner</h1>\n====\n<h1>Live</h1>\n>>>>\n```\n```patch:.prompit_run/unread_copy.js\n<<<<\nconst secret = 1;\n====\nconst secret = 2;\n>>>>\n```";
+    return "[TASK_COMPLETE]";
+  }, {
+    maxItersPerCycle: 5,
+    readFile: (rel) => rel in disk ? Promise.resolve(disk[rel]) : Promise.reject(new Error("not found")),
+    writeFiles: (batch) => { for (const f of batch) disk = { ...disk, [f.rel]: f.content }; return Promise.resolve(batch.map((f) => ({ rel: f.rel, ok: true, bytes: f.content.length }))); },
+    fileOp: (op) => {
+      if (op.kind === "copy" && op.from in disk) {
+        disk = { ...disk, [op.to]: disk[op.from] };
+        return Promise.resolve({ ok: true, bytes: disk[op.to].length });
+      }
+      return Promise.resolve({ ok: false, error: "missing" });
+    },
+  });
+  await runLoopCore(deps);
+  assertEquals(disk[".prompit_run/banner_preview.html"], "<h1>Preview</h1>\n", "copy of read file is patchable immediately");
+  assertEquals(disk["cube.html"], "<h1>Live</h1>\n", "copy source stays in ledger too");
+  assertEquals(disk[".prompit_run/unread_copy.js"], "const secret = 1;\n", "copy of UNREAD file is NOT patchable");
+  assert(rec.audit.some((a) => a === "patch-refused: .prompit_run/unread_copy.js: unknown to this run"), "read-before-patch guard preserved: " + rec.audit.join(" | "));
+
+  // Part B: timed-out test returning { ok: false, code: 0, timedOut: true } (Windows Job Object kill) is NEVER adopted and NEVER declared PASSED.
+  const seenT: string[] = [];
+  const { deps: d2, rec: r2 } = harness((n, msgs) => {
+    seenT.push(String(msgs[msgs.length - 1].content));
+    if (n === 0) return "```file:test_logic.js\nwhile (true) {}\n```\n```sandbox\ntest_logic.js\n```";
+    if (n === 1) return "```file:a.js\nexport const x = 1;\n```";
+    return "[TASK_COMPLETE]";
+  }, {
+    maxItersPerCycle: 4,
+    runSandbox: () => Promise.resolve({ ok: false, code: 0, stdout: "", stderr: "", timedOut: true, error: "the script was still running after 60s and was stopped" }),
+  });
+  await runLoopCore(d2);
+  assert(!r2.audit.some((a) => a.startsWith("test-adopted")), "timed-out test must NEVER be adopted: " + r2.audit.join(" | "));
+
+  // Part C: configured testScript timing out with code: 0 is reported FAILED (never PASSED).
+  const seenC: string[] = [];
+  const { deps: d3, rec: r3 } = harness((n, msgs) => {
+    seenC.push(String(msgs[msgs.length - 1].content));
+    if (n === 0) return "```file:a.js\nexport const x = 1;\n```";
+    return "[TASK_COMPLETE]";
+  }, {
+    maxItersPerCycle: 3,
+    testScript: "test_logic.js",
+    runSandbox: () => Promise.resolve({ ok: false, code: 0, stdout: "", stderr: "", timedOut: true, error: "the script was still running after 60s and was stopped" }),
+  });
+  await runLoopCore(d3);
+  const obs1 = seenC[1] ?? "";
+  assert(obs1.includes("FAILED, fix this before anything else"), "timed-out test reported as FAILED: " + obs1.slice(0, 400));
+  assert(!obs1.includes(" - PASSED"), "timed-out test never reported as PASSED: " + obs1.slice(0, 400));
+  assert(!r3.audit.some((a) => a.startsWith("last-green")), "timed-out test never saved to last-green");
+});
+
+import * as VE020 from "./prompit_videoedit.ts";
+import * as VDO020 from "./prompit_videogen.ts";
+import * as IMG020 from "./prompit_imagegen.ts";
+
+Deno.test("v0.2.0 webm: parseWebm round-trips writeWebm with video + Opus audio and refuses malformed files", () => {
+  const mk = (b: number) => new Uint8Array([b, b ^ 0x55, b ^ 0xaa, 0x11]);
+  const bytes = WEBM.writeWebm({
+    w: 640, h: 360, fps: 24,
+    video: [
+      { t: 0, key: true, data: mk(1) },
+      { t: 41_667, key: false, data: mk(2) },
+      { t: 83_333, key: false, data: mk(3) },
+    ],
+    sound: {
+      channels: 2, preSkip: 312,
+      pieces: [
+        { t: 0, data: mk(0x21) },
+        { t: 20_000, data: mk(0x22) },
+      ],
+    },
+  });
+  const p = WEBM.parseWebm(bytes);
+  assert(!("error" in p), JSON.stringify(p));
+  assertEquals([p.w, p.h, p.video.codec, p.audio?.codec, p.audio?.channels, p.audio?.sampleRate, p.video.frames.length, p.audio?.packets.length],
+    [640, 360, "V_VP9", "A_OPUS", 2, 48000, 3, 2]);
+  assertEquals(p.video.frames[0].key, true);
+  assertEquals(p.video.frames[1].key, false);
+  const f2 = p.video.frames[2];
+  assertEquals(Array.from(bytes.subarray(f2.offset, f2.offset + f2.length)), Array.from(mk(3)));
+  assert(WEBM.formatWebmSummary(p, bytes.length).includes("640x360") && WEBM.formatWebmSummary(p, bytes.length).includes("V_VP9") && WEBM.formatWebmSummary(p, bytes.length).includes("A_OPUS"));
+  const bad = WEBM.parseWebm(new Uint8Array([0, 1, 2, 3, 4, 5]));
+  assert("error" in bad && bad.error.includes("not a WebM"), JSON.stringify(bad));
+});
+
+Deno.test("v0.2.0 videoedit: time parsing, SRT parsing, timeline compilation (trim, cut, patch replace, concat, transitions, speed) and judgeVideoEditAsk", () => {
+  assertEquals([VE020.parseTimeSec("0"), VE020.parseTimeSec("2.5s"), VE020.parseTimeSec("1:05.5"), VE020.parseTimeSec("00:01:02,250")], [0, 2.5, 65.5, 62.25]);
+  assertEquals([VE020.parseTimeSec("-1"), VE020.parseTimeSec("abc")], [null, null]);
+  assertEquals(VE020.parseTimeRange("1.5s-4.0s"), { start: 1.5, end: 4 });
+  assertEquals(VE020.parseTimeRange("4s-2s"), null);
+
+  const srt = VE020.parseSrt("1\n00:00:00,500 --> 00:00:02,000\nHello <i>world</i>\nline 2\n\n2\n00:00:02,500 --> 00:00:04,000\nSecond caption\n");
+  assertEquals(srt, [
+    { start: 0.5, end: 2, text: "Hello world\nline 2" },
+    { start: 2.5, end: 4, text: "Second caption" },
+  ]);
+
+  // Patch-like editing: trim 0-5s, cut 1-2s, surgically replace 3-4s with patch clip.
+  const tl = VE020.compileTimeline({
+    durations: [5, 1.2],
+    trim: { start: 0, end: 5 },
+    cuts: [{ start: 1, end: 2 }],
+    replaces: [{ start: 3, end: 4, clipIdx: 1 }],
+    concats: [],
+    speed: 1,
+    transition: { kind: "cut", sec: 0 },
+  });
+  assert(!("error" in tl), JSON.stringify(tl));
+  assertEquals(tl.segments.map((s) => [s.clipIdx, s.srcStart, s.srcEnd]), [
+    [0, 0, 1],
+    [0, 2, 3],
+    [1, 0, 1.2],
+    [0, 4, 5],
+  ]);
+  assertEquals(Math.round(tl.duration * 100) / 100, 4.2);
+
+  // Overlapping cut/replace is rejected cleanly.
+  const overlap = VE020.compileTimeline({
+    durations: [5, 1],
+    trim: null,
+    cuts: [{ start: 1, end: 3 }],
+    replaces: [{ start: 2.5, end: 4, clipIdx: 1 }],
+    concats: [],
+    speed: 1,
+    transition: { kind: "cut", sec: 0 },
+  });
+  assert("error" in overlap && overlap.error.includes("overlap"), JSON.stringify(overlap));
+
+  // Action parsing & toolCallToFence for video-info: and edit-video:
+  const parsed = PVACT.parseActions(
+    "```video-info:clips/raw.webm\ngrid: .prompit_run/grid.png\n```\n" +
+    "```video-info:clips/raw.webm\nframe: 2.5s .prompit_run/f.png\n```\n" +
+    "```edit-video:clips/final.webm 1280x736\nsrc: clips/raw.webm\ntrim: 0.2s-4.8s\nreplace: 2s-3s clips/fix.webm\ncaptions: clips/sub.srt\naudio: keep\n```",
+  );
+  assertEquals(parsed.videoInfos, [
+    { rel: "clips/raw.webm", frameAt: null, frameOut: null, gridOut: ".prompit_run/grid.png" },
+    { rel: "clips/raw.webm", frameAt: "2.5s", frameOut: ".prompit_run/f.png", gridOut: null },
+  ]);
+  assertEquals(parsed.videoEdits.length, 1);
+  assertEquals(parsed.videoEdits[0].rel, "clips/final.webm");
+  assertEquals(parsed.videoEdits[0].size, "1280x736");
+  const judged = VE020.judgeVideoEditAsk(parsed.videoEdits[0]);
+  assert(!("error" in judged) && judged.size?.w === 1280 && judged.size?.h === 736 && judged.replaces.length === 1 && judged.captionsFile === "clips/sub.srt", JSON.stringify(judged));
+
+  const viTool = PVACT.toolCallToFence("video_info", JSON.stringify({ path: "clips/raw.webm", grid: ".prompit_run/g.png" }));
+  assert("text" in viTool && viTool.text.includes("```video-info:clips/raw.webm") && viTool.text.includes("grid: .prompit_run/g.png"));
+  const veTool = PVACT.toolCallToFence("edit_video", JSON.stringify({ path: "clips/out.webm", size: "1280x736", src: "clips/a.webm", trim: "0-4s", audio: "mute" }));
+  assert("text" in veTool && veTool.text.includes("```edit-video:clips/out.webm 1280x736") && veTool.text.includes("audio: mute"));
+  assert(PVACT.FENCE_VERB_WORDS.includes("video-info") && PVACT.FENCE_VERB_WORDS.includes("edit-video"));
+  const tools: unknown[] = [{ type: "function", function: { name: "x" } }];
+  PVACT.withVideoEditTools(tools, true);
+  assertEquals(tools.length, 3);
+});
+
+Deno.test("v0.2.0 recordPage: renderArgs sets 1:1 DPI and hides scrollbars; pre-flight refuses <video> pages", async () => {
+  const args = PVPREV.renderArgs({ profile: "p", shot: "out.png", port: 8001, nonce: "n", url: "http://127.0.0.1:8001/a.html", w: 1280, h: 736, low: false, budget: 100 });
+  assert(args.includes("--force-device-scale-factor=1"), "1:1 DPI scaling avoids blur on Windows");
+  assert(args.includes("--hide-scrollbars"), "scrollbars hidden so pages stay centered");
+
+  const root = freshRoot();
+  Deno.writeTextFileSync(root + "/vid.html", "<!doctype html><video src='a.webm'></video>");
+  const spec = PV.judgeRecordAsk({ rel: "out.webm", size: "1280x736", seconds: 2, page: "vid.html", sound: null, fps: "12", at: null });
+  assert(!("error" in spec), JSON.stringify(spec));
+  const res = await PV.recordPage(
+    "p", root, parseEnforce(""), spec,
+    {
+      refuse: () => null,
+      readRefuse: () => null,
+      render: () => Promise.resolve({
+        ok: true, ms: 10,
+        main: {
+          png: null, w: 1280, h: 736,
+          report: {
+            w: 1280, h: 736, title: "", errors: [], consoleErrors: 0,
+            brokenImages: [], overflow: [], overlaps: [], clipped: [], canvas: [],
+            videos: 1,
+          },
+        },
+      }),
+    },
+  );
+  assert(!res.ok && res.error.includes("<video>") && res.error.includes("edit-video:"), JSON.stringify(res));
+});
+
+Deno.test("v0.2.0 sd-cli optimization: sdHelpCaps, sdArgs and videoArgs fast modes honor capability gates and flag allowlists", () => {
+  const fakeHelp = "options:\n  --sage-attn\n  --sigmas qwen-image-2.1-turbo\n  --model-args qwen_image_2_1_prefix_cache\n  --cache-mode\n  --cache-option\n  --auto-fit\n  --vae-tile-size\n  --extra-sample-args guidance_schedule\n  res_multistep\n";
+  const caps = IMG020.sdHelpCaps(fakeHelp);
+  assertEquals(caps, { sageAttn: true, qwenTurboSigmas: true, qwenPrefixCache: true, cacheMode: true, autoFit: true, vaeTileSize: true, extraSampleArgs: true, resMultistep: true });
+  assertEquals(IMG020.sdHelpCaps(""), { sageAttn: false, qwenTurboSigmas: false, qwenPrefixCache: false, cacheMode: false, autoFit: false, vaeTileSize: false, extraSampleArgs: false, resMultistep: false });
+
+  const imgOpts: Parameters<typeof IMG020.sdArgs>[0] = {
+    gen: "qwen-image-2.1-turbo-Q4_K_M.gguf",
+    vae: "qwen_image_vae.safetensors",
+    encoder: "Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf",
+    steps: 8, cfg: 1, flowShift: 0, size: "1024x1024",
+    offload: true, mmap: true, vaeTiling: false, keepChat: false,
+    perTask: 1, minutes: 10, vision: "", visionBuiltIn: false, fast: "balanced",
+  };
+  const imgFiles = { gen: "C:/models/qwen-image-2.1-turbo-Q4_K_M.gguf", encoder: "C:/models/enc.gguf", vae: "C:/models/vae.safetensors", promptFile: "C:/tmp/p.txt", out: "C:/tmp/out.png", w: 1024, h: 1024, seed: 42 };
+  const iBal = IMG020.sdArgs(imgOpts, { ...imgFiles, caps, skipOffload: true });
+  assert(!iBal.includes("--offload-to-cpu"), "VRAM auto-fit override skips CPU offload");
+  assert(iBal.includes("--sage-attn"), "balanced enables sage-attn when supported");
+  assert(iBal.includes("qwen-image-2.1-turbo") && iBal.includes("qwen_image_2_1_prefix_cache=true"), "qwen-image-2.1-turbo gets turbo sigmas and prefix cache");
+  assert(!iBal.includes("easycache"), "balanced does not enable easycache for 8-step image gen");
+  assertEquals(IMG020.sdArgsRefusal(iBal), null, "balanced image args pass allowlist");
+
+  const iFast = IMG020.sdArgs({ ...imgOpts, fast: "fast" }, { ...imgFiles, caps });
+  assert(iFast.includes("--cache-mode") && iFast.includes("easycache"), "fast mode enables easycache");
+  assertEquals(IMG020.sdArgsRefusal(iFast), null, "fast image args pass allowlist");
+
+  const iOff = IMG020.sdArgs({ ...imgOpts, fast: "off" }, { ...imgFiles, caps });
+  assert(!iOff.includes("--sage-attn") && !iOff.includes("--cache-mode"), "off disables all extra speedups");
+
+  const vidOpts: Parameters<typeof VDO020.videoArgs>[0] = {
+    family: "ltx",
+    gen: "ltx-2.5-22b-dev-Q4_K_M.gguf",
+    high: "", vae: "ltx-2.5-vae.safetensors", audioVae: "ltx-2.5-audio-vae.safetensors",
+    encoder: "gemma4-12b-with-proj-ltx-2.5-Q8_0.gguf", vision: "", connectors: "",
+    size: "1280x736", fps: 24, frames: "off", clipVision: "",
+    seconds: 5, steps: 24, cfg: 3, offload: true, mmap: true, vaeTiling: true,
+    perTask: 1, minutes: 60, fast: "balanced",
+  };
+  const vidFiles = {
+    files: { gen: "C:/models/ltx.gguf", vae: "C:/models/vae.safetensors", audioVae: "C:/models/avae.safetensors", encoder: "C:/models/enc.gguf" },
+    promptFile: "C:/tmp/p.txt", out: "C:/tmp/out.webm", w: 1280, h: 736, frames: 121, seed: 42,
+  };
+  const vBal = VDO020.videoArgs(vidOpts, { ...vidFiles, caps });
+  assert(vBal.includes("--sage-attn") && vBal.includes("--vae-tile-size") && vBal.includes("512x512") && vBal.includes("easycache"), "balanced LTX enables sage-attn, 512x512 VAE tiles, and conservative easycache at 24 steps");
+  assert(vBal.includes("--offload-to-cpu"), "LTX keeps --offload-to-cpu to avoid WDDM VRAM spill");
+  assertEquals(VDO020.videoArgsRefusal(vBal), null, "balanced video args pass allowlist");
+
+  const vLowSteps = VDO020.videoArgs({ ...vidOpts, steps: 12, fast: "balanced" }, { ...vidFiles, w: 768, h: 512, frames: 41, caps });
+  assert(!vLowSteps.includes("easycache"), "balanced skips easycache on short <=15 step runs");
+
+  const vOff = VDO020.videoArgs({ ...vidOpts, fast: "off" }, { ...vidFiles, caps });
+  assert(!vOff.includes("--sage-attn") && !vOff.includes("--vae-tile-size") && !vOff.includes("easycache"), "off emits baseline video args only");
 });

@@ -73,7 +73,7 @@ export function fileExtOf(rel: string): typeof FILE_EXTS[number] | null {
 }
 
 /** Whether a file's name says it is a page (.html or .htm, packed or not). Ruling R2 (7 December 2026) kept every page
- *  waiting for the operator; since 8 December 2026 (VOLKS, "I said all files") a page goes the way its reply goes, though
+ *  waiting for the operator; since 8 December 2026 (the operator, "I said all files") a page goes the way its reply goes, though
  *  Chrome and Edge ignore the policy's `webrtc 'block'`, so a script in a locked page can still reach a server once it is
  *  opened. */
 export function isPageRel(rel: string): boolean {

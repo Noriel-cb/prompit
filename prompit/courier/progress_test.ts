@@ -27,6 +27,8 @@ const sf = (k: number) => (BigInt("1300000000000000000") + BigInt(k)).toString()
 const DISCORD_SHAPES: [string, RegExp][] = [
   ["GET", /^\/channels\/\d{17,20}$/],
   ["GET", /^\/channels\/\d{17,20}\/messages\?after=\d+&limit=100$/],
+  ["GET", /^\/users\/@me$/],
+  ["GET", /^\/users\/@me\/guilds\?limit=200$/],
   ["POST", /^\/channels\/\d{17,20}\/messages$/],
   ["PUT", new RegExp(`^/channels/\\d{17,20}/messages/\\d{17,20}/reactions/${RECEIPT_EMOJI_PATH.replace(/%/g, "%")}/@me$`)],
   ["PATCH", /^\/channels\/\d{17,20}\/messages\/\d{1,25}$/],
@@ -296,7 +298,7 @@ Deno.test("progress v12.70: the receipt goes under a kept message of someone who
 /* ---- Telegram ---- */
 const TG_TOKEN = "123456789:AAEhBP0av28q2yKxQbcrH-h8wVfJmzQ0VrI";
 const ME = "111111111", STRANGER = "999999999";
-const TG_SHAPES = new Set(["getUpdates", "sendMessage", "setMessageReaction", "editMessageText"]);
+const TG_SHAPES = new Set(["getUpdates", "sendMessage", "setMessageReaction", "editMessageText", "getMe", "getWebhookInfo"]);
 function tgSettings(dir: string, progress: boolean, allow = [ME]): TelegramSettings {
   return { allow_ids: allow, members: [{ address: "pip", project: "pip", outbox: dir + "pip/outbox" }], default: "pip", daily_cap: 20, auto_send: false, pair_code: "", images: false, progress };
 }
@@ -309,6 +311,8 @@ function tgRec(updates: unknown[]): { call: TelegramCall; calls: { method: strin
       if (!TG_SHAPES.has(method)) throw new Error(`a Telegram call the courier may not make here: ${method}`);
       const a: TelegramAnswer = method === "getUpdates" ? { status: 200, body: { ok: true, result: updates } }
         : method === "sendMessage" ? { status: 200, body: { ok: true, result: { message_id: 555 } } }
+        : method === "getMe" ? { status: 200, body: { ok: true, result: { username: "test_bot", can_join_groups: false } } }
+        : method === "getWebhookInfo" ? { status: 200, body: { ok: true, result: { url: "" } } }
         : { status: 200, body: { ok: true, result: true } };
       return Promise.resolve(a);
     },

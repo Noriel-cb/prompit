@@ -246,8 +246,12 @@ waits; five in a row and it is filed as failed.
 
 **Status.** Every poll writes `courier.status.json`: which destinations have an
 address pasted (yes or no, never the address), today's counts, the last
-success and error, and whether this process may reach Discord and each outbox
-yet (permissions are fixed at start, so a route added since needs a restart).
+success and error, whether this process may reach Discord and each outbox
+yet (permissions are fixed at start, so a route added since needs a restart),
+and (for bot channels, refreshed every 10 minutes via `GET /users/@me` and
+`GET /users/@me/guilds`) an `audit` summary naming the verified bot username,
+total guild count, and any unexpected servers (`extra_guilds > 0`, which also
+raises a latched priority-8 Gotify alert).
 PROMPIT shows it in the Connectors section.
 
 **Off.** Switching Discord off stops it on the next poll. Approved messages
@@ -421,20 +425,29 @@ with `setup.ts` as above. The steps for each service are in PROMPIT_MANUAL.md, s
 The operator's private chat with their Props, through a bot of their own (`telegram.ts`).
 While `connectors.json` has Telegram on, each pass:
 - asks Telegram for new messages (`getUpdates`; nothing listens on this machine, there is
-  no webhook) and keeps only **private** chats from the people on the bot's list. Each
+  no webhook) and keeps only **private** chats (`chat.type === "private"`, `from.is_bot !== true`,
+  and `chat.id === from.id`) from the people on the bot's list. Each
   kept text message goes into this folder's `telegram-in\`, where PROMPIT routes it to a
-  Prop by the hall's rules. Anyone else is listed in the status by ID, first name and
-  @username (the pairing step), never by what they wrote, and their message is not kept.
-  One whose message is exactly the pairing code PROMPIT put in `connectors.json`
-  (`pair_code`, six digits, new at every save) is marked with it, and PROMPIT offers **add**
+  Prop by the hall's rules. Unlisted senders are listed in `seen` (ID, first name and
+  @username, never their message text) **only while pairing is open** (`pair_code` set and
+  `pair_until` not expired — PROMPIT opens a 10-minute window when `allow_ids` is empty or
+  when explicitly requested, and closes pairing automatically once saved with allowed users).
+  While pairing is closed, unlisted senders are dropped without being recorded in `seen` and
+  trigger at most one priority-5 Gotify alert per day (`strangers_today`). While pairing is open,
+  one whose message is exactly `pair_code` (six digits) is marked with it, and PROMPIT offers **add**
   beside them only; a crowd writing to the bot never pushes the code's sender off the list.
   Since v12.69 any other six digits is a guess: after three from one person
   (`TELEGRAM_PAIR_TRIES`), or thirty from everyone together (`TELEGRAM_PAIR_GUESSES`), for
-  the code then current, the code marks nobody and the status says `pair_closed` until the
-  next save makes a new one. A kept message's text and the sender's name lose the format
+  the code then current, the code marks nobody and the status says `pair_closed` until a new
+  code is generated. A kept message's text and the sender's name lose the format
   characters a reader cannot see but a model reads (direction overrides, zero-width, tag
   characters; the zero-width joiner stays for emoji), as Discord's and Email's did.
   Who may give commands is PROMPIT's to decide and is never written here;
+- periodically (every 10 minutes) calls `getMe` and `getWebhookInfo` to record non-secret
+  `audit` info (`username`, `can_join_groups`, `webhook_set`) in `courier.status.json`, and
+  pushes latched priority-8 Gotify alerts on `409 Conflict` (another poller using the token),
+  `401 Unauthorized` (token refused/revoked), or `webhook_set === true` (unexpected webhook
+  configured; the webhook URL itself is never stored or logged);
 - sends PROMPIT's approved answers from `telegram-out\approved\`, then each Prop's approved
   `telegram` requests from its `outbox\approved\` (or, under the operator's rule, straight
   from its `outbox\`, within the daily cap and never with a link). A reply goes only to the
@@ -458,7 +471,8 @@ Bot API, in `telegram_test.ts`. Your first real message is the real test.
 The operator's private chat with their Props through a Slack app of their own (`slack.ts`),
 text only for now. While `connectors.json` has Slack on, each pass:
 - checks the token with `auth.test` (again every 10 minutes); a token of another workspace or
-  app forgets what was kept for the old one;
+  app forgets what was kept for the old one and raises a priority-8 Gotify alert, and a refused
+  token (`invalid_auth`, `token_revoked`, etc.) raises a latched priority-8 Gotify alert;
 - opens a direct message with each person on the list (`conversations.open`, at most five)
   and reads only those (`conversations.history`, oldest first, from where the last pass
   stopped; the first look only notes where now is, so older messages are never read). It keeps

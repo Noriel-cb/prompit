@@ -36,8 +36,11 @@ import { writeWebm, type WebmPiece } from "./prompit_webm.ts";
 import { writeMp4, isMp4 } from "./prompit_mp4.ts";
 import { type RecordRequest } from "./prompit_actions.ts";
 
-/** The sizes a recording is made at, the first the default. */
-export const RECORD_SIZES = ["1280x720", "640x360", "720x1280", "360x640"] as const;
+/** The sizes a recording is made at, the first the default. Includes LTX-2.x native 1280x736 / 736x1280 so pages match
+ *  generated clips without letterboxing, plus 1024x1024 and 1920x1080. */
+export const RECORD_SIZES = ["1280x720", "1280x736", "640x360", "720x1280", "736x1280", "360x640", "1024x1024", "1920x1080"] as const;
+/** Concurrent headless Chrome frame renders for real video recordings (frame 1 runs alone first as a pre-flight check). */
+export const RECORD_PARALLEL = 3;
 /** A video's length: whole or tenths of seconds from RECORD_SECONDS_MIN to RECORD_SECONDS_MAX, RECORD_SECONDS_DEFAULT when
  *  left out. */
 export const RECORD_SECONDS_MIN = 1, RECORD_SECONDS_MAX = 20, RECORD_SECONDS_DEFAULT = 5;
@@ -158,8 +161,8 @@ for(var j=0;j<4;j++){var ad2=new AudioData({format:"f32-planar",sampleRate:48000
 await ae2.flush();ae2.close();a=!e2&&n>0&&!!x&&x.length>=2;}}catch(e){}
 return {h264:h,aac:a};}
 try{
-var avc=C.vc!=="vp09.00.10.08",vn=avc?"H.264":"VP9",aac=C.ac==="mp4a.40.2";
-var vc={codec:C.vc,width:C.w,height:C.h,bitrate:C.bitrate,framerate:C.fps};if(avc)vc.avc={format:"avc"};
+var avc=C.vc.indexOf("avc")===0,vn=avc?"H.264":"VP9",aac=C.ac==="mp4a.40.2";
+var vc={codec:C.vc,width:C.w,height:C.h,bitrate:C.bitrate,framerate:C.fps};if(avc)vc.avc={format:"avc"};else{vc.bitrateMode="variable";vc.latencyMode="quality";}
 var s=await VideoEncoder.isConfigSupported(vc);
 if(!s||!s.supported)throw new Error("this browser cannot encode "+vn+" at "+C.w+"x"+C.h);
 var ac=C.ch?{codec:C.ac,sampleRate:48000,numberOfChannels:C.ch,bitrate:C.ch*(aac?64000:48000)}:null;
@@ -221,15 +224,16 @@ export interface EncodeSettings { w: number; h: number; fps: number; n: number; 
 /** The H.264 an .mp4 recording is made with: High profile, level 4.0 (every recording size fits it). */
 export const RECORD_H264 = "avc1.640028";
 
-/** The bitrate a recording is encoded at: a tenth of a bit a pixel a frame. */
+/** The bitrate a recording is encoded at: a quarter bit per pixel per frame with a 1.8 Mbps floor so captions and diagrams
+ *  stay crisp even at 640x360 / 12 fps. */
 export function recordBitrate(w: number, h: number, fps: number): number {
-  return Math.round(w * h * fps / 10);
+  return Math.max(1_800_000, Math.round(w * h * fps * 0.25));
 }
 
 /** PROMPIT's encode page for `cfg`: fixed text; the settings are numbers in a JSON block a script never runs as code. */
 export function encodePage(cfg: EncodeSettings): string {
   const settings = JSON.stringify({ w: cfg.w, h: cfg.h, fps: cfg.fps, n: cfg.n, seconds: cfg.seconds, ch: cfg.ch, bitrate: recordBitrate(cfg.w, cfg.h, cfg.fps), probe: cfg.probe === true,
-    vc: cfg.mp4 ? RECORD_H264 : "vp09.00.10.08", ac: cfg.mp4 ? "mp4a.40.2" : "opus" })
+    vc: cfg.mp4 ? RECORD_H264 : "vp09.00.40.08", ac: cfg.mp4 ? "mp4a.40.2" : "opus" })
     .replace(/</g, "\\u003c");
   return `<!doctype html><meta charset="utf-8"><title>PROMPIT encode</title><script type="application/json" id="cfg">${settings}</script><script>${ENCODE_SCRIPT}</script>`;
 }
@@ -364,6 +368,25 @@ export function encoderSelfTest(project: string, signal?: AbortSignal, run: Enco
 /** For the suite: forget every answer. */
 export function forgetEncoderSelfTests(): void { selfTests.clear(); }
 
+/** Whether page recording is offered, one decision for Pump, Prop and Pep ("Pep: Record a page"): asked only where the
+ *  render's self-test passed (null otherwise), then the browser's encoder answers (encoderSelfTest, once a PROMPIT start). */
+export function pageRecordingOffered(render: { ok: boolean }, project: string, signal?: AbortSignal): Promise<{ ok: true; mp4?: Mp4Caps } | { ok: false; error: string }> | null {
+  return render.ok ? encoderSelfTest(project, signal) : null;
+}
+
+/** Whether recording might be offered, known at no cost (Planning's R8): false where this machine has no browser (the path
+ *  check) or this PROMPIT start already kept a failed encoder answer for it. Starts nothing, keeps nothing: an answer still
+ *  being asked, or none yet, is "might". */
+export async function recordMayBeOffered(): Promise<boolean> {
+  const browser = renderBrowserPath();
+  if (!browser) return false;
+  const had = selfTests.get(browser);
+  if (!had) return true;
+  const open = Symbol("open");
+  const got = await Promise.race([had, Promise.resolve(open)]).catch(() => open);
+  return typeof got === "symbol" || got.ok;
+}
+
 /** The line the operator sees where the render's self-test line is shown, and the audit's. */
 export function encoderStartLine(r: { ok: true; mp4?: Mp4Caps } | { ok: false; error: string }): string {
   if (!r.ok) return `● recording pages is off for this run: the browser's encoder did not answer (${say(r.error)})`;
@@ -394,7 +417,7 @@ export interface RecordDeps {
   mp4Caps?: () => Promise<Mp4Caps | null>;
 }
 export type RecordResult =
-  | { ok: true; rel: string; kind: "webm" | "mp4" | "png"; page: string; size: string; seconds: number; fps: number; frames: number; atMs: number; sound: boolean; bytes: number; ms: number }
+  | { ok: true; rel: string; kind: "webm" | "mp4" | "png"; page: string; size: string; seconds: number; fps: number; frames: number; atMs: number; sound: boolean; bytes: number; ms: number; layoutNote?: string }
   | { ok: false; rel: string; error: string; boundary?: boolean; form?: true };
 
 export function recordDirFor(project: string): string {
@@ -442,25 +465,54 @@ export async function recordPage(project: string, root: string, enforce: Enforce
       sound = joinPath(work, "sound.wav");
       try { Deno.writeFileSync(sound, wav); } catch (e) { return fail(`the sound could not be copied (${(e as Error).name})`); }
     }
-    // 1. The frames: the GIF recorder's loop (prompit_gif.ts recordPageGif), at this recording's size and times.
+    // 1. The frames: render frame 1 first as a pre-flight check (catches fenced reads, <video> traps, and layout overflow
+    //    before spending time on frames 2..N), then render the rest with bounded concurrency (RECORD_PARALLEL).
     const render = deps.render ?? renderPageAt;
-    const frames: string[] = [];
+    const frames: string[] = new Array(spec.frames);
+    let layoutNote: string | undefined;
     deps.say?.(spec.kind === "png"
       ? `● recording ${spec.page} as a picture for ${rel} (${spec.w}x${spec.h}, page time ${spec.atMs} ms)`
       : `● recording ${spec.page} as a video for ${rel} (${spec.frames} frames, ${spec.w}x${spec.h}, ${spec.fps} fps)`);
-    for (let n = 1; n <= spec.frames; n++) {
-      if (deps.signal?.aborted) return fail("the run was stopped");
+    const renderOne = async (n: number): Promise<string | null> => {
+      if (deps.signal?.aborted) return "the run was stopped";
       const at = spec.kind === "png" ? spec.atMs : framePageMs(n, spec.fps);
       const out = joinPath(work, `frame-${String(n).padStart(4, "0")}.png`);
       let r: RenderResult;
       try { r = await render(project, root, enforce, spec.page, deps.signal, deps.boundary, { frame: { at, out, w: spec.w, h: spec.h } }); }
-      catch (e) { return fail(`frame ${n} could not be rendered (${(e as Error).name})`); }
+      catch (e) { return `frame ${n} could not be rendered (${(e as Error).name})`; }
       const fenced = [...new Set([...(r.canary ?? []), ...(r.refused ?? [])])];
-      if (fenced.length) return fail(`the page asked for ${fenced.slice(0, 3).join(", ")}, which the project's read rules refuse; nothing was recorded`);
-      if (!r.ok) return fail(`frame ${n} of ${spec.frames} (page time ${at} ms): ${r.error ?? "the render failed"}`);
+      if (fenced.length) return `the page asked for ${fenced.slice(0, 3).join(", ")}, which the project's read rules refuse; nothing was recorded`;
+      if (!r.ok) return `frame ${n} of ${spec.frames} (page time ${at} ms): ${r.error ?? "the render failed"}`;
+      if (n === 1) {
+        const rep = r.main?.report;
+        if (spec.kind === "webm" && (rep?.videos ?? 0) > 0) {
+          return "this page embeds a <video> element, which virtual-time page recording cannot animate smoothly (it freezes and drops audio). Use edit-video: (edit_video) to add captions, overlays, trim, or splice an existing .webm instead";
+        }
+        const issues: string[] = [];
+        if (rep?.overflow?.length) issues.push(`overflows ${spec.w}x${spec.h}: ${rep.overflow.slice(0, 2).join("; ")}`);
+        if (rep?.clipped?.length) issues.push(`clipped text: ${rep.clipped.slice(0, 2).join("; ")}`);
+        if (issues.length) layoutNote = issues.join(" · ");
+      }
       const st = lstatSafe(out);
-      if (!st || !st.isFile || st.isSymlink) return fail(`frame ${n} of ${spec.frames} (page time ${at} ms): ${r.main?.pngNote ?? "the browser gave no screenshot"}`);
-      frames.push(out);
+      if (!st || !st.isFile || st.isSymlink) return `frame ${n} of ${spec.frames} (page time ${at} ms): ${r.main?.pngNote ?? "the browser gave no screenshot"}`;
+      frames[n - 1] = out;
+      return null;
+    };
+    const firstErr = await renderOne(1);
+    if (firstErr) return fail(firstErr);
+    if (spec.frames > 1) {
+      const par = deps.render ? 1 : Math.min(RECORD_PARALLEL, spec.frames - 1);
+      let next = 2;
+      let err: string | null = null;
+      await Promise.all(Array.from({ length: par }, async () => {
+        while (!err && !deps.signal?.aborted) {
+          const n = next++;
+          if (n > spec.frames) break;
+          const e = await renderOne(n);
+          if (e && !err) err = e;
+        }
+      }));
+      if (err) return fail(err);
     }
     if (deps.signal?.aborted) return fail("the run was stopped");
     let made: string, cap: number;
@@ -503,7 +555,7 @@ export async function recordPage(project: string, root: string, enforce: Enforce
     if (!placed.ok) return fail(placed.error ?? "the file was not written", placed.boundary === true);
     return {
       ok: true, rel, kind: spec.kind, page: spec.page, size: `${spec.w}x${spec.h}`, seconds: spec.seconds, fps: spec.fps, frames: spec.frames,
-      atMs: spec.atMs, sound: !!sound, bytes: placed.bytes ?? size, ms: Date.now() - t0,
+      atMs: spec.atMs, sound: !!sound, bytes: placed.bytes ?? size, ms: Date.now() - t0, ...(layoutNote ? { layoutNote } : {}),
     };
   } finally {
     try { Deno.removeSync(work, { recursive: true }); } catch { /* best effort */ }

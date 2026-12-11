@@ -9,7 +9,7 @@ import { djb2 } from "./prompit_core.ts";
 import { type ChatMsg, type ChatImage } from "./prompit_chats.ts";
 import { type Delta } from "./prompit_request.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
-import { type ActOutcome, type FileOpRequest, type RecordRequest, type PdfRequest, type InspectRequest, type SvgRequest } from "./prompit_actions.ts";
+import { type ActOutcome, type FileOpRequest, type RecordRequest, type PdfRequest, type InspectRequest, type SvgRequest, type VideoInfoRequest, type VideoEditRequest } from "./prompit_actions.ts";
 import { type RenderResult, type RenderStep } from "./prompit_preview.ts";
 import { type DoneOutcome } from "./prompit_rules.ts";
 
@@ -377,7 +377,11 @@ export interface LoopDeps {
   /** Next version ("Pump: Record a page as a video"): record one page as a video or a picture (prompit_pagevideo.ts
    *  recordForRun), built in wherever both self-tests passed. Absent: a record block is refused (the browser cannot
    *  render or encode). */
-  recordPage?: (ask: RecordRequest) => Promise<{ ok: true; rel: string; kind: "webm" | "mp4" | "png"; page: string; size: string; seconds: number; fps: number; frames: number; atMs: number; sound: boolean; bytes: number; ms: number } | { ok: false; rel: string; error: string; boundary?: boolean; form?: true }>;
+  recordPage?: (ask: RecordRequest) => Promise<{ ok: true; rel: string; kind: "webm" | "mp4" | "png"; page: string; size: string; seconds: number; fps: number; frames: number; atMs: number; sound: boolean; bytes: number; ms: number; layoutNote?: string } | { ok: false; rel: string; error: string; boundary?: boolean; form?: true }>;
+  /** Inspect a .webm video's metadata and optionally extract a single frame or 6-frame contact sheet PNG. */
+  inspectVideo?: (ask: VideoInfoRequest) => Promise<{ ok: true; rel: string; summary: string; bytes: number; outPng?: string; outBytes?: number; ms: number } | { ok: false; rel: string; error: string; boundary?: boolean; form?: true }>;
+  /** Patch-like non-destructive .webm video editing (trim, cut, replace, concat, captions, overlays, audio). */
+  editVideo?: (ask: VideoEditRequest) => Promise<{ ok: true; rel: string; size: string; seconds: number; fps: number; frames: number; audio: boolean; cues: number; overlays: number; bytes: number; ms: number } | { ok: false; rel: string; error: string; boundary?: boolean; form?: true }>;
   /** `transcribe` (AUD): transcribe the one audio file a step's ```transcribe block names and write its transcript beside
    *  it, through the run's own read and write guards and the sandboxed worker (prompit_audio.ts, transcribeFile). Absent
    *  when AUD in the engine settings is not set up or its tick is off; the loop then refuses the block by name. */

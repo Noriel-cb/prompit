@@ -163,7 +163,8 @@ export function renderArgs(o: { profile: string; shot: string; port: number; non
   // in, or at ENCODE_TIMEOUT_MS. Every other flag is the render's.
   const encode = o.encode === true;
   return [
-    "--headless=new", "--disable-gpu", "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+    "--headless=new", "--disable-gpu", "--force-device-scale-factor=1", "--hide-scrollbars",
+    "--no-first-run", "--no-default-browser-check", "--disable-extensions",
     "--disable-sync", "--disable-background-networking", "--disable-component-update", "--disable-remote-fonts",
     "--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
     // NOTHING THE OPERATOR CAN SEE OR HEAR (v11.28). A Prop renders model-written pages
@@ -239,10 +240,12 @@ export function scopeMiss(root: string, scope: string, rel: string): boolean {
  *  PROMPIT copied for it. `take` gets the result's bytes, `fail` why there is none; one of them is called once. */
 export interface EncodeJob {
   page: string; csp: string; frames: readonly string[]; sound: string | null; cap: number;
-  /** The media plan's Wave 2: files PROMPIT staged for this job (a PDF the reader copied out of the project), by number at
-   *  /_encode/asset/<n>, as bytes the page reads and never runs; and `libs`, PDF.js's two signed files beside PROMPIT at
-   *  /_encode/lib/pdf.mjs and /_encode/lib/pdf_worker.mjs. Absent on a recording's job: those paths are 404 there. */
-  assets?: readonly string[]; libs?: boolean;
+  /** Staged read-only files beside PROMPIT (never project paths), by number at /_encode/asset/<n> (string paths served as
+   *  application/octet-stream, or `{ path, type }`); `libs` serves PDF.js's two signed files at /_encode/lib/pdf.mjs and
+   *  /_encode/lib/pdf_worker.mjs. Absent on a recording's job: those paths are 404 there. */
+  assets?: readonly (string | { path: string; type: string })[]; libs?: boolean;
+  /** Optional wall-clock override in ms (clamped to 10 s..300 s); defaults to ENCODE_TIMEOUT_MS. */
+  timeoutMs?: number;
   taken: boolean;
   take: (bytes: Uint8Array) => void;
   fail: (why: string) => void;
@@ -405,7 +408,7 @@ export function renderShim(nonce: string, steps?: RenderStep[]): string {
   "var step=MAX(1,FLR(SQ((w*h)/4000)));var n=0,lit=0,seen={},colors=0;" +
   "for(var y=0;y<h;y+=step){var row=g.getImageData(0,y,w,1).data;for(var x=0;x<w;x+=step){var k=x*4;n++;if(row[k+3]>0){lit++;var key=row[k]+','+row[k+1]+','+row[k+2];if(!seen[key]){seen[key]=1;colors++;}}}}" +
   "item.paintedPct=n?RND(100*lit/n):0;item.colors=colors;item.sampled=n;}}}catch(e){item.note='unreadable ('+e.name+')';}out.canvas.push(item);}}" +
-  "function measure(withCanvas){var out={title:D.title,w:innerWidth,h:innerHeight,errors:R.errors,consoleErrors:R.consoleErrors,consoleErrorText:R.consoleErrorText,elements:D.getElementsByTagName('*').length,brokenImages:[],canvas:[],overflow:[],overlaps:[],clipped:[]};if(R.steps){out.steps=R.steps;out.stepsAsked=R.stepsAsked;}" +
+  "function measure(withCanvas){var out={title:D.title,w:innerWidth,h:innerHeight,errors:R.errors,consoleErrors:R.consoleErrors,consoleErrorText:R.consoleErrorText,elements:D.getElementsByTagName('*').length,videos:D.getElementsByTagName('video').length,brokenImages:[],canvas:[],overflow:[],overlaps:[],clipped:[]};if(R.steps){out.steps=R.steps;out.stepsAsked=R.stepsAsked;}" +
   "try{var imgs=D.images;for(var i=0;i<imgs.length&&out.brokenImages.length<5;i++){if(imgs[i].complete&&imgs[i].naturalWidth===0)out.brokenImages.push(imgs[i].getAttribute('src')||'?');}" +
   "if(withCanvas)canvases(out);else out.canvasPending=true;" +
   "var all=D.body?D.body.getElementsByTagName('*'):[];var boxes=[];" +
@@ -582,6 +585,7 @@ export function renderSeedShim(): string {
 
 export interface RenderReport {
   title?: string; w?: number; h?: number; errors?: string[]; consoleErrors?: number; consoleErrorText?: string[]; elements?: number;
+  videos?: number;
   brokenImages?: string[]; canvasPending?: boolean;
   canvas?: { el: string; paintedPct?: number; colors?: number; sampled?: number; note?: string; opaque?: boolean }[];
   overflow?: string[]; overlaps?: { a: string; b: string; w: number; h: number }[]; clipped?: string[]; measureError?: string;
@@ -1415,11 +1419,13 @@ export async function encodeAnswer(job: EncodeJob, req: Request): Promise<Respon
   if (req.method === "GET") {
     if (path === "/_encode/page") return new Response(job.page, { headers: encodeHeaders(job, "text/html; charset=utf-8") });
     const fm = /^\/_encode\/frame\/(0|[1-9][0-9]{0,5})$/.exec(path);
-    const am = /^\/_encode\/asset\/(0|[1-9][0-9]{0,2})$/.exec(path);
+    const am = !fm ? /^\/_encode\/asset\/(0|[1-9][0-9]{0,4})$/.exec(path) : null;
+    const rawAsset = am && job.assets && Number(am[1]) < job.assets.length ? job.assets[Number(am[1])] : null;
+    const assetPath = typeof rawAsset === "string" ? rawAsset : rawAsset?.path ?? null;
+    const assetType = typeof rawAsset === "string" ? "application/octet-stream" : rawAsset?.type ?? "application/octet-stream";
     const lib = job.libs === true && Object.hasOwn(ENCODE_LIBS, path) ? joinPath(SCRIPT_DIR, ENCODE_LIBS[path]) : null;
     const file = fm ? (Number(fm[1]) < job.frames.length ? job.frames[Number(fm[1])] : null)
-      : am ? (job.assets && Number(am[1]) < job.assets.length ? job.assets[Number(am[1])] : null)
-      : lib ?? (path === "/_encode/sound" ? job.sound : null);
+      : assetPath ?? lib ?? (path === "/_encode/sound" ? job.sound : null);
     if (!file) return miss();
     let f: Deno.FsFile;
     try {
@@ -1427,7 +1433,7 @@ export async function encodeAnswer(job: EncodeJob, req: Request): Promise<Respon
       if (!st.isFile || st.isSymlink) return miss();
       f = Deno.openSync(file, { read: true });
     } catch { return miss(); }
-    return new Response(f.readable, { headers: encodeHeaders(job, fm ? "image/png" : am ? "application/octet-stream" : lib ? "text/javascript; charset=utf-8" : "audio/wav") });
+    return new Response(f.readable, { headers: encodeHeaders(job, fm ? "image/png" : assetPath ? assetType : lib ? "text/javascript; charset=utf-8" : "audio/wav") });
   }
   if (req.method !== "POST" || path !== "/_encode/result" || job.taken) return miss();
   job.taken = true;
@@ -1472,7 +1478,7 @@ const ENCODE_WINDOW = { w: 640, h: 360 } as const;
  *  only `/_encode/page`. The browser is stopped the moment the result is in (or refused), at ENCODE_TIMEOUT_MS, or at the
  *  run's stop. The result's bytes, or why there are none. `spawn` is spawnScoped but for the suite. */
 export async function runEncodeBrowser(
-  project: string, job: Pick<EncodeJob, "page" | "csp" | "frames" | "sound" | "cap" | "assets" | "libs">, signal?: AbortSignal, spawn: typeof spawnScoped = spawnScoped,
+  project: string, job: Pick<EncodeJob, "page" | "csp" | "frames" | "sound" | "cap" | "assets" | "libs" | "timeoutMs">, signal?: AbortSignal, spawn: typeof spawnScoped = spawnScoped,
 ): Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }> {
   if (signal?.aborted) return { ok: false, error: "the run was stopped" };
   const browser = renderBrowserPath();
@@ -1500,8 +1506,11 @@ export async function runEncodeBrowser(
     }
     scratch = joinPath(base, `encode-${nonce}`);
     try { Deno.mkdirSync(scratch, { recursive: true }); } catch (e) { return { ok: false, error: `no scratch for the encode run: ${(e as Error).message}` }; }
+    const timeoutMs = typeof job.timeoutMs === "number" && Number.isFinite(job.timeoutMs)
+      ? Math.max(10_000, Math.min(300_000, Math.round(job.timeoutMs)))
+      : ENCODE_TIMEOUT_MS;
     const args = renderArgs({ profile: joinPath(scratch, "profile"), shot: joinPath(scratch, "shot.png"), port, nonce, url: `http://127.0.0.1:${port}/_encode/page`, ...ENCODE_WINDOW, low: lowOk, encode: true });
-    const ran = spawn(args, scratch, null, ENCODE_TIMEOUT_MS, AbortSignal.any([stop.signal, ...(signal ? [signal] : [])]), RENDER_DOM_CAP,
+    const ran = spawn(args, scratch, null, timeoutMs, AbortSignal.any([stop.signal, ...(signal ? [signal] : [])]), RENDER_DOM_CAP,
       { restricted: lowOk, scratch: lowOk ? (low ?? undefined) : undefined, exe: browser, processes: RENDER_JOB_PROCESSES });
     const first = await Promise.race([result, ran.then((r) => ({ exited: r }))]);
     const res = await ran;

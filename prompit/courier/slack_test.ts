@@ -605,3 +605,27 @@ Deno.test("slack (files): text only: a Prop's request that names a file never go
     assertEquals(JSON.parse(Deno.readTextFileSync(`${outbox}/failed/b1.json`)).courier.detail, "Slack takes text only for now: no file is sent");
   } finally { cleanup(); }
 });
+
+Deno.test("slack security hardening: latched priority-8 Gotify alerts on refused token and workspace/bot change", async () => {
+  forgetSlackAuth();
+  const { dir, settings, cleanup } = setup();
+  try {
+    // 1. Refused token raises priority-8 alert once, then latches, then clears on recovery.
+    const bad = fakeSlack({}, { answer: { "auth.test": () => ({ status: 200, body: { ok: false, error: "token_revoked" } }) } });
+    const r1 = await slackPass(dir, settings, TOKEN, undefined, NOW, bad.call, allowed);
+    assertEquals(r1.messages.filter((m) => /refused/i.test(m.title)).map((m) => m.priority), [8], "priority-8 alert on token_revoked");
+    assert(!JSON.stringify(r1.messages).includes(TOKEN), "token never in alert");
+    const r2 = await slackPass(dir, settings, TOKEN, r1.state, new Date(NOW.getTime() + 60_000), bad.call, allowed);
+    assertEquals(r2.messages.filter((m) => /refused/i.test(m.title)).length, 0, "latched on next pass");
+    // Recovery clears latch.
+    forgetSlackAuth();
+    const ok = fakeSlack({ D0ME: [], D0YOU: [] });
+    const r3 = await slackPass(dir, settings, TOKEN, r2.state, new Date(NOW.getTime() + 120_000), ok.call, allowed);
+    assertEquals(r3.state.alert_auth, false, "latch clears once token works again");
+    // 2. Workspace / bot switch raises priority-8 alert.
+    forgetSlackAuth();
+    const switched = fakeSlack({ D0ME: [], D0YOU: [] }, { team: "T0OTHER", bot: "U0OTHERBOT" });
+    const r4 = await slackPass(dir, settings, TOKEN, r3.state, new Date(NOW.getTime() + 180_000), switched.call, allowed);
+    assertEquals(r4.messages.filter((m) => /workspace or app changed/i.test(m.title)).map((m) => m.priority), [8], "priority-8 alert on workspace/bot switch");
+  } finally { cleanup(); }
+});

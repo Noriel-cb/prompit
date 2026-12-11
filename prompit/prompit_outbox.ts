@@ -29,7 +29,7 @@ export const EMAIL_RE = /^[^\s@<>,;"']+@[^\s@<>,;"']+\.[^\s@<>,;"']+$/;
  *  characters (Discord's own limit is 2,000). */
 export const OUTBOX_TEXT_MAX = 1_900;
 
-/** The longest text of a Telegram or a Slack message (VOLKS, 8 December 2026: "Raise it to the courier's limit"). The courier
+/** The longest text of a Telegram or a Slack message (the operator, 8 December 2026: "Raise it to the courier's limit"). The courier
  *  takes 4,000 (courier/telegram.ts TELEGRAM_TEXT_MAX, courier/slack.ts SLACK_TEXT_MAX) and puts a Prop's address in front
  *  (at most 35 characters) before it cuts at that limit, so 100 are left for it (pinned by a test). A text that goes with an
  *  image, a video or a file keeps OUTBOX_CAPTION_MAX. */
@@ -514,33 +514,33 @@ export function autoSendDest(g: ConnectorGrants): string | null {
 }
 
 /** v12.54: whether the image this request names may go the way its reply goes: whenever the operator switched Images on for
- *  the request's own connector (VOLKS, 8 December 2026: "Make all outbound files be sent out without approval once wait for
+ *  the request's own connector (the operator, 8 December 2026: "Make all outbound files be sent out without approval once wait for
  *  approval is unticked"; until then a second switch, `images_auto`, was needed). Whether the REQUEST then goes by itself
  *  is outboxAutoSends, which asks here first and judges the text exactly as it judges a request with no image. */
 export function imageGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
   // v12.85: nor beside a video (which the parse refuses anyway).
   // Next version: a GIF of a page is a picture, judged by the same rule.
-  if (item.kind === "notify" || !hasPicture(item) || item.video) return false;
+  if (item.kind === "notify" || !hasPicture(item) || item.video || docOf(item)) return false;
   return item.kind === "telegram" ? !!g.images?.telegram : item.kind === "email" ? !!g.images?.email : !!g.images?.discord;
 }
 
 /** v12.85: whether the video a request names may go the way its reply goes: whenever the operator switched Videos on for
- *  the request's own connector (VOLKS, 8 December 2026, as for images and files; until then a video always waited).
- *  An .mp4 the same way (the media plan's Wave 1; VOLKS, 11 December 2026: "Same as .webm"). */
+ *  the request's own connector (the operator, 8 December 2026, as for images and files; until then a video always waited).
+ *  An .mp4 the same way (the media plan's Wave 1; the operator, 11 December 2026: "Same as .webm"). */
 export function videoGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
   if (item.kind === "notify" || !item.video || hasPicture(item) || docOf(item)) return false;
   return item.kind === "telegram" ? !!g.videos?.telegram : item.kind === "email" ? !!g.videos?.email : !!g.videos?.discord;
 }
 
 /** Files: whether the file a request names may go the way its reply goes: whenever the operator switched Files on for the
- *  request's own connector (there is no second switch; VOLKS, 7 December 2026: "They can go out the same way as other
+ *  request's own connector (there is no second switch; the operator, 7 December 2026: "They can go out the same way as other
  *  messages once the wait for my approval is ticked off"). Whether the REQUEST then goes by itself is outboxAutoSends,
  *  which judges the text exactly as for a request with no file; whether its FILE holds an outside address is judged where
- *  the file is read (outboxRequestCheck, and the release at a task's end). A PAGE goes the same way (VOLKS, 8 December
+ *  the file is read (outboxRequestCheck, and the release at a task's end). A PAGE goes the same way (the operator, 8 December
  *  2026, "I said all files", replacing ruling R2 of 7 December): its lock still holds, but Chrome and Edge ignore its
  *  `webrtc 'block'`, so a script in a page that went unseen can reach a server once someone opens it. */
 export function fileGoesByRule(item: OutboxItem, g: ConnectorGrants): boolean {
-  if (!docOf(item) || item.kind === "notify" || item.kind === "slack" || item.image || item.video) return false;
+  if (!docOf(item) || item.kind === "notify" || item.kind === "slack" || hasPicture(item) || item.video) return false;
   return item.kind === "telegram" ? !!g.files?.telegram : item.kind === "email" ? !!g.files?.email : !!g.files?.discord;
 }
 

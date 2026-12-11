@@ -11,7 +11,7 @@ import { type SamplingPrefs } from "./prompit_state.ts";
 import { llama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, engineAskUrl } from "./prompit_engine.ts";
 import { truncateForContext, PAGECHECK_MAX_FILES_PER_STEP, pageParseObservations, pageSmokeObservation } from "./prompit_pages.ts";
 import { type DoneOutcome, unrunTestsWhy, UNRUN_TESTS_FIX } from "./prompit_rules.ts";
-import { toolCallsToText, cutCallsToText, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, type HunkPatchResult, PATCH_MAX_HUNKS, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent,usedForeignToolSyntax, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM, PDF_FORM, DATA_FORM, ARCHIVE_FORM, DOC_FORM, IMAGE_INFO_FORM, SVG_FORM, pdfVerbWord, inspectVerbWord } from "./prompit_actions.ts";
+import { toolCallsToText, cutCallsToText, extractRawToolCalls, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, type HunkPatchResult, PATCH_MAX_HUNKS, isIndentSensitivePath, tryDividerOnlyHunk, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent, usedForeignToolSyntax, stripForeignToolWrappers, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM, VIDEO_EDIT_FORM, PDF_FORM, DATA_FORM, ARCHIVE_FORM, DOC_FORM, IMAGE_INFO_FORM, SVG_FORM, pdfVerbWord, inspectVerbWord } from "./prompit_actions.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
 import { leadingSlashNote, canonicalRel, binaryReadReason } from "./prompit_paths.ts";
@@ -1056,6 +1056,36 @@ export function inventedNote(after: string, label: string): string {
     `work from them, not from what you expected them to say. Send your reads, then stop and wait for their results before writing anything that depends on them.]`;
 }
 
+/* ---- the same cuts on a Pep reply (v0.2.0) ---------------------------------
+ *
+ * Measured on Windows (Gemma 4 12B, 8 December 2026): three Pep replies of 42,000 to 78,000 characters that sent a look
+ * and went on in the SAME reply from results PROMPIT had not returned, or sent one block over and over. A Pump step is cut
+ * for both (inventedAfterReadAt, repeatedActionAt); a Pep reply was not. This is those two detectors and their notes for a
+ * reply that is not a Pump step, under the conditions runLoopCore judges a step by: the repeat at any time; a block
+ * written ahead of a result while the reply streams only once its reasoning has arrived on its own channel (`thinkSeen`:
+ * until then the text may still be retagged as reasoning), and always once the reply has ended (`ended`; `atLimit` when it
+ * stopped at its length limit, whose last line is not judged). The earlier cut wins. PURE. */
+export interface ReplyCut { at: number; kind: "invented" | "repeat"; note: string; audit: string; said: string }
+export function replyCutAt(text: string, o: { thinkSeen: boolean; ended: boolean; atLimit?: boolean }): ReplyCut | null {
+  const rep = repeatedActionAt(text);
+  const inv = o.ended ? inventedAfterReadAt(text + (o.atLimit ? "" : "\n")) : o.thinkSeen ? inventedAfterReadAt(text) : null;
+  if (inv && (!rep || inv.at <= rep.at)) {
+    return {
+      at: inv.at, kind: "invented", note: inventedNote(inv.after, inv.label),
+      audit: `after a ${inv.after} block the reply opened a ${inv.label} block before PROMPIT returned anything`,
+      said: `after a ${inv.after} the reply wrote a ${inv.label} block of its own before the result came back`,
+    };
+  }
+  if (rep) {
+    return {
+      at: rep.at, kind: "repeat", note: repeatNote(rep.label, rep.count),
+      audit: `the reply sent the same action block (${rep.label}) ${rep.count} times`,
+      said: `the reply sent the same action (${rep.label}) ${rep.count} times`,
+    };
+  }
+  return null;
+}
+
 /** What the model is told when its code was shown and not saved: one text for
  *  the cut and for a reply that ended between two checks. */
 export function draftNote(n: number, cut: boolean): string {
@@ -1320,7 +1350,7 @@ export interface LookStep {
   obs: string[];
   acts: ReturnType<typeof actRecorder>;
   say: (kind: PlanAtKind, i: number, o: ActOutcomeKind, line: string) => void;
-  deps: Pick<LoopDeps, "readFile" | "listDir" | "search" | "findFiles" | "runSandbox" | "renderPage" | "audit" | "emitStep" | "now" | "signal" | "unrunTests">;
+  deps: Pick<LoopDeps, "readFile" | "listDir" | "search" | "findFiles" | "runSandbox" | "renderPage" | "recordPage" | "inspectVideo" | "editVideo" | "viewImage" | "audit" | "emitStep" | "now" | "signal" | "unrunTests">;
   obsChars: number;
 }
 /** Where a step stands, for the lines that name it, and the dedupe of one cycle (a Pep message is one). */
@@ -1595,7 +1625,8 @@ export async function lookSandboxes(x: LookStep, h: {
       (denied ? "\n" + redactSecrets(denied) : ""));
     // Exit 0 from it is its top-level code finishing, not a pass (v12.58); a failure is still a real one.
     if (unrun) {
-      obs.push(`[PROMPIT: ${unrunTestsWhy(rel, unrun)}. ${res.code === 0 ? "exit=0 means its top-level code finished, not that a test passed." : "The failure above is its top-level code's."} ${UNRUN_TESTS_FIX}]`);
+      const okZero = res.code === 0 && !res.timedOut && !res.error;
+      obs.push(`[PROMPIT: ${unrunTestsWhy(rel, unrun)}. ${okZero ? "exit=0 means its top-level code finished, not that a test passed." : "The failure above is its top-level code's."} ${UNRUN_TESTS_FIX}]`);
       h.unrunTold?.(rel, unrun, res.code);
     }
     // ADOPT IT (v11.75): a Pump run's own (h.after).
@@ -1604,6 +1635,93 @@ export async function lookSandboxes(x: LookStep, h: {
   if (h.sandboxes.length > LOOP_MAX_SANDBOX_PER_STEP) {
     obs.push(`[${h.sandboxes.length - LOOP_MAX_SANDBOX_PER_STEP} further sandbox block(s) were NOT run: at most ${LOOP_MAX_SANDBOX_PER_STEP} per step.]`);
     acts.rest("sandboxes", LOOP_MAX_SANDBOX_PER_STEP, "not run", obs[obs.length - 1]);
+  }
+}
+
+/** `record:` (next version, "Pump: Record a page as a video", moved here by "Pep: Record a page"): ONE per step, recorded by
+ *  PROMPIT from a page in the project through deps.recordPage. A malformed block is refused with the form; absent deps,
+ *  refused in the loop's words. `landed` is the caller's bookkeeping for a recording that was written. */
+export async function lookRecord(x: LookStep, h: {
+  records: ActionPlan["records"]; badRecords: ActionPlan["badRecords"];
+  landed?: (r: Extract<Awaited<ReturnType<NonNullable<LoopDeps["recordPage"]>>>, { ok: true }>) => void;
+}): Promise<void> {
+  const { obs, acts, say, deps } = x;
+    for (const [bi, b] of h.badRecords.entries()) say("badRecords", bi, "refused", `[record REFUSED: ${b}. The form: ${RECORD_FORM}.]`);
+    if (h.records.length) {
+      if (!deps.recordPage) {
+        obs.push("[record REFUSED: PROMPIT records no pages in this run (this machine's browser cannot render or encode).]");
+        acts.rest("records", 0, "refused", obs[obs.length - 1]);
+      } else {
+        const ask = h.records[0];
+        if (h.records.length > 1) { obs.push(`[record: one per step; not recorded this step: ${h.records.slice(1).map((x) => x.rel).join(", ")}.]`); acts.rest("records", 1, "not run", obs[obs.length - 1]); }
+        let r: Awaited<ReturnType<NonNullable<LoopDeps["recordPage"]>>>;
+        try { r = await deps.recordPage(ask); } catch (e) { r = { ok: false, rel: ask.rel, error: (e as Error).message }; }
+        if (r.ok) {
+          h.landed?.(r);
+          acts.done("records", 0);
+          if (r.kind === "png") {
+            deps.audit("record", `${r.rel}: ${r.page}, picture, ${r.size}, page time ${r.atMs} ms, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
+            obs.push(`[picture recorded: ${r.rel} (${r.size}, page time ${r.atMs / 1000} s of ${r.page}, ${kb(r.bytes)}${ask.seconds !== null ? `; a picture has no length, so the ${ask.seconds} s given was not used` : ""}${r.layoutNote ? `; layout warning: ${r.layoutNote}` : ""}). It is a picture: do not read it as text${deps.viewImage ? "; view it to look at it" : ""}.]`);
+          } else {
+            deps.audit("record", `${r.rel}: ${r.page}, video, ${r.size}, ${r.seconds} s, ${r.frames} frames at ${r.fps} fps, ${r.sound ? "with sound" : "silent"}, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
+            obs.push(`[video recorded: ${r.rel} (${r.size}, ${r.seconds} s, ${r.fps} frames a second, ${r.sound ? "with sound" : "silent"}, ${kb(r.bytes)}, from ${r.page}${r.layoutNote ? `; layout warning: ${r.layoutNote}` : ""}). It is a video: do not read it, view it or render it${deps.inspectVideo ? "; use video-info: to inspect frames" : ""}.]`);
+          }
+        } else {
+          deps.audit("record-refused", `${r.rel}: ${r.error}`);
+          say("records", 0, "refused", `[record NOT made: ${r.rel}: ${redactSecrets(r.error)}${r.form ? `. The form: ${RECORD_FORM}` : ""}]`);
+        }
+      }
+    }
+}
+
+/** `video-info:` and `edit-video:`: ONE of each per step, through deps.inspectVideo and deps.editVideo. */
+export async function lookVideoEdit(x: LookStep, h: {
+  videoInfos: ActionPlan["videoInfos"]; badVideoInfos: ActionPlan["badVideoInfos"];
+  videoEdits: ActionPlan["videoEdits"]; badVideoEdits: ActionPlan["badVideoEdits"];
+  landed?: (rel: string) => void;
+}): Promise<void> {
+  const { obs, acts, say, deps } = x;
+  for (const [bi, b] of h.badVideoInfos.entries()) say("badVideoInfos", bi, "refused", `[video-info REFUSED: ${b}. Use \`\`\`video-info:clips/in.webm with optional grid: out.png or frame: 1.5s out.png.]`);
+  if (h.videoInfos.length) {
+    if (!deps.inspectVideo) {
+      obs.push("[video-info REFUSED: video inspection is unavailable in this run (browser encoder did not pass self-test).]");
+      acts.rest("videoInfos", 0, "refused", obs[obs.length - 1]);
+    } else {
+      const ask = h.videoInfos[0];
+      if (h.videoInfos.length > 1) { obs.push(`[video-info: one per step; not run: ${h.videoInfos.slice(1).map((v) => v.rel).join(", ")}.]`); acts.rest("videoInfos", 1, "not run", obs[obs.length - 1]); }
+      let r: Awaited<ReturnType<NonNullable<LoopDeps["inspectVideo"]>>>;
+      try { r = await deps.inspectVideo(ask); } catch (e) { r = { ok: false, rel: ask.rel, error: (e as Error).message }; }
+      if (r.ok) {
+        if (r.outPng) h.landed?.(r.outPng);
+        acts.done("videoInfos", 0);
+        deps.audit("video-info", `${r.rel}: ${r.summary}${r.outPng ? ` -> ${r.outPng} (${r.outBytes ?? 0} bytes)` : ""}`);
+        obs.push(`[video-info ${r.rel}: ${r.summary}.${r.outPng ? ` Extracted PNG: ${r.outPng} (${kb(r.outBytes ?? 0)})${deps.viewImage ? " — view it to inspect visually" : ""}.` : ""}]`);
+      } else {
+        deps.audit("video-info-refused", `${r.rel}: ${r.error}`);
+        say("videoInfos", 0, "refused", `[video-info FAILED: ${r.rel}: ${redactSecrets(r.error)}]`);
+      }
+    }
+  }
+  for (const [bi, b] of h.badVideoEdits.entries()) say("badVideoEdits", bi, "refused", `[edit-video REFUSED: ${b}. The form: ${VIDEO_EDIT_FORM}.]`);
+  if (h.videoEdits.length) {
+    if (!deps.editVideo) {
+      obs.push("[edit-video REFUSED: video editing is unavailable in this run (browser encoder did not pass self-test).]");
+      acts.rest("videoEdits", 0, "refused", obs[obs.length - 1]);
+    } else {
+      const ask = h.videoEdits[0];
+      if (h.videoEdits.length > 1) { obs.push(`[edit-video: one per step; not run: ${h.videoEdits.slice(1).map((v) => v.rel).join(", ")}.]`); acts.rest("videoEdits", 1, "not run", obs[obs.length - 1]); }
+      let r: Awaited<ReturnType<NonNullable<LoopDeps["editVideo"]>>>;
+      try { r = await deps.editVideo(ask); } catch (e) { r = { ok: false, rel: ask.rel, error: (e as Error).message }; }
+      if (r.ok) {
+        h.landed?.(r.rel);
+        acts.done("videoEdits", 0);
+        deps.audit("video-edit", `${r.rel}: ${r.size}, ${r.seconds} s, ${r.frames} frames @ ${r.fps} fps, ${r.audio ? "with audio" : "silent"}, ${r.cues} caption(s), ${r.overlays} overlay(s), ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
+        obs.push(`[video edited: ${r.rel} (${r.size}, ${r.seconds} s, ${r.fps} fps, ${r.audio ? "with audio" : "silent"}${r.cues ? `, ${r.cues} caption(s)` : ""}${r.overlays ? `, ${r.overlays} overlay(s)` : ""}, ${kb(r.bytes)}). Use video-info: with grid: to visually verify frames.]`);
+      } else {
+        deps.audit("video-edit-refused", `${r.rel}: ${r.error}`);
+        say("videoEdits", 0, "refused", `[edit-video NOT made: ${r.rel}: ${redactSecrets(r.error)}${r.form ? `. The form: ${VIDEO_EDIT_FORM}` : ""}]`);
+      }
+    }
   }
 }
 
@@ -2029,7 +2147,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
     failedRuns.delete(k);                       // re-inserted below, so the newest is last
     // A scratch probe in .prompit_run/ is throwaway, not the work (the 35 re-runs were all
     // project scripts).
-    if (res.code === 0 || k.startsWith(".prompit_run/")) return;
+    if ((res.code === 0 && !res.timedOut && !res.error) || k.startsWith(".prompit_run/")) return;
     // Without the terminal's colour codes (v12.25; one helper since v12.26).
     const body = stripTerminalCodes((res.stdout || "") + (res.stderr ? `\n[stderr]\n${res.stderr}` : ""));
     failedRuns.set(k, {
@@ -2730,19 +2848,43 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
 
       if (overflowed) { cycleOverflowed = true; break; }
 
+      // Recover cleanly-closed raw native tool calls emitted as text outside fences (<tool_call><function=...>,
+      // JSON <tool_call>, Gemma <|tool_call>) by mapping them onto the exact same fenced blocks and appending
+      // them (mirroring appendCalls) so live tokens, saved transcript, and ACTION_OUTCOMES line indices stay identical.
+      const rawTool = extractRawToolCalls(assistantText);
+      if (rawTool.recovered > 0 || rawTool.unmapped.length > 0) {
+        if (rawTool.text) {
+          const glue = assistantText && !assistantText.endsWith("\n") ? "\n" : "";
+          const add = glue + rawTool.text + "\n";
+          assistantText += add;
+          deps.emitToken(add, "text");
+        }
+        deps.audit("raw-tool-calls", `cycle ${cycle} step ${it + 1}: ${rawTool.recovered} recovered${rawTool.unmapped.length ? `, ${rawTool.unmapped.length} not mapped` : ""}`);
+        for (const u of rawTool.unmapped) pendingToolNotes.push(`[tool call IGNORED: ${u}]`);
+        if (rawTool.unmapped.length) {
+          deps.emitStep(`● ${rawTool.unmapped.length === 1 ? "a tool call was" : `${rawTool.unmapped.length} tool calls were`} not run: ${rawTool.unmapped.map((u) => redactSecrets(u).slice(0, 160)).join("; ")}; the model is told`);
+        }
+      }
+
+      const plan = parseActions(assistantText);
       // Next version, the fold: this step's turns begin here (its reply, or its results when the reply was empty).
       foldSteps.push({ it, at: messages.length, reply: assistantText.trim() ? assistantText : "", outcomes: [], notes: [] });
       if (assistantText.trim()) {
+        // Keep the raw reply for the transcript and audit, but store clean fenced blocks (without recovered
+        // raw <tool_call> payloads or stray wrappers) in the model's message history so it stops repeating them.
+        const baseHistory = rawTool.recovered > 0
+          ? [rawTool.stripped, rawTool.text].filter(Boolean).join("\n")
+          : assistantText;
+        const cleaned = plan.actionCount > 0 && usedForeignToolSyntax(baseHistory) ? stripForeignToolWrappers(baseHistory) : "";
+        const historyText = cleaned || baseHistory || assistantText;
         // Next version, KEEP THINKING: the reasoning stays with the reply, so the next request re-sends the reply as the
         // engine generated it and its prompt cache matches it whole. It is window spent, and counted as such. Never the
         // reasoning of a step cut for going round in it: that loop is not shown to the model again.
         const kept = stepThink && lastStepCut !== "reason" && deps.keepThinking?.() ? stepThink : "";
-        spend.replies += assistantText.length + kept.length;
-        messages.push({ role: "assistant", content: assistantText, ...(kept ? { reasoning: kept } : {}) });
+        spend.replies += historyText.length + kept.length;
+        messages.push({ role: "assistant", content: historyText, ...(kept ? { reasoning: kept } : {}) });
         deps.onAssistant?.(assistantText);
       }
-
-      const plan = parseActions(assistantText);
       {
         const parsedAt = stepClockStamp(deps.now());
         const summary = parsedActionSummary(plan);
@@ -3034,35 +3176,26 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       // the project (deps.recordPage: judged, held to the run's counts, recorded through the render's walls, encoded by the
       // browser's own encoder, placed through this run's write refusals). A recording that lands is a file written and
       // counts as one. Absent: refused, naming the tick.
-      for (const [bi, b] of plan.badRecords.entries()) say("badRecords", bi, "refused", `[record REFUSED: ${b}. The form: ${RECORD_FORM}.]`);
-      if (plan.records.length) {
-        if (!deps.recordPage) {
-          obs.push("[record REFUSED: PROMPIT records no pages in this run (this machine's browser cannot render or encode).]");
-          acts.rest("records", 0, "refused", obs[obs.length - 1]);
-        } else {
-          const ask = plan.records[0];
-          if (plan.records.length > 1) { obs.push(`[record: one per step; not recorded this step: ${plan.records.slice(1).map((x) => x.rel).join(", ")}.]`); acts.rest("records", 1, "not run", obs[obs.length - 1]); }
-          let r: Awaited<ReturnType<NonNullable<LoopDeps["recordPage"]>>>;
-          try { r = await deps.recordPage(ask); } catch (e) { r = { ok: false, rel: ask.rel, error: (e as Error).message }; }
-          if (r.ok) {
-            recordedThisStep.push(r.rel);
-            filesWritten++; wroteThisStep++; noteWritten(r.rel); deps.onFileWritten(r.rel);
-            ledger.delete(r.rel);
-            placedThisRun.add(fileOpKey(r.rel));
-            acts.done("records", 0);
-            if (r.kind === "png") {
-              deps.audit("record", `${r.rel}: ${r.page}, picture, ${r.size}, page time ${r.atMs} ms, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
-              obs.push(`[picture recorded: ${r.rel} (${r.size}, page time ${r.atMs / 1000} s of ${r.page}, ${kb(r.bytes)}${ask.seconds !== null ? `; a picture has no length, so the ${ask.seconds} s given was not used` : ""}). It is a picture: do not read it as text${deps.viewImage ? "; view it to look at it" : ""}.]`);
-            } else {
-              deps.audit("record", `${r.rel}: ${r.page}, video, ${r.size}, ${r.seconds} s, ${r.frames} frames at ${r.fps} fps, ${r.sound ? "with sound" : "silent"}, ${r.bytes} bytes, ${Math.round(r.ms / 1000)} s`);
-              obs.push(`[video recorded: ${r.rel} (${r.size}, ${r.seconds} s, ${r.fps} frames a second, ${r.sound ? "with sound" : "silent"}, ${kb(r.bytes)}, from ${r.page}). It is a video: do not read it, view it or render it.]`);
-            }
-          } else {
-            deps.audit("record-refused", `${r.rel}: ${r.error}`);
-            say("records", 0, "refused", `[record NOT made: ${r.rel}: ${redactSecrets(r.error)}${r.form ? `. The form: ${RECORD_FORM}` : ""}]`);
-          }
-        }
-      }
+      // Before the reads (this step's `look` is made there): a record uses no excerpt room.
+      await lookRecord({ obs, acts, say, deps, obsChars: 0 }, {
+        records: plan.records, badRecords: plan.badRecords,
+        landed: (r) => {
+          recordedThisStep.push(r.rel);
+          filesWritten++; wroteThisStep++; noteWritten(r.rel); deps.onFileWritten(r.rel);
+          ledger.delete(r.rel);
+          placedThisRun.add(fileOpKey(r.rel));
+        },
+      });
+      await lookVideoEdit({ obs, acts, say, deps, obsChars: 0 }, {
+        videoInfos: plan.videoInfos, badVideoInfos: plan.badVideoInfos,
+        videoEdits: plan.videoEdits, badVideoEdits: plan.badVideoEdits,
+        landed: (rel) => {
+          recordedThisStep.push(rel);
+          filesWritten++; wroteThisStep++; noteWritten(rel); deps.onFileWritten(rel);
+          ledger.delete(rel);
+          placedThisRun.add(fileOpKey(rel));
+        },
+      });
 
       // PDFS (the media plan's Wave 2): ONE pdf-info, pdf-read, pdf-render or html-to-pdf a step, done by PROMPIT's own PDF page in the
       // render's browser (deps.pdf: judged, held to the run's counts, the PDF read under this run's read rules and staged by
@@ -3401,10 +3534,24 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
         // or a Prop watching the root would wake itself on its own delete.
         if (r.trashedTo) deps.onFileWritten(r.trashedTo);
         // The ledger's note for a path that has just moved or gone would
-        // describe a file that is no longer there, and the digest's whole job
-        // is telling the model what it need NOT re-read.
-        ledger.delete(op.from);
-        if (op.kind !== "delete") ledger.delete(op.to);
+        // describe a file that is no longer there. For a copy, the source is
+        // untouched so its note stays; for a copy or move whose source was
+        // already known to this run, carry the note to the destination so it
+        // can be patched immediately without bypassing read-before-patch on
+        // unread files.
+        const srcNote = ledger.get(op.from);
+        const srcKnown = !!srcNote || [...readInCycle.keys()].some((k) => readKeyRel(k) === op.from);
+        if (op.kind !== "copy") ledger.delete(op.from);
+        if (op.kind !== "delete") {
+          if (srcKnown) {
+            ledger.set(op.to, srcNote
+              ? { ...srcNote, rel: op.to, writeCycle: cycle }
+              : { rel: op.to, bytes: r.bytes ?? 0, lines: 0, hash: "", readCycle: cycle, outlineCycle: 0, writeCycle: cycle, wholeCycle: 0 });
+            writtenAt.set(op.to, it);
+          } else {
+            ledger.delete(op.to);
+          }
+        }
         // v12.54: what is gone is no longer known, and what a move or copy put down is the run's own (placedThisRun).
         if (op.kind !== "copy") { placedThisRun.delete(fileOpKey(op.from)); viewedThisRun.delete(fileOpKey(op.from)); }
         if (op.kind !== "delete") placedThisRun.add(fileOpKey(op.to));
@@ -3575,9 +3722,10 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           // first split, kept for a request built without the raw body.
           // v12.57: both forms may apply a quote that matches only with its indentation corrected
           // (`reindented`, applyIndentShifted); it is written through the same path as any patch below.
+          const allowUneven = !isIndentSensitivePath(p.rel);
           const res: HunkPatchResult = p.hunk !== undefined
-            ? applyHunkPatch(body, p.hunk, p.within)
-            : { ...applyTextPatchOrShift(body, p.find, p.content), find: p.find, replace: p.content };
+            ? applyHunkPatch(body, p.hunk, p.within, allowUneven)
+            : { ...applyTextPatchOrShift(body, p.find, p.content, allowUneven), find: p.find, replace: p.content };
           // T1: several hunks in one block. Too many, or under a range, is refused whole; one that does not apply names
           // itself, and none of the block's hunks is written.
           if (res.tooMany || res.ranged) {
@@ -3746,14 +3894,34 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           say("patches", pi, "refused", `[patch REFUSED: ${p.rel}:${p.from}-${p.to}, ${why}]`);
           continue;
         }
-        const next = keepLineEndings(body, applyPatch(body, p));   // v12.75 (review g4 L3): the new lines end as the file's lines do
+        // Guard against a model sending `old\n====\nnew` (divider-only hunk without <<<< / >>>>) under a ranged
+        // patch header on a code file: writing it literally would inject `====` and corrupt the file. Prose/Markdown
+        // files (.md/.markdown/.rst/.txt) are excluded so Setext heading underlines are never touched.
+        const isProse = /\.(?:md|markdown|rst|txt)$/i.test(p.rel);
+        const hasBareDivider = !isProse && p.content.split(/\r?\n/).some((l) => /^={4,}$/.test(l.trim()));
+        let divHit: ReturnType<typeof tryDividerOnlyHunk> = null;
+        if (hasBareDivider) {
+          divHit = tryDividerOnlyHunk(body, p.content, { from: p.from, to: p.to }, !isIndentSensitivePath(p.rel));
+          if (!divHit) {
+            patchRefused.push(p.rel); deps.audit("patch-refused", `${p.rel}:${p.from}-${p.to}: body holds a bare ==== divider line without matching old text`);
+            say("patches", pi, "refused",
+              `[patch REFUSED: ${p.rel}:${p.from}-${p.to} contains a bare ==== divider line, which looks like a quoted hunk missing <<<< and >>>>, and the lines above ==== did not match the file uniquely near lines ${p.from}-${p.to}. Nothing was written. Send either plain replacement lines for ${p.from}-${p.to}, or a full <<<< / ==== / >>>> quoted hunk.]`,
+            );
+            continue;
+          }
+        }
+        const next = keepLineEndings(body, divHit ? divHit.next : applyPatch(body, p));   // v12.75 (review g4 L3): the new lines end as the file's lines do
         const results = await deps.writeFiles([{ rel: p.rel, content: next }]);
         const r = results[0];
         if (r && r.ok && !r.unchanged) {
-          const before = p.to - p.from + 1;
-          const after = p.content === "" ? 0 : p.content.split("\n").length;
+          const before = divHit ? divHit.find.split("\n").length : p.to - p.from + 1;
+          const after = divHit ? (divHit.replace === "" ? 0 : divHit.replace.split("\n").length) : (p.content === "" ? 0 : p.content.split("\n").length);
+          const atLine = divHit ? divHit.at : p.from;
           filesWritten++; patchedThisStep++; noteWritten(p.rel); deps.onFileWritten(p.rel);
-          deps.audit("patch", `${p.rel}:${p.from}-${p.to} (${before} line(s) -> ${after})`);
+          deps.audit("patch", divHit
+            ? `${p.rel} by text at line ${atLine} (${before} line(s) -> ${after}), a divider-only hunk under lines ${p.from}-${p.to}${divHit.reindented ? ", indentation corrected" : ""}`
+            : `${p.rel}:${p.from}-${p.to} (${before} line(s) -> ${after})`);
+          if (divHit?.reindented) deps.audit("patch-reindented", `${p.rel} at line ${atLine}: the file has ${describeIndent(divHit.reindented.file)} where the quote had ${describeIndent(divHit.reindented.quote)}`);
           if (/\.(js|mjs|html?)$/i.test(p.rel)) pageChecks.set(p.rel, next);
           codeCheck(p.rel, next);
           if (isOutboxRequest(p.rel)) outboxChecks.set(p.rel, next);
@@ -3762,8 +3930,8 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           // whole file, measured at 13 KB per patch on the Blockfall run —
           // has no reason to exist. A small window either side, capped.
           const nowLines = next.replace(/\n$/, "").split("\n").length;
-          const regionTo = after === 0 ? p.from : p.from + after - 1;
-          const region = renderFileSlice(next, Math.max(1, p.from - 2), Math.min(nowLines, regionTo + 2), Math.min(LOOP_PATCH_ECHO_CHARS, obsChars)).replace("{path}", p.rel);
+          const regionTo = after === 0 ? atLine : atLine + after - 1;
+          const region = renderFileSlice(next, Math.max(1, atLine - 2), Math.min(nowLines, regionTo + 2), Math.min(LOOP_PATCH_ECHO_CHARS, obsChars)).replace("{path}", p.rel);
           if (r.held) holdItem(p.rel, ["patches", pi]); else acts.done("patches", pi, actDiff(body, next, true, redactSecrets));
           obs.push(
             `[patched ${p.rel}: lines ${p.from}-${p.to} replaced, ${before} line(s) -> ${after}. The file is now ${nowLines} lines, ` +
@@ -3855,7 +4023,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
         // Never one the sandbox refused, even if it caught the refusal and
         // exited 0: each automatic re-run would be charged for it.
         // Nor one whose tests never ran (v12.58).
-        if (!configuredTest && !adoptedTest && res.code === 0 && !unrun && !SANDBOX_DENIED_RE.test(body) && adoptCount < LOOP_MAX_TEST_ADOPTIONS && looksLikeTest(rel)) {
+        if (!configuredTest && !adoptedTest && res.code === 0 && !res.timedOut && !res.error && !unrun && !SANDBOX_DENIED_RE.test(body) && adoptCount < LOOP_MAX_TEST_ADOPTIONS && looksLikeTest(rel)) {
           adoptedTest = rel; adoptCount++;
           // Not again in THIS step. Writes happen before the sandbox, so the
           // run the model just made already covers them, and re-running it at
@@ -3963,7 +4131,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           } else {
             obs.push(`[TEST NOT RUN: ${rel} (${testFrom}) - ${redactSecrets(res.error)}. The PROMPIT-TEST line is the operator's; fix the script if it is yours.]`);
           }
-        } else if (unrunT && res.code === 0) {
+        } else if (unrunT && res.code === 0 && !res.timedOut && !res.error) {
           // NO VERDICT (v12.58): its tests never ran, so exit 0 is neither a pass nor a failure. Nothing a verdict
           // moves is moved: no witness, no kept green state, no regression, and the same-failure count neither
           // counts it nor resets on it.
@@ -3982,8 +4150,9 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
         } else {
           deps.audit("test-run", `${rel}: exit ${res.code}${res.timedOut ? " (timed out)" : ""}${unrunT ? `; it defines its tests with ${unrunT}, so none of them ran` : ""}`);
           noteRunResult(rel, res, "test", it + 1);
-          lastTestFailed = res.code !== 0;
-          testNote = lastTestFailed ? "test FAILED" : "test PASSED";
+          const testPassed = res.code === 0 && !res.timedOut && !res.error;
+          lastTestFailed = !testPassed;
+          testNote = lastTestFailed ? (res.timedOut ? "test TIMED OUT" : "test FAILED") : "test PASSED";
           witness.test = { rel, pass: !lastTestFailed, cycle, step: it + 1, changed: false };
           testVerdict = { rel, pass: !lastTestFailed };
           const body = (res.stdout || "") + (res.stderr ? `\n[stderr]\n${res.stderr}` : "");
@@ -3993,7 +4162,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           const shown = redactSecrets(stripTerminalCodes(body));
           const tail = shown.length > LOOP_TEST_TAIL_CHARS ? "…" + shown.slice(-LOOP_TEST_TAIL_CHARS) : shown;
           const denied = sandboxDenialNote(body);
-          obs.push(`[TEST ${rel} (${testFrom}) ran after your changes: exit=${res.code}${res.timedOut ? " (timed out and was stopped)" : ""}${res.code === 0 ? " - PASSED" : " - FAILED, fix this before anything else"}]\n${truncateForContext(tail, obsChars) || "(no output)"}` +
+          obs.push(`[TEST ${rel} (${testFrom}) ran after your changes: exit=${res.code}${res.timedOut ? " (timed out and was stopped)" : ""}${testPassed ? " - PASSED" : " - FAILED, fix this before anything else"}]\n${truncateForContext(tail, obsChars) || "(no output)"}` +
             (denied ? "\n" + redactSecrets(denied) : ""));
           // A failure from its top-level code is a real one; its tests still never ran (v12.58).
           if (unrunT) { obs.push(`[PROMPIT: ${unrunTestsWhy(rel, unrunT)}. The failure above is its top-level code's. ${UNRUN_TESTS_FIX}]`); tellUnrun(rel, unrunT, res.code); }
@@ -4395,7 +4564,7 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
       // fenced reads in <tool_call> tags, the reads ran, the note said nothing
       // had, and the model spent four steps and 44,000 characters of reasoning
       // wondering whether "the harness is wrapping my entire message".
-      if (usedForeignToolSyntax(assistantText)) {
+      if (rawTool.remainingForeign) {
         const fenced = plan.actionCount > 0;
         deps.audit("foreign-tool-syntax", `cycle ${cycle} step ${it + 1}${fenced ? " (beside fenced actions that were read)" : ""}`);
         obs.push(fenced ? FOREIGN_TOOL_BESIDE_NOTE : FOREIGN_TOOL_NOTE);
