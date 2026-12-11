@@ -17,7 +17,7 @@ import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, typ
 import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
 import { claimProjectRun, ownsProjectRun, releaseProjectRun, runningProjects, projectRunHeld, projectRuns, readyHeld } from "./prompit_runs.ts";
 import { chatGeneration, type ChatMsg, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures, chatForPage, cleanLooked } from "./prompit_chats.ts";
-import { readPrompit, rulesBlockForModel, modelViewOf, scriptFenceFor, rulesCopyRefusal, parseEnforce, parseDoneChecks, parseTestScript, hasPrompitSection, canaryRefusal, denyWriteRefusal, persistenceRefusal, enforceRefusal, denyReadRefusal, denyReadChangeRefusal, FencedMoves, evaluateDone, projectRulesPath, type EnforceRules, unrunTestsIn, testsRunIn } from "./prompit_rules.ts";
+import { readPrompit, rulesBlockForModel, modelViewOf, scriptFenceFor, rulesCopyRefusal, parseEnforce, parseDoneChecks, parseTestScript, hasPrompitSection, canaryRefusal, denyWriteRefusal, persistenceRefusal, enforceRefusal, denyReadRefusal, denyReadChangeRefusal, denyReadMoveRefusal, FencedMoves, evaluateDone, projectRulesPath, type EnforceRules, unrunTestsIn, testsRunIn } from "./prompit_rules.ts";
 import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, protocolPepShelf, PROTOCOL_PEP_LOOKS } from "./prompit_protocol.ts";
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
@@ -565,6 +565,25 @@ export interface PepEditEnv {
   grants?: ConnectorGrants;
 }
 
+/** Audit M7.3: the paths of one Pep reply (from the project root) that are on the project's canary list, by their own name
+ *  or where a link inside the project really leads (canaryRefusal, as the writers ask it), each once. PURE but for the links
+ *  it reads. */
+export function pepCanaryHits(enforce: EnforceRules, root: string, named: { what: string; rel: string }[]): { what: string; rel: string; why: string }[] {
+  if (!enforce.canary.length) return [];
+  const out: { what: string; rel: string; why: string }[] = [];
+  const seen = new Set<string>();
+  for (const n of named) {
+    const key = n.rel.toLowerCase();
+    if (seen.has(key)) continue;
+    const real = linkedRel(root, n.rel);
+    const why = canaryRefusal(enforce, n.rel) ?? (real !== null ? canaryRefusal(enforce, real, n.rel) : null);
+    if (!why) continue;
+    seen.add(key);
+    out.push({ ...n, why });
+  }
+  return out;
+}
+
 /** A refusal of one path from the project root by the project's own rules, with its code, or null. */
 function pepRulesRefusal(enforce: EnforceRules, t: string, bytes: number): string | null {
   return canaryRefusal(enforce, t) ?? denyWriteRefusal(enforce, t) ?? enforceRefusal(enforce, t, bytes);
@@ -614,6 +633,11 @@ export async function applyPepEdits(env: PepEditEnv, plan: ActionPlan): Promise<
       if (fenced) { why = { w: fenced, r: "fenced" }; break; }
       const wall = op.kind !== "copy" || t === T ? env.walls(t) : null;
       if (wall) { why = { w: wall }; break; }
+    }
+    // Audit S7: a deny-read file is moved only to a name a deny-read rule also covers, as in the loop.
+    if (!why && op.kind === "move") {
+      const launder = denyReadMoveRefusal(enforce, F, linkedRel(root, F), T, linkedRel(root, T));
+      if (launder) why = { w: launder, r: "fenced" };
     }
     if (!why && op.kind === "copy") {
       const fenced = denyReadRefusal(enforce, F);
@@ -2954,7 +2978,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             }
           }
           // v12.64: a fenced file (deny-read, or moved from there this run) is not moved into the scratch folder, where a
-          // script writes past every check above. Anywhere else a move is filing, and the protection follows the file.
+          // script writes past every check above. Audit S7: nor to a name no deny-read rule covers; between fenced names a
+          // move is filing, and the protection follows the file.
           // Both keys are taken now: after the move the source is gone.
           const fromKey = fencedKey(op.from);
           const fromReal = linked(op.from);
@@ -2962,6 +2987,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           const toKey = op.kind === "move" ? fencedKey(op.to) : null;
           const scratch = fromFenced && inScratch(op.to) ? fencedMoves.scratchRefusal(op.from, fromKey, fromReal) : null;
           if (scratch) { boundary("move", `${what}: ${scratch}`); return Promise.resolve({ ok: false, error: scratch }); }
+          // Audit S7: nor anywhere no deny-read rule covers, by the spelled name or where it really lands.
+          const launder = fromFenced ? fencedMoves.launderRefusal(op.from, fromKey, fromReal, op.to, linked(op.to)) : null;
+          if (launder) { boundary("move", `${what}: ${launder}`); return Promise.resolve({ ok: false, error: launder }); }
           // v12.37: a Prop's request that would go out by itself is HELD, and only a WRITE can hold it. A move or a copy
           // onto outbox/ would put it where the courier reads at once, so it is refused with the way that works. A
           // request that waits for a person anyway (a link, an email, a destination that needs a tap) lands as before.
@@ -3611,6 +3639,22 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // Next version: the joined file before them all, so a whole block for the same path in this reply is the last
             // version, as in the loop; with its label, so it is written only as its whole labelled block would be.
             if (joined) pepFiles.unshift(joined.label !== undefined ? { rel: joined.rel, content: joined.content, label: joined.label } : { rel: joined.rel, content: joined.content });
+            // Audit M7.3: a path on the canary list that this reply names (a file, a patch, a move, copy or delete) is recorded as
+            // a run's bait is: an audit line and an alert of its own. Pep stops nothing (a person is watching); the refusal is
+            // the writers' own, as before.
+            if (project && root) {
+              const scoped = chatWriteScope(project, prompt);
+              const full = (rel: string) => scoped ? `${scoped}/${rel}` : rel;
+              const named = [
+                ...pepFiles.map((f) => ({ what: "write", rel: full(f.rel) })),
+                ...plan.patches.map((p) => ({ what: "patch", rel: full(p.rel) })),
+                ...plan.fileOps.flatMap((o) => [{ what: o.kind, rel: full(o.from) }, ...(o.kind === "delete" ? [] : [{ what: o.kind, rel: full(o.to) }])]),
+              ];
+              for (const hit of pepCanaryHits(parseEnforce(projectRules), root, named)) {
+                loopAudit(project, "pep-canary", `${hit.what}: ${hit.rel}: ${hit.why}`);
+                appendAlert("pep-canary", project, `${hit.what}: ${hit.rel}`, "warn");
+              }
+            }
             if (halted && pepFiles.length) {
               tell(`Stopped before writing ${pepFiles.length} file(s). A stopped run writes nothing, so nothing was changed on disk.`);
               pepFileVerdicts = "stopped";

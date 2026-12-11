@@ -408,6 +408,8 @@ export const SANDBOX_MAX_FILE_BYTES = 2_000_000;
  *  for a .webm the video engine made and the worker copies in itself (sandboxPlaceMedia): every other file, and
  *  anything a model writes as text, keeps SANDBOX_MAX_FILE_BYTES. A project's own max-file-bytes still lowers it. */
 export const VIDEO_MAX_FILE_BYTES = 250_000_000;
+/** The media plan: the largest PDF PROMPIT reads, writes or places (the sandbox's writer holds the same cap, pinned). */
+export const PDF_MAX_FILE_BYTES = 25 * 1024 * 1024;
 
 /** v12.85: how long the worker may take to copy one video in: a quarter of a gigabyte on a slow disk. */
 export const SANDBOX_MEDIA_TIMEOUT_MS = 180_000;

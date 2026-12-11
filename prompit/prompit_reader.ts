@@ -31,6 +31,10 @@
  * digest and keeps the bytes only if what it put together hashes to the digest's SHA-256, so a file larger than one reply
  * still crosses only through this reader, and no reply is larger than a 4 MiB image's. Started with the deny list.
  *
+ * A `stage` (the media plan, Wave 0.2) copies ONE file into a job's scratch folder for a parser that runs walled off, and
+ * answers its size and SHA-256, never its content. It is the one request started with a write grant: --allow-write naming
+ * that folder alone. Started with the deny list, as `digest` is; a file with a second name (a hard link) is refused.
+ *
  * A file's text and an image's bytes come back as base64, so the answer's size is known before it is sent: a
  * 5,000,000-byte text is at most 6,666,668 characters and a 4 MiB image 5,592,408, both under the server's reply cap.
  * JSON escaping of a text (a control character as \u00XX) could otherwise have made one six times its size.
@@ -45,12 +49,13 @@ type Req =
   | { op: "list"; root: string; rel: string; cap: number; locale?: unknown }
   | { op: "search"; root: string; needle: string; files: SearchFile[]; limits: SearchLimits }
   | { op: "digest"; root: string; rel: string; maxBytes: number }
-  | { op: "piece"; root: string; rel: string; at: number; maxBytes: number };
+  | { op: "piece"; root: string; rel: string; at: number; maxBytes: number }
+  | { op: "stage"; root: string; rel: string; maxBytes: number; dir: string; out: string };
 
 /** Which check refused: this file's own (lexical, link, outside, credential) or the runtime's (NotCapable). */
 type Layer = "lexical" | "link" | "outside" | "credential" | "runtime";
 type Refusal = { ok: false; error: string; refused: Layer; boundary: true };
-type Failure = { ok: false; error: string; missing?: true; notFile?: true; tooLarge?: true; listFailed?: true; empty?: true; changed?: true };
+type Failure = { ok: false; error: string; missing?: true; notFile?: true; tooLarge?: true; listFailed?: true; empty?: true; changed?: true; linked?: true };
 
 /** The server's SENSITIVE_FILE_RE (prompit_paths.ts), this file's own copy: a test pins the two equal. */
 const SENSITIVE_FILE_RE =
@@ -254,6 +259,68 @@ function doPiece(req: Extract<Req, { op: "piece" }>): { ok: true; b64: string; s
   } finally { try { f?.close(); } catch { /* closed already */ } }
 }
 
+/** The names a `stage` may give its copy: the reader's own pattern, never a path (a test pins it equal to
+ *  prompit_sandbox.ts STAGE_NAME_RE). */
+const STAGE_NAME_RE = /^[a-z0-9][a-z0-9_-]{0,40}\.[a-z0-9]{1,5}$/;
+/** The most a `stage` copies, whatever the request asks: the reader's own constant (a test pins it equal to
+ *  prompit_sandbox.ts STAGE_MAX_BYTES). */
+const STAGE_MAX_BYTES = 256 * 1024 * 1024;
+
+/** The media plan's Wave 0.2: copy ONE file of the project, unread by PROMPIT's own process, into a job's scratch folder
+ *  `dir` under the name `out`, for a parser that runs walled off (a --deny-all child or the browser's encode page). This
+ *  reader is started for it with --allow-write naming `dir` alone. `checked` as `digest` is, then digest's steps: lstat, a
+ *  plain file with one name only (a hard link is a second name of a file some fence may cover by its other one), not empty,
+ *  within the cap before a byte is read, and the very file lstat saw opened. The copy is written beside `out` and renamed
+ *  over it only when every byte arrived; its SHA-256 comes back. */
+async function doStage(req: Extract<Req, { op: "stage" }>): Promise<{ ok: true; size: number; sha256: string } | Refusal | Failure> {
+  const at = checked(req.root, req.rel, { nameCheck: true });
+  if (!("abs" in at)) return at;
+  const dir = String(req.dir ?? ""), out = String(req.out ?? "");
+  if (!dir || !(dir.startsWith("/") || /^[A-Za-z]:[\\/]/.test(dir))) return { ok: false, error: "the job's folder is not a full path" };
+  if (!STAGE_NAME_RE.test(out)) return { ok: false, error: "the copy's name is not one a stage takes" };
+  const nd = normAbs(dir), nr = normAbs(req.root);
+  if (nd === nr || nd.startsWith(nr + "/") || nr.startsWith(nd + "/")) return { ok: false, error: "the job's folder and the project overlap" };
+  const cap = Math.min(Math.max(0, Number(req.maxBytes) || 0), STAGE_MAX_BYTES);
+  let f: Deno.FsFile | null = null, w: Deno.FsFile | null = null, done = false;
+  // Written in place under its own name, new (never over one there): the reader may not READ the job's folder, and Deno asks
+  // for that to rename or stat a file. A copy cut short is removed again below, which needs only the write.
+  const dest = joinPath(dir, out);
+  try {
+    const st = Deno.lstatSync(at.abs);
+    if (st.isSymlink || !st.isFile) return { ok: false, error: "file not found", notFile: true };
+    if (st.nlink !== null && st.nlink > 1) return { ok: false, error: `${req.rel} has another name (a hard link), so it is not copied out`, linked: true };
+    if (st.size === 0) return { ok: false, error: "the file is empty", empty: true };
+    if (st.size > cap) return { ok: false, error: `file is too large to read (${st.size} bytes, cap ${cap})`, tooLarge: true };
+    f = Deno.openSync(at.abs, { read: true });
+    const o = f.statSync();
+    const same = o.isFile && (st.ino !== null && o.ino !== null ? o.ino === st.ino && o.dev === st.dev : o.size === st.size && o.mtime?.getTime() === st.mtime?.getTime());
+    if (!same || o.size !== st.size) return { ok: false, error: "the file changed while it was read", changed: true };
+    // One buffer of the file's own size, as a digest reads it: read to the end, then written, then hashed.
+    const all = new Uint8Array(st.size);
+    let n = 0;
+    while (n < all.length) {
+      const got = f.readSync(all.subarray(n));
+      if (got === null) break;
+      n += got;
+    }
+    if (n !== all.length || f.readSync(new Uint8Array(1)) !== null) return { ok: false, error: "the file changed while it was read", changed: true };
+    w = Deno.openSync(dest, { write: true, createNew: true });
+    for (let put = 0; put < n;) put += w.writeSync(all.subarray(put));
+    w.close(); w = null;
+    done = true;
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", all));
+    return { ok: true, size: n, sha256: Array.from(hash, (b) => b.toString(16).padStart(2, "0")).join("") };
+  } catch (e) {
+    if (isRuntimeRefusal(e)) return refusal("runtime", `the runtime refused ${req.rel}`);
+    if ((e as Error)?.name === "NotFound") return { ok: false, error: "file not found", missing: true };
+    return { ok: false, error: `${(e as Error).name}: ${(e as Error).message}` };
+  } finally {
+    try { f?.close(); } catch { /* closed already */ }
+    try { w?.close(); } catch { /* closed already */ }
+    if (!done && w !== null) { try { Deno.removeSync(dest); } catch { /* none left */ } }
+  }
+}
+
 /** Whether the link at `abs` leads to a place inside the project (W7). MEASURED on Deno 2.9.8: under
  *  --allow-read=<root>, a stat, a read and a folder listing all FOLLOW a link inside the root to a target outside it, and
  *  realPath names that target without asking for any permission. So this is the reader's own rule, the same with and
@@ -392,6 +459,7 @@ async function main(): Promise<void> {
     else if (req.op === "search") console.log(JSON.stringify(doSearch(req)));
     else if (req.op === "digest") console.log(JSON.stringify(await doDigest(req)));
     else if (req.op === "piece") console.log(JSON.stringify(doPiece(req)));
+    else if (req.op === "stage") console.log(JSON.stringify(await doStage(req)));
     else console.log(JSON.stringify({ ok: false, error: "unknown op" }));
   } catch (e) {
     console.log(JSON.stringify({ ok: false, error: `${(e as Error).name}: ${(e as Error).message}` }));

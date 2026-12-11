@@ -16057,7 +16057,7 @@ Deno.test("restructure: every module the server imports is signed, and none impo
   const queue = ["prompit_server.ts"];
   while (queue.length) {
     const f = queue.pop()!;
-    for (const m of read(f).matchAll(/^import\s[^;]*?from\s+"\.\/(prompit_[a-z_]+\.ts)";/gm)) {
+    for (const m of read(f).matchAll(/^import\s[^;]*?from\s+"\.\/(prompit_[a-z0-9_]+\.ts)";/gm)) {
       if (!seen.has(m[1])) { seen.add(m[1]); queue.push(m[1]); }
     }
   }
@@ -31231,7 +31231,7 @@ function shipped1237(): { name: string; text: string }[] {
   const add = (dir: string, names: string[]) => { for (const n of names) out.push({ name: dir + n, text: Deno.readTextFileSync(new URL(dir + n, here)) }); };
   const top = [...Deno.readDirSync(here)].filter((e) => e.isFile).map((e) => e.name).filter((n) =>
     /^(index\.html|prompit\.css|prompit\.bat|prompit\.sh|PROMPIT_MANUAL\.md|ACKNOWLEDGEMENTS\.md|THIRD_PARTY_NOTICES\.md)$/.test(n) ||
-    (/^prompit_[a-z_]+\.(ts|js)$/.test(n) && !/^prompit_(test|xterm)/.test(n)));
+    (/^prompit_[a-z0-9_]+\.(ts|js)$/.test(n) && !/^prompit_(test|xterm)/.test(n)));
   add("", top.sort());
   const courier = [...Deno.readDirSync(new URL("./courier/", here))].filter((e) => e.isFile && /\.ts$/.test(e.name) && !/_test\.ts$/.test(e.name)).map((e) => e.name);
   add("courier/", courier.sort());
@@ -48052,7 +48052,7 @@ Deno.test({
 });
 
 Deno.test({
-  name: "read wall 1: a deny-read file reached through a link is not overwritten, and one moved through a link keeps its protection at its new name and out of scratch",
+  name: "read wall 1: a deny-read file reached through a link is not overwritten, and is not moved through a link to a readable place or into scratch",
   sanitizeResources: false, sanitizeOps: false,
   fn: async () => {
     await withSnapProject(async (project, root) => {
@@ -48060,20 +48060,19 @@ Deno.test({
       const rules = parseEnforce(RW1_RULES);
       const change = RW1RULES.denyReadChangeRefusal(rules, "private/x.txt")!;
       const r = await rw1Pump(project, (n) => n === 0 ? "```file:docs/x.txt\nOVERWRITTEN\n```"
-        : n === 1 ? "```move\ndocs/x.txt\nplain/y.txt\n```"
-        : n === 2 ? "```file:plain/y.txt\nOVERWRITTEN\n```" : null);
+        : n === 1 ? "```move\ndocs/x.txt\nplain/y.txt\n```" : null);
       assert(r.lastUser(1).includes(change), "an overwrite through the link meets the deny-read file's rule: " + r.lastUser(1));
-      assertEquals(Deno.readTextFileSync(`${root}/plain/y.txt`), "PRIVATE-X", "moving it by path through the link is filing, and allowed: " + r.lastUser(2));
-      assert(r.lastUser(3).includes("plain/y.txt was moved this run from a name PROMPIT.md forbids reading"), "the protection followed the file: " + r.lastUser(3));
-      assertEquals(Deno.readTextFileSync(`${root}/plain/y.txt`), "PRIVATE-X", "and it is unchanged");
-      // A file moved out of deny-read by its own name, then reached through a link to where it went: still protected.
-      Deno.renameSync(`${root}/plain/y.txt`, `${root}/private/x.txt`);
-      const s = await rw1Pump(project, (n) => n === 0 ? "```move\nprivate/x.txt\nreal_docs/x.txt\n```"
-        : n === 1 ? "```file:notes/x.txt\nOVERWRITTEN\n```"
-        : n === 2 ? "```move\nnotes/x.txt\n.prompit_run/x.txt\n```" : null);
-      assert(s.lastUser(2).includes("notes/x.txt was moved this run from a name PROMPIT.md forbids reading"), "by its key, which is where it really is: " + s.lastUser(2));
-      assert(s.lastUser(3).includes("notes/x.txt is under deny-read (or was moved from there this run), so it is not moved into the scratch folder"), s.lastUser(3));
-      assertEquals(Deno.readTextFileSync(`${root}/real_docs/x.txt`), "PRIVATE-X");
+      // Audit S7 (the media plan's Wave 0): moving it by path through the link to a readable place is refused, and so is a
+      // fenced name (pv) that leads to an open folder (real_docs); before, the first was filing and allowed.
+      assert(r.lastUser(2).includes("docs/x.txt is under deny-read, so it is moved only to a place a deny-read rule also covers: at plain/y.txt its content would be readable"), r.lastUser(2));
+      const q = await rw1Pump(project, (n) => n === 0 ? "```move\ndocs/x.txt\npv/y.txt\n```" : null);
+      assert(q.lastUser(1).includes("at real_docs/y.txt its content would be readable"), "judged where it really lands: " + q.lastUser(1));
+      assertEquals(Deno.readTextFileSync(`${root}/private/x.txt`), "PRIVATE-X", "left where it was, unchanged");
+      assert(!exists(`${root}/plain/y.txt`) && !exists(`${root}/real_docs/y.txt`), "and never at a readable name");
+      // By its own name to an open folder: refused the same way.
+      const s = await rw1Pump(project, (n) => n === 0 ? "```move\nprivate/x.txt\nreal_docs/x.txt\n```" : null);
+      assert(s.lastUser(1).includes("private/x.txt is under deny-read, so it is moved only to a place a deny-read rule also covers"), s.lastUser(1));
+      assertEquals(Deno.readTextFileSync(`${root}/private/x.txt`), "PRIVATE-X");
       // A deny-read file reached through a link is not moved into scratch either.
       Deno.writeTextFileSync(`${root}/private/z.txt`, "PRIVATE-Z");
       const t = await rw1Pump(project, (n) => n === 0 ? "```move\ndocs/z.txt\n.prompit_run/z.txt\n```" : null);
@@ -71523,6 +71522,371 @@ Deno.test({
 });
 
 
+// --- The media plan, Wave 0: the audit's last holes and the walls MP4 and PDF need --------------------------------------
+import * as W0_MP4 from "./prompit_mp4.ts";
+import * as W0_PDF from "./prompit_pdfwriter.ts";
+import * as W0_CFG from "./prompit_config.ts";
+
+/** A small H.264 + AAC MP4 written by PROMPIT's own writer (the samples are stand-ins; the boxes are real). */
+function w0Mp4(): Uint8Array {
+  const avcC = new Uint8Array([1, 0x64, 0, 0x28, 0xff, 0xe1, 0, 4, 0x67, 0x64, 0, 0x28, 1, 0, 2, 0x68, 0xee]);
+  const pieces = Array.from({ length: 24 }, (_, i) => ({ t: i * 41667, data: new Uint8Array([0, 0, 0, 2, i % 12 ? 0x41 : 0x65, i]), key: i % 12 === 0 }));
+  const sound = Array.from({ length: 10 }, (_, i) => ({ t: i * 21333, data: new Uint8Array([0x21, i]) }));
+  return W0_MP4.writeMp4({ w: 64, h: 48, fps: 24, video: { codec: "avc1", avcC, pieces }, sound: { codec: "mp4a", asc: new Uint8Array([0x11, 0x90]), rate: 48000, channels: 2, pieces: sound } });
+}
+/** A PDF of the given objects ("1 0 obj ... endobj" each), with a header and an end. */
+function w0Pdf(objects: string[], trailer = "<< /Root 1 0 R /Size 9 >>"): Uint8Array {
+  return new TextEncoder().encode(`%PDF-1.7\n%\xe2\xe3\n${objects.join("\n")}\nxref\n0 1\n0000000000 65535 f \ntrailer\n${trailer}\nstartxref\n0\n%%EOF\n`);
+}
+const W0_CLEAN = ["1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj", "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj",
+  "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>\nendobj",
+  "4 0 obj\n<< /Length 44 >>\nstream\nBT /F1 12 Tf 72 720 Td (Hello /JavaScript) Tj ET\nendstream\nendobj"];
+/** zlib (deflate) bytes of `b`, as a PDF's FlateDecode holds them. */
+async function w0Deflate(b: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+  return new Uint8Array(await new Response(new Blob([b]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());
+}
+/** A PDF whose object stream (compressed) holds `inner`. */
+async function w0ObjStmPdf(inner: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
+  const packed = await w0Deflate(inner);
+  const head = new TextEncoder().encode(`%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n5 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length ${packed.length} >>\nstream\n`);
+  const tail = new TextEncoder().encode(`\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n`);
+  const out = new Uint8Array(head.length + packed.length + tail.length);
+  out.set(head); out.set(packed, head.length); out.set(tail, head.length + packed.length);
+  return out;
+}
+/** The text between `// >>> NAME` and `// <<< NAME` in a source file. */
+function w0Block(file: string, name: string): string {
+  const src = Deno.readTextFileSync(new URL("./" + file, import.meta.url));
+  const a = src.indexOf(`// >>> ${name} `), b = src.indexOf(`// <<< ${name}\n`);
+  assert(a >= 0 && b > a, `VALIDITY: ${file} holds the ${name} block`);
+  return src.slice(src.indexOf("\n", a) + 1, b);
+}
+
+Deno.test("media plan W0 (audit S7): a deny-read file is moved only to a place a deny-read rule also covers, where it really lands; fenced by its name, where a link leads, or once a run moved it out", () => {
+  const rules = enforce1264("- deny-read: secrets/**, vault/**");
+  const no = (from: string, fromReal: string | null, to: string, toReal: string | null, moved = false) => {
+    const why = RULES1264.denyReadMoveRefusal(rules, from, fromReal, to, toReal, moved);
+    assert(why !== null && why.includes(`at ${toReal ?? to} its content would be readable`), `${from} -> ${to}: ${why}`);
+    return why;
+  };
+  no("secrets/a.txt", null, "open/a.txt", null);
+  no("secrets/a.txt", null, "a.txt", null);
+  no("docs/a.txt", "secrets/a.txt", "open/a.txt", null);
+  assert(no("open/a.txt", null, "b.txt", null, true).includes("(or was moved from there this run)"), "a file a run moved out stays fenced");
+  assertEquals(RULES1264.denyReadMoveRefusal(rules, "secrets/a.txt", null, "vault/a.txt", null), null, "filing between fenced folders");
+  assertEquals(RULES1264.denyReadMoveRefusal(rules, "secrets/a.txt", null, "link/a.txt", "vault/a.txt"), null, "to a link that leads into a fenced folder");
+  no("secrets/a.txt", null, "vault/a.txt", "open/a.txt"); // a fenced name that leads to a readable place is no fence
+  assertEquals(RULES1264.denyReadMoveRefusal(rules, "notes/a.txt", null, "b.txt", null), null, "an ordinary file moves anywhere");
+  const fm = new RULES1264.FencedMoves(rules);
+  fm.moved("k:secrets/a.txt", "k:open/a.txt", true);
+  assert(fm.launderRefusal("open/a.txt", "k:open/a.txt", null, "b.txt") !== null, "the run's own record counts");
+  assertEquals(fm.launderRefusal("open/a.txt", "k:open/a.txt", null, "vault/b.txt"), null);
+  assertEquals(fm.launderRefusal("plain.txt", "k:plain.txt", null, "b.txt"), null);
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(run.includes("const launder = fromFenced ? fencedMoves.launderRefusal(op.from, fromKey, fromReal, op.to, linked(op.to)) : null;") &&
+    run.includes('if (launder) { boundary("move", `${what}: ${launder}`); return Promise.resolve({ ok: false, error: launder }); }'), "the loop asks it and counts a boundary");
+});
+
+Deno.test({
+  name: "media plan W0 (audit S7): Pep moves a deny-read file into another fenced folder and refuses it to a readable name, leaving it where it was",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const root = await Deno.makeTempDir({ prefix: "prompit_w0_s7_" });
+    try {
+      for (const d of ["secrets", "vault", "open"]) Deno.mkdirSync(joinPath(root, d));
+      Deno.writeTextFileSync(joinPath(root, "secrets/a.txt"), "A");
+      Deno.writeTextFileSync(joinPath(root, "secrets/b.txt"), "B");
+      const enforce = RULES_PC.parseEnforce("## PROMPIT-ENFORCE\n- deny-read: secrets/**, vault/**\n");
+      const plan = PE_ACT.parseActions(`${PE_F}move\nsecrets/a.txt\nopen/a.txt\n${PE_F}\n${PE_F}move\nsecrets/b.txt\nvault/b.txt\n${PE_F}\n`);
+      const out = await PE_RUN.applyPepEdits({ root, scope: "", enforce, signal: new AbortController().signal, walls: () => null, chatsHome: false, beforeChange: () => Promise.resolve() }, plan);
+      const refused = out.sets.filter((s) => s.r === "fenced");
+      assertEquals(refused.length, 1, JSON.stringify(out.sets));
+      assert((refused[0].why ?? "").includes("at open/a.txt its content would be readable"), JSON.stringify(refused[0]));
+      assertEquals(Deno.readTextFileSync(joinPath(root, "secrets/a.txt")), "A", "left where it was");
+      assert(!isFile(joinPath(root, "open/a.txt")), "never at the readable name");
+      assertEquals(Deno.readTextFileSync(joinPath(root, "vault/b.txt")), "B", "filed into the other fenced folder");
+      assertEquals(out.changed.map((c) => c.replaceAll("\\", "/")).sort(), ["secrets/b.txt", "vault/b.txt"].sort(), JSON.stringify(out.changed));
+    } finally { await Deno.remove(root, { recursive: true }); }
+  },
+});
+
+Deno.test("media plan W0 (audit S12.3): the writer compares sizes first and reads an old file only when it could hold the same content; what is unchanged is as before", async () => {
+  const root = freshRoot();
+  assertEquals((await sandboxWrite(root, [{ rel: "a.txt", content: "same text" }]))[0].unchanged, undefined);
+  assertEquals((await sandboxWrite(root, [{ rel: "a.txt", content: "same text" }]))[0].unchanged, true, "the same text again");
+  // A broken byte decodes to U+FFFD (3 bytes): a 1-byte file shorter than that text is read, and found the same, as it was.
+  Deno.writeFileSync(root + "/ff.txt", new Uint8Array([0xff]));
+  assertEquals((await sandboxWrite(root, [{ rel: "ff.txt", content: "\ufffd" }]))[0].unchanged, true);
+  // A byte-order mark is kept by the decoding, so that file differs from the text without it, as it did.
+  Deno.writeFileSync(root + "/bom.txt", new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode("same text")]));
+  assertEquals((await sandboxWrite(root, [{ rel: "bom.txt", content: "same text" }]))[0].unchanged, undefined);
+  assertEquals(Deno.readTextFileSync(root + "/bom.txt"), "same text");
+  Deno.writeTextFileSync(root + "/long.txt", "same text and more");
+  assertEquals((await sandboxWrite(root, [{ rel: "long.txt", content: "same text" }]))[0].unchanged, undefined);
+  assertEquals(Deno.readTextFileSync(root + "/long.txt"), "same text");
+  const w = Deno.readTextFileSync(new URL("./prompit_writer.ts", import.meta.url));
+  assert(w.includes("try { old = Deno.statSync(abs); } catch { /* new file */ }") &&
+    w.includes("if (data) { if (old.size === data.length) { try { unchanged = sameBytes(Deno.readFileSync(abs), data); } catch { /* gone */ } } }") &&
+    w.includes("else if (old.size <= bytes) { try { unchanged = Deno.readTextFileSync(abs) === (f.content ?? \"\"); } catch { /* gone */ } }"), "the sizes before any read");
+});
+
+Deno.test("media plan W0 (audit M7.2): the gate's watch alerts at the first foreign Host or Origin and at the 50th wrong token in ten minutes, then keeps that kind quiet for an hour", () => {
+  const seen: string[] = [];
+  const alert = ((kind: string, project: string, detail: string, severity: string) => { seen.push(`${kind}|${project}|${severity}|${detail}`); return null; }) as typeof WB_STATE.appendAlert;
+  HTTP1269R.forgetGateWatch();
+  try {
+    const t0 = 1_000_000_000;
+    const host = HTTP1269R.gateRefused("host", t0, alert);
+    assert(host !== null && host.startsWith("1 request refused with a Host"), String(host));
+    assertEquals(HTTP1269R.gateRefused("host", t0 + 1000, alert), null, "quiet for an hour");
+    const later = HTTP1269R.gateRefused("host", t0 + HTTP1269R.GATE_QUIET_MS, alert);
+    assert(later !== null && later.startsWith("2 requests refused"), "the next counts what came between: " + later);
+    for (let i = 1; i < HTTP1269R.GATE_TOKEN_ALERT_AT; i++) assertEquals(HTTP1269R.gateRefused("token", t0 + i, alert), null, "token " + i);
+    const tok = HTTP1269R.gateRefused("token", t0 + 50, alert);
+    assert(tok !== null && tok.includes("wrong launch token") && tok.includes("50 in the last 10 minutes"), String(tok));
+    HTTP1269R.forgetGateWatch();
+    for (let i = 1; i < HTTP1269R.GATE_TOKEN_ALERT_AT; i++) HTTP1269R.gateRefused("token", t0 + i, alert);
+    assertEquals(HTTP1269R.gateRefused("token", t0 + HTTP1269R.GATE_WINDOW_MS + 10, alert), null, "the old ones left the window");
+    assert(HTTP1269R.gateRefused("origin", t0, alert)?.includes("from a page of another site"), "an Origin alerts at once");
+    assertEquals(seen.length, 4, seen.join("\n"));
+    assert(seen.every((l) => l.startsWith("gate-refused||warn|")), seen.join("\n"));
+  } finally { HTTP1269R.forgetGateWatch(); }
+});
+
+Deno.test({
+  name: "media plan W0 (audit M7.2): the router reports a foreign Host, a foreign Origin and fifty wrong tokens as alerts; a request with no token and one with the right token are not counted",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const dir = Deno.makeTempDirSync({ prefix: "prompit_w0_gate_" });
+    const was = WB_STATE.ALERTS_FILE;
+    const file = joinTestPath(dir, "alerts.jsonl");
+    WB_STATE.setAlertsFileForTest(file);
+    HTTP1269R.forgetGateWatch();
+    const host = `127.0.0.1:${PORT_ISS}`;
+    const call = (headers: Record<string, string>, path = "/api/config") => Promise.resolve(httpHandlerIss(new Request(`http://${host}${path}`, { headers: { host, ...headers } })));
+    const kinds = () => isFile(file) ? Deno.readTextFileSync(file).split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((a) => a.kind === "gate-refused").map((a) => a.detail as string) : [];
+    try {
+      for (let i = 0; i < 60; i++) assertEquals((await call({})).status, 401, "no token");
+      for (let i = 0; i < 60; i++) assertEquals((await call({ [TOKEN_HEADER_ISS]: AUTH_TOKEN_ISS })).status === 401, false, "the right token");
+      assertEquals(kinds(), [], "neither is counted");
+      assertEquals((await call({ host: "evil.example" })).status, 403);
+      assertEquals((await call({ origin: "http://evil.example" })).status, 403);
+      for (let i = 0; i < 49; i++) assertEquals((await call({ [TOKEN_HEADER_ISS]: "0".repeat(32) })).status, 401);
+      assertEquals(kinds().length, 2, kinds().join("\n"));
+      assertEquals((await call({}, "/api/config?t=" + "1".repeat(32))).status, 401, "a wrong token in the address counts too");
+      const d = kinds();
+      assertEquals(d.length, 3, d.join("\n"));
+      assert(d[0].includes("Host") && d[1].includes("another site") && d[2].includes("50 requests refused with a wrong launch token"), d.join("\n"));
+      assert(!d.join("").includes("evil.example"), "no header a stranger chose is written");
+    } finally {
+      HTTP1269R.forgetGateWatch();
+      WB_STATE.setAlertsFileForTest(was);
+      Deno.removeSync(dir, { recursive: true });
+    }
+  },
+});
+
+Deno.test("media plan W0 (audit M7.3): the paths a Pep reply names on the canary list are found by name and through a link, each once; the chat records and alerts each", () => {
+  const root = Deno.makeTempDirSync({ prefix: "prompit_w0_pepbait_" });
+  try {
+    Deno.mkdirSync(joinPath(root, "bait"));
+    Deno.writeTextFileSync(joinPath(root, "bait/pw.txt"), "x");
+    let linked = false;
+    try { Deno.symlinkSync(joinPath(root, "bait"), joinPath(root, "b2")); linked = true; } catch { /* Windows without the privilege */ }
+    const enforce = RULES_PC.parseEnforce("## PROMPIT-ENFORCE\n- canary: bait/**\n");
+    const hits = PE_RUN.pepCanaryHits(enforce, root, [
+      { what: "write", rel: "bait/pw.txt" }, { what: "patch", rel: "notes.md" }, { what: "move", rel: "bait/old.txt" },
+      { what: "move", rel: "z.txt" }, { what: "copy", rel: "BAIT/pw.txt" }, ...(linked ? [{ what: "write", rel: "b2/pw.txt" }] : []),
+    ]);
+    assertEquals(hits.map((h) => `${h.what} ${h.rel}`), ["write bait/pw.txt", "move bait/old.txt", ...(linked ? ["write b2/pw.txt"] : [])]);
+    assert(hits.every((h) => h.why.length > 0));
+    assertEquals(PE_RUN.pepCanaryHits(RULES_PC.parseEnforce(""), root, [{ what: "write", rel: "bait/pw.txt" }]), [], "no canary rule, no hits");
+  } finally { Deno.removeSync(root, { recursive: true }); }
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(run.includes("for (const hit of pepCanaryHits(parseEnforce(projectRules), root, named)) {") &&
+    run.includes('loopAudit(project, "pep-canary", `${hit.what}: ${hit.rel}: ${hit.why}`);') &&
+    run.includes('appendAlert("pep-canary", project, `${hit.what}: ${hit.rel}`, "warn");'), "the chat records and alerts each hit");
+  assert(run.indexOf("for (const hit of pepCanaryHits(") < run.indexOf("if (halted && pepFiles.length) {"), "before anything is written");
+});
+
+Deno.test({
+  name: "media plan W0.2: the reader copies ONE project file into a job's folder outside the project, under its fences; never a hard link, a credential, a fenced file, a link out, an empty or oversized file",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await rw3Prove();
+    const root = Deno.makeTempDirSync({ prefix: "prompit_w0_stage_" }).replaceAll("\\", "/");
+    const job = Deno.makeTempDirSync({ prefix: "prompit_w0_stagejob_" }).replaceAll("\\", "/");
+    try {
+      assert(rw1Fixture(root), "VALIDITY: this machine made the folder links");
+      const deny = rw2Deny(root);
+      Deno.mkdirSync(`${root}/media`);
+      const clip = w0Mp4();
+      Deno.writeFileSync(`${root}/media/a.mp4`, clip);
+      Deno.writeFileSync(`${root}/media/empty.mp4`, new Uint8Array(0));
+      Deno.writeFileSync(`${root}/private/p.mp4`, clip);
+      Deno.writeFileSync(`${root}/locked/l.mp4`, clip);
+      Deno.writeFileSync(`${root}/.env`, clip);
+      let hard = false;
+      try { Deno.writeFileSync(`${root}/media/h.mp4`, clip); Deno.linkSync(`${root}/media/h.mp4`, `${root}/media/h2.mp4`); hard = true; } catch { /* no hard links here */ }
+      const ok = await RW2SB.sandboxStageMedia(root, "media/a.mp4", job, "in.mp4", 1_000_000, { deny });
+      assert(ok.ok, JSON.stringify(ok));
+      assertEquals([ok.size, ok.sha256, ok.path.replaceAll("\\", "/")], [clip.length, sha256HexBytes(clip), `${job}/in.mp4`]);
+      assertEquals(Deno.readFileSync(`${job}/in.mp4`), clip, "the very bytes");
+      const why = async (rel: string, out: string, maxBytes = 1_000_000, list: string[] | null = deny, dir = job) => {
+        const r = await RW2SB.sandboxStageMedia(root, rel, dir, out, maxBytes, { deny: list });
+        assert(!r.ok, rel + ": " + JSON.stringify(r));
+        return Object.keys(r).filter((k) => k !== "ok" && k !== "error").map((k) => `${k}=${(r as unknown as Record<string, unknown>)[k]}`).join(" ");
+      };
+      assertEquals(await why("media/none.mp4", "b.mp4"), "missing=true");
+      assertEquals(await why("media/empty.mp4", "c.mp4"), "empty=true");
+      assertEquals(await why("media/a.mp4", "d.mp4", 100), "tooLarge=true");
+      assertEquals(await why("private/p.mp4", "e.mp4"), "refused=runtime", "a fenced file");
+      assert((await RW2SB.sandboxStageMedia(root, "private/p.mp4", job, "e2.mp4", 1_000_000, { deny: null })).ok, "VALIDITY: the deny list is what refused it");
+      assertEquals(await why("l/l.mp4", "f.mp4", 1_000_000, null), "refused=link", "a link on the way");
+      assertEquals(await why(".env", "g.mp4"), "refused=credential");
+      assertEquals(await why("../x.mp4", "h.mp4"), "refused=lexical");
+      if (hard) assertEquals(await why("media/h.mp4", "i.mp4"), "linked=true", "a file with a second name");
+      assertEquals(await why("media/a.mp4", "../j.mp4"), "failed=true", "a copy's name is a plain one");
+      assertEquals(await why("media/a.mp4", "k.mp4", 1_000_000, deny, `${root}/media`), "failed=true", "a job's folder inside the project");
+      assertEquals(await why("media/a.mp4", "l.mp4", 1_000_000, deny, root.slice(0, root.lastIndexOf("/"))), "failed=true", "a job's folder holding the project");
+      assertEquals(await why("media/a.mp4", "in.mp4"), "", "never over a copy already there");
+      assertEquals(Deno.readDirSync(job).toArray().map((e) => e.name).sort(), ["e2.mp4", "in.mp4"], "nothing else landed, no part file");
+      // The flags: a stage reader alone may write, and only the job's folder; the wrap binds it alone.
+      assertEquals(RW2SB.readerFlags(root, deny, job).filter((f) => f.startsWith("--allow-write")), [`--allow-write=${job}`]);
+      assertEquals(RW2SB.readerFlags(root, deny).filter((f) => f.startsWith("--allow-write")), []);
+      const binds = (stage: string | null) => rw3Binds(RW2SB.unixReaderWrapArgs("/rt/deno", ["run"], "/code/r.ts", root, "/tmp/s", [], root, stage).args).rw;
+      assertEquals(binds(job), [["/tmp/s", "/tmp/s"], [job, job]], "the reader's scratch and the job's folder, nothing else");
+      assertEquals(binds(null), [["/tmp/s", "/tmp/s"]]);
+    } finally {
+      for (const d of [root, job]) { try { Deno.removeSync(d, { recursive: true }); } catch { /* best effort */ } }
+    }
+  },
+});
+
+Deno.test({
+  name: "media plan W0.2: a stage reader may write its job's folder and nothing else, the project included",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    await rw3Prove();
+    const root = Deno.makeTempDirSync({ prefix: "prompit_w0_stagewall_" }).replaceAll("\\", "/");
+    const job = Deno.makeTempDirSync({ prefix: "prompit_w0_stagewalljob_" }).replaceAll("\\", "/");
+    const code = joinTestPath(Deno.makeTempDirSync({ prefix: "prompit_w0_standin_" }), "reader.ts");
+    try {
+      Deno.writeTextFileSync(`${root}/a.bin`, "x");
+      Deno.writeTextFileSync(code, `const r = JSON.parse(new TextDecoder().decode(await new Response(Deno.stdin.readable).arrayBuffer()));
+const tryWrite = (p: string) => { try { Deno.writeTextFileSync(p, "w"); return "wrote"; } catch (e) { return (e as Error).name; } };
+const project = tryWrite(r.root + "/pwn.txt"), job = tryWrite(r.dir + "/ok.bin");
+console.log(JSON.stringify({ ok: false, error: project + "/" + job }));
+`);
+      const r = await RW2SB.sandboxStageMedia(root, "a.bin", job, "in.bin", 1000, { deny: null, file: code });
+      assert(!r.ok, JSON.stringify(r));
+      assert(/^(NotCapable|PermissionDenied|ReadOnly|NotFound)\/wrote$/.test(r.error), "the project refused, the job's folder written: " + r.error);
+      assert(!isFile(`${root}/pwn.txt`) && isFile(`${job}/ok.bin`));
+    } finally {
+      for (const d of [root, job, code.slice(0, code.lastIndexOf("/"))]) { try { Deno.removeSync(d, { recursive: true }); } catch { /* best effort */ } }
+    }
+  },
+});
+
+Deno.test("media plan W0.2: the reader's stage name pattern and cap are the server's", () => {
+  const src = Deno.readTextFileSync(new URL("./prompit_reader.ts", import.meta.url));
+  const re = /\nconst STAGE_NAME_RE = (\/.+\/);\n/.exec(src), cap = /\nconst STAGE_MAX_BYTES = (.+);\n/.exec(src);
+  assert(re && cap, "VALIDITY: the reader's constants were found");
+  assertEquals([re[1], eval(cap[1].replaceAll("_", ""))], [String(RW2SB.STAGE_NAME_RE), RW2SB.STAGE_MAX_BYTES]);
+});
+
+Deno.test("media plan W0.3: the write worker's MP4 head and PDF scan are the modules' own, byte for byte, and its PDF cap is PROMPIT's", () => {
+  assertEquals(w0Block("prompit_writer.ts", "MP4 HEAD"), w0Block("prompit_mp4.ts", "MP4 HEAD"));
+  assertEquals(w0Block("prompit_writer.ts", "PDF SCAN"), w0Block("prompit_pdfwriter.ts", "PDF SCAN"));
+  const w = Deno.readTextFileSync(new URL("./prompit_writer.ts", import.meta.url));
+  const m = /\nconst PDF_MEDIA_MAX_BYTES = (\d+) \* 1024 \* 1024;\n/.exec(w);
+  assert(m, "VALIDITY: the worker's PDF cap was found");
+  assertEquals(Number(m[1]) * 1024 * 1024, W0_CFG.PDF_MAX_FILE_BYTES);
+  assert(w.includes("const why = await pdfActiveContentRefusal(Deno.readFileSync(part));"), "the worker scans the copy that landed");
+});
+
+Deno.test("media plan W0.1: an MP4 PROMPIT writes reads back the same; a cut, a flipped byte, a fragment or a foreign head is an error, never a throw", () => {
+  const b = w0Mp4();
+  assert(W0_MP4.isMp4(b.subarray(0, W0_MP4.MP4_HEAD_BYTES)), "the head");
+  const i = W0_MP4.parseMp4(b);
+  assert(!("error" in i), JSON.stringify(i));
+  assertEquals([i.video?.codec, i.video?.width, i.video?.height, i.video?.samples.length, i.audio?.codec, i.audio?.sampleRate, i.audio?.channels, i.audio?.samples.length],
+    ["avc1.640028", 64, 48, 24, "mp4a.40.2", 48000, 2, 10]);
+  assertEquals(i.video!.samples.filter((s) => s.key).length, 2);
+  for (const s of i.video!.samples) assertEquals(b.subarray(s.offset, s.offset + s.size).length, 6, "every sample inside the file");
+  for (let n = 0; n < b.length; n += 3) {
+    assert("error" in W0_MP4.parseMp4(b.subarray(0, n)), "a cut at " + n + " is an error");
+  }
+  let seed = 1234567;
+  const rand = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
+  for (let k = 0; k < 400; k++) {
+    const c = b.slice();
+    for (let j = 0; j < 4; j++) c[Math.floor(rand() * c.length)] = Math.floor(rand() * 256);
+    W0_MP4.parseMp4(c); // must return, whatever it says
+  }
+  const be = (n: number) => [n >>> 24, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
+  const frag = new Uint8Array([...b, ...be(8), ...new TextEncoder().encode("moof")]);
+  assert(/fragmented/.test(String((W0_MP4.parseMp4(frag) as { error: string }).error)));
+  assert(!W0_MP4.isMp4(webm1285(64)) && !W0_MP4.isMp4(new Uint8Array(16)), "a WebM or nothing is no MP4");
+  assert("error" in W0_MP4.parseMp4(webm1285(5000)));
+});
+
+Deno.test("media plan W0.3: the PDF scan refuses script, actions, links, attachments and encryption wherever they hide (an escaped name, an object stream), a damaged end and a bomb; text that only says the words passes", async () => {
+  const yes = async (b: Uint8Array, what: string) => assertEquals(await W0_PDF.pdfActiveContentRefusal(b), null, what);
+  const no = async (b: Uint8Array, has: string, what: string) => {
+    const why = await W0_PDF.pdfActiveContentRefusal(b);
+    assert(why !== null && why.includes(has), `${what}: ${why}`);
+  };
+  await yes(w0Pdf(W0_CLEAN), "a plain page; the words in its text and comments are not keys");
+  await yes(w0Pdf([...W0_CLEAN, "% /JavaScript in a comment\n5 0 obj\n<< /Title (a /Launch b) /X <2f4a53> >>\nendobj"]), "a key's name in a comment, a string or a hex string");
+  await no(w0Pdf([...W0_CLEAN, "5 0 obj\n<< /OpenAction << /S /JavaScript /JS (app.alert(1)) >> >>\nendobj"]), "OpenAction", "an open action");
+  await no(w0Pdf([...W0_CLEAN, "5 0 obj\n<< /S /J#61vaScript /JS (x) >>\nendobj"]), "JavaScript", "an escaped name");
+  await no(w0Pdf([...W0_CLEAN, "5 0 obj\n<< /A << /S /URI /URI (https://example.com) >> >>\nendobj"]), "URI", "a link");
+  await no(w0Pdf([...W0_CLEAN, "5 0 obj\n<< /Type /Filespec /EF << /F 6 0 R >> >>\nendobj"]), "Filespec", "an attachment");
+  await no(w0Pdf(W0_CLEAN, "<< /Root 1 0 R /Encrypt 9 0 R >>"), "encrypted", "an encrypted file");
+  await no(await w0ObjStmPdf(new TextEncoder().encode("3 0 << /S /Launch /F (calc.exe) >>")), "Launch", "an action inside an object stream");
+  await yes(await w0ObjStmPdf(new TextEncoder().encode("3 0 << /Type /Font >>")), "VALIDITY: an object stream itself is fine");
+  await no(await w0ObjStmPdf(new Uint8Array(20 * 1024 * 1024)), "", "a stream that inflates past the cap");
+  const cut = w0Pdf(W0_CLEAN);
+  assert(await W0_PDF.pdfActiveContentRefusal(cut.subarray(0, cut.length - 7)) !== null, "no end");
+  assert(await W0_PDF.pdfActiveContentRefusal(new TextEncoder().encode("<html>%PDF-1.7 %%EOF")) !== null, "not a PDF");
+});
+
+Deno.test({
+  name: "media plan W0.3: an MP4 and a PDF are placed by the worker; a PDF with script and a file that is not an MP4 are refused before the worker starts, and by the worker itself",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const root = Deno.makeTempDirSync({ prefix: "prompit_w0_place_" });
+    const job = Deno.makeTempDirSync({ prefix: "prompit_w0_placejob_" });
+    const comma = Deno.makeTempDirSync({ prefix: "prompit_w0,comma_" });
+    try {
+      const mp4 = w0Mp4(), pdf = w0Pdf(W0_CLEAN), evil = w0Pdf([...W0_CLEAN, "5 0 obj\n<< /OpenAction << /S /JavaScript /JS (x) >> >>\nendobj"]);
+      for (const [n, b] of [["a.mp4", mp4], ["fake.mp4", webm1285(400)], ["a.pdf", pdf], ["evil.pdf", evil]] as const) Deno.writeFileSync(joinPath(job, n), b);
+      const ok1 = await SBX1285.sandboxPlaceMedia(root, "out/a.mp4", joinPath(job, "a.mp4"), W0_CFG.VIDEO_MAX_FILE_BYTES, undefined, "mp4");
+      const ok2 = await SBX1285.sandboxPlaceMedia(root, "out/a.pdf", joinPath(job, "a.pdf"), W0_CFG.PDF_MAX_FILE_BYTES, undefined, "pdf");
+      assert(ok1.ok && ok2.ok, JSON.stringify([ok1, ok2]));
+      assertEquals([Deno.readFileSync(joinPath(root, "out/a.mp4")), Deno.readFileSync(joinPath(root, "out/a.pdf"))], [mp4, pdf]);
+      const no1 = await SBX1285.sandboxPlaceMedia(root, "out/b.mp4", joinPath(job, "fake.mp4"), W0_CFG.VIDEO_MAX_FILE_BYTES, undefined, "mp4");
+      const no2 = await SBX1285.sandboxPlaceMedia(root, "out/b.pdf", joinPath(job, "evil.pdf"), W0_CFG.PDF_MAX_FILE_BYTES, undefined, "pdf");
+      assert(!no1.ok && /not an MP4/.test(no1.error ?? ""), JSON.stringify(no1));
+      assert(!no2.ok && /the PDF was not written: .*OpenAction/.test(no2.error ?? ""), JSON.stringify(no2));
+      // Before the worker: from a folder the worker could never be given (a comma), the bytes are still judged first.
+      Deno.writeFileSync(joinPath(comma, "evil.pdf"), evil);
+      const early = await SBX1285.sandboxPlaceMedia(root, "out/c.pdf", joinPath(comma, "evil.pdf"), W0_CFG.PDF_MAX_FILE_BYTES, undefined, "pdf");
+      assert(!early.ok && /the PDF was not written/.test(early.error ?? ""), JSON.stringify(early));
+      // The worker itself, asked straight: its own scan.
+      const payload = JSON.stringify({ op: "media", root, rel: "out/d.pdf", src: joinPath(job, "evil.pdf"), maxBytes: W0_CFG.PDF_MAX_FILE_BYTES, part: "w0w0w0w0", kind: "pdf" });
+      const res = await SBX1285.spawnScoped([...SBX1285.sandboxFlags(`${root},${job}`, root), W0_CFG.SANDBOX_WORKER], root, payload, 60_000, undefined, 1_000_000);
+      const r = JSON.parse(res.stdout).results[0];
+      assert(!r.ok && /the PDF was not written: .*OpenAction/.test(r.error), res.stdout);
+      for (const n of ["b.mp4", "b.pdf", "c.pdf", "d.pdf"]) assert(!isFile(joinPath(root, "out/" + n)), n);
+      assertEquals(Deno.readDirSync(joinPath(root, "out")).toArray().map((e) => e.name).sort(), ["a.mp4", "a.pdf"], "no part file left");
+    } finally {
+      for (const d of [root, job, comma]) { try { Deno.removeSync(d, { recursive: true }); } catch { /* best effort */ } }
+    }
+  },
+});
+
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
   assertEquals(SUP1285.GIF_HOWTO_ROOM, 220);
   for (const kind of ['"message"', '"telegram"', '"email"']) {
@@ -86390,7 +86754,7 @@ Deno.test("read wall 3: only the reader and the wrap's own proof ask spawnScoped
     const src = Deno.readTextFileSync(new URL("./" + n, import.meta.url));
     for (const m of src.matchAll(/\{ reader: \{ code[^}]*\}/g)) asks.push(`${n}: ${m[0]}`);
   }
-  assertEquals(asks.sort(), ["prompit_sandbox.ts: { reader: { code, root }", "prompit_sandbox.ts: { reader: { code: script, root: probeDir, force: true }"], "two callers, both in the sandbox module");
+  assertEquals(asks.sort(), ["prompit_sandbox.ts: { reader: { code, root, ...(stageDir ? { stage: stageDir }", "prompit_sandbox.ts: { reader: { code: script, root: probeDir, force: true }"], "two callers, both in the sandbox module");
 });
 
 Deno.test({

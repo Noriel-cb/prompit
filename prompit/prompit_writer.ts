@@ -30,7 +30,9 @@ type Req =
   | { op: "fileop"; root: string; kind: "move" | "copy" | "delete"; from: string; to?: string; replace?: boolean }
   // v12.85: `kind` "png" copies in a picture PROMPIT laid placed images on (the compose request's), as a video is copied.
   // AUD: `kind` "wav" copies in a speech file PROMPIT joined from the audio model's pieces, as a video is copied.
-  | { op: "media"; root: string; rel: string; src: string; maxBytes?: number; part?: string; kind?: "webm" | "png" | "wav" }
+  // The media plan (Wave 0.3): `kind` "mp4" copies in an MP4 PROMPIT wrote (its ftyp checked), "pdf" a PDF PROMPIT wrote or
+  // edited (its header, its end and the active-content check, on the copy that landed, before the rename).
+  | { op: "media"; root: string; rel: string; src: string; maxBytes?: number; part?: string; kind?: "webm" | "png" | "wav" | "mp4" | "pdf" }
   // v12.85 (references and placing): pictures from the project decoded and written again into the job's folder, and
   // the placed copies laid over sd-cli's picture there. See "PNG, read and written here" below.
   | { op: "refs"; root: string; dir: string; items: { rel: string; out: string }[] }
@@ -360,9 +362,16 @@ function doWrite(req: Extract<Req, { op: "write" }>): { results: WriteResult[] }
       // Compare before writing. Skipping an identical write leaves the mtime
       // alone (so watchers and build tools stay quiet) and, more importantly,
       // lets the caller tell a real change from a model repeating itself.
+      // Audit S12.3: the sizes first, so a large old file is read only when it could hold the same content. Text is
+      // compared as it decodes: a byte-order mark is kept and a broken sequence of 1 to 3 bytes becomes U+FFFD (3 bytes),
+      // so the text is never shorter than the file, and a file longer than the new text can never decode to it.
       let unchanged = false;
-      if (data) { try { unchanged = sameBytes(Deno.readFileSync(abs), data); } catch { /* new file */ } }
-      else { try { unchanged = Deno.readTextFileSync(abs) === (f.content ?? ""); } catch { /* new file */ } }
+      let old: Deno.FileInfo | null = null;
+      try { old = Deno.statSync(abs); } catch { /* new file */ }
+      if (old?.isFile) {
+        if (data) { if (old.size === data.length) { try { unchanged = sameBytes(Deno.readFileSync(abs), data); } catch { /* gone */ } } }
+        else if (old.size <= bytes) { try { unchanged = Deno.readTextFileSync(abs) === (f.content ?? ""); } catch { /* gone */ } }
+      }
       if (unchanged) { results.push({ rel: f.rel, ok: true, bytes, unchanged: true }); continue; }
       ensureParentDir(abs);
       if (data) Deno.writeFileSync(abs, data);
@@ -495,19 +504,231 @@ function pngHead(b: Uint8Array): boolean {
   return b.length >= 8 && SIG.every((v, i) => b[i] === v);
 }
 
-function doMedia(req: Extract<Req, { op: "media" }>): WriteResult {
+/** The largest PDF the worker writes, whatever the caller asks: PROMPIT's PDF_MAX_FILE_BYTES (pinned by a test). */
+const PDF_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
+
+/** The media plan (Wave 0.3): the worker's own copy of prompit_mp4.ts isMp4 (it imports nothing, to run inside the
+ *  sandbox); a test holds the two copies byte-identical. */
+// >>> MP4 HEAD (shared with prompit_writer.ts; a test holds the two copies byte-identical)
+/** Brands a file's ftyp must name (as its major brand or a compatible one) to be taken as an MP4. */
+const MP4_HEAD_BRANDS = ["isom", "iso2", "iso3", "iso4", "iso5", "iso6", "iso7", "iso8", "iso9", "mp41", "mp42", "avc1", "av01", "M4V "];
+/** True when `b` begins like an MP4: an ftyp box first, of a sane size inside the bytes, naming a known brand. */
+function mp4Head(b: Uint8Array): boolean {
+  if (!(b instanceof Uint8Array) || b.length < 16) return false;
+  const cc = (at: number) => String.fromCharCode(b[at], b[at + 1], b[at + 2], b[at + 3]);
+  if (cc(4) !== "ftyp") return false;
+  const size = ((b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3]) >>> 0;
+  if (size < 16 || size > 4096 || size > b.length || (size - 16) % 4 !== 0) return false;
+  const brands = [cc(8)];
+  for (let at = 16; at + 4 <= size; at += 4) brands.push(cc(at));
+  return brands.some((x) => MP4_HEAD_BRANDS.includes(x));
+}
+// <<< MP4 HEAD
+
+/** The media plan (Wave 0.3): the worker's own copy of prompit_pdfwriter.ts pdfActiveContentRefusal, run on the copy that
+ *  landed before it is renamed into place; a test holds the two copies byte-identical. */
+// >>> PDF SCAN (shared with prompit_writer.ts; a test holds the two copies byte-identical)
+/** The keys no PDF PROMPIT places may hold, anywhere: they run script, open other files or programs, send or fetch, carry
+ *  other files inside, or make a link. `Encrypt` is here too: an encrypted file cannot be looked into. */
+const PDF_ACTIVE_KEYS = new Set(["JavaScript", "JS", "OpenAction", "AA", "Launch", "SubmitForm", "ImportData", "GoToR", "GoToE",
+  "EmbeddedFiles", "EmbeddedFile", "Filespec", "RichMedia", "Movie", "Sound", "XFA", "URI", "Encrypt"]);
+/** The most objects a PDF placed may hold. */
+const PDF_SCAN_MAX_OBJECTS = 50_000;
+/** The most one object stream may inflate to, and all of a file's together. */
+const PDF_SCAN_STREAM_MAX = 16 * 1024 * 1024;
+const PDF_SCAN_TOTAL_MAX = 64 * 1024 * 1024;
+
+/** zlib data inflated to at most `cap` bytes, or null when it is damaged or would pass the cap. Fed a slice at a time, so
+ *  a bomb is stopped at the cap without being inflated whole. */
+async function pdfInflateCapped(data: Uint8Array, cap: number): Promise<Uint8Array | null> {
+  let at = 0;
+  const packed = new ReadableStream<BufferSource>({
+    pull(c) {
+      if (at >= data.length) { c.close(); return; }
+      const slice = data.slice(at, at + 4096);
+      at += slice.length;
+      c.enqueue(slice);
+    },
+  }, { highWaterMark: 0 });
+  const r = packed.pipeThrough(new DecompressionStream("deflate")).getReader();
+  const parts: Uint8Array[] = [];
+  let n = 0;
+  try {
+    for (;;) {
+      const { value, done } = await r.read();
+      if (done) break;
+      n += value.length;
+      if (n > cap) { try { await r.cancel(); } catch { /* done */ } return null; }
+      parts.push(value);
+    }
+  } catch { return null; }
+  const out = new Uint8Array(n);
+  let k = 0;
+  for (const p of parts) { out.set(p, k); k += p.length; }
+  return out;
+}
+
+/** Whether `c` (a char code) is PDF white space or a delimiter. */
+function pdfDelim(c: number): boolean {
+  return c === 0x00 || c === 0x09 || c === 0x0a || c === 0x0c || c === 0x0d || c === 0x20 ||
+    c === 0x28 || c === 0x29 || c === 0x3c || c === 0x3e || c === 0x5b || c === 0x5d || c === 0x7b || c === 0x7d || c === 0x2f || c === 0x25;
+}
+
+/** A name's bytes after its slash, #xx escapes decoded. */
+function pdfNameOf(b: Uint8Array, from: number, to: number): string {
+  let s = "";
+  for (let i = from; i < to; i++) {
+    const c = b[i];
+    if (c === 0x23 && i + 2 < to) {
+      const h = String.fromCharCode(b[i + 1] ?? 0, b[i + 2] ?? 0);
+      if (/^[0-9A-Fa-f]{2}$/.test(h)) { s += String.fromCharCode(parseInt(h, 16)); i += 2; continue; }
+    }
+    s += String.fromCharCode(c);
+  }
+  return s;
+}
+
+/** One pass over `b`: the active keys it names outside strings, comments and stream data, the objects it opens, and the
+ *  object streams it holds (their packed bytes and whether they are packed in a way this check reads). */
+function pdfScanPass(b: Uint8Array): { names: Set<string>; objects: number; objStms: { data: Uint8Array; flate: boolean }[]; error?: string } {
+  const names = new Set<string>();
+  const objStms: { data: Uint8Array; flate: boolean }[] = [];
+  let objects = 0;
+  let i = 0;
+  const n = b.length;
+  /** The names of the dictionary that closed last at depth 0, and of the one being read. */
+  let depth = 0;
+  let dictNames: string[] = [];
+  let lastDict: string[] = [];
+  let lastDictEnd = -1;
+  let lengthAt = -1;
+  while (i < n) {
+    const c = b[i];
+    if (c === 0x25) { while (i < n && b[i] !== 0x0a && b[i] !== 0x0d) i++; continue; }                  // % comment
+    if (c === 0x28) {                                                                                     // ( string )
+      let level = 1; i++;
+      while (i < n && level > 0) {
+        const x = b[i];
+        if (x === 0x5c) { i += 2; continue; }
+        if (x === 0x28) level++; else if (x === 0x29) level--;
+        i++;
+      }
+      continue;
+    }
+    if (c === 0x3c && b[i + 1] === 0x3c) { depth++; if (depth === 1) { dictNames = []; lengthAt = -1; } i += 2; continue; }
+    if (c === 0x3e && b[i + 1] === 0x3e) {
+      if (depth > 0) depth--;
+      if (depth === 0) { lastDict = dictNames; lastDictEnd = i + 2; }
+      i += 2; continue;
+    }
+    if (c === 0x3c) { while (i < n && b[i] !== 0x3e) i++; i++; continue; }                               // <hex string>
+    if (c === 0x2f) {                                                                                     // /Name
+      let j = i + 1;
+      while (j < n && !pdfDelim(b[j])) j++;
+      const name = pdfNameOf(b, i + 1, j);
+      if (PDF_ACTIVE_KEYS.has(name)) names.add(name);
+      if (depth >= 1) {
+        dictNames.push(name);
+        if (depth === 1 && name === "Length") lengthAt = j;
+      }
+      i = j; continue;
+    }
+    if (c >= 0x61 && c <= 0x7a && (i === 0 || pdfDelim(b[i - 1]))) {                                      // a keyword
+      let j = i;
+      while (j < n && !pdfDelim(b[j])) j++;
+      const word = String.fromCharCode(...b.subarray(i, Math.min(j, i + 16)));
+      if (word === "obj") {
+        if (++objects > PDF_SCAN_MAX_OBJECTS) return { names, objects, objStms, error: `it holds more than ${PDF_SCAN_MAX_OBJECTS} objects` };
+      } else if (word === "stream") {
+        // Its data starts after one end of line; its length is the dictionary's direct /Length when that holds, else up to
+        // the first "endstream". Either way the data is never read as names.
+        let at = j;
+        if (b[at] === 0x0d && b[at + 1] === 0x0a) at += 2; else if (b[at] === 0x0a || b[at] === 0x0d) at += 1;
+        let len = -1;
+        if (lengthAt > 0 && lastDictEnd > 0 && lengthAt < lastDictEnd) {
+          const m = /^\s*(\d{1,10})(?!\d)(?!\s+\d+\s+R)/.exec(String.fromCharCode(...b.subarray(lengthAt, Math.min(lengthAt + 32, lastDictEnd))));
+          if (m) len = Number(m[1]);
+        }
+        let end = -1;
+        if (len >= 0 && at + len <= n) {
+          const tail = String.fromCharCode(...b.subarray(at + len, Math.min(n, at + len + 12)));
+          if (/^\s*endstream/.test(tail)) end = at + len;
+        }
+        if (end < 0) {
+          const k = pdfIndexOf(b, "endstream", at);
+          if (k < 0) return { names, objects, objStms, error: "a stream has no end" };
+          end = k;
+        }
+        const isObjStm = lastDict.some((x, q) => x === "Type" && lastDict[q + 1] === "ObjStm");
+        if (isObjStm) {
+          const filters = lastDict.filter((x) => x === "FlateDecode" || x === "Fl" || x === "LZWDecode" || x === "ASCIIHexDecode" || x === "ASCII85Decode" || x === "RunLengthDecode" || x === "Crypt" || x === "DecodeParms");
+          objStms.push({ data: b.subarray(at, end), flate: filters.length === 1 && (filters[0] === "FlateDecode" || filters[0] === "Fl") });
+        }
+        lastDict = []; lastDictEnd = -1; lengthAt = -1;
+        i = end + 9;
+        continue;
+      }
+      i = j; continue;
+    }
+    i++;
+  }
+  return { names, objects, objStms };
+}
+
+function pdfIndexOf(b: Uint8Array, word: string, from: number): number {
+  const w = Array.from(word, (ch) => ch.charCodeAt(0));
+  outer: for (let i = from; i + w.length <= b.length; i++) {
+    for (let k = 0; k < w.length; k++) if (b[i + k] !== w[k]) continue outer;
+    return i;
+  }
+  return -1;
+}
+
+/** Why the PDF `b` is not placed, or null when it may be: a PDF's header and end, not encrypted, within the object
+ *  count, and no active key in any dictionary, its compressed object streams included. */
+async function pdfActiveContentRefusal(b: Uint8Array): Promise<string | null> {
+  const head = String.fromCharCode(...b.subarray(0, 8));
+  if (!/^%PDF-[12]\.\d$/.test(head)) return "it does not begin as a PDF (%PDF-1.x or %PDF-2.x)";
+  if (pdfIndexOf(b.subarray(Math.max(0, b.length - 1024)), "%%EOF", 0) < 0) return "it does not end as a PDF (%%EOF in its last 1,024 bytes)";
+  const first = pdfScanPass(b);
+  if (first.error) return first.error;
+  const found = new Set(first.names);
+  let total = 0;
+  for (const s of first.objStms) {
+    if (!s.flate) return "it holds an object stream packed in a way PROMPIT does not read";
+    const raw = await pdfInflateCapped(s.data, PDF_SCAN_STREAM_MAX);
+    if (!raw) return "it holds an object stream that is damaged or too large";
+    total += raw.length;
+    if (total > PDF_SCAN_TOTAL_MAX) return "its object streams are too large together";
+    const inner = pdfScanPass(raw);
+    if (inner.error) return inner.error;
+    for (const x of inner.names) found.add(x);
+  }
+  if (found.has("Encrypt")) return "it is encrypted, so what it holds cannot be checked";
+  if (found.size) return `it holds what a PDF may not when PROMPIT places it: ${[...found].sort().map((x) => "/" + x).join(", ")}`;
+  return null;
+}
+// <<< PDF SCAN
+
+async function doMedia(req: Extract<Req, { op: "media" }>): Promise<WriteResult> {
   const rel = String(req.rel ?? "");
   // v12.85: a picture with placed images (`kind` "png", from the compose request) is copied in the same way, under its
   // own cap and its own header check; a video is as it was.
   const png = req.kind === "png";
   // AUD: a speech file (`kind` "wav") likewise, under its own cap and the RIFF WAVE check.
   const wav = req.kind === "wav";
-  const limit = png ? PLACED_MAX_BYTES : wav ? SPEECH_MAX_BYTES : MEDIA_MAX_BYTES;
+  // The media plan (Wave 0.3): an MP4 (ftyp) under the video cap, and a PDF under its own cap with the active-content check.
+  const mp4 = req.kind === "mp4";
+  const pdf = req.kind === "pdf";
+  const limit = png ? PLACED_MAX_BYTES : wav ? SPEECH_MAX_BYTES : pdf ? PDF_MEDIA_MAX_BYTES : MEDIA_MAX_BYTES;
   const cap = req.maxBytes && req.maxBytes > 0 ? Math.min(req.maxBytes, limit) : limit;
-  const head1 = png ? pngHead : wav ? wavHead : webmHead;
-  const what = png ? "picture" : wav ? "speech file" : "video";
+  const pdfHead = (b: Uint8Array) => b.length >= 8 && /^%PDF-[12]\.\d$/.test(String.fromCharCode(...b.subarray(0, 8)));
+  const head1 = png ? pngHead : wav ? wavHead : mp4 ? mp4Head : pdf ? pdfHead : webmHead;
+  const headBytes = mp4 ? 4096 : 64;
+  const what = png ? "picture" : wav ? "speech file" : pdf ? "PDF" : "video";
+  const ext = png ? /\.png$/i : wav ? /\.wav$/i : mp4 ? /\.mp4$/i : pdf ? /\.pdf$/i : /\.webm$/i;
   if (!rootIsSandboxable(req.root)) return { rel, ok: false, error: "the project path contains a comma, which cannot be sandboxed" };
-  if (png ? !/\.png$/i.test(rel) : wav ? !/\.wav$/i.test(rel) : !/\.webm$/i.test(rel)) return { rel, ok: false, error: png ? "only a picture PROMPIT laid images on (.png) is written this way" : wav ? "only a speech file (.wav) is written this way" : "only a video (.webm) is written this way" };
+  if (!ext.test(rel)) return { rel, ok: false, error: png ? "only a picture PROMPIT laid images on (.png) is written this way" : wav ? "only a speech file (.wav) is written this way" : mp4 ? "only a video (.mp4) is written this way" : pdf ? "only a PDF (.pdf) is written this way" : "only a video (.webm) is written this way" };
   const abs = resolveInside(req.root, rel);
   if (!abs) return { rel, ok: false, error: pathRefusalReason(req.root, rel), boundary: true };
   if (!realInside(req.root, abs)) return { rel, ok: false, error: "path resolves outside the project root (symlink?)", boundary: true };
@@ -519,8 +740,8 @@ function doMedia(req: Extract<Req, { op: "media" }>): WriteResult {
   try { st = Deno.lstatSync(src); } catch { return { rel, ok: false, error: `the ${what}'s source file is not there` }; }
   if (!st.isFile || st.isSymlink) return { rel, ok: false, error: `the ${what}'s source is not a plain file` };
   if (st.size <= 0 || st.size > cap) return { rel, ok: false, error: `file is ${st.size} bytes, over the ${cap} byte limit` };
-  const head = readHead(src, 64);
-  if (!head || !head1(head)) return { rel, ok: false, error: png ? "the bytes are not a PNG picture, which the name says they are" : wav ? "the bytes are not a WAV file, which the name says they are" : "the bytes are not a WebM video, which the name says they are" };
+  const head = readHead(src, headBytes);
+  if (!head || !head1(head)) return { rel, ok: false, error: png ? "the bytes are not a PNG picture, which the name says they are" : wav ? "the bytes are not a WAV file, which the name says they are" : mp4 ? "the bytes are not an MP4 video, which the name says they are" : pdf ? "the bytes are not a PDF, which the name says they are" : "the bytes are not a WebM video, which the name says they are" };
   // The copy's own name is the server's choice when it gives one (8 hex), so the server can take a copy cut short by a
   // stop or the timeout away again: this process is killed then, and cleans up nothing.
   const token = /^[0-9a-f]{8}$/.test(String(req.part ?? "")) ? String(req.part) : crypto.randomUUID().slice(0, 8);
@@ -530,10 +751,18 @@ function doMedia(req: Extract<Req, { op: "media" }>): WriteResult {
     Deno.copyFileSync(src, part);
     // Checked again on what landed: the size, and the header, so a source changed between the look and the copy is caught.
     const got = Deno.statSync(part).size;
-    const again = readHead(part, 64);
+    const again = readHead(part, headBytes);
     if (got !== st.size || got > cap || !again || !head1(again)) {
       try { Deno.removeSync(part); } catch { /* gone */ }
       return { rel, ok: false, error: `the ${what} changed while it was being copied in, so it was not written` };
+    }
+    // The media plan (Wave 0.3): a PDF is checked whole, on the bytes that landed, before it takes its name.
+    if (pdf) {
+      const why = await pdfActiveContentRefusal(Deno.readFileSync(part));
+      if (why) {
+        try { Deno.removeSync(part); } catch { /* gone */ }
+        return { rel, ok: false, error: `the PDF was not written: ${why}` };
+      }
     }
     Deno.renameSync(part, abs);
     return { rel, ok: true, bytes: got };
@@ -1046,7 +1275,7 @@ async function main(): Promise<void> {
   try {
     if (req.op === "write") console.log(JSON.stringify(doWrite(req)));
     else if (req.op === "fileop") console.log(JSON.stringify(doFileOp(req)));
-    else if (req.op === "media") console.log(JSON.stringify({ results: [doMedia(req)] }));
+    else if (req.op === "media") console.log(JSON.stringify({ results: [await doMedia(req)] }));
     // v12.85 (references and placing).
     else if (req.op === "refs") console.log(JSON.stringify(await doRefs(req)));
     else if (req.op === "compose") console.log(JSON.stringify(await doCompose(req)));

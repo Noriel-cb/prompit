@@ -358,6 +358,23 @@ Deno.test("audit wave B (M7.1, M7.5, M7.7): the new kinds are worded; a Preview 
   assert(digestText(st, at).startsWith("Since the last summary: blocked 1 · bait touched 3."), digestText(st, at));
 });
 
+Deno.test("audit M7.2, M7.3: a request refused at PROMPIT's door and a bait file a chat named are worded; Pep's bait says nothing was stopped and is counted with the run's bait", () => {
+  const at = new Date("2026-09-21T09:00:00.000Z");
+  const a = (kind: string): Alert => ({ seq: 3, prev: GENESIS, ts: "2026-09-21T06:48:02.785Z", kind, severity: "warn", detail: "d", audit_head: "", project: "p" });
+  for (const k of ["gate-refused", "pep-canary"]) {
+    const m = formatMessage(a(k), false, at);
+    assert(!m.message.includes("a kind this courier does not know yet"), k + ": " + m.message);
+    assertEquals(m.priority, 5, k);
+  }
+  const door = formatMessage(a("gate-refused"), false, at);
+  assert(/door/.test(door.title) && /launch token/.test(door.message), door.title + "\n" + door.message);
+  const pep = formatMessage(a("pep-canary"), false, at);
+  assert(/chat/.test(pep.title) && /Nothing was stopped/.test(pep.message) && !/stops the run/.test(pep.message), pep.title + "\n" + pep.message);
+  assertEquals(kindLabel("pep-canary"), kindLabel("canary"));
+  const st: CourierState = { ...freshState(), counts: { canary: 1, "pep-canary": 2, "gate-refused": 4 } };
+  assert(digestText(st, at).includes("bait touched 3") && digestText(st, at).includes("requests refused at the door 4"), digestText(st, at));
+});
+
 Deno.test("courier: the digest's once-a-day latch follows the local calendar date, not UTC's (#21)", () => {
   const offsetMin = new Date().getTimezoneOffset();
   if (offsetMin === 0) { console.log("SKIP: this machine's local time IS UTC -- the #21 bug has no instant to exercise"); return; }

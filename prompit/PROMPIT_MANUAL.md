@@ -4812,6 +4812,13 @@ with an example you can copy. It is the same guide as below, always to hand.
   so filing works; a `copy` of a deny-read source is refused, because copying to a readable
   name would launder the content. If the content must stay unreadable wherever it lands,
   write the glob by extension (`**/*.pdf`) rather than by folder.
+  **Next version: a `move` of a deny-read file goes only to a place a deny-read rule also
+  covers** (Pump, Prop and Pep alike), so filing it from one fenced folder into another still
+  works, and moving it out to a readable name and reading it there is refused, as a boundary.
+  The place is where it really lands: a link inside the project that a rule fences by its own
+  name but that leads to an open folder is no fence for this. A file moved out from under the
+  rule earlier in the same run counts as fenced too. Before,
+  a move to a readable name was allowed and the content could be read at its new name.
   **Next version: a fenced file is refused however it is reached**, a symlink or junction inside
   the project included (`docs` linked to `private`), for `deny-read:`, `deny-write:` and
   `canary:` alike, in the words its own name gets. The support wall and the issue desk's wall
@@ -4834,7 +4841,7 @@ with an example you can copy. It is the same guide as below, always to hand.
   name, so from then on it is an ordinary file there. A later Pump run starts with one too (v12.91),
   so there it is an ordinary file as well. Moving it out still makes it **readable** at the
   new name, as before: for content that must stay unreadable wherever it goes, write the glob
-  by extension.
+  by extension. (Next version: that move is refused, see above.)
 - **A path written as `res://...`** (v12.64) is judged where it lands. The resolver has always
   read `res://private/x` as `private/x`; every fence (`deny-write`, `deny-read`, `canary`) used to
   be asked about `res:/private/x` instead and said no, so such a path walked past them. Found
@@ -7219,6 +7226,13 @@ read wall off (see **The run's first lines** in section 9), and a page in the Pr
 kind, *Bait file asked for in the Preview*, because the Preview refuses the file and stops no
 run; the daily summary counts it with the runs' bait). A blocked action names its guard for
 every guard PROMPIT has, so none reads as the general sentence any more.
+Since the next version also (medium): **requests to PROMPIT refused at its door**, its own
+kind, *Request refused at PROMPIT's door*: a request naming a foreign host or coming from a
+foreign page is reported at the first one, and a wrong launch token at the 50th within ten
+minutes (a stale tab after a restart sends a few); after a line, that kind is quiet for an
+hour. The line holds counts only, never the request. And a **Pep reply that names a `canary:` file**
+in a write, patch, move, copy or delete gets an alert line of its own and an audit entry (*Bait
+file named in a chat*), as Pump and Prop already did; the change to it is refused as before.
 A courier installed before v12.5 does not know the malformed-path kind and will call it
 "a kind this courier does not know yet"; reinstalling the courier from DEPLOY fixes the
 wording.

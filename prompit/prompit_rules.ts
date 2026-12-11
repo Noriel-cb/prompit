@@ -659,6 +659,21 @@ export function denyReadChangeRefusal(rules: EnforceRules, rel: string): string 
   return null;
 }
 
+/** Audit S7: why a file is not moved from `from` to `to`, or null. A file under a deny-read rule (by its name, by
+ *  `fromReal` where a link inside the project really leads, or `moved`: one a run already moved out from under one) is moved
+ *  only to a place a deny-read rule also covers: where it really lands (`toReal`, when a link inside the project leads
+ *  elsewhere, else `to`), because a read is let through by the name it is read at, and the landing place is one. Anywhere
+ *  else its content would be readable, which turned "move it by path" into a way round the fence. Filing between fenced
+ *  folders works as before. */
+export function denyReadMoveRefusal(rules: EnforceRules, from: string, fromReal: string | null, to: string, toReal: string | null, moved = false): string | null {
+  const fenced = moved || denyReadChangeRefusal(rules, from) !== null || (fromReal !== null && denyReadChangeRefusal(rules, fromReal) !== null);
+  if (!fenced) return null;
+  const lands = toReal ?? to;
+  if (denyReadChangeRefusal(rules, lands) !== null) return null;
+  return `${from} is under deny-read${moved ? " (or was moved from there this run)" : ""}, so it is moved only to a place a deny-read rule ` +
+    `also covers: at ${lands} its content would be readable. Move it into a folder PROMPIT.md fences, or leave it where it is.`;
+}
+
 /** v12.64: the files ONE run moved out from under a `deny-read:` rule. Each keeps the rule's protection from change for
  *  the rest of that run, wherever it is moved next: the run's rollback point holds no copy of it either. A key is the
  *  caller's one name for a file (the run uses safeTarget's path of where the file really is, lower-cased); `rel` is only
@@ -685,6 +700,11 @@ export class FencedMoves {
       ? `${from} is under deny-read (or was moved from there this run), so it is not moved into the scratch folder, where a ` +
         `script could overwrite it. Move it to another name in the project.`
       : null;
+  }
+  /** Audit S7: why `from` is not moved to `to`, or null (denyReadMoveRefusal), with this run's record of what it moved
+   *  out from under a deny-read rule. */
+  launderRefusal(from: string, key: string | null, real: string | null, to: string, toReal: string | null = null): string | null {
+    return denyReadMoveRefusal(this.rules, from, real, to, toReal, key !== null && this.keys.has(key));
   }
   /** Record a move that HAPPENED. `wasFenced` is fenced(from) asked BEFORE it: the protection follows the file. */
   moved(fromKey: string | null, toKey: string | null, wasFenced: boolean): void {

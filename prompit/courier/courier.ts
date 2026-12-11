@@ -365,6 +365,14 @@ const GUARD_WORDS: Record<string, string> = {
   "image": "The model asked to make a picture from a file it is not allowed to read.",
   "video": "The model asked to make a video from a file it is not allowed to read.",
   "record": "The model asked to record a page with a sound file it is not allowed to read.",
+  // The media and PDF plan (Wave 0.4): the guards its tools name.
+  "pdf-read": "The model asked to read, inspect or draw a PDF it is not allowed to read.",
+  "pdf-edit": "The model asked to edit or join a PDF it is not allowed to read.",
+  "audio-edit": "The model asked to edit or inspect a sound or video file it is not allowed to read.",
+  "image-edit": "The model asked to edit or inspect a picture it is not allowed to read.",
+  "doc-read": "The model asked to read a document, workbook, slide deck or e-book it is not allowed to read.",
+  "data-query": "The model asked to query a data file it is not allowed to read.",
+  "archive-info": "The model asked to look inside an archive it is not allowed to read.",
 };
 
 /** One entry per kind PROMPIT raises: the title, what it means, what to do,
@@ -398,6 +406,14 @@ const KIND_WORDS: Record<string, KindWords> = {
   "read-wall-off": { label: "read walls off", title: "Read wall off",
     what: "Runs in this project read files with one wall off: the kernel wrap around PROMPIT's file reader could not start, or the list of fenced files could not be made complete. PROMPIT's own checks still keep fenced files back, and the run's first line says so. This is sent once per project until PROMPIT restarts.",
     todo: "Open PROMPIT: the project's audit log says which wall and why." },
+  // Audit M7.2: requests PROMPIT's own port refused at its gate (prompit_http.ts gateRefused).
+  "gate-refused": { label: "requests refused at the door", title: "Requests refused at PROMPIT's door",
+    what: "Something on this PC sent requests to PROMPIT's own address that PROMPIT refused, answering none of them: a wrong launch token, or a page of another site or address. A PROMPIT tab left open from before a restart can send old tokens too.",
+    todo: "If no old PROMPIT tab is open, check what else runs on this computer and which sites were open." },
+  // Audit M7.3: Pep named a bait file. Pep stops nothing (a person is at the screen); the write was refused.
+  "pep-canary": { label: "bait touched", title: "Bait file named in a chat",
+    what: "A reply in PROMPIT's chat (Pep) named a file you marked as bait (a canary: line in PROMPIT.md). PROMPIT refused to change it. Nothing was stopped: Pep only works while you are at the screen.",
+    todo: "Read that chat's last reply before you trust it." },
   "chain-broken": { label: "record altered", title: "Audit record altered",
     what: "A project's audit log no longer checks out: a line was changed, removed or inserted after it was written.",
     todo: "Keep this message, since it is the copy that is off your PC. Then check the record with PROMPIT's --doctor." },

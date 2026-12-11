@@ -12,14 +12,14 @@ import { restoreHeldFor, abortProjectRun, readyHeld, operatorLoopProjects } from
 import { runGeneration, propStatus, propWorkingInFolder } from "./prompit_run.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 import { ptyMod } from "./prompit_sandbox.ts";
-import { hostAllowed, originAllowed, authOk } from "./prompit_auth.ts";
+import { hostAllowed, originAllowed, authOk, onAuthRefused } from "./prompit_auth.ts";
 import { APP_HOSTS, PAGE_SCRIPTS } from "./prompit_config.ts";
 import { serveStylesheet, serveAsset, serveIndex, serveTokenGate, LOGO_CSP } from "./prompit_assets.ts";
 import { getConfig, getProjects, addProject, outboxListRoute, outboxDecideEndpoint, outboxImageEndpoint, outboxVideoEndpoint, outboxFileEndpoint, outboxSoundEndpoint, openProject, closeProject, removeProject, fsList, workspaceTree, readFileEndpoint, writeFileEndpoint, readPrompitEndpoint, writePrompitEndpoint, termAttachEndpoint } from "./prompit_projects.ts";
 import { chatsHomeEndpoint } from "./prompit_chats.ts";
 import { propCreate, propRename, propRemove, propPartnerEndpoint, propAddTask, propDropTask, propStopEndpoint, propForgetTask, propClearTasks, stopEverythingEndpoint, propSetCeiling, propSetQuick, propSetSelfSched, propToggleReminder, propDropReminder, propSetWatch, propAddSchedule, propToggleSchedule, propApproveSchedule, profilesListEndpoint, profilesSaveEndpoint, profilesDropEndpoint, propDropSchedule, propTasksEndpoint, propTaskEndpoint, propThinkingEndpoint, reportGetEndpoint, reportSetEndpoint, readyStatusEndpoint, readyStartEndpoint, readyStopEndpoint, propIssuesWake } from "./prompit_propdesk.ts";
 import { loopAuditClearEndpoint, loopAuditEndpoint, loopAuditVerifyEndpoint, alertsEndpoint, snapshotsListEndpoint, snapshotDiffEndpoint, snapshotRestoreEndpoint, snapshotClearEndpoint, workspaceDeleteEndpoint, getChatEndpoint, sessionsListEndpoint, sessionCostEndpoint, sessionNewEndpoint, sessionOpenEndpoint, sessionRenameEndpoint, chatTitleEndpoint, sessionDeleteEndpoint, chatExportEndpoint, creditsEndpoint, skillsListEndpoint, skillSaveEndpoint, skillDeleteEndpoint, skillRenameEndpoint, skillsRevealEndpoint, samplingEndpoint, prefsGetEndpoint, prefsPostEndpoint, llamaStartEndpoint, llamaStopEndpoint, llamaRestartEndpoint, imageStatusEndpoint, imageSettingsEndpoint, videoStatusEndpoint, videoSettingsEndpoint, audioStatusEndpoint, audioSettingsEndpoint, audioTranscribeEndpoint, audioDictateEndpoint, audioSpeakEndpoint, audioSpeakFileEndpoint, decisionStatusEndpoint, decisionSettingsEndpoint, decisionStartEndpoint, decisionStopEndpoint, embedStatusEndpoint, embedSettingsEndpoint, embedIndexEndpoint, embedSearchEndpoint } from "./prompit_api.ts";
-import { roundTo1024, stateReadOnlyNotice } from "./prompit_state.ts";
+import { roundTo1024, stateReadOnlyNotice, appendAlert } from "./prompit_state.ts";
 import { imageCardHeld, imageStatus } from "./prompit_imagegen.ts";
 import { audioStatus, audioLoaded } from "./prompit_audio.ts";
 import { embedStatus } from "./prompit_embed.ts";
@@ -234,6 +234,45 @@ export function setupSocket(socket: WebSocket): void {
   };
 }
 
+// --- The gate's watch (audit M7.2) -----------------------------------------
+/** A request refused at the gate: a Host that is not PROMPIT's (DNS rebinding), an Origin that is not (another site's
+ *  page), or a launch token that was presented and wrong. None is answered; until now none was recorded either. A wrong
+ *  Host or Origin never comes from PROMPIT's own page, so the first one raises an alert. A wrong token does (a tab left
+ *  open across a restart sends its old one with every poll), so only GATE_TOKEN_ALERT_AT of them inside GATE_WINDOW_MS
+ *  raise one. After an alert, the same kind waits GATE_QUIET_MS before another, which then counts what came between. The
+ *  alert names the kind and the count only: no header a stranger chose is written anywhere. */
+export type GateKind = "host" | "origin" | "token";
+export const GATE_TOKEN_ALERT_AT = 50;
+export const GATE_WINDOW_MS = 10 * 60_000;
+export const GATE_QUIET_MS = 60 * 60_000;
+const gateWatch: Record<GateKind, { times: number[]; since: number; quietUntil: number }> = {
+  host: { times: [], since: 0, quietUntil: 0 }, origin: { times: [], since: 0, quietUntil: 0 }, token: { times: [], since: 0, quietUntil: 0 },
+};
+const GATE_WORDS: Record<GateKind, string> = {
+  host: "with a Host that is not PROMPIT's address (a page on another domain pointed at this PC)",
+  origin: "from a page of another site or address",
+  token: "with a wrong launch token",
+};
+/** Count one refusal of `kind` at `now`; the alert's detail when this one raises it, else null. Exported for the suite. */
+export function gateRefused(kind: GateKind, now = Date.now(), alert: typeof appendAlert = appendAlert): string | null {
+  const w = gateWatch[kind];
+  w.since++;
+  w.times = w.times.filter((t) => now - t < GATE_WINDOW_MS);
+  w.times.push(now);
+  if (now < w.quietUntil) return null;
+  if (w.times.length < (kind === "token" ? GATE_TOKEN_ALERT_AT : 1)) return null;
+  const detail = `${w.since} request${w.since === 1 ? "" : "s"} refused ${GATE_WORDS[kind]}; ${w.times.length} in the last ${GATE_WINDOW_MS / 60_000} minutes`;
+  w.quietUntil = now + GATE_QUIET_MS;
+  w.since = 0;
+  try { alert("gate-refused", "", detail, "warn"); } catch { /* the gate's answer never depends on its watch */ }
+  return detail;
+}
+/** For the suite: forget every count. */
+export function forgetGateWatch(): void {
+  for (const w of Object.values(gateWatch)) { w.times = []; w.since = 0; w.quietUntil = 0; }
+}
+onAuthRefused(() => { gateRefused("token"); });
+
 // --- Router -----------------------------------------------------------------
 export function handler(req: Request): Response | Promise<Response> {
   const url = new URL(req.url);
@@ -241,9 +280,9 @@ export function handler(req: Request): Response | Promise<Response> {
   const method = req.method;
 
   // 1. Host check — closes DNS rebinding for every route below.
-  if (!hostAllowed(req, APP_HOSTS)) return json({ error: "bad host" }, 403);
+  if (!hostAllowed(req, APP_HOSTS)) { gateRefused("host"); return json({ error: "bad host" }, 403); }
   // 2. Origin check — closes cross-origin calls and WebSocket hijacking.
-  if (!originAllowed(req)) return json({ error: "bad origin" }, 403);
+  if (!originAllowed(req)) { gateRefused("origin"); return json({ error: "bad origin" }, 403); }
 
   if (pathname === "/ws") {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return json({ error: "expected websocket upgrade" }, 426);

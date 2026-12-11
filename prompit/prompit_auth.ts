@@ -101,7 +101,21 @@ export function cookieValues(req: Request, name: string): string[] {
   return out;
 }
 
+/** Audit M7.2: told of each request that PRESENTED a launch token and did not match (a header, an address or a cookie
+ *  named prompit_auth). A request with no token at all is not told: the token gate is how a fresh tab starts. Set once by
+ *  the app's router (prompit_http.ts); null tells no one. */
+let authRefusedHook: (() => void) | null = null;
+export function onAuthRefused(fn: (() => void) | null): void { authRefusedHook = fn; }
+
 export function authOk(req: Request, url: URL): boolean {
+  const ok = authMatch(req, url);
+  if (!ok && authRefusedHook && (req.headers.get(TOKEN_HEADER) || url.searchParams.get("t") || cookieValues(req, AUTH_COOKIE).length)) {
+    try { authRefusedHook(); } catch { /* the gate's answer never depends on its watch */ }
+  }
+  return ok;
+}
+
+function authMatch(req: Request, url: URL): boolean {
   // The header and the address are judged as before: the first one present decides.
   const h = req.headers.get(TOKEN_HEADER);
   if (h) return constantTimeEqual(h, AUTH_TOKEN);
