@@ -72127,6 +72127,31 @@ Deno.test("mp4 (media plan W1): the courier sends an .mp4, approved or by PROMPI
     Deno.removeSync(courier, { recursive: true });
   }
 });
+// --- The media plan, Wave 2: PDF -----------------------------------------------------------------------------------------
+
+Deno.test("pdf (media plan W2): PDF.js is vendored as Mozilla built it (pdfjs-dist 6.5.438, the two files checked against npm's integrity), signed, shipped verbatim beside its Apache-2.0 licence, and a build that lost its header is refused", async () => {
+  const sha = async (f: string) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", Deno.readFileSync(new URL("./" + f, import.meta.url)))), (b) => b.toString(16).padStart(2, "0")).join("");
+  assertEquals([await sha("prompit_pdf.mjs"), await sha("prompit_pdf_worker.mjs")], ["3a88402882cfa3e7e72c2c9b5149f52f0f88baf1c5b62aa11a41abdbc2072440", "1e64c8240e54735ec5913b37acd5134747799cb8c6bb3777c70adbc01232d2aa"], "build/pdf.min.mjs and build/pdf.worker.min.mjs of the verified tarball");
+  assertEquals(UPD_PKG.PDFJS_VERSION, "6.5.438");
+  for (const f of ["prompit_pdf.mjs", "prompit_pdf_worker.mjs"]) {
+    const text = Deno.readTextFileSync(new URL("./" + f, import.meta.url));
+    assert(UPD_PKG.pdfjsHeaderKept(text), f + " keeps its header");
+    assert(!UPD_PKG.pdfjsHeaderKept(text.replace(/^\/\*\*[\s\S]*?\*\/\n/, "")), f + ": the header stripped is refused");
+    assert(!UPD_PKG.pdfjsHeaderKept(text.replace("pdfjsVersion = 6.5.438", "pdfjsVersion = 6.5.439")), f + ": another version is refused");
+    assert(UPD_SIGN.INTEGRITY_REQUIRED.includes(f) && UPD_PKG.VERBATIM.includes(f) && UPD_PKG.releaseNames().has(f), f + " is signed and ships");
+  }
+  const lic = Deno.readTextFileSync(new URL("./PDFJS_LICENSE.txt", import.meta.url));
+  assert(lic.includes("Apache License") && lic.includes("Version 2.0, January 2004") && lic.includes("END OF TERMS AND CONDITIONS"), "the whole Apache-2.0 text");
+  assert(UPD_PKG.LEGAL_VERBATIM.includes("PDFJS_LICENSE.txt") && UPD_APPLY.RELEASE_DOCS.includes("PDFJS_LICENSE.txt") && UPD_PKG.releaseNames().has("PDFJS_LICENSE.txt"), "the licence ships as written and moves with an update");
+  assert(CREDIT_DOCS.some((d) => d.file === "PDFJS_LICENSE.txt"), "CREDITS offers it");
+  const pkg = Deno.readTextFileSync(new URL("./prompit_package.ts", import.meta.url));
+  assert(pkg.includes('for (const need of ["XTERM_LICENSE.txt", "PDFJS_LICENSE.txt", "THIRD_PARTY_NOTICES.md", "LICENSE.md"]) {') && pkg.includes("if (!pdfjsHeaderKept(await Deno.readTextFile(OUT + f))) {"), "the ship check asks for both");
+  const notices = Deno.readTextFileSync(new URL("./THIRD_PARTY_NOTICES.md", import.meta.url));
+  assert(notices.includes("## PDF.js") && notices.includes("npm `pdfjs-dist@6.5.438`") && notices.includes("Copyright 2024 Mozilla Foundation"), "the notice names the version and the holder");
+  assert(Deno.readTextFileSync(new URL("./ACKNOWLEDGEMENTS.md", import.meta.url)).includes("## PDF.js"));
+  // Only the two files: no cmaps, fonts or wasm.
+  assertEquals([...UPD_PKG.releaseNames()].filter((n) => /pdf/i.test(n) && /\.(mjs|js|wasm|bcmap|pfb|ttf)$/.test(n)).sort(), ["prompit_pdf.mjs", "prompit_pdf_worker.mjs"]);
+});
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {
   assertEquals(SUP1285.GIF_HOWTO_ROOM, 220);

@@ -9,7 +9,7 @@ CC BY 4.0, and Discord's symbol is used under Discord's brand guidelines, both
 below.
 
 This file must be included in **every** distribution of PROMPIT, alongside
-`XTERM_LICENSE.txt`.
+`XTERM_LICENSE.txt` and `PDFJS_LICENSE.txt`.
 
 Two of the vendored files — `prompit_xterm.js` and `prompit_xterm_fit.js` —
 carry no licence text of their own. Without this file and `XTERM_LICENSE.txt`
@@ -59,6 +59,24 @@ Originally forked from (with the author's permission):
 - **File:** `prompit_xterm_fit.js` (from `lib/addon-fit.js`)
 - **Licence:** MIT — same text and copyright holders as xterm.js above
 - **Home:** https://github.com/xtermjs/xterm.js
+
+## PDF.js
+
+- **Version:** 6.5.438 (npm `pdfjs-dist@6.5.438`, published 1 November 2026; the tarball's
+  SHA-512 checked against npm's published integrity, and the worker against Mozilla's GitHub
+  release `v6.5.438`)
+- **Files:** `prompit_pdf.mjs` (from `build/pdf.min.mjs`), `prompit_pdf_worker.mjs` (from
+  `build/pdf.worker.min.mjs`), byte for byte. Its `cmaps/`, `standard_fonts/` and `wasm/` are not
+  shipped.
+- **Licence:** Apache-2.0 — full text in `PDFJS_LICENSE.txt`. The package carries no NOTICE file.
+- **Home:** https://github.com/mozilla/pdf.js
+
+```
+Copyright 2024 Mozilla Foundation
+```
+
+Both files keep Mozilla's licence header; `prompit_package.ts` refuses to ship a build in which
+either lost it.
 
 ## Deno
 

@@ -62,6 +62,12 @@ Provides the foundation of PROMPIT's sandbox. Unattended runs can be left safely
 
 Powers the built-in terminal window. It has a notable lineage: xterm.js was forked from **term.js** by *Christopher Jeffrey*, which in turn was forked with permission from the JavaScript VT100 terminal written by *Fabrice Bellard* for jslinux in 2011. The terminal in PROMPIT descends directly from that work.
 
+## PDF.js
+
+*Mozilla and the PDF.js contributors.*
+
+Reads and draws PDF files inside PROMPIT's sandboxed browser page.
+
 ## Visual Studio Code
 
 *Microsoft.*

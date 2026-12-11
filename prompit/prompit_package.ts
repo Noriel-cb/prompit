@@ -37,6 +37,16 @@ import { verify, MANIFEST_NAME, seal, sha256File, KEY_NAME, SEAL_SUFFIX } from "
 const HERE = decodeURIComponent(new URL("./", import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, "$1");
 const OUT = HERE + "dist/";
 
+/** The PDF.js version PROMPIT vendors (THIRD_PARTY_NOTICES.md and PDFJS_LICENSE.txt name it; a test holds the files'
+ *  SHA-256 to the ones checked against npm's published integrity). */
+export const PDFJS_VERSION = "6.5.438";
+/** Whether a vendored PDF.js file still opens with Mozilla's Apache-2.0 header and names PDFJS_VERSION. PURE. */
+export function pdfjsHeaderKept(text: string): boolean {
+  const head = text.slice(0, 1200);
+  return head.startsWith("/**\n * @licstart") && head.includes("Copyright 2024 Mozilla Foundation") &&
+    head.includes('Licensed under the Apache License, Version 2.0 (the "License");') && head.includes(`pdfjsVersion = ${PDFJS_VERSION}`);
+}
+
 /** Copied byte-for-byte. */
 export const VERBATIM = [
   "index.html",
@@ -77,6 +87,11 @@ export const VERBATIM = [
   "prompit_engineunpack.ts",
   // The GIF writer's child (next version), REQUIRED likewise.
   "prompit_gifwriter.ts",
+  // PDF.js (the media plan's Wave 2): the two files PROMPIT's PDF pages load, REQUIRED by the signature. Copied as
+  // Mozilla built them (pdfjs-dist 6.5.438, build/pdf.min.mjs and build/pdf.worker.min.mjs): each keeps its own
+  // Apache-2.0 header, and the ship check below refuses a build that lost it.
+  "prompit_pdf.mjs",
+  "prompit_pdf_worker.mjs",
   "ACKNOWLEDGEMENTS.md",
   "prompit_xterm.js",
   "prompit_xterm_fit.js",
@@ -100,6 +115,7 @@ export const VERBATIM = [
 export const LEGAL_VERBATIM = [
   "prompit_xterm.css",
   "XTERM_LICENSE.txt",
+  "PDFJS_LICENSE.txt",
   "THIRD_PARTY_NOTICES.md",
   "LICENSE.md",
   // The two service logos DEPLOY shows (v12.8): Discord's brand rules forbid altering its file,
@@ -374,7 +390,7 @@ async function main() {
   // Compliance check, not a nicety: prompit_xterm.js and prompit_xterm_fit.js
   // carry NO notice of their own. Without these beside them the distribution is
   // xterm.js without its licence.
-  for (const need of ["XTERM_LICENSE.txt", "THIRD_PARTY_NOTICES.md", "LICENSE.md"]) {
+  for (const need of ["XTERM_LICENSE.txt", "PDFJS_LICENSE.txt", "THIRD_PARTY_NOTICES.md", "LICENSE.md"]) {
     if (!shipped.has(need)) {
       console.error("REFUSING TO SHIP: " + need + " is required in every distribution.");
       Deno.exit(1);
@@ -384,6 +400,13 @@ async function main() {
   if (!css.includes("Fabrice Bellard")) {
     console.error("REFUSING TO SHIP: prompit_xterm.css has lost the Bellard notice — it was minified or truncated.");
     Deno.exit(1);
+  }
+  // PDF.js (the media plan's Wave 2): each file keeps Mozilla's Apache-2.0 header and its version line.
+  for (const f of ["prompit_pdf.mjs", "prompit_pdf_worker.mjs"]) {
+    if (!pdfjsHeaderKept(await Deno.readTextFile(OUT + f))) {
+      console.error("REFUSING TO SHIP: " + f + " has lost PDF.js's licence header or its version line.");
+      Deno.exit(1);
+    }
   }
 
   let bytes = 0;

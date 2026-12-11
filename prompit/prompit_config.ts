@@ -288,6 +288,12 @@ export const CREDIT_DOCS: { id: string; file: string; title: string; group: stri
     file: "XTERM_LICENSE.txt",
     title: "xterm.js licence (MIT)",
   },
+  {
+    id: "pdfjs",
+    group: "Legal",
+    file: "PDFJS_LICENSE.txt",
+    title: "PDF.js licence (Apache-2.0)",
+  },
 ];
 
 /**

@@ -47,7 +47,7 @@ const PREVIOUS_HELD = "previous.held";
 /** The release's documents (G9): shipped, moved with an update, and NOT covered by the signature. A test pins this to
  *  `releaseNames()` minus every file the signer can cover. */
 export const RELEASE_DOCS = [
-  "PROMPIT_MANUAL.md", "ACKNOWLEDGEMENTS.md", "LICENSE.md", "THIRD_PARTY_NOTICES.md", "XTERM_LICENSE.txt",
+  "PROMPIT_MANUAL.md", "ACKNOWLEDGEMENTS.md", "LICENSE.md", "THIRD_PARTY_NOTICES.md", "XTERM_LICENSE.txt", "PDFJS_LICENSE.txt",
   "deploy/README.md", "courier/README.md", "courier/courier.json.example",
 ];
 
