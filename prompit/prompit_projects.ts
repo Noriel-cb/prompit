@@ -8,7 +8,7 @@
 import { state, appendAlert, cleanPathInput, mutateState, projectRoot, chatKey } from "./prompit_state.ts";
 import { json, broadcast } from "./prompit_wire.ts";
 import { outboxList, outboxDecide, connectorGrantsFor, heldRows, heldDecide, heldTaskDir, heldItems, parseOutboxItem, OUTBOX_NAME_RE, docOf, docWords, type DecideImage, type DecideVideo, type DecideFile } from "./prompit_outbox.ts";
-import { keepFileForCourier, sweepFilesFor, hasFileTicket, isPageRel, isSoundRel, officeOf, WAV_MEDIA, preparedSound, outSize, type PreparedOut } from "./prompit_outfiles.ts";
+import { keepFileForCourier, sweepFilesFor, hasFileTicket, isPageRel, isSoundRel, isPdfRel, officeOf, WAV_MEDIA, preparedSound, outSize, type PreparedOut } from "./prompit_outfiles.ts";
 import { readOutImage, freezeImage, sweepCourierImages, hasRuleTicket, hasVideoTicket, IMAGE_MIME, IMAGE_SHA_RE, imageKind, type OutImage, readOutVideo, readOutMedia, listOutVideo, keepVideoForCourier, type OutVideo } from "./prompit_images.ts";
 import { readFenceVerdict } from "./prompit_looptools.ts";
 import { propRunOf, propWorking, outboxReads } from "./prompit_run.ts";
@@ -382,8 +382,9 @@ export async function outboxDecideEndpoint(req: Request): Promise<Response> {
     // Part D: a speech file is read in full for its approval, as a video is (the approval path stays the video's).
     if (want && isSoundRel(want)) fileNow = outboxSoundRead(root, want);
     else if (want) {
+      // The media plan's Wave 2: a project PDF is checked by the reader again and read in full, in pieces, through it.
       const reads = outboxReads(project, root, "OUTBOX's approval of a file");
-      fileNow = await reads.file(want);
+      fileNow = await reads.file(want, isPdfRel(want));
       reads.done();
     }
   }

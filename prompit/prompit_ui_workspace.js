@@ -4842,11 +4842,12 @@ function reminderLine(row, extra) {
 /** Part B: what the approve window says of the files packed into a page: each with its size, and a script's or a style
  *  sheet's whole text to read. Pictures, sounds and videos are listed by name and size. Text only, never markup. */
 /** Files: what a row says of what goes with its request: a file, a page (Part B: with what it packs), (Part C) a folder,
- *  (Part D) a sound file, or a Word or PowerPoint file PROMPIT wrote from a Markdown file. */
+ *  (Part D) a sound file, a Word or PowerPoint file or a PDF PROMPIT wrote from a Markdown file, or a PDF of the project. */
 function fileRowWords(f) {
   const mb = (n) => (n / 1048576).toFixed(1) + " MB";
   if (f.kind === "folder") return "with a folder (" + (Number(f.files) || 0) + " files, " + mb(Number(f.bytes) || 0) + ")";
   if (f.kind === "sound") return "with a sound file (" + mb(Number(f.bytes) || 0) + ")";
+  if (f.kind === "pdf") return "with a PDF (" + mb(Number(f.bytes) || 0) + ")";
   if (f.kind === "office") return "with a " + (f.as === "pptx" ? "PowerPoint" : f.as === "pdf" ? "PDF" : "Word") + " file (" + mb(Number(f.bytes) || 0) + ")";
   if (f.kind === "page") return f.packed ? "with a page (" + f.packed + " files packed, " + mb(Number(f.bytes) || 0) + ")" : "with a page";
   return "with a file";
@@ -4968,8 +4969,8 @@ async function decideOutbox(name, decision, item, sha, owner, video, rem) {
             "APPROVE");
         } else {
           yes = await prompitConfirm("Send this, with this file?",
-            where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : f.kind === "office" ? "a " + (item.as === "pptx" ? "PowerPoint" : item.as === "pdf" ? "PDF" : "Word") + " file PROMPIT writes from " + item.file : "text") + ", " + f.bytes + " bytes)\n\n" + body +
-            "\n\n" + after + (f.kind === "office" ? " The file is written from the text below, and kept for the courier when you approve. This cannot be unsent.\n\n" : " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n") +
+            where + "\nFile: " + f.name + " (" + (f.kind === "page" ? "a page, sent inside the locked frame" : f.kind === "office" ? "a " + (item.as === "pptx" ? "PowerPoint" : item.as === "pdf" ? "PDF" : "Word") + " file PROMPIT writes from " + item.file : f.kind === "pdf" ? "a PDF of this project, sent as it is" : "text") + ", " + f.bytes + " bytes)\n\n" + body +
+            "\n\n" + after + (f.kind === "office" ? " The file is written from the text below, and kept for the courier when you approve. This cannot be unsent.\n\n" : f.kind === "pdf" ? " The PDF is what goes, byte for byte, kept for the courier when you approve. PROMPIT checked that it holds no scripts, actions, links or attached files. This cannot be unsent.\n\n" : " The file below is what goes, kept for the courier when you approve. This cannot be unsent.\n\n") +
             // Ruling R2 (VOLKS, 7 December 2026): PROMPIT's own fixed line for a page, above its text; never a model's words.
             (f.kind === "page" ? "A page runs in the browser of whoever opens it. It cannot load other files or move the tab, but in Chrome and Edge it can still contact a server and send what it holds.\n\n" : "") +
             String(f.text) + packedWords(f.packed),

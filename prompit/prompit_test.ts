@@ -67968,7 +67968,8 @@ Deno.test("files: a channel's goal says how to send a file back only while Files
   // Re-aimed (Part D): each connector's own cap for a .wav, as videosHowTo names a video's.
   for (const [kind, cap] of [['"message"', 20], ['"telegram"', 50], ['"email"', 18]] as const) {
     const s = SUP1285.filesHowTo(kind, cap * 1024 * 1024);
-    assert(s.includes(`or a .wav up to ${cap} MB>`), s);
+    // Re-aimed (the media plan's Wave 2, part 4): a project PDF goes under the same cap as a .wav.
+    assert(s.includes(`or a .wav or .pdf up to ${cap} MB>`), s);
     assert(s.length <= SUP1285.FILES_HOWTO_ROOM, `${kind}: ${s.length} characters, room for ${SUP1285.FILES_HOWTO_ROOM}`);
     // Re-aimed (Part C): the sentence names the folder; the page's lock (and Part B's packing) is said when a page is sent.
     assert(s.includes(`to the ${kind} request`) && s.includes("5 MB at most") && s.includes('"folder": "<a folder') && s.endsWith("for a zip.") && !s.includes("A page waits"), s);   // Re-aimed (R2 into D): "path of" gave its room to the page's line. Re-aimed (8 December 2026): a page goes as any file does, so the line is gone
@@ -68971,7 +68972,9 @@ Deno.test("office in: no new sentence anywhere: the protocol and every channel g
   // waits, and the Files sentence drops "A page waits for approval." (checked by a diff of the goal texts, nothing else).
   // Re-measured (the media plan's Wave 2): officeHowTo names a PDF too; with the old sentence put back, each goal hashes to
   // what it did before (14736d0d..., 40ae2408..., 7c7f6c5f...).
-  assertEquals(await Promise.all(goals.map(hex)), ["5b43c28d5e8e0f56d355d8c7a8c8487502c65dfb95b2c56c6145bcd80fd67b5d", "fad3294c07b015336332b6f6e620864e851351f90650c9a822a7d44b7c57583e", "1fe9131c7d1e596c51bc3e9b1177c3a3f16a78a21f07b6e4e64ee6793d0bd098"], "the goals, every switch on");
+  // Re-measured (the media plan's Wave 2, part 4): filesHowTo says "or a .wav or .pdf"; with the old words put back, each
+  // goal hashes to what it did before (5b43c28d..., fad3294c..., 1fe9131c...).
+  assertEquals(await Promise.all(goals.map(hex)), ["e60b0d4b0e6ef3bb48cf9319fd1c7e311a4700245dbed57cb2a1321c944a9da0", "781cd146131ec1e608e516884e7a818c4529fc90afd918a7f17cdb228c33967d", "a9277fed136d0a7c3b7d2fd0aa4bddbbf7b5a7557863758096af00a6423fe7d1"], "the goals, every switch on");
   // Re-aimed (Prop: Send Word and PowerPoint files): its one sentence (officeHowTo) names them; nothing else does.
   for (const g of goals) assertEquals(g.split(SUP.officeHowTo()).length - 1, 1);
   for (const t of [...protos, ...goals.map((g) => g.replace(SUP.officeHowTo(), ""))]) assert(!/Word|PowerPoint|docx|pptx/.test(t), t);
@@ -72608,7 +72611,8 @@ Deno.test("pdf (media plan W2): \"as\": \"pdf\" sends a Markdown file as the PDF
   // PROMPIT's and the courier's halves agree.
   assertEquals([...CIMG7.DOC_EXTS], [...OF7.SENT_EXTS]);
   assertEquals([CIMG7.DOC_MIME.pdf, CIMG7.PDF_MIME], ["application/pdf", "application/pdf"]);
-  assertEquals([CIMG7.docRefOf({ file: "n/r.md", as: "pdf" }), CIMG7.docRefOf({ file: "n/r.pdf" }), CIMG7.docRefOf({ file: "n/r.csv", as: "pdf" })], ["n/r.pdf", null, null]);
+  // Re-aimed (part 4, a project PDF goes as itself): a `file` that is a PDF is named by itself.
+  assertEquals([CIMG7.docRefOf({ file: "n/r.md", as: "pdf" }), CIMG7.docRefOf({ file: "n/r.pdf" }), CIMG7.docRefOf({ file: "n/r.csv", as: "pdf" })], ["n/r.pdf", "n/r.pdf", null]);
   assertEquals(CIMG7.sentName(CIMG7.docRefOf({ file: "n/Plan.md", as: "pdf" }), "pdf"), "Plan.pdf", "the courier names it as PROMPIT did");
   assertEquals(w0Block("courier/images.ts", "PDF SCAN"), w0Block("prompit_pdfwriter.ts", "PDF SCAN"), "the courier's copy of the PDF check");
   // The courier's approval: the hash, then its own check of the bytes; named by "as" only.
@@ -72623,7 +72627,10 @@ Deno.test("pdf (media plan W2): \"as\": \"pdf\" sends a Markdown file as the PDF
     const notNamed = "the request's file is not named the way PROMPIT names one";
     assertEquals(await refused({ as: undefined }), notNamed, "a PDF without \"as\"");
     assertEquals(await refused({ as: "docx" }), notNamed, "another kind");
-    assertEquals(await refused({ file: "n/r.pdf", as: undefined }), notNamed, "a file that is itself a PDF (not yet)");
+    // Re-aimed (part 4): a file that is itself a PDF now goes as itself, by its hash and the courier's own check.
+    const own = await CIMG7.approvedFile(dir, { ...o, file: "n/r.pdf", as: undefined }, true, "Telegram", CIMG7.FILE_CAP_BYTES.telegram, 0);
+    assert(own && "file" in own && own.file.name === "r.pdf" && own.file.ext === "pdf", "a file that is itself a PDF: " + JSON.stringify(own).slice(0, 120));
+    assertEquals(await refused({ file: "n/r.docx", as: undefined }), notNamed, "a file that is itself a Word file still does not");
     const scripted = te7.encode(new TextDecoder("latin1").decode(got.bytes).replace("<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Catalog /Pages 2 0 R /OpenAction 9 0 R >>"));
     assertEquals(await refused({ file_sha256: keep(scripted, "pdf") }), "the file is not the kind its name says", "a PDF that would run something");
     assertEquals(await refused({ file_sha256: keep(te7.encode("%PDF-1.7\nnot a pdf"), "pdf") }), "the file is not the kind its name says", "no end");
@@ -72636,6 +72643,281 @@ Deno.test("pdf (media plan W2): \"as\": \"pdf\" sends a Markdown file as the PDF
     assertEquals(OF7.freezeFile(dir, kept), { ok: true });
     assert(OF7.courierKnowsPdf(dir) && Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)).includes('export const PDF_MIME = "application/pdf";'), "the courier's own code has the line PROMPIT asks for");
   } finally { Deno.removeSync(dir, { recursive: true }); }
+});
+
+/* ---- The media plan's Wave 2, part 4: a PDF of the project sent through OUTBOX (VOLKS, 11 December 2026: "Same as other files") ---- */
+/** A PDF PROMPIT wrote, and the same with one key put into its catalog. */
+async function pdf4(words = "# Plan\n\nWords."): Promise<{ good: Uint8Array; withKey: (key: string) => Uint8Array }> {
+  const made = await PDFW3.markdownToPdf(words, "Plan");
+  assert(!("error" in made), "VALIDITY: the writer wrote it");
+  const text = new TextDecoder("latin1").decode(made.bytes);
+  assert(text.includes("<< /Type /Catalog /Pages 2 0 R >>"), "VALIDITY: the catalog is where the test puts the key");
+  const enc = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+  return { good: made.bytes, withKey: (key) => enc(text.replace("<< /Type /Catalog /Pages 2 0 R >>", `<< /Type /Catalog /Pages 2 0 R ${key} >>`)) };
+}
+
+Deno.test("pdf (media plan W2): a .pdf is a file a request may name; it is never read as text; listOutPdfWith asks the file, then the reader's digest with its PDF check, and refuses each fault in its own words", async () => {
+  assert(OF7.FILE_EXTS.includes("pdf") && OF7.requestFilePath("docs/r.pdf") === "docs/r.pdf" && OF7.requestFilePath("docs/R.PDF") === "docs/R.PDF");
+  assert(OF7.isPdfRel("a/b.PDF") && !OF7.isPdfRel("a/b.pdf.md") && !OF7.isPdfRel("a/pdf"));
+  assertEquals(OF7.prepareFile("docs/r.pdf", te7.encode("%PDF-1.7 words")), { error: "a PDF cannot be read here" }, "never as text");
+  assertEquals(await OF7.readOutFileWith("/nowhere", "docs/r.pdf", () => { throw new Error("read"); }), { error: "a PDF cannot be read here" });
+  // What goes: by its digest until it is read in full; held to its connector's cap like a speech file.
+  const d = OF7.preparedPdf("docs/Report final.pdf", 2048, "a".repeat(64));
+  assertEquals([d.kind, d.name, d.ext, d.size, d.bytes.length, d.text, d.link, OF7.outWhole(d), OF7.capped(d)], ["pdf", "Report_final.pdf", "pdf", 2048, 0, "", false, false, true]);
+  const w = OF7.preparedPdf("docs/r.pdf", 3, "a".repeat(64), new Uint8Array([1, 2, 3]));
+  assert(OF7.outWhole(w) && w.unread === undefined);
+  assertEquals(OF7.preparedPdf("docs/r.pdf", 3, "a".repeat(64), { error: "the runtime refused docs/r.pdf" }).unread, "the runtime refused docs/r.pdf");
+  assertEquals(CIMG7.sentName("docs/Report final.pdf", "pdf"), "Report_final.pdf", "the courier names it as PROMPIT does");
+  const root = Deno.makeTempDirSync({ prefix: "prompit_pdf4_list_" }).replaceAll("\\", "/");
+  try {
+    const { good } = await pdf4();
+    Deno.mkdirSync(`${root}/docs`);
+    Deno.mkdirSync(`${root}/dir.pdf`);
+    Deno.writeFileSync(`${root}/docs/r.pdf`, good);
+    Deno.writeFileSync(`${root}/docs/empty.pdf`, new Uint8Array(0));
+    Deno.writeFileSync(`${root}/docs/over.pdf`, good);
+    Deno.truncateSync(`${root}/docs/over.pdf`, OBWIMG.VIDEO_OUT_MAX_BYTES + 1);
+    let linked = false;
+    try { Deno.symlinkSync(`${root}/docs/r.pdf`, `${root}/docs/l.pdf`); linked = true; } catch { /* no privilege (Windows, os error 1314) */ }
+    let calls = 0;
+    const answer = (a: { size?: number; head?: Uint8Array; pdf?: string | null } | { error: string }) => (_abs: string) => {
+      calls++;
+      return Promise.resolve("error" in a ? a : { size: a.size ?? good.length, sha256: sha256HexBytes(good), head: a.head ?? good.subarray(0, 64), ...("pdf" in a ? { pdf: a.pdf } : {}) });
+    };
+    const list = (rel: string, a: Parameters<typeof answer>[0] = { pdf: null }) => OF7.listOutPdfWith(root, rel, answer(a));
+    assertEquals(await list("docs/r.pdf"), { rel: "docs/r.pdf", size: good.length, sha256: sha256HexBytes(good) });
+    calls = 0;
+    assertEquals(await list("docs/r.txt"), { error: "its name does not end in .pdf" });
+    assertEquals(await list("../r.pdf"), { error: "it is not a file inside this project" });
+    assertEquals(await list("docs/none.pdf"), { error: "it is not there" });
+    assertEquals(await list("dir.pdf"), { error: "it is not a plain file" });
+    if (linked) { const l = await list("docs/l.pdf"); assert("error" in l && /^it is not a (plain file|file inside this project)$/.test(l.error), "a link: " + JSON.stringify(l)); }
+    assertEquals(await list("docs/empty.pdf"), { error: "it is empty" });
+    assertEquals(await list("docs/over.pdf"), { error: "it is 50.0 MB; a PDF may be 50.0 MB at most" }, "the most any connector carries, before the reader is asked");
+    assertEquals(calls, 0, "none of these started a reader");
+    assertEquals(await list("docs/r.pdf", { error: "the runtime refused docs/r.pdf" }), { error: "the runtime refused docs/r.pdf" });
+    assertEquals(await list("docs/r.pdf", { size: good.length + 1, pdf: null }), { error: "it changed while it was read" }, "another size than the file's");
+    assertEquals(await list("docs/r.pdf", { head: te7.encode("MZ a program"), pdf: null }), { error: OF7.PDF_HEAD_WORDS });
+    assertEquals(await list("docs/r.pdf", {}), { error: "it could not be checked" }, "a digest without the check never passes");
+    assertEquals(await list("docs/r.pdf", { pdf: "it is encrypted, so what it holds cannot be checked" }), { error: "it is encrypted, so what it holds cannot be checked" });
+    assertEquals(calls, 5, "VALIDITY: each of these asked the reader");
+    // A file changed while the reader read it (its time moved) is not the one checked.
+    const moved = await OF7.listOutPdfWith(root, "docs/r.pdf", (_abs) => {
+      const t = new Date(Date.now() - 7_200_000);
+      Deno.utimeSync(`${root}/docs/r.pdf`, t, t);
+      return Promise.resolve({ size: good.length, sha256: sha256HexBytes(good), head: good.subarray(0, 64), pdf: null });
+    });
+    assertEquals(moved, { error: "it changed while it was read" });
+    // Never cached: the same unchanged file asks the reader each time.
+    calls = 0;
+    await list("docs/r.pdf"); await list("docs/r.pdf");
+    assertEquals(calls, 2);
+  } finally { Deno.removeSync(root, { recursive: true }); }
+});
+
+Deno.test({
+  name: "pdf (media plan W2): the reader runs its own copy of the PDF check on the very bytes it digests, only when asked; sandboxDigest takes that answer only as null or a short text",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    assertEquals(w0Block("prompit_reader.ts", "PDF SCAN"), w0Block("prompit_pdfwriter.ts", "PDF SCAN"), "the reader's copy of the PDF check");
+    const root = Deno.makeTempDirSync({ prefix: "prompit_pdf4_reader_" }).replaceAll("\\", "/");
+    try {
+      const { good, withKey } = await pdf4();
+      Deno.mkdirSync(`${root}/docs`);
+      Deno.writeFileSync(`${root}/docs/r.pdf`, good);
+      Deno.writeFileSync(`${root}/docs/open.pdf`, withKey("/OpenAction 9 0 R"));
+      Deno.writeFileSync(`${root}/docs/link.pdf`, withKey("/URI (https://example.com)"));
+      Deno.writeTextFileSync(`${root}/docs/fake.pdf`, "MZ not a PDF");
+      const MAX = OBWIMG.VIDEO_OUT_MAX_BYTES;
+      const r = await OBWSB.sandboxDigest(root, "docs/r.pdf", MAX, { deny: null }, true);
+      assert(r.ok && r.pdf === null && r.size === good.length && r.sha256 === sha256HexBytes(good), JSON.stringify(r));
+      const plain = await OBWSB.sandboxDigest(root, "docs/r.pdf", MAX, { deny: null });
+      assert(plain.ok && !("pdf" in plain), "not asked, not checked");
+      const raw = await obwRaw(root, { op: "digest", rel: "docs/r.pdf", maxBytes: MAX });
+      assertEquals(Object.keys(raw).sort(), ["head", "ok", "sha256", "size"], "the reply of a digest not asked for the check is as before");
+      const found = async (rel: string) => { const x = await OBWSB.sandboxDigest(root, rel, MAX, { deny: null }, true); assert(x.ok, rel); return x.pdf; };
+      assertEquals(await found("docs/open.pdf"), "it holds what a PDF may not when PROMPIT places it: /OpenAction");
+      assertEquals(await found("docs/link.pdf"), "it holds what a PDF may not when PROMPIT places it: /URI");
+      assertEquals(await found("docs/fake.pdf"), "it does not begin as a PDF (%PDF-1.x or %PDF-2.x)");
+    } finally { Deno.removeSync(root, { recursive: true }); }
+    await rw3Prove(); // a stand-in reader lives in the temp folder (read wall 3)
+    const sroot = Deno.makeTempDirSync({ prefix: "prompit_pdf4_shape_" }).replaceAll("\\", "/");
+    const sha = "ab".repeat(32), head = btoa("%PDF-1.7");
+    try {
+      const cases: [string, Record<string, unknown>][] = [
+        ["no answer to the check", { ok: true, size: 100, sha256: sha, head }],
+        ["an empty text", { ok: true, size: 100, sha256: sha, head, pdf: "" }],
+        ["a number", { ok: true, size: 100, sha256: sha, head, pdf: 0 }],
+        ["false", { ok: true, size: 100, sha256: sha, head, pdf: false }],
+        ["a text too long", { ok: true, size: 100, sha256: sha, head, pdf: "x".repeat(1001) }],
+      ];
+      for (const [what, reply] of cases) {
+        const s = obwAnswering(reply);
+        try { assertEquals(await OBWSB.sandboxDigest(sroot, "a.pdf", 100, { deny: null, file: s.file }, true), { ok: false, error: "the reader returned no result", failed: true }, what); }
+        finally { s.done(); }
+      }
+      for (const pdf of [null, "x".repeat(1000)]) {
+        const s = obwAnswering({ ok: true, size: 100, sha256: sha, head, pdf });
+        try { assertEquals(await OBWSB.sandboxDigest(sroot, "a.pdf", 100, { deny: null, file: s.file }, true), { ok: true, size: 100, sha256: sha, head: te7.encode("%PDF-1.7"), pdf }, "VALIDITY: a whole answer is taken"); }
+        finally { s.done(); }
+      }
+    } finally { Deno.removeSync(sroot, { recursive: true }); }
+  },
+});
+
+Deno.test("pdf (media plan W2): OUTBOX names a project PDF as a PDF: the Prop's note, its refusal with the way to fix it, the row, the approval that needs the bytes read in full with the hash the window named; an \"as\": \"pdf\" file is a PDF file, never a Word file", () => {
+  const p = (o: Record<string, unknown>) => OB7.parseOutboxItem(JSON.stringify(o));
+  assert("item" in p({ kind: "telegram", text: "t", file: "docs/r.pdf" }));
+  assertEquals((p({ kind: "telegram", text: "t", file: "docs/r.doc" }) as { error: string }).error, "file must be the path of one .txt, .md, .csv, .json, .html, .htm, .wav or .pdf file in this project, such as notes/report.md");
+  const digested = (size: number) => OF7.preparedPdf("docs/r.pdf", size, "a".repeat(64));
+  for (const [kind, mb, o] of [["telegram", 50, { kind: "telegram", text: "hi" }], ["message", 20, { kind: "message", to: "me", text: "hi" }], ["email", 18, { kind: "email", to: ["owner@gmail.com"], subject: "s", body: "hi" }]] as const) {
+    const raw = JSON.stringify({ ...o, file: "docs/r.pdf" });
+    const fine = OB7.outboxRequestCheck("outbox/a.json", raw, grants7(true), 5, false, undefined, undefined, undefined, undefined, { read: () => digested(mb * 1024 * 1024) });
+    assert(/waiting for the operator's approval/.test(fine.note) && fine.note.includes(`${mb}.0 MB`), kind + ": " + fine.note);
+    const no = OB7.outboxRequestCheck("outbox/a.json", raw, grants7(true), 5, false, undefined, undefined, undefined, undefined, { read: () => digested(mb * 1024 * 1024 + 1) });
+    assert(no.note.startsWith(`[OUTBOX outbox/a.json will NOT be sent: its file docs/r.pdf: it is ${mb}.0 MB;`) && no.note.includes(`Name one PDF (.pdf) in this project with no scripts, actions, links or attached files in it, ${mb}.0 MB at most for`), kind + ": " + no.note);
+  }
+  const bad = OB7.outboxRequestCheck("outbox/a.json", JSON.stringify({ kind: "telegram", text: "hi", file: "docs/r.pdf" }), grants7(true), 5, false, undefined, undefined, undefined, undefined, { read: () => ({ error: "it holds what a PDF may not when PROMPIT places it: /JavaScript" }) });
+  assert(bad.note.startsWith("[OUTBOX outbox/a.json will NOT be sent: its file docs/r.pdf: it holds what a PDF may not when PROMPIT places it: /JavaScript. Name one PDF (.pdf)"), bad.note);
+  // By rule: no bytes read means no ticket, and it waits with the reason.
+  const r = OB7.outboxRequestCheck("outbox/a.json", JSON.stringify({ kind: "telegram", text: "hi", file: "docs/r.pdf" }), grants7(true, true), 5, false, undefined, undefined, undefined, undefined,
+    { read: () => OF7.preparedPdf("docs/r.pdf", 100, "a".repeat(64), { error: "the runtime refused docs/r.pdf" }), byRule: (f) => f.unread ?? null });
+  assert(/It waits for the operator's approval \(the runtime refused docs\/r\.pdf\)/.test(r.note), r.note);
+  const root = Deno.makeTempDirSync({ prefix: "prompit_pdf4_ob_" }).replaceAll("\\", "/");
+  try {
+    Deno.mkdirSync(joinPath(root, "outbox"));
+    Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), JSON.stringify({ kind: "telegram", text: "hi", file: "docs/r.pdf" }));
+    const g = grants7(true);
+    const row = OB7.outboxList(root, g, undefined, undefined, undefined, () => digested(2048)).pending[0];
+    assertEquals(row.file, { rel: "docs/r.pdf", kind: "pdf", name: "r.pdf", bytes: 2048, sha256: "a".repeat(64) });
+    const whole = te7.encode("%PDF-1.7 the bytes");
+    const full = OF7.preparedPdf("docs/r.pdf", whole.length, sha256HexBytes(whole), whole);
+    const decide = (shown: string, read: () => OF7.PreparedOut | { error: string }) =>
+      OB7.outboxDecide(root, "a.json", "approve", "", g, undefined, row.sha256, undefined, { read, freeze: () => ({ ok: true }), shown });
+    assertEquals(decide(full.sha256, () => digested(whole.length)).error, "cannot approve: the PDF is not the one shown here (it changed since it was opened, or was not opened yet). Look at it again, then approve");
+    assertEquals(decide("a".repeat(64), () => digested(2048)).error, "cannot approve: its file docs/r.pdf: it was not read in full for this approval", "a digest alone never approves");
+    const done = decide(full.sha256, () => full);
+    assert(done.ok, JSON.stringify(done));
+    const rec = JSON.parse(Deno.readTextFileSync(joinPath(root, "outbox/approved/a.json")));
+    assertEquals([rec.file, rec.file_sha256, rec.file_ext, rec.file_bytes, rec.file_name], ["docs/r.pdf", full.sha256, "pdf", whole.length, "r.pdf"]);
+    // An "as": "pdf" file is called a PDF file (it was called a Word file).
+    Deno.writeTextFileSync(joinPath(root, "outbox/b.json"), JSON.stringify({ kind: "telegram", text: "hi", file: "n/r.md", as: "pdf" }));
+    const office = { kind: "office" as const, rel: "n/r.md", name: "r.pdf", ext: "pdf" as const, bytes: whole, sha256: sha256HexBytes(whole), text: "x", link: false };
+    const brow = OB7.outboxList(root, g, undefined, undefined, undefined, () => office).pending.find((x) => x.name === "b.json")!;
+    const bno = OB7.outboxDecide(root, "b.json", "approve", "", g, undefined, brow.sha256, undefined, { read: () => office, freeze: () => ({ ok: true }), shown: "c".repeat(64) });
+    assertEquals(bno.error, "cannot approve: the PDF file is not the one shown here (it changed since it was opened, or was not opened yet). Look at it again, then approve");
+    const linked = OB7.outboxRequestCheck("outbox/b.json", JSON.stringify({ kind: "telegram", text: "hi", file: "n/r.md", as: "pdf" }), grants7(true, true), 5, false, undefined, undefined, undefined, undefined, { read: () => ({ ...office, link: true }) });
+    assert(linked.note.includes("Its PDF file holds an outside address"), linked.note);
+  } finally { Deno.removeSync(root, { recursive: true }); }
+  // The page: the row's words and the approve window's.
+  const ui = Deno.readTextFileSync(new URL("./prompit_ui_workspace.js", import.meta.url));
+  const rowWords = new Function(v1192Grab(ui, "fileRowWords") + "\nreturn fileRowWords;")() as (f: unknown) => string;
+  assertEquals(rowWords({ kind: "pdf", bytes: 3 * 1048576 }), "with a PDF (3.0 MB)");
+  const decideUi = v1192Grab(ui, "decideOutbox");
+  assert(decideUi.includes('f.kind === "pdf" ? "a PDF of this project, sent as it is"') && decideUi.includes("PROMPIT checked that it holds no scripts, actions, links or attached files."), "the approve window names it and what was checked");
+});
+
+Deno.test("pdf (media plan W2): end to end through the reader: a project PDF is checked by the reader and read in pieces; one that would run something, or is no PDF, is refused; the approval keeps the bytes it named; a held reply goes by the rule; the courier sends it by its own check", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_pdf4e_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      mutateState((m) => {
+        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+        m.connectors = sanitizeConnectors({ discord: { enabled: false, destinations: [], mine_daily_cap: 5 }, grants: {},
+          telegram: { enabled: true, allow_ids: ["111111111"], members: [{ project: chatKey(name), address: "pip" }], project: chatKey(name), daily_cap: 7, auto_send: true, files: true } })!;
+      });
+      assertEquals(deployDirs().courier, courierDir, "VALIDITY: the scratch courier folder, not a live one");
+      for (const d of ["docs", "private", "outbox"]) Deno.mkdirSync(joinPath(root, d), { recursive: true });
+      // Larger than one reader piece (4 MiB), so it comes in more than one.
+      const { good, withKey } = await pdf4();
+      const big = new Uint8Array(5 * 1024 * 1024 + 7);
+      big.set(good);
+      const tail = te7.encode("\n%%EOF\n");
+      big.fill(0x20, good.length, big.length - tail.length);
+      big.set(tail, big.length - tail.length);
+      Deno.writeFileSync(joinPath(root, "docs/r.pdf"), big);
+      Deno.writeFileSync(joinPath(root, "docs/open.pdf"), withKey("/OpenAction 9 0 R"));
+      Deno.writeFileSync(joinPath(root, "docs/js.pdf"), withKey("/Names << /JavaScript 9 0 R >>"));
+      Deno.writeTextFileSync(joinPath(root, "docs/fake.pdf"), "MZ not a PDF");
+      Deno.writeFileSync(joinPath(root, "private/s.pdf"), good);
+      Deno.writeTextFileSync(joinPath(root, "PROMPIT.md"), "## PROMPIT-ENFORCE\n- deny-read: private/**\n");
+      const reads = RUN8.outboxReads(name, root, "a test");
+      const got = await reads.file("docs/r.pdf");
+      assert(!("error" in got) && got.kind === "pdf" && got.size === big.length && got.sha256 === sha256HexBytes(big) && got.bytes.length === 0, "checked by the reader, no bytes: " + JSON.stringify(got).slice(0, 200));
+      const all = await reads.file("docs/r.pdf", true);
+      assert(!("error" in all) && OF7.outWhole(all) && same1253(all.bytes, big), "in pieces, the very bytes");
+      assertEquals(await reads.file("docs/open.pdf"), { error: "it holds what a PDF may not when PROMPIT places it: /OpenAction" });
+      assertEquals(await reads.file("docs/js.pdf"), { error: "it holds what a PDF may not when PROMPIT places it: /JavaScript" });
+      assertEquals(await reads.file("docs/fake.pdf"), { error: OF7.PDF_HEAD_WORDS });
+      assert("error" in await reads.file("private/s.pdf"), "fenced");
+      assertEquals(RUN8.fileTicketFor(name, root, "x.json", "{}", OF7.preparedPdf("docs/r.pdf", 10, "a".repeat(64), { error: "the runtime refused docs/r.pdf" })), "the runtime refused docs/r.pdf", "no ticket without the bytes");
+      assertEquals(RUN8.fileTicketFor(name, root, "x.json", "{}", OF7.preparedPdf("docs/r.pdf", 10, "a".repeat(64))), "its PDF could not be read in full");
+      reads.done();
+      // The window names the bytes; the approval reads them again in full and keeps exactly those.
+      const req = (text: string) => JSON.stringify({ kind: "telegram", text, file: "docs/r.pdf" });
+      Deno.writeTextFileSync(joinPath(root, "outbox/a.json"), req("read this"));
+      const look = await (await fileEndpoint7(new Request("http://127.0.0.1/api/outbox/file", { method: "POST", body: JSON.stringify({ project: name, name: "a.json" }) }))).json();
+      assertEquals([look.kind, look.name, look.bytes, look.sha256, look.text], ["pdf", "r.pdf", big.length, sha256HexBytes(big), ""]);
+      const list = await (await listRoute7(new URL("http://127.0.0.1/api/outbox?project=" + encodeURIComponent(name)))).json();
+      const row = (list.pending as { name: string; sha256: string; auto?: true; file?: { kind: string; bytes: number } }[]).find((p) => p.name === "a.json")!;
+      assertEquals([row.file?.kind, row.file?.bytes, row.auto], ["pdf", big.length, undefined], "copied into outbox/ with no ticket: it waits for a person");
+      const decide = async (sha: string) => (await decideEndpoint7(new Request("http://127.0.0.1/api/outbox/decide", { method: "POST", body: JSON.stringify({ project: name, name: "a.json", decision: "approve", request_sha256: row.sha256, file_sha256: sha }) }))).json();
+      const changed = big.slice(); changed[500] ^= 1;
+      Deno.writeFileSync(joinPath(root, "docs/r.pdf"), changed);
+      assert(/the PDF is not the one shown here/.test((await decide(sha256HexBytes(big))).error ?? ""), "changed after the window named it");
+      Deno.writeFileSync(joinPath(root, "docs/r.pdf"), withKey("/OpenAction 9 0 R"));
+      assert(/\/OpenAction/.test((await decide(sha256HexBytes(big))).error ?? ""), "checked again at the approval");
+      Deno.writeFileSync(joinPath(root, "docs/r.pdf"), big);
+      assert((await decide(sha256HexBytes(big))).ok);
+      assert(same1253(Deno.readFileSync(joinPath(courierDir, `outbox-files/${sha256HexBytes(big)}.pdf`)), big), "the approved bytes, kept");
+      const rec = JSON.parse(Deno.readTextFileSync(joinPath(root, "outbox/approved/a.json")));
+      const sent = await CIMG7.approvedFile(courierDir + "/", rec, true, "Telegram", CIMG7.FILE_CAP_BYTES.telegram, 0);
+      assert(sent && "file" in sent && sent.file.name === "r.pdf" && sent.file.ext === "pdf" && same1253(sent.file.bytes, big), "the courier sends the kept bytes: " + JSON.stringify(sent).slice(0, 200));
+      // By the operator's rule when the task ends: the pieces' bytes, frozen and ticketed.
+      Deno.removeSync(joinPath(courierDir, `outbox-files/${sha256HexBytes(big)}.pdf`));
+      holdOutboxRequest(name, 4, "h.json", req("by rule"));
+      assertEquals(await finishHeldOutbox(name, 4, "done_unverified"), { held: 1, released: 1, kept: 0 });
+      assert(OF7.hasFileTicket(courierDir, name, "h.json", Deno.readFileSync(joinPath(root, "outbox/h.json"))), "ticketed");
+      const hraw = Deno.readFileSync(joinPath(root, "outbox/h.json"));
+      const ruled = await CIMG7.ruledFile(courierDir + "/", true, name, "h.json", hraw, JSON.parse(new TextDecoder().decode(hraw)), CIMG7.FILE_CAP_BYTES.telegram, "Telegram", 0);
+      assert(ruled && ruled.file.name === "r.pdf" && ruled.file.ext === "pdf", "the courier finds it");
+      // The courier's own check of the kept bytes: one that would run something is not sent, whatever PROMPIT kept.
+      const bad = withKey("/AA << /O 9 0 R >>");
+      const badSha = sha256HexBytes(bad);
+      Deno.writeFileSync(joinPath(courierDir, `outbox-files/${badSha}.pdf`), bad);
+      assertEquals(await CIMG7.approvedFile(courierDir + "/", { ...rec, file_sha256: badSha, file_bytes: bad.length }, true, "Telegram", CIMG7.FILE_CAP_BYTES.telegram, 0), { error: "the file is not the kind its name says" });
+      assertEquals(await CIMG7.approvedFile(courierDir + "/", { ...rec, file_ext: "docx" }, true, "Telegram", CIMG7.FILE_CAP_BYTES.telegram, 0), { error: "the request's file is not named the way PROMPIT names one" }, "a .pdf name only with a PDF's bytes");
+      // A courier from before PDFs (one that knows files): no ticket and nothing kept; it waits in outbox/ for a person.
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), "export function officePartsOk(\n");
+      holdOutboxRequest(name, 5, "o.json", req("again"));
+      assertEquals(await finishHeldOutbox(name, 5, "done_unverified"), { held: 1, released: 1, kept: 0 });
+      assert(!OF7.hasFileTicket(courierDir, name, "o.json", Deno.readFileSync(joinPath(root, "outbox/o.json"))), "no ticket: a person decides");
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
+Deno.test("pdf (media plan W2): the run, the list and the approval read a project PDF only through the reader asked for its check; the approval reads it in full; the Prop is told it may send one", () => {
+  const run = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  const fn = run.slice(run.indexOf("const runOutboxFile = async"), run.indexOf("// Read ONCE, before the first cycle."));
+  const iF = fn.indexOf("const why = fence(docSource(doc));"), iS = fn.indexOf("if (isPdfRel(doc)) {");
+  const iD = fn.indexOf("const r = await sandboxDigest(root, real, VIDEO_OUT_MAX_BYTES, await readerOpts(true), true);", iS);
+  const iR = fn.indexOf("if (!p || !(\"item\" in p) || !outboxAutoSends(p.item, grants!)) return preparedPdf(doc, dg.size, dg.sha256);"), iP = fn.indexOf("const r = await sandboxPiece(root, real, at, n, await readerOpts(true));", iR);
+  const iT = fn.indexOf("return await readOutFileWith(");
+  assert(iF > 0 && iS > iF && iD > iS && iR > iD && iP > iR && iT > iP, "the run fences it, has the reader check it, and only where it goes now by the rule reads it in pieces, before any text read: " + [iF, iS, iD, iR, iP, iT].join(","));
+  const reads = run.slice(run.indexOf("file: async (doc: string, whole = false)"));
+  const jS = reads.indexOf("if (isPdfRel(doc)) {"), jD = reads.indexOf("const r = await sandboxDigest(root, real, VIDEO_OUT_MAX_BYTES, await opts(), true);", jS), jW = reads.indexOf("if (!whole) return preparedPdf(doc, dg.size, dg.sha256);", jD);
+  assert(jS > 0 && jD > jS && jW > jD, "the list and the approval: the same, in full only when asked");
+  const proj = Deno.readTextFileSync(new URL("./prompit_projects.ts", import.meta.url));
+  assert(proj.includes("fileNow = await reads.file(want, isPdfRel(want));"), "the approval reads a PDF in full");
+  for (const kind of ['"message"', '"telegram"', '"email"']) {
+    const s = SUP1285.filesHowTo(kind, 50 * 1024 * 1024);
+    assert(s.includes("or a .wav or .pdf up to 50 MB>") && s.length <= SUP1285.FILES_HOWTO_ROOM, `${kind}: ${s.length}`);
+  }
 });
 
 Deno.test("support (GIF): a channel's goal says how to send a GIF of a page only while its Images are on and renders work here, within the room the quotes give up for it", () => {

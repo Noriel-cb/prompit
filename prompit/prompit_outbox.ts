@@ -9,7 +9,7 @@ import { safeTarget, OUTBOX_DIR, OUTBOX_DECIDED } from "./prompit_paths.ts";
 import { isDir, joinPath, statSafe, isFile, exists, sha256HexSync, writeFileAtomic, parentDir } from "./prompit_core.ts";
 import { CONNECTOR_NAME_RE, DISCORD_ID_RE, loopDirFor, CONNECTOR_IMAGE_MAX_BYTES, type ConnectorsState } from "./prompit_state.ts";
 import { requestImagePath, requestVideoPath, requestGifPath, VIDEO_CAP_BYTES, type OutImage, type OutVideo } from "./prompit_images.ts";
-import { requestFilePath, requestFolderPath, officeRef, officeOf, OFFICE_SOURCE_RE, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
+import { requestFilePath, requestFolderPath, officeRef, officeOf, OFFICE_SOURCE_RE, FILE_READ_MAX_BYTES, FOLDER_MAX_FILES, isSoundRel, isPdfRel, outSize, capped, leftOutWords, type PreparedOut, type SentExt } from "./prompit_outfiles.ts";
 import { isOfficeKind, officeWord, PPTX_MAX_SLIDES, type OfficeKind } from "./prompit_office.ts";
 import { PROP_GOAL_MAX } from "./prompit_propstate.ts";
 
@@ -123,7 +123,7 @@ const named = (v: unknown): boolean => v !== undefined && v !== null && v !== ""
  *  With the image, the video and the GIF already read, refused when any is named too: one request carries ONE of them. */
 function outboxFile(v: unknown, img: { image?: string }, vid: { video?: string }, gif: { gif?: string }, dir?: unknown, kind?: unknown): { file?: string; folder?: string; as?: OfficeKind } | { error: string } {
   const rel = requestFilePath(v);
-  if (rel === null) return { error: "file must be the path of one .txt, .md, .csv, .json, .html, .htm or .wav file in this project, such as notes/report.md" };
+  if (rel === null) return { error: "file must be the path of one .txt, .md, .csv, .json, .html, .htm, .wav or .pdf file in this project, such as notes/report.md" };
   if (rel && (img.image || vid.video || gif.gif)) return { error: oneOfWords };
   // Part C: a folder, read the same way, refused beside any of the others.
   const fol = requestFolderPath(dir);
@@ -152,6 +152,11 @@ export const docWords = (ref: string): string => {
   const office = officeOf(ref);
   return office ? `its file ${office.rel} (as a ${officeWord(office.as)} file)` : ref.endsWith("/") ? `its folder ${ref.slice(0, -1)}` : `its file ${ref}`;
 };
+
+/** Files: what a prepared file is called to the Prop, in the audit and in an approval's refusal. */
+const fileWhat = (got: PreparedOut): string =>
+  got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : got.kind === "pdf" ? "PDF"
+  : got.kind === "office" ? `${officeWord(got.ext as OfficeKind)} file` : "file";
 
 /** What a request that names two attachments is told: one of them goes, never two. */
 const oneOfWords = "a request carries one of image, video, GIF, file or folder, never two: send the other in a request of its own";
@@ -736,6 +741,8 @@ export function outboxRequestCheck(
         ? `Name one .md or .txt file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most${office.as === "pptx" ? `, that makes ${PPTX_MAX_SLIDES} slides at most` : ""}, or leave "file" and "as" out and write the request again.`
         : isSoundRel(fr)
         ? `Name one WAV sound file (.wav) in this project, ${mbWords(videoCapOf(parsed.item).bytes)} at most for ${videoCapOf(parsed.item).label}, or leave "file" out and write the request again.`
+        : isPdfRel(fr)
+        ? `Name one PDF (.pdf) in this project with no scripts, actions, links or attached files in it, ${mbWords(videoCapOf(parsed.item).bytes)} at most for ${videoCapOf(parsed.item).label}, or leave "file" out and write the request again.`
         : isFolder
         ? `Name one folder in this project that holds documents (.txt, .md, .csv, .json), pictures and sound only, ${FOLDER_MAX_FILES} files at most, or leave "folder" out and write the request again.`
         : `Name one .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most, or leave "file" out and write the request again.`;
@@ -744,7 +751,7 @@ export function outboxRequestCheck(
         audit: `${name}: ${isFolder ? "folder" : "file"} refused: ${isFolder ? fr.slice(0, -1) : fr}: ${why}`,
       };
     }
-    const what = got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : got.kind === "office" ? (got.ext === "pptx" ? "PowerPoint file" : "Word file") : "file";
+    const what = fileWhat(got);
     const size = fileSizeWords(outSize(got)) + (got.entries ? `, ${got.entries.length} file${got.entries.length === 1 ? "" : "s"}` : "");
     const sha = `sha256 ${got.sha256.slice(0, 16)}`;
     // Part B: the files a packed page leaves out, named to the Prop (a script that loads them by name finds nothing).
@@ -848,7 +855,7 @@ export interface OutboxVideoRow { rel: string; bytes: number; sha256: string }
 /** Files: what OUTBOX shows of the file a pending request names: where it is, whether it goes as a text file or as a locked
  *  page, the name and size it goes under, and the hash of those bytes as they were read just now. The approval names the
  *  hash its own window showed (the file endpoint), which is the same read again. */
-export interface OutboxFileRow { rel: string; kind: "text" | "page" | "folder" | "sound" | "office"; name: string; bytes: number; sha256: string; link?: true; packed?: number; files?: number; manifest?: string; as?: OfficeKind }
+export interface OutboxFileRow { rel: string; kind: PreparedOut["kind"]; name: string; bytes: number; sha256: string; link?: true; packed?: number; files?: number; manifest?: string; as?: OfficeKind }
 
 /** Pending requests (top-level outbox/*.json) with their parse verdicts, and
  *  counts of the decided folders. A well-formed request this project may not
@@ -1060,11 +1067,12 @@ function approvedFile(decision: "approve" | "reject", parsed: { item: OutboxItem
   const got = f.read(ref);
   if ("error" in got) return { ok: false, error: `cannot approve: ${docWords(ref)}: ${got.error}` };
   // Part C: a folder's approval names its manifest (each file's path, size and hash), which the window listed.
-  if (!f.shown || f.shown !== (got.manifest ?? got.sha256)) return { ok: false, error: `cannot approve: the ${got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : got.kind === "office" ? (got.ext === "pptx" ? "PowerPoint file" : "Word file") : "file"} is not the one shown here (it changed since it was opened, or was not opened yet). Look at it again, then approve` };
+  if (!f.shown || f.shown !== (got.manifest ?? got.sha256)) return { ok: false, error: `cannot approve: the ${fileWhat(got)} is not the one shown here (it changed since it was opened, or was not opened yet). Look at it again, then approve` };
   const over = capped(got) ? videoOverCap(parsed.item, outSize(got)) : null;
   if (over) return { ok: false, error: `cannot approve: ${docWords(ref)}: ${over}` };
-  // Part D: a speech file is read in full for its approval (the video's path), never approved from its digest alone.
-  if (got.kind === "sound" && (got.bytes.length !== got.size || !got.size)) return { ok: false, error: `cannot approve: ${docWords(ref)}: it was not read in full for this approval` };
+  // Part D: a speech file is read in full for its approval (the video's path), never approved from its digest alone. The
+  // media plan's Wave 2: a project PDF too (read in pieces through the reader, after its check).
+  if ((got.kind === "sound" || got.kind === "pdf") && (got.bytes.length !== got.size || !got.size)) return { ok: false, error: `cannot approve: ${docWords(ref)}: it was not read in full for this approval` };
   const kept = f.freeze(got);
   if (!kept.ok) return { ok: false, error: `cannot approve: ${kept.error}` };
   return { ok: true, frozen: { file_sha256: got.sha256, file_ext: got.ext, file_bytes: got.bytes.length, file_name: got.name, ...(got.entries ? { file_count: got.entries.length } : {}) } };

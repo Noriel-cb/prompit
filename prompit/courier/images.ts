@@ -696,8 +696,8 @@ const namesPath = (v: unknown): boolean => typeof v === "string" && v !== "";
 
 /** What a request's file is named from: its `file`, or its `folder` with ".zip" after it (PROMPIT names the zip so), or a
  *  Markdown `file` with the ending its `as` says (".docx", ".pptx" or ".pdf": PROMPIT wrote that file from it); null when it names
- *  neither or both, when `as` is not one of the two or is not beside a .md or .txt `file`, and for a `file` that is itself
- *  a Word or PowerPoint file (only PROMPIT's own, named by `as`, goes). */
+ *  neither or both, when `as` is not one of the three or is not beside a .md or .txt `file`, and for a `file` that is itself
+ *  a Word or PowerPoint file (only PROMPIT's own, named by `as`, goes). A `file` that is a PDF goes as itself. */
 export function docRefOf(o: Record<string, unknown>): string | null {
   const file = typeof o.file === "string" && o.file ? o.file : null;
   const folder = typeof o.folder === "string" && o.folder ? o.folder.replace(/[\\/]+$/, "") : null;
@@ -705,7 +705,8 @@ export function docRefOf(o: Record<string, unknown>): string | null {
   if (o.as !== undefined && o.as !== null && o.as !== "") {
     return (o.as === "docx" || o.as === "pptx" || o.as === "pdf") && file && /\.(md|txt)$/i.test(file) ? file.replace(/\.(md|txt)$/i, `.${o.as}`) : null;
   }
-  if (file) return /\.(docx|pptx|pdf)$/i.test(file) ? null : file;
+  // The media plan's Wave 2: a PDF of the project goes as itself (PROMPIT's reader checked it; docBytesOk checks it again).
+  if (file) return /\.(docx|pptx)$/i.test(file) ? null : file;
   return folder ? `${folder}.zip` : null;
 }
 
@@ -994,7 +995,8 @@ export async function frozenFile(dir: string, sha: unknown, ext: unknown, rel: u
   if ((ext === "zip") !== /\.zip$/i.test(String(rel ?? ""))) return { error: "the request's file is not named the way PROMPIT names one" };
   // A page's bytes (the lock PROMPIT wrote) go only under a page's name, and a page's name only with a page's bytes.
   if ((ext === "html") !== /\.html?$/i.test(String(rel ?? ""))) return { error: "the request's file is not named the way PROMPIT names one" };
-  // A Word or PowerPoint file or a PDF is one PROMPIT wrote from a Markdown file, named by `as` (docRefOf), and only that.
+  // A Word or PowerPoint file is one PROMPIT wrote from a Markdown file, named by `as` (docRefOf), and only that; a PDF is
+  // that or the project's own .pdf (docRefOf). Either way its bytes go only under a .pdf name, and a .pdf name only with them.
   const made = ext === "docx" || ext === "pptx" || ext === "pdf";
   if (made !== /\.(docx|pptx|pdf)$/i.test(String(rel ?? "")) || (made && !String(rel).toLowerCase().endsWith(`.${ext}`))) return { error: "the request's file is not named the way PROMPIT names one" };
   const path = `${dir.replace(/[\\/]+$/, "")}/${OUTBOX_FILES_DIR}/${sha}.${ext}`;
@@ -1019,7 +1021,7 @@ export async function approvedFile(dir: string, o: Record<string, unknown>, on: 
   const both = docRefOf(o) === null && namesPath(o.file) && namesPath(o.folder);
   if (namesImage(o) || namesVideo(o) || both) return { error: "a request carries one of image, video, file or folder, never two" };
   // `as` that names no Word or PowerPoint file PROMPIT wrote, or a `file` that is one: never its Markdown, never words alone.
-  if (docRefOf(o) === null && ((o.as !== undefined && o.as !== null && o.as !== "") || (typeof o.file === "string" && /\.(docx|pptx|pdf)$/i.test(o.file)))) return { error: "the request's file is not named the way PROMPIT names one" };
+  if (docRefOf(o) === null && ((o.as !== undefined && o.as !== null && o.as !== "") || (typeof o.file === "string" && /\.(docx|pptx)$/i.test(o.file)))) return { error: "the request's file is not named the way PROMPIT names one" };
   if (!on) return { error: `files are switched off for ${label} (DEPLOY, ${label})` };
   if (o.file_sha256 === undefined) return { error: "its file was not approved in PROMPIT's OUTBOX" };
   if (sentToday >= FILES_PER_DAY) return { error: `today's limit of ${FILES_PER_DAY} files through ${label} is reached, so it was not sent` };

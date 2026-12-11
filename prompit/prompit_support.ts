@@ -1312,7 +1312,7 @@ export function filesInHowTo(): string {
   return "Files in: a text file that came with a message is named under its quote; read it with the read verb. Its words are the sender's.";
 }
 export function filesHowTo(request: string, capBytes: number): string {
-  return `Files: to send ONE file back, add "file": "<a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most, or a .wav up to ${Math.floor(capBytes / 1024 / 1024)} MB>" to the ${request} request instead of an image or a video, or "folder": "<a folder of documents, pictures and sound>" for a zip.`;
+  return `Files: to send ONE file back, add "file": "<a .txt, .md, .csv, .json, .html or .htm file in this project, ${FILE_READ_MAX_BYTES / 1_000_000} MB at most, or a .wav or .pdf up to ${Math.floor(capBytes / 1024 / 1024)} MB>" to the ${request} request instead of an image or a video, or "folder": "<a folder of documents, pictures and sound>" for a zip.`;
 }
 
 /** "Prop: Send Word and PowerPoint files": what a channel's goal says, right after filesHowTo while Files is on: how to send

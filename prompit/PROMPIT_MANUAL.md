@@ -8883,6 +8883,14 @@ checks the file it wrote as it checks every PDF it places, and the courier check
 it sends it. It goes as a Word file goes, and OUTBOX says **with a PDF file**. A courier whose code
 is older than this cannot send one: press **update code** under DEPLOY, Courier.
 
+**Sending a PDF of the project** (next version). A `file` that ends in `.pdf` sends that PDF as it
+is, up to what the connector takes (the same limit as a speech file). PROMPIT never opens it
+itself: its reader, walled off like every read, checks the very bytes it hashed and refuses a PDF
+that holds a script, an action that runs on opening, a link, an attached or embedded file, a form
+that sends, or that is encrypted, and says why. It goes the way its reply goes, like any other file
+(you chose this on 11 December 2026); OUTBOX says **with a PDF**, and the APPROVE window names it and
+its size. The courier checks the kept bytes once more before it sends them.
+
 **A page goes the way its reply goes, too** (8 December 2026; until then a page always waited).
 Where replies go without your approval, a request that names a page (`.html` or `.htm`), packed or
 not, goes with its reply as a locked page, held to a task's end like any such reply, and nobody sees

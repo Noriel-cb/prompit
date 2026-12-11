@@ -1426,17 +1426,21 @@ export async function sandboxPiece(root: string, rel: string, at: number, maxByt
 export const READER_DIGEST_HEAD_BYTES = 64;
 
 /** A file's size, SHA-256 and first bytes, never its content (next version: the outbox's videos). Started with the deny
- *  list by its caller, as a `text` or `bytes` read is. `head` is decoded here; a reply of any other shape is a failure. */
-export async function sandboxDigest(root: string, rel: string, maxBytes: number, opts: ReaderOpts): Promise<{ ok: true; size: number; sha256: string; head: Uint8Array } | ReaderFailure> {
-  const r = await runReader(root, { op: "digest", rel, maxBytes }, opts);
+ *  list by its caller, as a `text` or `bytes` read is. `head` is decoded here; a reply of any other shape is a failure.
+ *  With `pdf` (the media plan's Wave 2), also what the reader's own PDF check found in those bytes: null when nothing. */
+export async function sandboxDigest(root: string, rel: string, maxBytes: number, opts: ReaderOpts, pdf = false): Promise<{ ok: true; size: number; sha256: string; head: Uint8Array; pdf?: string | null } | ReaderFailure> {
+  const r = await runReader(root, { op: "digest", rel, maxBytes, ...(pdf ? { pdf: true } : {}) }, opts);
   if (!r.ok) return r;
   const { size, sha256, head } = r.reply;
   const bad = { ok: false as const, error: "the reader returned no result", failed: true as const };
   if (typeof size !== "number" || !Number.isInteger(size) || size < 0 || typeof sha256 !== "string" || !/^[0-9a-f]{64}$/.test(sha256) || typeof head !== "string") return bad;
+  // The media plan's Wave 2: asked with `pdf`, what the reader's PDF check found (null: nothing), a short text or null only.
+  const found = r.reply.pdf;
+  if (pdf && found !== null && (typeof found !== "string" || !found || found.length > 1000)) return bad;
   let bytes: Uint8Array;
   try { bytes = Uint8Array.from(atob(head), (c) => c.charCodeAt(0)); } catch { return bad; }
   if (bytes.length > READER_DIGEST_HEAD_BYTES || bytes.length > size) return bad;
-  return { ok: true, size, sha256, head: bytes };
+  return { ok: true, size, sha256, head: bytes, ...(pdf ? { pdf: found as string | null } : {}) };
 }
 
 /** The names sandboxStageMedia gives a copy: the reader's own STAGE_NAME_RE (a test pins the two equal). */

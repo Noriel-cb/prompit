@@ -22,8 +22,8 @@ import { audioHeadKind } from "./prompit_audio.ts";
 import { docxParts, pptxParts, isOfficeKind, officeWord, type OfficeKind } from "./prompit_office.ts";
 import { markdownToPdf, pdfActiveContentRefusal } from "./prompit_pdfwriter.ts";
 
-/** The names a `file` may have: a text document, a page, or (Part D) a speech file. */
-export const FILE_EXTS = ["txt", "md", "csv", "json", "html", "htm", "wav"] as const;
+/** The names a `file` may have: a text document, a page, (Part D) a speech file, or (the media plan's Wave 2) a PDF. */
+export const FILE_EXTS = ["txt", "md", "csv", "json", "html", "htm", "wav", "pdf"] as const;
 /** What a frozen file is kept and sent as (a `.htm` page goes as `.html`, the locked page PROMPIT wrote; a Word or a
  *  PowerPoint file is the one PROMPIT wrote from a Markdown file, prompit_office.ts). */
 export const SENT_EXTS = ["txt", "md", "csv", "json", "html", "zip", "wav", "docx", "pptx", "pdf"] as const;
@@ -287,7 +287,7 @@ export function relativeLoads(html: string): string[] {
 export interface PreparedOut {
   /** A text file as it is, a page in the locked frame, (Part C) a folder as a zip, (Part D) a speech file, or a Word or a
    *  PowerPoint file or (the media plan's Wave 2) a PDF PROMPIT wrote from a Markdown file (`ext` says which). */
-  kind: "text" | "page" | "folder" | "sound" | "office";
+  kind: "text" | "page" | "folder" | "sound" | "office" | "pdf";
   /** The path the request names. */
   rel: string;
   /** The name it is sent under. */
@@ -311,7 +311,7 @@ export interface PreparedOut {
   entries?: FolderEntry[];
   manifest?: string;
   /** Part D: a speech file's size, from the reader's digest; its `bytes` are empty until it is read in full to go, and
-   *  `unread` says why they are still empty when they were asked for. */
+   *  `unread` says why they are still empty when they were asked for. A project's PDF (the media plan's Wave 2) the same. */
   size?: number;
   unread?: string;
 }
@@ -351,12 +351,60 @@ export function preparedSound(rel: string, size: number, sha256: string, bytes?:
   const whole = bytes instanceof Uint8Array ? bytes : undefined;
   return { kind: "sound", rel, name: sentName(rel), ext: "wav", bytes: whole ?? new Uint8Array(0), size, sha256, text: "", link: false, ...(bytes && !(bytes instanceof Uint8Array) ? { unread: bytes.error } : {}) };
 }
-/** Whether what goes is here in full: a speech file's bytes are read only when it goes. */
-export const outWhole = (got: PreparedOut): boolean => got.kind !== "sound" || (got.bytes.length === got.size && got.size > 0);
+/** Whether what goes is here in full: a speech file's bytes, and a project PDF's, are read only when it goes. */
+export const outWhole = (got: PreparedOut): boolean => (got.kind !== "sound" && got.kind !== "pdf") || (got.bytes.length === got.size && got.size > 0);
 /** How large what goes is: a speech file's size, else its bytes. */
 export const outSize = (got: PreparedOut): number => got.size ?? got.bytes.length;
-/** Whether what goes is held to its connector's cap (a folder's zip, a speech file); a text file and a page are smaller. */
-export const capped = (got: PreparedOut): boolean => got.kind === "folder" || got.kind === "sound";
+/** Whether what goes is held to its connector's cap (a folder's zip, a speech file, a project PDF); a text file and a page
+ *  are smaller. */
+export const capped = (got: PreparedOut): boolean => got.kind === "folder" || got.kind === "sound" || got.kind === "pdf";
+
+/* ---- The media plan's Wave 2: one PDF of the project ------------------------------------------------------------------
+ *
+ * A `file` that ends in .pdf goes as it is, the way a speech file does: never read as text, never parsed in this process.
+ * The reader digests it AND runs its own copy of the PDF check (pdfActiveContentRefusal, the PDF SCAN block) on the very
+ * bytes it hashed; one that holds script, actions, links, attached files or a form that sends, or is encrypted, is
+ * refused. Its bytes then come through the reader in pieces (assemblePieces), kept only if they hash to what was checked.
+ * The courier checks the frozen bytes once more before it sends them (courier/images.ts docBytesOk). It goes the way its
+ * reply goes (VOLKS, 11 December 2026: "Same as other files"). */
+/** Whether a request's `file` is a PDF. */
+export const isPdfRel = (rel: string): boolean => /\.pdf$/i.test(rel);
+/** The first bytes a PDF begins with (the check's own first test, asked of the digest's head here too). */
+export const isPdfHead = (head: Uint8Array): boolean => /^%PDF-[12]\.\d$/.test(String.fromCharCode(...head.subarray(0, 8)));
+export const PDF_HEAD_WORDS = "it is not a PDF (by its content, whatever its name)";
+/** A project PDF as checked (its size and hash from the reader's digest; no bytes) or as it goes (`bytes`, read in full). */
+export function preparedPdf(rel: string, size: number, sha256: string, bytes?: Uint8Array | { error: string }): PreparedOut {
+  const whole = bytes instanceof Uint8Array ? bytes : undefined;
+  return { kind: "pdf", rel, name: sentName(rel, "file.pdf"), ext: "pdf", bytes: whole ?? new Uint8Array(0), size, sha256, text: "", link: false, ...(bytes && !(bytes instanceof Uint8Array) ? { unread: bytes.error } : {}) };
+}
+/** A project PDF for the outbox: inside the project (safeTarget), a plain file and no link, not empty and within the cap,
+ *  then `digest` (the reader, asked with its PDF check) on it: the size it saw, a PDF's first bytes, and nothing the check
+ *  refuses; then the file must still be the one first seen. Never cached: each look checks the bytes again. */
+export async function listOutPdfWith(
+  root: string,
+  rel: string,
+  digest: (abs: string) => Promise<{ size: number; sha256: string; head: Uint8Array; pdf?: string | null } | { error: string }>,
+): Promise<{ rel: string; size: number; sha256: string } | { error: string }> {
+  if (!isPdfRel(rel)) return { error: "its name does not end in .pdf" };
+  const abs = safeTarget(root, rel);
+  if (!abs) return { error: "it is not a file inside this project" };
+  let st: Deno.FileInfo;
+  try { st = Deno.lstatSync(abs); } catch { return { error: "it is not there" }; }
+  if (st.isSymlink || !st.isFile) return { error: "it is not a plain file" };
+  if (st.size === 0) return { error: "it is empty" };
+  if (st.size > VIDEO_OUT_MAX_BYTES) return { error: `it is ${mbOf(st.size)}; a PDF may be ${mbOf(VIDEO_OUT_MAX_BYTES)} at most` };
+  const got = await digest(abs);
+  if ("error" in got) return got;
+  if (got.size !== st.size) return { error: "it changed while it was read" };
+  if (!isPdfHead(got.head)) return { error: PDF_HEAD_WORDS };
+  if (got.pdf === undefined) return { error: "it could not be checked" };
+  if (got.pdf !== null) return { error: got.pdf };
+  let after: Deno.FileInfo;
+  try { after = Deno.lstatSync(abs); } catch { return { error: "it changed while it was read" }; }
+  const same = after.isFile && !after.isSymlink && after.size === st.size && after.mtime?.getTime() === st.mtime?.getTime() && (st.ino === null || after.ino === st.ino);
+  if (!same) return { error: "it changed while it was read" };
+  return { rel, size: got.size, sha256: got.sha256 };
+}
 
 /** Ruling R1: a file larger than one reader reply, put together from the reader's pieces (`step` bytes at most each) in
  *  order, after its digest named its size and hash. Each piece must say the file is still that size; the bytes are kept
@@ -383,6 +431,8 @@ const LINK_RE = /https?:\/\/|www\./i;
 export function prepareFile(rel: string, bytes: Uint8Array): PreparedOut | { error: string } {
   const ext = fileExtOf(rel);
   if (!ext) return { error: "its name does not end in .txt, .md, .csv, .json, .html or .htm" };
+  // The media plan's Wave 2: a PDF goes as it is, checked by the reader (listOutPdfWith), never as text.
+  if (ext === "pdf") return { error: "a PDF cannot be read here" };
   if (bytes.length === 0) return { error: "it is empty" };
   if (bytes.length > FILE_READ_MAX_BYTES) return { error: `it is ${mbOf(bytes.length)}; a file may be ${mbOf(FILE_READ_MAX_BYTES)} at most` };
   const t = textOf(bytes);
@@ -454,8 +504,9 @@ export async function prepareOffice(rel: string, as: OfficeKind, bytes: Uint8Arr
 export async function readOutFileWith(root: string, rel: string, read: (abs: string) => Promise<{ bytes: Uint8Array } | { error: string }>, pack?: PackIO): Promise<PreparedOut | { error: string }> {
   // Part C: a reference ending in "/" is a folder (docOf in prompit_outbox.ts), read file by file and zipped.
   if (rel.endsWith("/")) return pack ? await readOutFolderWith(rel.slice(0, -1), pack) : { error: "folders cannot be read here" };
-  // Part D: a speech file is digested, never read as text (its own path, WAV_MEDIA).
+  // Part D: a speech file is digested, never read as text (its own path, WAV_MEDIA). A PDF too (listOutPdfWith).
   if (isSoundRel(rel)) return { error: "a sound file cannot be read here" };
+  if (isPdfRel(rel)) return { error: "a PDF cannot be read here" };
   // A Markdown file sent as a Word or a PowerPoint file: read as a text file is, then written.
   const office = officeOf(rel);
   if (office) {

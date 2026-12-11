@@ -10,7 +10,7 @@ import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
 import { type ConnectorGrants, type ReminderItem, type ScheduleItem, connectorGrantsFor, outboxRequestCheck, requestWriteRefusal, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords, type ListedVideo } from "./prompit_outbox.ts";
 import { readOutImageWith, listOutVideoWith, listOutMediaWith, VIDEO_OUT_MAX_BYTES, writeRuleTicket, writeVideoTicket, sweepCourierImages, courierFollowsReplies, type OutImage, type OutVideo } from "./prompit_images.ts";
-import { readOutFileWith, readPlainWith, docSource, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, isSoundRel, WAV_MEDIA, preparedSound, assemblePieces, outSize, outWhole, capped, type PreparedOut } from "./prompit_outfiles.ts";
+import { readOutFileWith, readPlainWith, docSource, FILE_READ_MAX_BYTES, PACK_LIST_MAX, courierKnowsFiles, writeFileTicket, sweepFilesFor, fileWriteRefusal, isSoundRel, WAV_MEDIA, preparedSound, assemblePieces, outSize, outWhole, capped, isPdfRel, listOutPdfWith, preparedPdf, type PreparedOut } from "./prompit_outfiles.ts";
 import { recordForRequest, gifRecordingFor, carryGifRecording, gifWriteRefusal, type GifImage } from "./prompit_gif.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
@@ -2168,6 +2168,27 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             return { error: readerFileWords(r) };
           }).then((w) => "error" in w ? w : w.bytes));
         }
+        // The media plan's Wave 2: a PDF is digested AND checked by the reader, never read here; its bytes come in pieces
+        // as a speech file's do, kept only if they hash to what the reader checked.
+        if (isPdfRel(doc)) {
+          let real = doc;
+          const dg = await listOutPdfWith(root, doc, async (abs) => {
+            real = realRelOf(doc, abs);
+            const r = await sandboxDigest(root, real, VIDEO_OUT_MAX_BYTES, await readerOpts(true), true);
+            if (r.ok) return r;
+            if (r.refused) return { error: wallRefused("outbox-file", doc, real, r.refused, "all") };
+            return { error: readerVideoWords(r) };
+          });
+          if ("error" in dg) return dg;
+          const p = content !== undefined && grants && !held ? parseOutboxItem(content) : null;
+          if (!p || !("item" in p) || !outboxAutoSends(p.item, grants!)) return preparedPdf(doc, dg.size, dg.sha256);
+          return preparedPdf(doc, dg.size, dg.sha256, await assemblePieces(dg.size, dg.sha256, READER_PIECE_MAX_BYTES, async (at, n) => {
+            const r = await sandboxPiece(root, real, at, n, await readerOpts(true));
+            if (r.ok) return r;
+            if (r.refused) return { error: wallRefused("outbox-file", doc, real, r.refused, "all") };
+            return { error: readerFileWords(r) };
+          }).then((w) => "error" in w ? w : w.bytes));
+        }
         return await readOutFileWith(root, doc, bytesOf(docSource(doc)), {
           read: async (rel) => { const w = fence(rel); return w ? { error: w } : await readPlainWith(root, rel, bytesOf(rel)); },
           list: async (rel) => { const w = fence(rel); if (w) return { error: w }; const r = await sandboxList(root, rel, PACK_LIST_MAX, await readerOpts(false)); return r.ok ? r.rows : { error: r.error }; },
@@ -4154,7 +4175,7 @@ export function imageTicketFor(project: string, root: string, name: string, raw:
  *  never goes this way. Answers why it could not, or null. */
 export function fileTicketFor(project: string, root: string, name: string, raw: string, f: PreparedOut): string | null {
   // Part D: a speech file goes only with its bytes, read in full through the reader for this (assemblePieces).
-  if (!outWhole(f)) return f.unread ?? "its sound file could not be read in full";
+  if (!outWhole(f)) return f.unread ?? (f.kind === "pdf" ? "its PDF could not be read in full" : "its sound file could not be read in full");
   if (f.link) return `its ${f.kind === "folder" ? "folder" : "file"} holds an outside address (http://, https:// or www.)`;
   const courier = deployDirs().courier;
   if (!courier || !isDir(courier)) return "the courier is not installed (DEPLOY, Courier)";
@@ -4290,6 +4311,25 @@ export function outboxReads(project: string, root: string, at: string) {
           return { error: readerFileWords(r) };
         }).then((w) => "error" in w ? w : w.bytes));
       }
+      // The media plan's Wave 2: a PDF, digested and checked by the reader, and (`whole`) its bytes in pieces.
+      if (isPdfRel(doc)) {
+        let real = doc;
+        const dg = await listOutPdfWith(root, doc, async (abs) => {
+          real = realRelIn(root, doc, abs);
+          const r = await sandboxDigest(root, real, VIDEO_OUT_MAX_BYTES, await opts(), true);
+          if (r.ok) return r;
+          if (r.refused) return { error: refused("outbox-file", doc, real, r.refused) };
+          return { error: readerVideoWords(r) };
+        });
+        if ("error" in dg) return dg;
+        if (!whole) return preparedPdf(doc, dg.size, dg.sha256);
+        return preparedPdf(doc, dg.size, dg.sha256, await assemblePieces(dg.size, dg.sha256, READER_PIECE_MAX_BYTES, async (at, n) => {
+          const r = await sandboxPiece(root, real, at, n, await opts());
+          if (r.ok) return r;
+          if (r.refused) return { error: refused("outbox-file", doc, real, r.refused) };
+          return { error: readerFileWords(r) };
+        }).then((w) => "error" in w ? w : w.bytes));
+      }
       // Part B: and each file a page packs, the same way. Part C: and each file of a folder, each folder fenced first.
       const bytesOf = (rel: string) => async (abs: string): Promise<{ bytes: Uint8Array } | { error: string }> => {
         const real = realRelIn(root, rel, abs);
@@ -4379,7 +4419,7 @@ export async function releaseFiles(project: string, root: string, steps: { name:
         const refused = fileTicketFor(project, root, p.name, p.text, got);
         if (!refused) {
           sent.push(p.name);
-          loopAudit(project, "outbox-file-rule", `${p.name}: its ${got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : "file"} ${doc.replace(/\/$/, "")}, ${outSize(got)} bytes${got.entries ? `, ${got.entries.length} files` : ""}, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
+          loopAudit(project, "outbox-file-rule", `${p.name}: its ${got.kind === "page" ? "page" : got.kind === "folder" ? "folder" : got.kind === "sound" ? "sound file" : got.kind === "pdf" ? "PDF" : "file"} ${doc.replace(/\/$/, "")}, ${outSize(got)} bytes${got.entries ? `, ${got.entries.length} files` : ""}, sha256 ${got.sha256.slice(0, 16)}, goes with it without approval, by the operator's rule`);
           continue;
         }
         why = refused;
