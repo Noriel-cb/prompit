@@ -97,8 +97,8 @@ export function withRenderTool(tools: unknown[] | undefined, render: boolean): v
 export const RECORD_TOOL: unknown = { type: "function", function: { name: "record_page", description: "Record one .html page of the project as a video (.webm or .mp4) or a picture (.png) and write it at path. Size, length and the optional lines from the PAGE RECORDINGS note in the opening. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, page: { type: "string" }, size: { type: "string" }, seconds: { type: "number" }, sound: { type: "string" }, fps: { type: "number" }, at: { type: "string" } }, required: ["path", "page"] } } };
 
 /** Video inspection and patch-like video editing tools, offered wherever browser encoding is available. */
-export const VIDEO_INFO_TOOL: unknown = { type: "function", function: { name: "video_info", description: "Inspect a .webm video's metadata (dimensions, duration, fps, frames, codec, audio) and optionally extract a 6-frame contact sheet PNG (grid) or a single frame PNG (frame_at + frame_out) you can view or pass as make_video start/end. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, grid: { type: "string" }, frame_at: { type: "string" }, frame_out: { type: "string" } }, required: ["path"] } } };
-export const EDIT_VIDEO_TOOL: unknown = { type: "function", function: { name: "edit_video", description: "Edit/patch an existing .webm video without regenerating it: trim, cut, replace a time range with a patch clip, concat clips with transitions, speed, crop/fit, burn SRT or inline captions, overlay PNGs, and keep/mute/mix/replace audio. Preserves native size and original audio by default. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, src: { type: "string" }, size: { type: "string" }, fps: { type: "number" }, trim: { type: "string" }, cuts: { type: "array", items: { type: "string" } }, replaces: { type: "array", items: { type: "string" } }, concats: { type: "array", items: { type: "string" } }, transition: { type: "string" }, speed: { type: "number" }, fit: { type: "string" }, crop: { type: "string" }, captions: { type: "string" }, cues: { type: "array", items: { type: "string" } }, caption_style: { type: "string" }, overlays: { type: "array", items: { type: "string" } }, audio: { type: "string" }, sound: { type: "string" }, fade: { type: "string" } }, required: ["path", "src"] } } };
+export const VIDEO_INFO_TOOL: unknown = { type: "function", function: { name: "video_info", description: "Inspect a .webm or .mp4 video's metadata (dimensions, duration, fps, frames, codec, audio) and optionally extract a 6-frame contact sheet PNG (grid) or a single frame PNG (frame_at + frame_out) you can view or pass as make_video start/end. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, grid: { type: "string" }, frame_at: { type: "string" }, frame_out: { type: "string" } }, required: ["path"] } } };
+export const EDIT_VIDEO_TOOL: unknown = { type: "function", function: { name: "edit_video", description: "Edit/patch an existing .webm or .mp4 video without regenerating it: trim, cut, replace a time range with a patch clip, concat clips with transitions, speed, crop/fit, burn SRT or inline captions, overlay PNGs, and keep/mute/mix/replace audio. Outputs .webm or .mp4; preserves native size and original audio by default. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, src: { type: "string" }, size: { type: "string" }, fps: { type: "number" }, trim: { type: "string" }, cuts: { type: "array", items: { type: "string" } }, replaces: { type: "array", items: { type: "string" } }, concats: { type: "array", items: { type: "string" } }, transition: { type: "string" }, speed: { type: "number" }, fit: { type: "string" }, crop: { type: "string" }, captions: { type: "string" }, cues: { type: "array", items: { type: "string" } }, caption_style: { type: "string" }, overlays: { type: "array", items: { type: "string" } }, audio: { type: "string" }, sound: { type: "string" }, fade: { type: "string" } }, required: ["path", "src"] } } };
 
 /** The run's tool list with `record_page` added, when `on` and the list is sent at all; in place, as withRenderTool. */
 export function withRecordTool(tools: unknown[] | undefined, on: boolean): void {
@@ -366,6 +366,64 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
       if (!p || !src) return { error: "render_svg needs path and src" };
       if (a.width !== undefined && a.width !== null && !(typeof a.width === "number" && Number.isInteger(a.width))) return { error: "render_svg: width is a whole number of pixels" };
       return { text: `\`\`\`render-svg:${p}\nsrc: ${src}\n${typeof a.width === "number" ? `width: ${a.width}\n` : ""}\`\`\`` };
+    }
+    case "edit_image": {
+      // The media plan's Wave 3 (3B part 2): the very block a model types.
+      const p = path("path"), src = path("src");
+      if (!p || !src) return { error: "edit_image needs path and src" };
+      const lines: string[] = [`src: ${src}`];
+      const pushOne = (k: string, v: unknown): string | null => {
+        if (v === undefined || v === null || v === "") return null;
+        const t = typeof v === "number" && Number.isFinite(v) ? String(v) : typeof v === "string" ? v.trim() : null;
+        if (!t || /[`\r\n]/.test(t)) return `edit_image: ${k} must be a single line without backticks`;
+        lines.push(`${k}: ${t}`);
+        return null;
+      };
+      const pushMany = (k: string, arr: unknown): string | null => {
+        if (arr === undefined || arr === null) return null;
+        if (!Array.isArray(arr)) return `edit_image: ${k} must be a list of strings`;
+        for (const it of arr) { const err = pushOne(k, it); if (err) return err; }
+        return null;
+      };
+      for (const err of [
+        pushOne("crop", a.crop), pushOne("resize", a.resize), pushOne("width", a.width), pushOne("height", a.height),
+        pushOne("rotate", a.rotate), pushOne("flip", a.flip), pushOne("quality", a.quality),
+        pushMany("box", a.boxes), pushMany("arrow", a.arrows), pushMany("text", a.texts),
+        pushMany("grid", a.grid), pushOne("diff", a.diff),
+      ]) if (err) return { error: err };
+      return { text: `\`\`\`edit-image:${p}\n${lines.map((l) => l + "\n").join("")}\`\`\`` };
+    }
+    case "audio_info": {
+      const p = path("path");
+      if (!p) return { error: "audio_info needs path" };
+      const wf = path("waveform");
+      if (a.waveform !== undefined && a.waveform !== null && a.waveform !== "" && !wf) return { error: "audio_info: waveform is a .png path" };
+      return { text: `\`\`\`audio-info:${p}\n${wf ? `waveform: ${wf}\n` : ""}\`\`\`` };
+    }
+    case "edit_audio": {
+      const p = path("path"), src = path("src");
+      if (!p || !src) return { error: "edit_audio needs path and src" };
+      const lines: string[] = [`src: ${src}`];
+      const pushOne = (k: string, v: unknown): string | null => {
+        if (v === undefined || v === null || v === "") return null;
+        const t = typeof v === "number" && Number.isFinite(v) ? String(v) : typeof v === "string" ? v.trim() : null;
+        if (!t || /[`\r\n]/.test(t)) return `edit_audio: ${k} must be a single line without backticks`;
+        lines.push(`${k}: ${t}`);
+        return null;
+      };
+      const pushMany = (k: string, arr: unknown): string | null => {
+        if (arr === undefined || arr === null) return null;
+        if (!Array.isArray(arr)) return `edit_audio: ${k} must be a list of strings`;
+        for (const it of arr) { const err = pushOne(k, it); if (err) return err; }
+        return null;
+      };
+      for (const err of [
+        pushOne("trim", a.trim), pushMany("cut", a.cuts), pushMany("concat", a.concats),
+        pushOne("crossfade", a.crossfade), pushOne("normalize", a.normalize), pushOne("gain", a.gain),
+        pushOne("hpf", a.hpf), pushOne("eq", a.eq), pushOne("fade", a.fade),
+        pushMany("mix", a.mixes), pushOne("rate", a.rate), pushOne("channels", a.channels),
+      ]) if (err) return { error: err };
+      return { text: `\`\`\`edit-audio:${p}\n${lines.map((l) => l + "\n").join("")}\`\`\`` };
     }
     case "video_info": {
       const p = path("path");
@@ -1279,6 +1337,15 @@ export interface ActionPlan {
   svgs: SvgRequest[];
   /** render-svg blocks with no path on the fence line. */
   badSvgs: string[];
+  /** The media plan's Wave 3 (3B part 2): edit-image blocks, as written (ImageEditRequest), judged by prompit_imageedit.ts. */
+  imageEdits: ImageEditRequest[];
+  /** edit-image blocks with no path on the fence line. */
+  badImageEdits: string[];
+  /** The media plan's Wave 3 (3C): audio-info and edit-audio blocks, judged by prompit_audioedit.ts. */
+  audioInfos: AudioInfoRequest[];
+  badAudioInfos: string[];
+  audioEdits: AudioEditRequest[];
+  badAudioEdits: string[];
   /** `video-info:<path.webm>` blocks: inspect metadata and optionally extract frame/contact-sheet PNGs. */
   videoInfos: VideoInfoRequest[];
   badVideoInfos: string[];
@@ -1362,6 +1429,11 @@ export const inspectVerbWord = (v: InspectRequest["verb"]): "data-query" | "arch
   v === "data" ? "data-query" : v === "archive" ? "archive-info" : v === "image" ? "image-info" : "doc-read";
 /** The media plan's Wave 3 (3D): one render-svg block, `rel` the .png or .pdf to write and `body` its lines as written. */
 export interface SvgRequest { rel: string; body: string }
+/** The media plan's Wave 3 (3B part 2): one edit-image block, `rel` the output picture (.png/.jpg/.webp) and `body` its lines. */
+export interface ImageEditRequest { rel: string; body: string }
+/** The media plan's Wave 3 (3C): audio-info and edit-audio blocks. */
+export interface AudioInfoRequest { rel: string; body: string }
+export interface AudioEditRequest { rel: string; body: string }
 
 export interface PdfRequest {
   /** "print" is an html-to-pdf block: a page of the project printed to a PDF by the render's browser. "edit" is an
@@ -1415,6 +1487,14 @@ export const IMAGE_INFO_FORM = "```image-info:img/photo.jpg (or a .png, .gif or 
  *  prompit_svgrender.ts's (SVG_MIN_SIDE, SVG_MAX_SIDE), held equal by a test. */
 export const SVG_FORM = "```render-svg:img/diagram.png (or a .pdf), then a line src: img/diagram.svg and optionally width: 1200 (16 to 4096 " +
   "pixels; the default is the drawing's own width), then close the fence on its own line";
+/** The media plan's Wave 3 (3B part 2): the full form a refused edit-image block is answered with. */
+export const IMAGE_EDIT_FORM = "```edit-image:img/out.png (or .jpg/.jpeg/.webp, never outbox/), then src: img/in.png plus any of " +
+  "crop: x,y,w,h (px or %), resize: WxH (or width:/height:, 16..4096), rotate: 90|180|270, flip: h|v, quality: 1..100, " +
+  "box: x,y,w,h [color] [label], arrow: x1,y1,x2,y2 [color], text: x,y [color] <label>, grid: <img2> (up to 3), or diff: <img2> (.png out), then close the fence";
+/** The media plan's Wave 3 (3C): forms shown on refused audio-info / edit-audio blocks. */
+export const AUDIO_INFO_FORM = "```audio-info:audio/clip.wav (or .flac/.mp3/.ogg/.webm/.mp4), optionally waveform: audio/wave.png, then close the fence";
+export const AUDIO_EDIT_FORM = "```edit-audio:audio/out.wav (never outbox/), then src: <audio|video> plus optional " +
+  "trim:, cut:, concat:, crossfade:, normalize:, gain:, hpf:, eq:, fade:, mix:, rate:, channels:, then close the fence";
 
 /** The media plan's Wave 3 (3E): `data_query` and `archive_info` as native calls, offered in Pump and Prop runs. Each maps
  *  to the very fence a model types (toolCallToFence). */
@@ -1432,6 +1512,27 @@ export function withSvgTool(tools: unknown[] | undefined, on: boolean): void {
   if (!tools || !on || tools.includes(SVG_TOOL)) return;
   const at = tools.findIndex((x) => (x as { function?: { name?: string } }).function?.name === "task_complete");
   if (at < 0) tools.push(SVG_TOOL); else tools.splice(at, 0, SVG_TOOL);
+}
+/** The media plan's Wave 3 (3B part 2): `edit_image` as a native call, offered where the browser renders. */
+export const IMAGE_EDIT_TOOL = { type: "function", function: { name: "edit_image", description: "Edit one picture of the project (.png/.jpg/.webp) to path (never outbox/): crop, resize/width/height (16..4096), rotate (90|180|270), flip (h|v), quality (1..100), box/arrow/text annotations, labelled 2–4 image contact sheet (grid), or exact lossless pixel diff (diff → .png). Re-encoding strips EXIF/GPS. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, src: { type: "string" }, crop: { type: "string" }, resize: { type: "string" }, width: { type: "integer" }, height: { type: "integer" }, rotate: { type: "integer" }, flip: { type: "string" }, quality: { type: "integer" }, boxes: { type: "array", items: { type: "string" } }, arrows: { type: "array", items: { type: "string" } }, texts: { type: "array", items: { type: "string" } }, grid: { type: "array", items: { type: "string" } }, diff: { type: "string" } }, required: ["path", "src"] } } };
+/** The run's tool list with edit_image added, when `on` and the list is sent at all; in place, as withSvgTool. */
+export function withImageEditTool(tools: unknown[] | undefined, on: boolean): void {
+  if (!tools || !on || tools.includes(IMAGE_EDIT_TOOL)) return;
+  const at = tools.findIndex((x) => (x as { function?: { name?: string } }).function?.name === "task_complete");
+  if (at < 0) tools.push(IMAGE_EDIT_TOOL); else tools.splice(at, 0, IMAGE_EDIT_TOOL);
+}
+/** The media plan's Wave 3 (3C): `audio_info` and `edit_audio` as native calls, offered where the browser renders. */
+export const AUDIO_EDIT_TOOLS: unknown[] = [
+  { type: "function", function: { name: "audio_info", description: "Inspect duration, sample rate, channels, peak and RMS dBFS of a .wav/.flac/.mp3/.ogg/.webm/.mp4 file, optionally writing a waveform PNG (waveform) to inspect with view. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, waveform: { type: "string" } }, required: ["path"] } } },
+  { type: "function", function: { name: "edit_audio", description: "Edit/normalize/splice/mix audio or extract audio from a .webm/.mp4 video to a clean 16-bit PCM .wav at path (never outbox/): trim, cuts, concats, crossfade, normalize (-24..-1 dBFS), gain, hpf (20..500 Hz), eq (low,mid,high dB), fade, mixes, rate (16000|24000|44100|48000), channels (1|2). One per step.", parameters: { type: "object", properties: { path: { type: "string" }, src: { type: "string" }, trim: { type: "string" }, cuts: { type: "array", items: { type: "string" } }, concats: { type: "array", items: { type: "string" } }, crossfade: { type: "string" }, normalize: { type: "number" }, gain: { type: "number" }, hpf: { type: "number" }, eq: { type: "string" }, fade: { type: "string" }, mixes: { type: "array", items: { type: "string" } }, rate: { type: "integer" }, channels: { type: "integer" } }, required: ["path", "src"] } } },
+];
+export function withAudioEditTools(tools: unknown[] | undefined, on: boolean): void {
+  if (!tools || !on) return;
+  for (const t of AUDIO_EDIT_TOOLS) {
+    if (tools.includes(t)) continue;
+    const at = tools.findIndex((x) => (x as { function?: { name?: string } }).function?.name === "task_complete");
+    if (at < 0) tools.push(t); else tools.splice(at, 0, t);
+  }
 }
 
 /** The run's tool list with the inspect tools added, when `on` and the list is sent at all; in place, as withPdfTools. */
@@ -1473,7 +1574,7 @@ export interface VideoEditRequest {
   stray?: string;
 }
 
-export const VIDEO_EDIT_FORM = "```edit-video:clips/final.webm [WxH], with src: clips/in.webm and optional lines " +
+export const VIDEO_EDIT_FORM = "```edit-video:clips/final.webm (or .mp4) [WxH], with src: clips/in.webm (or .mp4) and optional lines " +
   "(trim:, cut:, replace:, concat:, transition:, speed:, fit:, crop:, captions:, caption:, caption-style:, overlay:, audio:, sound:, fade:, fps:), then close the fence";
 
 /** The full form a refused or malformed record block is answered with (next version): everything the short PAGE
@@ -1486,7 +1587,7 @@ export const RECORD_FORM = "```record:clips/chart.webm 1280x720 8s, a line page:
 
 /** Next version: the lists of an ActionPlan that hold items, each with its block lines (ActionPlan.at). */
 export type PlanAtKind = "files" | "continues" | "labelledFiles" | "patches" | "badPatches" | "searches" | "finds" | "meanings" | "runs" |
-  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "records" | "badRecords" | "pdfs" | "badPdfs" | "inspects" | "badInspects" | "svgs" | "badSvgs" | "videoInfos" | "badVideoInfos" | "videoEdits" | "badVideoEdits" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
+  "reads" | "checks" | "outlines" | "views" | "renders" | "images" | "badImages" | "videos" | "badVideos" | "records" | "badRecords" | "pdfs" | "badPdfs" | "inspects" | "badInspects" | "svgs" | "badSvgs" | "imageEdits" | "badImageEdits" | "audioInfos" | "badAudioInfos" | "audioEdits" | "badAudioEdits" | "videoInfos" | "badVideoInfos" | "videoEdits" | "badVideoEdits" | "transcribes" | "speaks" | "speech" | "badSpeech" | "tools" |
   "skills" | "lists" | "fileOps" | "badFileOps" | "sandboxes" | "rejectedRuns";
 export type PlanAt = Record<PlanAtKind, number[]>;
 
@@ -2038,7 +2139,7 @@ export function nextLinePatchAt(lines: string[], i: number): string | null {
 /** The words PROMPIT's verbs are read by (v12.73). Each verb's regex matches its word as the START of a fence's label
  *  (```runner is read as run), so none of them is ever a language label. A test reads the verb regexes in this file and
  *  fails on a word missing here. */
-export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "video-info", "edit-video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "data-query", "archive-info", "doc-read", "image-info", "render-svg", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
+export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "video-info", "edit-video", "audio-info", "edit-audio", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "data-query", "archive-info", "doc-read", "image-info", "edit-image", "render-svg", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
 /** v12.74: tags that OPEN a line outside every fence and are named after a PROMPIT verb (`<render index.html>`,
  *  `<read a.js>`): an action in a form PROMPIT does not read, so nothing ran from it. Gemma 4 26B wrote `<render
  *  index.html>` after each page of a Pump run on the Windows VM (27 October 2026) and a made-up result under it, as if
@@ -2046,7 +2147,7 @@ export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", 
  *  reply, and nothing else matched (scratchpad v1274/scan-tags-1274.ts). The native tool-call tags are
  *  FOREIGN_TOOL_RE's, with their own note. Fenced bodies are left out as usedForeignToolSyntax leaves them: a file may
  *  hold anything. PURE: each tag as written (80 characters at most), at most three. */
-const VERB_TAG_RE = new RegExp("^\\s*<(" + [...FENCE_VERB_WORDS, "write", "read_file", "write_file", "make_image", "make_video", "make_speech", "record_page", "video_info", "edit_video"].join("|") + ")(?=[\\s:/>])[^>\\n]{0,200}>", "i");
+const VERB_TAG_RE = new RegExp("^\\s*<(" + [...FENCE_VERB_WORDS, "write", "read_file", "write_file", "make_image", "make_video", "make_speech", "record_page", "video_info", "edit_video", "edit_image", "audio_info", "edit_audio"].join("|") + ")(?=[\\s:/>])[^>\\n]{0,200}>", "i");
 export function inventedVerbTags(text: string): string[] {
   const out: string[] = [];
   for (const line of String(text ?? "").replace(/```[\s\S]*?(?:```|$)/g, "").split("\n")) {
@@ -2345,7 +2446,7 @@ export function parseActions(rawText: string): ActionPlan {
   const at: PlanAt = {
     files: [...longs.fileAt], continues: [...longs.continueAt], labelledFiles: [...longs.labelledAt], patches: [], badPatches: [],
     searches: [], finds: [], meanings: [], runs: [], reads: [], checks: [], outlines: [], views: [], renders: [], images: [], badImages: [],
-    videos: [], badVideos: [], records: [], badRecords: [], pdfs: [], badPdfs: [], inspects: [], badInspects: [], svgs: [], badSvgs: [], videoInfos: [], badVideoInfos: [], videoEdits: [], badVideoEdits: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
+    videos: [], badVideos: [], records: [], badRecords: [], pdfs: [], badPdfs: [], inspects: [], badInspects: [], svgs: [], badSvgs: [], imageEdits: [], badImageEdits: [], audioInfos: [], badAudioInfos: [], audioEdits: [], badAudioEdits: [], videoInfos: [], badVideoInfos: [], videoEdits: [], badVideoEdits: [], transcribes: [], speaks: [], speech: [], badSpeech: [], tools: [], skills: [], lists: [], fileOps: [], badFileOps: [], sandboxes: [], rejectedRuns: [],
   };
   const lineStarts: number[] = [0];
   for (let k = 0; k < text.length; k++) if (text.charCodeAt(k) === 10) lineStarts.push(k + 1);
@@ -2742,6 +2843,32 @@ export function parseActions(rawText: string): ActionPlan {
     if (head) { svgs.push({ rel: head, body: m[2] }); at.svgs.push(lineOf(m.index)); }
     else { badSvgs.push("render-svg: (no path on the fence line)"); at.badSvgs.push(lineOf(m.index)); }
   }
+  // `edit-image:<out.png|jpg|webp>` (the media plan's Wave 3, 3B part 2): judged where it runs (prompit_imageedit.ts).
+  const imageEdits: ImageEditRequest[] = [];
+  const badImageEdits: string[] = [];
+  const imageEditRe = /^[ \t]*`{3,}edit-image:([^`\n]*)\n([\s\S]*?)```/gm;
+  while ((m = imageEditRe.exec(text)) !== null) {
+    const head = m[1].trim();
+    if (head) { imageEdits.push({ rel: head, body: m[2] }); at.imageEdits.push(lineOf(m.index)); }
+    else { badImageEdits.push("edit-image: (no path on the fence line)"); at.badImageEdits.push(lineOf(m.index)); }
+  }
+  // `audio-info:<path>` and `edit-audio:<out.wav>` (the media plan's Wave 3, 3C): judged where they run (prompit_audioedit.ts).
+  const audioInfos: AudioInfoRequest[] = [];
+  const badAudioInfos: string[] = [];
+  const audioInfoRe = /^[ \t]*`{3,}audio-info:([^`\n]*)\n([\s\S]*?)```/gm;
+  while ((m = audioInfoRe.exec(text)) !== null) {
+    const head = m[1].trim();
+    if (head) { audioInfos.push({ rel: head, body: m[2] }); at.audioInfos.push(lineOf(m.index)); }
+    else { badAudioInfos.push("audio-info: (no path on the fence line)"); at.badAudioInfos.push(lineOf(m.index)); }
+  }
+  const audioEdits: AudioEditRequest[] = [];
+  const badAudioEdits: string[] = [];
+  const audioEditRe = /^[ \t]*`{3,}edit-audio:([^`\n]*)\n([\s\S]*?)```/gm;
+  while ((m = audioEditRe.exec(text)) !== null) {
+    const head = m[1].trim();
+    if (head) { audioEdits.push({ rel: head, body: m[2] }); at.audioEdits.push(lineOf(m.index)); }
+    else { badAudioEdits.push("edit-audio: (no path on the fence line)"); at.badAudioEdits.push(lineOf(m.index)); }
+  }
   // `video-info:<path.webm>`: inspect metadata and optionally extract a single frame or a 6-frame contact sheet.
   const videoInfos: VideoInfoRequest[] = [];
   const badVideoInfos: string[] = [];
@@ -2953,10 +3080,10 @@ export function parseActions(rawText: string): ActionPlan {
   const actionCount = files.length + continues.length + patches.length + badPatches.length + searches.length + finds.length +
     runs.length + reads.length + outlines.length + skillReqs.length + checks.length + sandboxes.length +
     rejectedRuns.length + lists.length + fileOps.length + badFileOps.length + renders.length + images.length + badImages.length +
-    videos.length + badVideos.length + records.length + badRecords.length + pdfs.length + badPdfs.length + inspects.length + badInspects.length + svgs.length + badSvgs.length + videoInfos.length + badVideoInfos.length + videoEdits.length + badVideoEdits.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
+    videos.length + badVideos.length + records.length + badRecords.length + pdfs.length + badPdfs.length + inspects.length + badInspects.length + svgs.length + badSvgs.length + imageEdits.length + badImageEdits.length + audioInfos.length + badAudioInfos.length + audioEdits.length + badAudioEdits.length + videoInfos.length + badVideoInfos.length + videoEdits.length + badVideoEdits.length + labelledFiles.length + transcribes.length + speaks.length + speech.length + badSpeech.length + meanings.length;
   return {
     files, patches, badPatches, badPatchKinds, looseActions, malformed, searches, searchOpts, finds, meanings, runs, reads, outlines, views, tools: toolReqs, skills: skillReqs, checks, sandboxes,
-    renders, renderSteps, images, badImages, videos, badVideos, records, badRecords, pdfs, badPdfs, inspects, badInspects, svgs, badSvgs, videoInfos, badVideoInfos, videoEdits, badVideoEdits, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
+    renders, renderSteps, images, badImages, videos, badVideos, records, badRecords, pdfs, badPdfs, inspects, badInspects, svgs, badSvgs, imageEdits, badImageEdits, audioInfos, badAudioInfos, audioEdits, badAudioEdits, videoInfos, badVideoInfos, videoEdits, badVideoEdits, transcribes, speaks, speech, badSpeech, lists, fileOps, badFileOps,
     truncatedFile, truncatedBody, continues, taskComplete, actionCount, rejectedRuns, mappedRuns,
     nextLinePaths: longs.nextLine, labelledFiles, at, truncatedAt: longs.truncatedAt,
   };

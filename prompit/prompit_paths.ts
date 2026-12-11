@@ -536,7 +536,7 @@ export function unsandboxableReason(root: string): string | null {
  *  the entire point: the old code read a 4 MB binary in full and only then
  *  decided it looked binary. */
 export const BINARY_EXT_RE =
-  /\.(png|jpe?g|gif|bmp|ico|webp|avif|tiff?|svgz|mp[34]|m4a|wav|ogg|opus|flac|mov|mp4|mkv|avi|webm|zip|gz|bz2|xz|7z|rar|tar|tgz|pdf|docx?|xlsx?|pptx?|ttf|otf|woff2?|eot|exe|dll|so|dylib|bin|dat|iso|img|wasm|class|jar|pyc|pdb|o|a|lib|obj|blend|fbx|glb|gltf|psd|ai|sketch|db|sqlite3?|gguf|safetensors|onnx|pt|pth|ckpt|npy|npz|node)$/i;
+  /\.(png|jpe?g|gif|bmp|ico|webp|avif|tiff?|svgz|mp[34]|m4a|wav|ogg|opus|flac|mov|mp4|mkv|avi|webm|zip|gz|bz2|xz|7z|rar|tar|tgz|pdf|docx?|docm|dotm|xlsx?|xlsm|xltm|xlam|pptx?|pptm|potm|ppsm|epub|ttf|otf|woff2?|eot|exe|dll|so|dylib|bin|dat|iso|img|wasm|class|jar|pyc|pdb|o|a|lib|obj|blend|fbx|glb|gltf|psd|ai|sketch|db|sqlite3?|gguf|safetensors|onnx|pt|pth|ckpt|npy|npz|node)$/i;
 
 /**
  * A binary file, refused as a READ rather than returned as mojibake.

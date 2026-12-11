@@ -9,7 +9,7 @@ import { djb2 } from "./prompit_core.ts";
 import { type ChatMsg, type ChatImage } from "./prompit_chats.ts";
 import { type Delta } from "./prompit_request.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
-import { type ActOutcome, type FileOpRequest, type RecordRequest, type PdfRequest, type InspectRequest, type SvgRequest, type VideoInfoRequest, type VideoEditRequest } from "./prompit_actions.ts";
+import { type ActOutcome, type FileOpRequest, type RecordRequest, type PdfRequest, type InspectRequest, type SvgRequest, type ImageEditRequest, type AudioInfoRequest, type AudioEditRequest, type VideoInfoRequest, type VideoEditRequest } from "./prompit_actions.ts";
 import { type RenderResult, type RenderStep } from "./prompit_preview.ts";
 import { type DoneOutcome } from "./prompit_rules.ts";
 
@@ -373,6 +373,11 @@ export interface LoopDeps {
   /** The media plan's Wave 3 (3D): one render-svg block drawn by PROMPIT's own SVG page in the render's browser and placed
    *  through this run's write refusals and the sandboxed writer (prompit_svgrender.ts svgForRun). Absent: refused by name. */
   svg?: (ask: SvgRequest) => Promise<{ ok: true; out: string; src: string; note: string; bytes: number; audit: string } | { ok: false; out: string; src: string; error: string; boundary?: "render-svg" | "write"; form?: true }>;
+  /** The media plan's Wave 3 (3B part 2): one edit-image block run in the render's browser and placed via sandboxPlaceMedia. */
+  editImage?: (ask: ImageEditRequest) => Promise<{ ok: true; out: string; src: string; note: string; bytes: number; audit: string } | { ok: false; out: string; src: string; error: string; boundary?: "image-edit" | "write"; form?: true }>;
+  /** The media plan's Wave 3 (3C): audio-info and edit-audio blocks run in the render's browser. */
+  audioInfo?: (ask: AudioInfoRequest) => Promise<{ ok: true; rel: string; out: string | null; note: string; bytes: number; audit: string } | { ok: false; rel: string; out: string | null; error: string; boundary?: "audio-edit" | "write"; form?: true }>;
+  editAudio?: (ask: AudioEditRequest) => Promise<{ ok: true; rel: string; out: string | null; note: string; bytes: number; audit: string } | { ok: false; rel: string; out: string | null; error: string; boundary?: "audio-edit" | "write"; form?: true }>;
   pdf?: (ask: PdfRequest) => Promise<{ ok: true; verb: PdfRequest["verb"]; src: string; out: string | null; note: string; bytes?: number; audit: string } | { ok: false; src: string; out: string | null; error: string; boundary?: "pdf-read" | "write"; form?: true }>;
   /** Next version ("Pump: Record a page as a video"): record one page as a video or a picture (prompit_pagevideo.ts
    *  recordForRun), built in wherever both self-tests passed. Absent: a record block is refused (the browser cannot

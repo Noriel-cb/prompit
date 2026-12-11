@@ -55951,7 +55951,8 @@ Deno.test("parse v12.73: Gemma's ```html:index.html is taken as a file block, ke
   const src = Deno.readTextFileSync(new URL("./prompit_actions.ts", import.meta.url));
   // Re-aimed in v12.75: the patch regex captures its fence (`{3,}) to end at a closer as long, so a ")" may follow.
   // Re-aimed in the media plan's Wave 2: a hyphenated verb written as `{3,}pdf-(info|read|render) reads each whole word.
-  const words = new Set([...src.matchAll(/`\{3,\}\)?([a-z]+)(?:-\(([a-z|]+)\))?/g)].flatMap((m) => m[2] ? m[2].split("|").map((x) => m[1] + "-" + x) : [m[1]]));
+  // Re-aimed in Wave 3: also keep hyphenated single verbs (`edit-video:`, `edit-image:`, `audio-info:`, `edit-audio:`, `render-svg:`, etc.) whole.
+  const words = new Set([...src.matchAll(/`\{3,\}\)?([a-z]+)(?:-\(([a-z|]+)\)|(-[a-z-]+))?/g)].flatMap((m) => m[2] ? m[2].split("|").map((x) => m[1] + "-" + x) : m[3] ? [m[1] + m[3]] : [m[1]]));
   assert(words.size >= 14, "VALIDITY: the verb regexes were read: " + [...words].join(" "));
   for (const w of words) assert(verbWords1273.includes(w), w + " is read by a verb and is missing from FENCE_VERB_WORDS");
   assert(src.includes('for (const kind of ["move", "copy"] as const)') && verbWords1273.includes("move") && verbWords1273.includes("copy"), "move and copy, read by a loop");
@@ -65711,6 +65712,79 @@ Deno.test({
 });
 
 Deno.test({
+  name: "3F (media plan W3): EMB indexes .docx/.pdf via isolated extraction, skips macro docs, re-checks read fences and staleness on every hit",
+  sanitizeResources: false, sanitizeOps: false,
+  fn: async () => {
+    const OFF = await import("./prompit_office.ts");
+    const OF = await import("./prompit_outfiles.ts");
+    const env = embEnv();
+    const root = joinPath(env.dir, "proj_docs");
+    Deno.mkdirSync(root);
+    const project = "zz_emb_docs_" + env.dir.slice(-6).replace(/[^A-Za-z0-9]/g, "");
+    try {
+      const parts = OFF.docxParts("# Quarterly Cat Report\n\nThe cat sat quietly by the warm stove.\n");
+      assert(!("error" in parts));
+      const docx = await OF.zipFiles("", parts);
+      Deno.writeFileSync(joinPath(root, "report.docx"), docx);
+      Deno.writeFileSync(joinPath(root, "secret.docx"), docx);
+      Deno.writeFileSync(joinPath(root, "macro.docm"), docx);
+      Deno.writeFileSync(joinPath(root, "brief.pdf"), new TextEncoder().encode("%PDF-1.7\n%%EOF\n"));
+
+      // Real isolated extraction of .docx through sandboxStageMedia + prompit_docread.ts child!
+      const extracted = await EMB.extractDocumentText(root, "report.docx");
+      assert(extracted !== null && extracted.includes("Quarterly Cat Report") && extracted.includes("warm stove"), String(extracted));
+      assertEquals(await EMB.extractDocumentText(root, "macro.docm"), null, "macro files must never be extracted");
+
+      mutateState((s) => { s.projects[project] = root; });
+      let pdfCalls = 0;
+      const extractDoc = async (r: string, rel: string, sig?: AbortSignal) => {
+        if (rel === "brief.pdf") { pdfCalls++; return "[Page 1]\nThe dog chased the red car down the hill.\n"; }
+        return await EMB.extractDocumentText(r, rel, sig);
+      };
+      const baseDeps = { signal: new AbortController().signal, start: env.start, extractDoc };
+
+      // Macro file is never collected in projectItems.
+      const listed = await EMB.projectItems(root, env.o, baseDeps);
+      assert(listed.items.some((x) => x.f === "report.docx") && listed.items.some((x) => x.f === "brief.pdf"));
+      assert(!listed.items.some((x) => x.f === "macro.docm"), "macro files must not enter projectItems");
+
+      // Search finds both .docx and .pdf passages, while hiding fenced secret.docx.
+      const r1 = await EMB.searchByMeaning(env.o, project, "where is the cat", 5, {
+        ...baseDeps,
+        hidden: (rel) => rel === "secret.docx" ? "fenced" : null,
+      }, null);
+      assert(r1.ok, JSON.stringify(r1));
+      if (!r1.ok) return;
+      assert(r1.hits.some((h) => h.f === "report.docx" && h.text.includes("warm stove")), JSON.stringify(r1.hits));
+      assert(!r1.hits.some((h) => h.f === "secret.docx"), "fenced document must never be returned");
+      assert(r1.notes.some((n) => /left out/.test(n)), JSON.stringify(r1.notes));
+      assert(pdfCalls >= 1, "PDF extraction must have run");
+
+      // Newly added fence on report.docx immediately blocks already-indexed document passages!
+      const r2 = await EMB.searchByMeaning(env.o, project, "where is the cat", 5, {
+        ...baseDeps,
+        deadline: Date.now() - 1,
+        hidden: (rel) => rel.endsWith(".docx") ? "fenced" : null,
+      }, null);
+      assert(r2.ok && !r2.hits.some((h) => h.f.endsWith(".docx")), JSON.stringify(r2));
+
+      // Modifying report.docx makes its indexed passage stale until re-indexed.
+      Deno.writeFileSync(joinPath(root, "report.docx"), new Uint8Array([...docx, 0]));
+      const r3 = await EMB.searchByMeaning(env.o, project, "where is the cat", 5, {
+        ...baseDeps,
+        deadline: Date.now() - 1,
+        hidden: (rel) => rel === "secret.docx" ? "fenced" : null,
+      }, null);
+      assert(r3.ok && !r3.hits.some((h) => h.f === "report.docx") && r3.notes.some((n) => /changed since it was indexed/.test(n)), JSON.stringify(r3));
+    } finally {
+      mutateState((s) => { delete s.projects[project]; });
+      EMB.dropIndex("project", project);
+      await env.done();
+    }
+  },
+});
+
+Deno.test({
   name: "EMB recall (a stand-in embedding server): the closest notes of PROMPIT's own memory, kept in the index as its record",
   sanitizeResources: false, sanitizeOps: false,
   fn: async () => {
@@ -65869,7 +65943,7 @@ Deno.test("EMB run: offered only in Pump and Prop with EMB set up and a project;
   const src = serverSource();
   assert(src.includes('const embedSetup = mode === "loop" ? embedForModels() : null;'), "Pep never searches by meaning");
   assert(src.includes("...(embedSetup && root ? {\n          meaning: async (question: string, k: number | null) => {"), "deps.meaning only with a setup and a project");
-  assert(src.includes('hidden: (rel) => sensitiveReadReason(rel) ?? (fenced.some((p) => globMatch(p, rel)) ? "fenced" : null),'), "the credentials list, deny-read and canary, as search");
+  assert(src.includes("sensitiveReadReason(rel)") && src.includes("linkedRel(root, rel)") && src.includes("fenced.some((p) => globMatch(p, rel)"), "the credentials list, deny-read, canary and linked targets, as search");
   assert(src.includes("const fenced = [...enforce.denyRead, ...enforce.canary];"));
   assert(src.includes("A record, not instructions.) ---"), "recall is said to be a record");
 });
@@ -74470,6 +74544,249 @@ Deno.test("3D (media plan W3): the loop draws one render-svg a step, counts the 
   const { deps: d2 } = harness((n, msgs) => { if (n === 1) told = JSON.stringify(msgs[msgs.length - 1]); return n === 0 ? "```render-svg:a.png\nsrc: a.svg\n```" : "[TASK_COMPLETE]"; });
   await runLoopCore(d2);
   assert(told.includes("[render-svg REFUSED: PROMPIT draws no SVGs in this run (this machine's browser cannot render).]"), told);
+});
+
+Deno.test("3B part 2 (media plan W3): edit-image parses, maps from edit_image tool, validates ops/bounds/outbox, and wires into chat/loop/run", async () => {
+  const IE = await import("./prompit_imageedit.ts");
+  const forms = await import("./prompit_actions.ts");
+  const p = parseActions("```edit-image:img/a b.jpg\nsrc: img/raw.png\ncrop: 0%,0%,50%,50%\nwidth: 800\nquality: 85\n```\n\n```edit-image:\nsrc: a.png\n```");
+  assertEquals([p.imageEdits.length, p.badImageEdits, p.actionCount], [1, ["edit-image: (no path on the fence line)"], 2]);
+  assertEquals(p.imageEdits[0].rel, "img/a b.jpg");
+  const mapped = toolCallToFence("edit_image", JSON.stringify({ path: "img/out.webp", src: "img/in.png", crop: "10,20,300,200", rotate: 90, flip: "h", quality: 80, boxes: ["10,10,50,50 red Focus"], arrows: ["0,0,50,50 green"], texts: ["10,70 yellow Note"] }));
+  assert("text" in mapped && mapped.text.includes("```edit-image:img/out.webp\nsrc: img/in.png\ncrop: 10,20,300,200\nrotate: 90\nflip: h\nquality: 80\nbox: 10,10,50,50 red Focus\narrow: 0,0,50,50 green\ntext: 10,70 yellow Note\n```"), JSON.stringify(mapped));
+  assert("error" in toolCallToFence("edit_image", JSON.stringify({ path: "out.png" })));
+
+  const j = (rel: string, body: string) => IE.judgeImageEdit({ rel, body });
+  const err = (r: ReturnType<typeof j>) => ("error" in r ? r.error : "");
+  assert(/not a \.png, \.jpg/.test(err(j("img/x.gif", "src: a.png"))));
+  assert(/outbox\//.test(err(j("outbox/x.png", "src: a.png"))));
+  assert(/src:/.test(err(j("img/x.png", "width: 200"))));
+  assert(/percentage/.test(err(j("img/x.png", "src: a.png\ncrop: 60%,0%,50%,50%"))));
+  assert(/mix of pixels/.test(err(j("img/x.png", "src: a.png\ncrop: 10,20,50%,50%"))));
+  assert(/16 to 4096/.test(err(j("img/x.png", "src: a.png\nwidth: 8192"))));
+  assert(/rotate: must be 90, 180 or 270/.test(err(j("img/x.png", "src: a.png\nrotate: 45"))));
+  assert(/flip: must be h or v/.test(err(j("img/x.png", "src: a.png\nflip: diagonal"))));
+  assert(/quality: must be an integer/.test(err(j("img/x.png", "src: a.png\nquality: 101"))));
+  assert(/lossless \.png/.test(err(j("img/diff.jpg", "src: a.png\ndiff: b.png"))));
+  assert(/cannot be combined/.test(err(j("img/diff.png", "src: a.png\ndiff: b.png\ncrop: 0,0,10,10"))));
+  assert(/at most 3 extra pictures/.test(err(j("img/g.png", "src: a.png\ngrid: b.png\ngrid: c.png\ngrid: d.png\ngrid: e.png"))));
+  assert(/at most 20 annotations/.test(err(j("img/x.png", "src: a.png\n" + Array.from({ length: 21 }, () => "box: 0,0,10,10 red").join("\n")))));
+
+  const okEdit = j("img/out.jpg", "src: img/in.png\ncrop: 10,20,300,200\nresize: 640x480\nrotate: 90\nflip: v\nquality: 88\nbox: 10,10,50,50 #00ff00 OK\narrow: 5,5,25,25 blue\ntext: 10,80 cyan Hi");
+  assert(!("error" in okEdit) && okEdit.kind === "jpg" && okEdit.width === 640 && okEdit.height === 480 && okEdit.rotate === 90 && okEdit.flip === "v" && okEdit.annotations.length === 3);
+  const okDiff = j("img/diff.png", "src: a.png\ndiff: b.webp");
+  assert(!("error" in okDiff) && okDiff.diff === "b.webp");
+  const okGrid = j("img/sheet.webp", "src: a.png\ngrid: b.jpg\ngrid: c.webp\nwidth: 1200");
+  assert(!("error" in okGrid) && okGrid.grid.length === 2 && okGrid.width === 1200);
+
+  const tools: unknown[] = [{ type: "function", function: { name: "task_complete" } }];
+  forms.withImageEditTool(tools, true);
+  assertEquals((tools[0] as { function: { name: string } }).function.name, "edit_image");
+  assert(IE.IMAGE_EDIT_CSP.includes("default-src 'none'") && IE.IMAGE_EDIT_CSP.includes("connect-src 'self'") && IE.IMAGE_EDIT_CSP.includes("script-src 'sha256-"));
+  assert(forms.FENCE_VERB_WORDS.includes("edit-image"));
+  const runSrc = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+  assert(runSrc.includes("withImageEditTool(offeredTools, pdfOffered);") && runSrc.includes('guards.pictureReadRefusal("image-edit")'));
+});
+
+Deno.test("3B part 2 (media plan W3): edit-image validates PRV1 magic/stats, enforces read fences/canary/cap, and writer accepts real JPG/WebP while rejecting spoofed bytes", async () => {
+  const IE = await import("./prompit_imageedit.ts");
+  const te = new TextEncoder();
+  const pack = (head: Record<string, unknown>, body: Uint8Array) => {
+    const h = te.encode(JSON.stringify(head)), b = new Uint8Array(8 + h.length + body.length);
+    b.set([80, 82, 86, 49]); new DataView(b.buffer).setUint32(4, h.length); b.set(h, 8); b.set(body, 8 + h.length);
+    return b;
+  };
+  const pngSig = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0]);
+  const jpgSig = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46]);
+  const webpSig = new Uint8Array([0x52, 0x49, 0x46, 0x46, 12, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0, 0]);
+
+  assert(!("error" in IE.parseImageEditResult(pack({ ok: true, kind: "jpg", w: 64, h: 64, n: jpgSig.length }, jpgSig), "jpg", false)));
+  assert(!("error" in IE.parseImageEditResult(pack({ ok: true, kind: "webp", w: 64, h: 64, n: webpSig.length }, webpSig), "webp", false)));
+  assert("error" in IE.parseImageEditResult(pack({ ok: true, kind: "jpg", w: 64, h: 64, n: pngSig.length }, pngSig), "jpg", false));
+  assert("error" in IE.parseImageEditResult(pack({ ok: true, kind: "png", w: 5000, h: 64, n: pngSig.length }, pngSig), "png", false));
+  const diffRes = IE.parseImageEditResult(pack({ ok: true, kind: "png", w: 10, h: 10, n: pngSig.length, diff: { changed: 25, total: 100, sizeMismatch: false, w1: 10, h1: 10, w2: 10, h2: 10 } }, pngSig), "png", true);
+  assert(!("error" in diffRes) && diffRes.diff?.changed === 25);
+
+  // Mock full job: canary/readFence stops before stage, diff note includes exact percentage, cap enforced at 12.
+  const root = Deno.makeTempDirSync({ prefix: "prompit-imgedit-" });
+  const project = `imgedit-test-${crypto.randomUUID().slice(0, 8)}`;
+  try {
+    const counts = { imageEdit: 0 };
+    const stagedFiles: string[] = [];
+    const placedKinds: string[] = [];
+    const go = (rel: string, body: string, opts: { readRefuse?: (r: string) => string | null; result?: Uint8Array } = {}) => IE.imageEditForRun({
+      project, root, counts,
+      deps: {
+        refuse: (r) => r.startsWith("blocked/") ? "deny-write" : null,
+        readRefuse: opts.readRefuse ?? ((r) => r.includes("canary") ? "canary tripped" : null),
+        reader: () => Promise.resolve({ deny: null }),
+        stage: (_root, r, dir, out) => {
+          stagedFiles.push(r);
+          const p = joinPath(dir, out);
+          Deno.writeFileSync(p, pngSig);
+          return Promise.resolve({ ok: true as const, path: p, size: pngSig.length, sha256: "a".repeat(64) });
+        },
+        encode: () => Promise.resolve({ ok: true as const, bytes: opts.result ?? pack({ ok: true, kind: "png", w: 10, h: 10, n: pngSig.length, diff: { changed: 25, total: 100, sizeMismatch: false, w1: 10, h1: 10, w2: 10, h2: 10 } }, pngSig) }),
+        place: (_root, r, _src, _cap, _sig, kind) => {
+          placedKinds.push(String(kind));
+          return Promise.resolve({ rel: r, ok: true, bytes: 10 });
+        },
+      },
+    }, { rel, body });
+
+    const blocked = await go("img/out.png", "src: canary.png");
+    assert(!blocked.ok && blocked.error.includes("canary tripped") && stagedFiles.length === 0);
+    const diffOut = await go("img/diff.png", "src: a.png\ndiff: b.png");
+    assert(diffOut.ok && diffOut.note.includes("25/100 pixels changed (25.00%)") && Number(stagedFiles.length) === 2 && placedKinds[0] === "png", JSON.stringify(diffOut));
+    const jpgOut = await go("img/out.jpg", "src: a.png\nquality: 80", { result: pack({ ok: true, kind: "jpg", w: 10, h: 10, n: jpgSig.length }, jpgSig) });
+    assert(jpgOut.ok && placedKinds[1] === "jpg", JSON.stringify(jpgOut));
+    counts.imageEdit = IE.IMAGE_EDIT_PER_RUN;
+    const over = await go("img/over.png", "src: a.png");
+    assert(!over.ok && /at most 12 edit-image blocks a run/.test(over.error));
+
+    // Real write wall: sandboxPlaceMedia accepts valid JPG & WebP and refuses spoofed bytes/extensions.
+    const jobDir = Deno.makeTempDirSync({ prefix: "prompit-imgplace-" });
+    try {
+      const fJpg = joinPath(jobDir, "ok.jpg"), fWebp = joinPath(jobDir, "ok.webp"), fFake = joinPath(jobDir, "fake.jpg");
+      Deno.writeFileSync(fJpg, jpgSig);
+      Deno.writeFileSync(fWebp, webpSig);
+      Deno.writeFileSync(fFake, pngSig);
+      const rJpg = await SBX1285.sandboxPlaceMedia(root, "out/a.jpg", fJpg, 1_000_000, undefined, "jpg");
+      const rWebp = await SBX1285.sandboxPlaceMedia(root, "out/a.webp", fWebp, 1_000_000, undefined, "webp");
+      const rSpoof = await SBX1285.sandboxPlaceMedia(root, "out/b.jpg", fFake, 1_000_000, undefined, "jpg");
+      const rBadExt = await SBX1285.sandboxPlaceMedia(root, "out/b.png", fJpg, 1_000_000, undefined, "jpg");
+      assert(rJpg.ok && rWebp.ok, JSON.stringify({ rJpg, rWebp }));
+      assert(!rSpoof.ok && /not a JPEG picture/.test(rSpoof.error ?? ""), JSON.stringify(rSpoof));
+      assert(!rBadExt.ok && /only a JPEG picture/.test(rBadExt.error ?? ""), JSON.stringify(rBadExt));
+    } finally { Deno.removeSync(jobDir, { recursive: true }); }
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+    try { Deno.removeSync(IE.imageEditDirFor(project), { recursive: true }); } catch { /* none */ }
+  }
+});
+
+Deno.test("3B part 2 (media plan W3): the loop runs one edit-image per step, counts written file, shows form on bad block, refuses when unavailable", async () => {
+  const asked: string[] = [];
+  const written: string[] = [];
+  let told = "";
+  const { deps, rec } = harness((n, msgs) => {
+    if (n === 0) return "```edit-image:img/a.png\nsrc: raw.png\n```\n```edit-image:img/b.png\nsrc: raw.png\n```\n```edit-image:\nsrc: raw.png\n```";
+    if (n === 1) { told = JSON.stringify(msgs[msgs.length - 1]); return "```edit-image:img/c.gif\nsrc: raw.png\n```"; }
+    if (n === 2) told += JSON.stringify(msgs[msgs.length - 1]);
+    return "[TASK_COMPLETE]";
+  }, {
+    onFileWritten: (rel: string) => { written.push(rel); },
+    editImage: (ask) => {
+      asked.push(ask.rel);
+      return Promise.resolve(ask.rel === "img/c.gif" ? { ok: false as const, out: ask.rel, src: "", error: "img/c.gif is not a .png, .jpg, .jpeg or .webp", form: true as const }
+        : { ok: true as const, out: ask.rel, src: "raw.png", note: "[edit-image img/a.png: EDITED]", bytes: 10, audit: "img/a.png: edited" });
+    },
+  });
+  await runLoopCore(deps);
+  assertEquals([asked, written], [["img/a.png", "img/c.gif"], ["img/a.png"]]);
+  assert(told.includes("[edit-image img/a.png: EDITED]") && told.includes("edit-image: one per step; not edited this step: img/b.png") && told.includes("edit-image REFUSED: edit-image: (no path on the fence line)"), told);
+  assert(told.includes("[edit-image NOT done: img/c.gif:") && told.includes(". The form: ```edit-image:img/out.png"), told);
+  assert(rec.audit.includes("image-edit: img/a.png: edited") && rec.audit.some((x) => x.startsWith("image-edit-refused: img/c.gif")), rec.audit.join(" | "));
+  const { deps: d2 } = harness((n, msgs) => { if (n === 1) told = JSON.stringify(msgs[msgs.length - 1]); return n === 0 ? "```edit-image:a.png\nsrc: b.png\n```" : "[TASK_COMPLETE]"; });
+  await runLoopCore(d2);
+  assert(told.includes("[edit-image REFUSED: PROMPIT edits no pictures in this run (this machine's browser cannot render).]"), told);
+});
+
+Deno.test("3C (media plan W3): audio-info and edit-audio parse, map from tools, validate DSP/bounds/outbox, extract video audio, and enforce read fences/caps", async () => {
+  const AE = await import("./prompit_audioedit.ts");
+  const forms = await import("./prompit_actions.ts");
+  const p = parseActions(
+    "```audio-info:audio/v.wav\nwaveform: audio/w.png\n```\n```audio-info:\n```\n" +
+    "```edit-audio:audio/out.wav\nsrc: clips/a.mp4\ntrim: 0.5s-5s\nhpf: 80\nnormalize: -16\n```\n```edit-audio:\nsrc: a.wav\n```",
+  );
+  assertEquals([p.audioInfos.length, p.badAudioInfos.length, p.audioEdits.length, p.badAudioEdits.length], [1, 1, 1, 1]);
+  const mi = toolCallToFence("audio_info", JSON.stringify({ path: "audio/a.mp3", waveform: "audio/w.png" }));
+  assert("text" in mi && mi.text.includes("```audio-info:audio/a.mp3\nwaveform: audio/w.png\n```"));
+  const me = toolCallToFence("edit_audio", JSON.stringify({ path: "audio/out.wav", src: "clips/d.mp4", trim: "1s-5s", hpf: 80, eq: "-2,1,2", normalize: -16, rate: 16000, channels: 1 }));
+  assert("text" in me && me.text.includes("```edit-audio:audio/out.wav\nsrc: clips/d.mp4\ntrim: 1s-5s\nnormalize: -16\nhpf: 80\neq: -2,1,2\nrate: 16000\nchannels: 1\n```"), JSON.stringify(me));
+
+  const ji = (rel: string, body = "") => AE.judgeAudioInfo({ rel, body });
+  const je = (rel: string, body: string) => AE.judgeAudioEdit({ rel, body });
+  assert("error" in ji("docs/a.txt"));
+  assert("error" in ji("audio/a.wav", "waveform: outbox/w.png"));
+  assert(!("error" in ji("clips/a.mp4", "waveform: audio/w.png")));
+  assert("error" in je("audio/out.mp3", "src: a.wav"), "MP3 output must be refused");
+  assert("error" in je("outbox/out.wav", "src: a.wav"));
+  assert("error" in je("audio/out.wav", "src: a.wav\ncut: 1s-3s\ncut: 2s-4s"));
+  assert("error" in je("audio/out.wav", "src: a.wav\nnormalize: 0"));
+  assert("error" in je("audio/out.wav", "src: a.wav\nhpf: 900"));
+  assert("error" in je("audio/out.wav", "src: a.wav\neq: 20,0,0"));
+  assert("error" in je("audio/out.wav", "src: a.wav\nrate: 8000"));
+  const okSpec = je("audio/out.wav", "src: clips/a.mp4\ntrim: 0.5s-10s\ncut: 2s-3s\nconcat: audio/b.wav\ncrossfade: 0.25s\nhpf: 80\neq: -2,1,3\nnormalize: -16\ngain: 2\nfade: 0.5s\nmix: audio/bg.wav at 0s vol 0.3 duck 0.4\nrate: 16000\nchannels: 1");
+  assert(!("error" in okSpec) && okSpec.hpf === 80 && okSpec.normalize === -16 && okSpec.rate === 16000 && okSpec.channels === 1 && okSpec.mixes.length === 1);
+
+  assert(AE.AUDIO_EDIT_CSP.includes("default-src 'none'") && AE.AUDIO_EDIT_CSP.includes("script-src 'sha256-"));
+  const tools: unknown[] = [{ type: "function", function: { name: "task_complete" } }];
+  forms.withAudioEditTools(tools, true);
+  assertEquals(tools.length, 3);
+
+  const te = new TextEncoder();
+  const pack = (head: Record<string, unknown>, body: Uint8Array) => {
+    const h = te.encode(JSON.stringify(head)), b = new Uint8Array(8 + h.length + body.length);
+    b.set([80, 82, 86, 49]); new DataView(b.buffer).setUint32(4, h.length); b.set(h, 8); b.set(body, 8 + h.length);
+    return b;
+  };
+  const wavBytes = new Uint8Array(48);
+  wavBytes.set(te.encode("RIFF"), 0); wavBytes.set(te.encode("WAVEfmt "), 8); wavBytes.set(te.encode("data"), 36);
+  const st = { duration: 1.5, sampleRate: 16000, channels: 1, peakDb: -1.2, rmsDb: -16.0 };
+  assert(!("error" in AE.parseAudioResult(pack({ ok: true, mode: "edit", stats: st, n: wavBytes.length }, wavBytes), "edit", "wav")));
+  assert("error" in AE.parseAudioResult(pack({ ok: true, mode: "edit", stats: st, n: 4 }, new Uint8Array([1, 2, 3, 4])), "edit", "wav"));
+
+  // Video-to-WAV extraction: stages MP4, extracts parsed audio track into browser cfg, places WAV, canary stops before stage.
+  const avcC = new Uint8Array([1, 0x64, 0, 0x28, 0xff, 0xe1, 0, 4, 0x67, 0x64, 0, 0x28, 1, 0, 2, 0x68, 0xee]);
+  const asc = new Uint8Array([0x11, 0x90]);
+  const mp4Bytes = W0_MP4.writeMp4({
+    w: 320, h: 240, fps: 24,
+    video: { codec: "avc1", avcC, pieces: [{ t: 0, key: true, data: new Uint8Array([1, 2, 3, 4]) }] },
+    sound: { codec: "mp4a", asc, rate: 48000, channels: 2, pieces: [{ t: 0, data: new Uint8Array([9, 10]) }, { t: 21_333, data: new Uint8Array([11, 12]) }] },
+  });
+  const root = Deno.makeTempDirSync({ prefix: "prompit-audioedit-" });
+  const project = `audioedit-test-${crypto.randomUUID().slice(0, 8)}`;
+  try {
+    let stageCalls = 0;
+    const counts = { info: 0, edit: 0 };
+    const blocked = await AE.audioEditForRun({
+      project, root, counts,
+      deps: {
+        refuse: () => null,
+        readRefuse: (r) => r.includes("canary") ? "canary tripped" : null,
+        reader: () => Promise.resolve({ deny: null }),
+        stage: () => { stageCalls++; return Promise.resolve({ ok: false as const, error: "nope" }); },
+      },
+    }, { rel: "audio/out.wav", body: "src: canary.wav" });
+    assert(!blocked.ok && blocked.error.includes("canary tripped") && stageCalls === 0);
+
+    let sawVideoAudio = false;
+    const placedKinds: string[] = [];
+    const extracted = await AE.audioEditForRun({
+      project, root, counts,
+      deps: {
+        refuse: () => null,
+        readRefuse: () => null,
+        reader: () => Promise.resolve({ deny: null }),
+        stage: (_r, _rel, dir, out) => {
+          const fp = joinPath(dir, out);
+          Deno.writeFileSync(fp, mp4Bytes);
+          return Promise.resolve({ ok: true as const, path: fp, size: mp4Bytes.length, sha256: "c".repeat(64) });
+        },
+        encode: (_proj, job) => {
+          const cfg = JSON.parse(/id="cfg">([\s\S]*?)<\/script>/.exec(job.page)![1]);
+          sawVideoAudio = cfg.inputs[0]?.videoAudio?.codec === "aac";
+          return Promise.resolve({ ok: true as const, bytes: pack({ ok: true, mode: "edit", stats: st, n: wavBytes.length }, wavBytes) });
+        },
+        place: (_r, rel, _src, _cap, _sig, kind) => { placedKinds.push(String(kind)); return Promise.resolve({ rel, ok: true, bytes: wavBytes.length }); },
+      },
+    }, { rel: "audio/from_vid.wav", body: "src: clips/demo.mp4\nrate: 16000\nchannels: 1" });
+    assert(extracted.ok && sawVideoAudio && placedKinds[0] === "wav" && extracted.note.includes("transcribe"), JSON.stringify(extracted));
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+    try { Deno.removeSync(AE.audioEditDirFor(project), { recursive: true }); } catch { /* none */ }
+  }
 });
 
 /** 3A tests: a workbook's and an e-book's parts, written by hand (PROMPIT's own writers make the Word file and the deck). */
@@ -87670,8 +87987,11 @@ const SIX_VERB_BLOCKS: Record<string, string[]> = {
   "render-svg": ["```render-svg:img/a chart.png\nsrc: img/a.svg\n```"],   // Re-aimed (the media plan's Wave 3, 3D): its case
   "doc-read": ["```doc-read:docs/a report.docx\nfrom: 24000\n```"],   // Re-aimed (the media plan's Wave 3, 3A): its case
   "image-info": ["```image-info:img/a photo.jpg\n```"],   // Re-aimed (the media plan's Wave 3, 3B): its case
+  "edit-image": ["```edit-image:img/a crop.png\nsrc: img/a photo.jpg\nwidth: 800\n```"],   // Re-aimed (the media plan's Wave 3, 3B part 2): its case
   "video-info": ["```video-info:clips/raw.webm\ngrid: .prompit_run/grid.png\n```"],
   "edit-video": ["```edit-video:clips/final.webm 1280x736\nsrc: clips/raw.webm\ntrim: 0.2s-4.8s\n```"],
+  "audio-info": ["```audio-info:audio/voice.wav\nwaveform: audio/wave.png\n```"],
+  "edit-audio": ["```edit-audio:audio/clean.wav\nsrc: clips/demo.mp4\nhpf: 80\nnormalize: -16\n```"],
   run: ["```run this\nnode t.js\n```", "```runner\nnode t.js\n```"], read: ["```read these\na.js\nb.js:1-20\n```", "```readme\na.md\n```"],
   outline: ["```outline please\nc.js\n```"], view: ["```view it\np.png\n```", "```viewer\np.png\n```"],
   tool: ["```tool call\nfmt\n--all\n```", "```toolbox\nfmt\n```"], list: ["```list all of it\nsrc\n```", "```listing\n```"],
@@ -99048,6 +99368,105 @@ Deno.test("v0.2.0 videoedit: time parsing, SRT parsing, timeline compilation (tr
   const tools: unknown[] = [{ type: "function", function: { name: "x" } }];
   PVACT.withVideoEditTools(tools, true);
   assertEquals(tools.length, 3);
+});
+
+Deno.test("Wave 0.2 & 1.2 videoedit catch-up: sandboxStageMedia wall, MP4 inspect/edit, mixed WebM+MP4, and H.264/AAC capability gate", async () => {
+  const srcText = Deno.readTextFileSync(new URL("./prompit_videoedit.ts", import.meta.url));
+  assert(!srcText.includes("readFencedFile"), "in-process readFencedFile must be replaced by sandboxStageMedia");
+  assert(srcText.includes("sandboxStageMedia"), "must stage inputs through sandboxStageMedia");
+
+  const avcC = new Uint8Array([1, 0x64, 0, 0x28, 0xff, 0xe1, 0, 4, 0x67, 0x64, 0, 0x28, 1, 0, 2, 0x68, 0xee]);
+  const asc = new Uint8Array([0x11, 0x90]); // AAC-LC 48kHz stereo
+  const mp4Bytes = W0_MP4.writeMp4({
+    w: 640, h: 360, fps: 24,
+    video: { codec: "avc1", avcC, pieces: Array.from({ length: 8 }, (_, i) => ({ t: Math.round(i * 1e6 / 24), key: i === 0, data: new Uint8Array([1, 2, 3, i]) })) },
+    sound: { codec: "mp4a", asc, rate: 48000, channels: 2, pieces: [{ t: 0, data: new Uint8Array([9, 10]) }, { t: 21_333, data: new Uint8Array([11, 12]) }] },
+  });
+  const clip = VE020.parseVideoClip(mp4Bytes, "clips/a.mp4");
+  assert(!("error" in clip) && clip.container === "mp4" && clip.w === 640 && clip.h === 360 && clip.video.codec.startsWith("avc1") && clip.audio?.codec === "aac", JSON.stringify(clip));
+
+  // Mixed WebM + MP4 ask is accepted by judgeVideoEditAsk.
+  const mixAsk = VE020.judgeVideoEditAsk({
+    rel: "clips/out.mp4", size: null, src: "clips/a.mp4", fps: null, trim: null, cuts: [],
+    replaces: ["0.1s-0.5s clips/fix.webm"], concats: ["clips/end.webm"], transition: null, speed: null,
+    fit: null, crop: null, captions: null, cues: [], captionStyle: null, overlays: [], audio: null, sound: null, fade: null,
+  });
+  assert(!("error" in mixAsk), JSON.stringify(mixAsk));
+
+  const root = Deno.makeTempDirSync({ prefix: "prompit-ve-mp4-" });
+  const project = `ve-mp4-${crypto.randomUUID().slice(0, 8)}`;
+  try {
+    // Canary stops before stage.
+    let stageCalls = 0;
+    const fenced = await VE020.inspectVideo(project, root, { rel: "canary.mp4", frameAt: null, frameOut: null, gridOut: null }, {
+      refuse: () => null,
+      readRefuse: (r) => r.includes("canary") ? "canary tripped" : null,
+      reader: () => Promise.resolve({ deny: null }),
+      stage: () => { stageCalls++; return Promise.resolve({ ok: false as const, error: "should not run" }); },
+    });
+    assert(!fenced.ok && fenced.error.includes("canary tripped") && stageCalls === 0);
+
+    // Inspect MP4 via staged copy (metadata only).
+    const info = await VE020.inspectVideo(project, root, { rel: "clips/a.mp4", frameAt: null, frameOut: null, gridOut: null }, {
+      refuse: () => null,
+      readRefuse: () => null,
+      reader: () => Promise.resolve({ deny: null }),
+      stage: (_r, _rel, dir, out) => {
+        const p = joinPath(dir, out);
+        Deno.writeFileSync(p, mp4Bytes);
+        return Promise.resolve({ ok: true as const, path: p, size: mp4Bytes.length, sha256: "b".repeat(64) });
+      },
+    });
+    assert(info.ok && info.summary.includes("MP4") && info.summary.includes("640x360"), JSON.stringify(info));
+
+    // MP4 output refused when browser lacks H.264.
+    const spec = VE020.judgeVideoEditAsk({
+      rel: "clips/out.mp4", size: null, src: "clips/a.mp4", fps: "24", trim: null, cuts: [], replaces: [], concats: [],
+      transition: null, speed: null, fit: null, crop: null, captions: null, cues: [], captionStyle: null, overlays: [], audio: "mute", sound: null, fade: null,
+    });
+    assert(!("error" in spec));
+    const noH264 = await VE020.editVideo(project, root, spec, {
+      refuse: () => null, readRefuse: () => null, reader: () => Promise.resolve({ deny: null }), mp4: { h264: false, aac: false },
+    });
+    assert(!noH264.ok && noH264.error.includes("H.264") && noH264.error.includes(".webm"), JSON.stringify(noH264));
+
+    // MP4 output succeeds with H.264 and places with kind="mp4".
+    const te = new TextEncoder();
+    const b64 = (u: Uint8Array) => btoa(String.fromCharCode(...u));
+    const placedKinds: string[] = [];
+    const okMp4 = await VE020.editVideo(project, root, spec, {
+      refuse: () => null, readRefuse: () => null, reader: () => Promise.resolve({ deny: null }), mp4: { h264: true, aac: true },
+      stage: (_r, _rel, dir, out) => {
+        const p = joinPath(dir, out);
+        Deno.writeFileSync(p, mp4Bytes);
+        return Promise.resolve({ ok: true as const, path: p, size: mp4Bytes.length, sha256: "b".repeat(64) });
+      },
+      encode: (_proj, job) => {
+        const cfg = JSON.parse(/id="cfg">([\s\S]*?)<\/script>/.exec(job.page)![1]);
+        const v: [number, number, number][] = [];
+        const vd: Uint8Array[] = [];
+        for (let i = 0; i < cfg.n; i++) {
+          const chunk = new Uint8Array([1, 2, 3, i & 0xff]);
+          v.push([Math.round(i * 1e6 / cfg.fps), i === 0 ? 1 : 0, chunk.length]);
+          vd.push(chunk);
+        }
+        const h = te.encode(JSON.stringify({ ok: true, v, a: [], ch: 0, pre: null, vd: b64(avcC), ad: null }));
+        const total = 8 + h.length + vd.reduce((s, x) => s + x.length, 0);
+        const buf = new Uint8Array(total);
+        buf.set([80, 82, 86, 49]); new DataView(buf.buffer).setUint32(4, h.length); buf.set(h, 8);
+        let at = 8 + h.length; for (const x of vd) { buf.set(x, at); at += x.length; }
+        return Promise.resolve({ ok: true as const, bytes: buf });
+      },
+      place: (_r, rel, _src, _cap, _sig, kind) => {
+        placedKinds.push(String(kind));
+        return Promise.resolve({ rel, ok: true, bytes: 512 });
+      },
+    });
+    assert(okMp4.ok && placedKinds[0] === "mp4", JSON.stringify({ okMp4, placedKinds }));
+  } finally {
+    Deno.removeSync(root, { recursive: true });
+    try { Deno.removeSync(joinPath(loopDirFor(project), VE020.VIDEO_EDIT_DIR), { recursive: true }); } catch { /* none */ }
+  }
 });
 
 Deno.test("v0.2.0 recordPage: renderArgs sets 1:1 DPI and hides scrollbars; pre-flight refuses <video> pages", async () => {

@@ -1471,6 +1471,8 @@ export async function sandboxStageMedia(root: string, rel: string, dir: string, 
   const low = IS_WIN ? ensureLowLabel(dir) : null;
   sandboxLowNote = note;
   const r = await runReader(root, { op: "stage", rel, maxBytes: cap, dir, out }, opts, dir, low === true);
+  // On Windows Low-integrity staging, spawnScoped sets DENO_DIR inside `dir`; remove that empty/cache dir so only the staged file remains.
+  if (low === true) { try { Deno.removeSync(joinPath(dir, ".deno"), { recursive: true }); } catch { /* absent or busy */ } }
   if (!r.ok) return r;
   const { size, sha256 } = r.reply;
   const bad = { ok: false as const, error: "the reader returned no result", failed: true as const };
@@ -1602,7 +1604,7 @@ export function sameFileBytes(a: string, b: string): number | null {
  * safeTarget (which follows links), and a credential file that is there already. A folder or project path with a comma
  * cannot be put on a permission list, so it is refused rather than widened.
  */
-export async function sandboxPlaceMedia(root: string, rel: string, src: string, maxBytes: number, signal?: AbortSignal, kind: "webm" | "png" | "wav" | "mp4" | "pdf" = "webm"): Promise<SandboxWriteResult> {
+export async function sandboxPlaceMedia(root: string, rel: string, src: string, maxBytes: number, signal?: AbortSignal, kind: "webm" | "png" | "jpg" | "webp" | "wav" | "mp4" | "pdf" = "webm"): Promise<SandboxWriteResult> {
   const unsandboxable = unsandboxableReason(root);
   if (unsandboxable) return { rel, ok: false, error: unsandboxable };
   const why = writeRefusedReason(rel) ?? rulesFileRefusal(rel);
@@ -1613,7 +1615,8 @@ export async function sandboxPlaceMedia(root: string, rel: string, src: string, 
   if (credential) return { rel, ok: false, error: credential };
   const cut = Math.max(src.lastIndexOf("/"), src.lastIndexOf("\\"));
   const srcDir = cut > 0 ? src.slice(0, cut) : "";
-  if (!srcDir || srcDir.includes(",")) return { rel, ok: false, error: `the ${kind === "png" ? "image" : kind === "wav" ? "speech" : kind === "pdf" ? "PDF" : "video"} job's folder has a comma in its path, which cannot be put on the sandbox's list; move PROMPIT to a path without one` };
+  const isPic = kind === "png" || kind === "jpg" || kind === "webp";
+  if (!srcDir || srcDir.includes(",")) return { rel, ok: false, error: `the ${isPic ? "image" : kind === "wav" ? "speech" : kind === "pdf" ? "PDF" : "video"} job's folder has a comma in its path, which cannot be put on the sandbox's list; move PROMPIT to a path without one` };
   // The partial copy's name is chosen here, so a copy cut short (a stop, the timeout: the worker is killed and cleans
   // nothing) is taken away again rather than left in the project for the model and git to see (review, 31 October 2026).
   const token = crypto.randomUUID().replace(/-/g, "").slice(0, 8);
@@ -1636,7 +1639,7 @@ export async function sandboxPlaceMedia(root: string, rel: string, src: string, 
   };
   if (res.spawnError) return { rel, ok: false, error: `the sandbox worker could not start (${res.spawnError})` };
   // AUD: a speech file is said as one; a video and a picture as before.
-  const what = kind === "wav" ? "speech file" : kind === "pdf" ? "PDF" : "video";
+  const what = isPic ? "picture" : kind === "wav" ? "speech file" : kind === "pdf" ? "PDF" : "video";
   if (res.timedOut) return cutShort(`the sandbox worker timed out copying the ${what} in`);
   if (res.flooded) return cutShort("the sandbox worker produced an impossible amount of output");
   if (res.code !== 0) return cutShort(signal?.aborted ? `stopped while the ${what} was being copied in` : `the sandbox worker exited ${res.code}: ${res.stderr.trim().slice(0, 300) || "(no output)"}`);

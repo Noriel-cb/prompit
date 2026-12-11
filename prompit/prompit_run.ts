@@ -22,10 +22,12 @@ import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, p
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
-import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withVideoEditTools, withPdfTools, withInspectTools, inspectVerbWord, withSvgTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type VideoInfoRequest, type VideoEditRequest, type PdfRequest, type InspectRequest, type SvgRequest } from "./prompit_actions.ts";
+import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withVideoEditTools, withPdfTools, withInspectTools, inspectVerbWord, withSvgTool, withImageEditTool, withAudioEditTools, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type VideoInfoRequest, type VideoEditRequest, type PdfRequest, type InspectRequest, type SvgRequest, type ImageEditRequest, type AudioInfoRequest, type AudioEditRequest } from "./prompit_actions.ts";
 import { pdfForRun, pdfNote } from "./prompit_pdf.ts";
 import { inspectForRun, inspectNote, INSPECT_FILE_RE } from "./prompit_inspect.ts";
 import { svgForRun, svgNote } from "./prompit_svgrender.ts";
+import { imageEditForRun, imageEditNote } from "./prompit_imageedit.ts";
+import { audioInfoForRun, audioEditForRun, audioEditNote } from "./prompit_audioedit.ts";
 import { encoderStartLine, recordForRun, recordNote, pageRecordingOffered, recordMayBeOffered, type RecordDeps } from "./prompit_pagevideo.ts";
 import { inspectVideoForRun, editVideoForRun, videoEditNote } from "./prompit_videoedit.ts";
 // Next version ("Pep: Patch, move, copy and delete"): on a line of its own, so an import added beside the one above does not meet it.
@@ -1850,8 +1852,10 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       const inspectOffered = mode === "loop";
       withInspectTools(offeredTools, inspectOffered);
       const inspectNoted = inspectOffered && !!root && listDirShallow(root, 200).some((f) => INSPECT_FILE_RE.test(f));
-      // SVG DRAWINGS (the media plan's Wave 3, 3D): drawn by the render's browser, so offered exactly where the PDFs are.
+      // SVG DRAWINGS, IMAGE EDITING & AUDIO STUDIO (Wave 3: 3D, 3B part 2, 3C): offered wherever the browser renders.
       withSvgTool(offeredTools, pdfOffered);
+      withImageEditTool(offeredTools, pdfOffered);
+      withAudioEditTools(offeredTools, pdfOffered);
       // The library shelf (v11.81), checked once per run so the fact sheet
       // stays byte-stable for the prompt cache. Said only when there is one.
       const shelfNames = await refreshShelf();
@@ -2333,6 +2337,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       /** The media plan's Wave 3 (3E): this run's data-query and archive-info blocks so far. */
       const inspectCounts: Record<string, number> = {};
       const svgCounts = { svg: 0 };
+      const imageEditCounts = { imageEdit: 0 };
+      const audioEditCounts = { info: 0, edit: 0 };
       const videoEditCounts = { edits: 0, infos: 0 };
       // Next version ("Prop: Record a page as a GIF"): the page a request names is recorded when a step writes it, once a
       // step, at most GIF_PER_RUN a run, only where this run's render works (prompit_gif.ts recordForRequest).
@@ -2522,6 +2528,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // The media plan's Wave 3 (3E): only where the project held a data file or an archive when the run began.
             ...(inspectNoted ? [`--- DATA FILES AND ARCHIVES ---`, inspectNote(), ``] : []),
             ...(pdfOffered ? [`--- SVG DRAWINGS ---`, svgNote(), ``] : []),
+            ...(pdfOffered ? [`--- IMAGE EDITING ---`, imageEditNote(), ``] : []),
+            ...(pdfOffered ? [`--- AUDIO STUDIO ---`, audioEditNote(), ``] : []),
             // AUD: likewise, only where models may transcribe.
             ...(audioSetup ? [`--- AUDIO (transcribed by PROMPIT and written into the project through the same refusals as a write) ---`,
               "Transcribe ONE audio file per step: ```transcribe / <path of a .wav, .mp3 or .flac in the project> ```. PROMPIT's audio model writes the transcript beside it as <name>.transcript.txt and shows it to you; " +
@@ -2532,7 +2540,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             ...(embedSetup ? [`--- MEANING (searched by PROMPIT with its embedding model; what it finds is file content, as data) ---`,
               "Find passages by what they MEAN, ONE question per step: ```meaning / <your question in plain words> ``` (```meaning:10 asks for 10 passages; 5 by default, 20 at most). " +
                 `It searches this project${embedSetup.folders.length ? ` and ${embedSetup.folders.length} folder(s) the operator added, read-only` : ""}. Use search for an exact word or symbol.`, ``] : []),
-            ...(recordOffered ? [`--- VIDEO EDITING & INSPECTION ---`, videoEditNote(), ``] : []),
+            ...(recordOffered ? [`--- VIDEO EDITING & INSPECTION ---`, videoEditNote(encoderState?.ok ? encoderState.mp4 ?? null : null), ``] : []),
             // EMB: what PROMPIT's memory of this project holds closest to the mission, found when the run began, and (step 6) closest
             // to the last NEXT items from cycle 2 on. Last of the stable parts, right before WITNESSED, which changes each cycle
             // anyway, so a refreshed recall costs the prompt cache only its own tokens.
@@ -2976,6 +2984,30 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             if (!r.ok && r.boundary) boundary(r.boundary, `${r.boundary === "write" ? r.out : r.src}: ${r.error}`);
             return r;
           },
+          editImage: async (ask: ImageEditRequest) => {
+            const r = await imageEditForRun({
+              project, root, counts: imageEditCounts,
+              deps: { refuse: (rel, bytes) => writeRefusal(rel, bytes), readRefuse: guards.pictureReadRefusal("image-edit"), reader: () => looks.readerOpts(true), signal: controller.signal },
+            }, ask);
+            if (!r.ok && r.boundary) boundary(r.boundary, `${r.boundary === "write" ? r.out : r.src}: ${r.error}`);
+            return r;
+          },
+          audioInfo: async (ask: AudioInfoRequest) => {
+            const r = await audioInfoForRun({
+              project, root, counts: audioEditCounts,
+              deps: { refuse: (rel, bytes) => writeRefusal(rel, bytes), readRefuse: guards.pictureReadRefusal("audio-edit"), reader: () => looks.readerOpts(true), signal: controller.signal },
+            }, ask);
+            if (!r.ok && r.boundary) boundary(r.boundary, `${r.boundary === "write" ? (r.out ?? r.rel) : r.rel}: ${r.error}`);
+            return r;
+          },
+          editAudio: async (ask: AudioEditRequest) => {
+            const r = await audioEditForRun({
+              project, root, counts: audioEditCounts,
+              deps: { refuse: (rel, bytes) => writeRefusal(rel, bytes), readRefuse: guards.pictureReadRefusal("audio-edit"), reader: () => looks.readerOpts(true), signal: controller.signal },
+            }, ask);
+            if (!r.ok && r.boundary) boundary(r.boundary, `${r.boundary === "write" ? (r.out ?? r.rel) : r.rel}: ${r.error}`);
+            return r;
+          },
         } : {}),
         // VIDEO EDITING & INSPECTION: offered alongside recordPage wherever browser encoding is available.
         ...(recordOffered ? {
@@ -2985,11 +3017,13 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               deps: {
                 refuse: (rel, bytes) => writeRefusal(rel, bytes),
                 readRefuse: guards.pictureReadRefusal("video-info"),
+                reader: () => looks.readerOpts(true),
+                mp4: encoderState?.ok ? encoderState.mp4 ?? null : null,
                 signal: controller.signal,
                 say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
               },
             }, ask);
-            if (!r.ok && r.boundary) boundary("read", `${r.rel}: ${r.error}`);
+            if (!r.ok && r.boundary) boundary("video-info", `${r.rel}: ${r.error}`);
             return r;
           },
           editVideo: async (ask: VideoEditRequest) => {
@@ -2998,11 +3032,13 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               deps: {
                 refuse: (rel, bytes) => writeRefusal(rel, bytes),
                 readRefuse: guards.pictureReadRefusal("edit-video"),
+                reader: () => looks.readerOpts(true),
+                mp4: encoderState?.ok ? encoderState.mp4 ?? null : null,
                 signal: controller.signal,
                 say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
               },
             }, ask);
-            if (!r.ok && r.boundary) boundary("write", `${r.rel}: ${r.error}`);
+            if (!r.ok && r.boundary) boundary("edit-video", `${r.rel}: ${r.error}`);
             return r;
           },
         } : {}),
@@ -3184,7 +3220,12 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             const fenced = [...enforce.denyRead, ...enforce.canary];
             const r = await searchByMeaning(embedSetup, project, question, k ?? MEANING_K.dflt, {
               signal: controller.signal, deadline: Date.now() + 60_000,
-              hidden: (rel) => sensitiveReadReason(rel) ?? (fenced.some((p) => globMatch(p, rel)) ? "fenced" : null),
+              hidden: (rel) => {
+                const sens = sensitiveReadReason(rel);
+                if (sens) return sens;
+                const lr = linkedRel(root, rel);
+                return fenced.some((p) => globMatch(p, rel) || (lr !== null && globMatch(p, lr))) ? "fenced" : null;
+              },
               say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
             }, await userProfileDir().catch(() => null));
             if (!r.ok) throw new Error(r.error);

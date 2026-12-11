@@ -2766,24 +2766,24 @@ and rate, sound or silent, bytes, seconds) or why there is none (`record-refused
 
 ### Editing and inspecting videos (`video-info:`, `edit-video:`)
 
-Wherever headless Chrome can encode WebM (the same check that offers `record:`), Pump and
-Prop models can inspect and patch-edit existing `.webm` clips directly without regenerating
+Wherever headless Chrome can encode video (the same check that offers `record:`), Pump and
+Prop models can inspect and patch-edit existing `.webm` and `.mp4` clips directly without regenerating
 whole videos or wrapping `<video>` inside an HTML page. Zero external tools or ffmpeg are
-needed: PROMPIT demuxes VP8/VP9 + Opus/PCM WebM in TypeScript and composites edits inside
+needed: PROMPIT stages inputs through the OS-confined reader, demuxes WebM (VP8/VP9 + Opus/PCM) and
+MP4 (H.264/VP9/AV1 + AAC/Opus) in pure TypeScript, and composites edits inside
 the same sandboxed, CSP-pinned local encode page before writing outputs through the run's
 read/write fences and sandboxed writer.
 
 - **Inspect (`video-info:` / `video_info`)**: reads resolution, codec, duration, frame count,
-  and audio track info; optionally writes a single full-resolution PNG (`frame: 2.5s out.png`)
+  and audio track info for `.webm` or `.mp4`; optionally writes a single full-resolution PNG (`frame: 2.5s out.png`)
   or a 6-frame labelled contact sheet (`grid: out.png`) so the model can visually inspect
   existing footage and pick exact timestamps.
-- **Edit (`edit-video:` / `edit_video`)**: takes one or more `from:` `.webm` sources and
+- **Edit (`edit-video:` / `edit_video`)**: takes `.webm` or `.mp4` sources (including mixed timelines) via `src:` and
   supports `trim:`, `cut:` (removable spans), `replace:` (surgical time-range patching with a
-  replacement `.webm`), `transition:` (`crossfade` / `fade-black`), `speed:`, `crop:`, `fit:`,
-  `fade-in:` / `fade-out:`, timed PNG `overlay:` layers, `srt:` or inline `caption:` burn-in
-  with responsive sizing, and `audio:` (`keep`, `mute`, `replace`, `mix`, `duck`). Audio from
-  LTX-2.5 clips (48 kHz stereo PCM) and Opus clips is preserved and encoded to Opus alongside
-  limited-range BT.709 VP9 video.
+  replacement `.webm`/`.mp4`), `concat:`, `transition:` (`crossfade` / `fade-black`), `speed:`, `crop:`, `fit:`,
+  `fade:`, timed PNG `overlay:` layers, `captions:` (`.srt`) or inline `caption:` burn-in
+  with responsive sizing, and `audio:` (`keep`/`mute`) + `sound:` (`replace`/`mix`/`duck`). Outputs `.webm`
+  (VP9 + Opus) or `.mp4` (H.264 + AAC when the host Chrome build supports it).
 
 ### Reading, inspecting and drawing PDFs (next version)
 
@@ -2994,6 +2994,20 @@ picture whose parts do not walk is not sent, and its request says why. The file 
 the one PROMPIT kept for the approval are unchanged. A courier whose code is older than this sends
 pictures as they are: press **update code** under DEPLOY, Courier.
 
+### Editing pictures, contact sheets and pixel diffs (`edit-image:`)
+
+Where the render works, a Pump or Prop run can edit `.png`, `.jpg`, `.jpeg`, or `.webp` pictures
+(one per step, at most 12 per run; native tool `edit_image`):
+
+- **Transforms & conversion**: `crop: x,y,w,h` (pixels or `%`), `resize: WxH` or `width:`/`height:` (16–4096 px), `rotate: 90|180|270`, `flip: h|v`, `quality: 1..100` (JPEG/WebP).
+- **Annotations** (up to 20 per block): `box: x,y,w,h [color] [label]`, `arrow: x1,y1,x2,y2 [color]`, `text: x,y [color] <label>`.
+- **Contact sheet (`grid:`)**: lay out 2–4 labelled pictures side by side or in a 2×2 grid.
+- **Exact pixel diff (`diff:`)**: compare `src:` against another picture and render a lossless `.png` highlighting changed pixels in red while reporting exact changed pixel count and percentage.
+
+Every input is checked by the run's read fences and staged by the OS-confined reader; re-encoding inside
+the CSP-pinned encode browser strips all EXIF/GPS/hidden metadata automatically, and outputs are placed
+through the sandboxed writer (writing directly into `outbox/` is refused).
+
 ### Drawing an SVG as a picture or a PDF (next version)
 
 Where the render works, a Pump or Prop run can draw an `.svg` of the project as a `.png` (to
@@ -3021,6 +3035,17 @@ an image, which by the browser's own rule runs no script and fetches nothing. It
 fetch nothing but the copy. The picture comes back checked by its shape and size and is placed
 by the sandboxed writer, which checks a PNG's header and a PDF whole. The reply says how many
 parts were left out. The audit log records each (`svg`) or why there is none (`svg-refused`).
+
+### Audio studio and video-to-transcript (`audio-info:`, `edit-audio:`)
+
+Where the render works, a Pump or Prop run can inspect and edit audio — or extract the audio track
+from a `.webm`/`.mp4` video into a clean `.wav` for `transcribe:` — without ffmpeg or external dependencies:
+
+- **`audio-info:<path>` (`audio_info`, 24/run)**: reports duration, sample rate, channels, peak dBFS, and RMS dBFS for `.wav`, `.flac`, `.mp3`, `.ogg`, `.webm`, or `.mp4`, with an optional `waveform: <out.png>` for Vision inspection.
+- **`edit-audio:<out.wav>` (`edit_audio`, 12/run)**: outputs clean 16-bit PCM `.wav` (never `outbox/`, no MP3 encoder) with `trim:`, `cut:`, `concat:`, `crossfade:`, `normalize: <dBFS>`, `gain:`, `hpf:`, 3-band `eq:`, `fade:`, `mix:` (with `at`, `vol`, `duck`), `rate:`, and `channels:`.
+
+All inputs are fenced and staged via the OS-confined reader; DSP and WAV encoding run inside the CSP-pinned
+encode browser, and outputs are verified and placed by the sandboxed writer.
 
 ### Audio (speech to text)
 
@@ -3345,6 +3370,12 @@ text model stays loaded, and both can work at once. Three things use it:
   make on the page of a file under `deny-read:` or `canary:` stays out of it, because recall shows
   its passages without a fence; the transcript is still written beside the file, and the audit
   log says `transcribe-not-remembered`. A fence added later does not take back what is already kept.
+- **Documents indexed safely (`.pdf`, `.docx`, `.pptx`, `.xlsx`, `.epub`)**: EMB also indexes
+  extracted plain text from Office documents, e-books, and PDFs (never macro-enabled `.docm`/`.xlsm`/`.pptm`).
+  Extraction stages each file via the OS-confined reader and runs inside PROMPIT's isolated children
+  (`prompit_docread.ts` or the CSP-pinned PDF.js page). Every retrieved document passage re-checks
+  the run's read fences (`deny-read:`, `canary:`, linked targets) and file modification time before
+  being shown to a model.
 
 **What it needs.**
 

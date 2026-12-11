@@ -11,7 +11,7 @@ import { type SamplingPrefs } from "./prompit_state.ts";
 import { llama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, engineAskUrl } from "./prompit_engine.ts";
 import { truncateForContext, PAGECHECK_MAX_FILES_PER_STEP, pageParseObservations, pageSmokeObservation } from "./prompit_pages.ts";
 import { type DoneOutcome, unrunTestsWhy, UNRUN_TESTS_FIX } from "./prompit_rules.ts";
-import { toolCallsToText, cutCallsToText, extractRawToolCalls, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, type HunkPatchResult, PATCH_MAX_HUNKS, isIndentSensitivePath, tryDividerOnlyHunk, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent, usedForeignToolSyntax, stripForeignToolWrappers, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM, VIDEO_EDIT_FORM, PDF_FORM, DATA_FORM, ARCHIVE_FORM, DOC_FORM, IMAGE_INFO_FORM, SVG_FORM, pdfVerbWord, inspectVerbWord } from "./prompit_actions.ts";
+import { toolCallsToText, cutCallsToText, extractRawToolCalls, parseActions, extractFileFences, nextLineFileAt, labelledFileInfo, labelledNextLineAt, bareFenceOpensInner, applyTextPatchOrShift, applyHunkPatch, type HunkPatchResult, PATCH_MAX_HUNKS, isIndentSensitivePath, tryDividerOnlyHunk, nearestTextMatch, looseMatchCounts, quoteMissKind, describeIndent, usedForeignToolSyntax, stripForeignToolWrappers, FOREIGN_TOOL_NOTE, FOREIGN_TOOL_BESIDE_NOTE, inventedVerbTags, inventedTagNote, keepLineEndings, actRecorder, droppedOutcomes, foldOutcomeLine, actDiff, ACT_MAX_ITEMS, type ActDiff, type ActOutcome, type ActOutcomeKind, type PlanAtKind, type ActionPlan, RECORD_FORM, VIDEO_EDIT_FORM, PDF_FORM, DATA_FORM, ARCHIVE_FORM, DOC_FORM, IMAGE_INFO_FORM, SVG_FORM, IMAGE_EDIT_FORM, AUDIO_INFO_FORM, AUDIO_EDIT_FORM, pdfVerbWord, inspectVerbWord } from "./prompit_actions.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 import { type SandboxWriteResult, type SandboxRunResult } from "./prompit_sandbox.ts";
 import { leadingSlashNote, canonicalRel, binaryReadReason } from "./prompit_paths.ts";
@@ -737,7 +737,7 @@ const CODE_FILE_RE = /\.(js|mjs|ts|mts)$/i;
 const CODECHECK_MAX_FILES_PER_STEP = 3;
 
 // The media plan's Wave 3 (T3): `find`; and the record:/PDF openers, which a block right after a read was cut as before.
-const ACTION_FENCE_RE = /^(file|patch|continue|image|video|speech|record|pdf-info|pdf-read|pdf-render|html-to-pdf|edit-pdf|data-query|archive-info|doc-read|image-info|render-svg):|^(read|search|find|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|speak|meaning)/i;
+const ACTION_FENCE_RE = /^(file|patch|continue|image|video|video-info|edit-video|audio-info|edit-audio|speech|record|pdf-info|pdf-read|pdf-render|html-to-pdf|edit-pdf|data-query|archive-info|doc-read|image-info|edit-image|render-svg):|^(read|search|find|sandbox|view|render|list|outline|skill|delete|move|copy|tool|run|check|transcribe|speak|meaning)/i;
 /** ACTION_FENCE_RE, or a ```<language>:<path> block (v12.73), which parseActions reads as a file block too. */
 const isActionFence = (info: string): boolean => ACTION_FENCE_RE.test(info) || labelledFileInfo(info) !== null;
 /** A fence line that may open a block whose path is on the NEXT line (v12.101): ```file, ```file:, ```write_file, or a
@@ -3274,6 +3274,80 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
           } else {
             deps.audit("svg-refused", `${r.out}${r.src ? ` from ${r.src}` : ""}: ${r.error}`);
             say("svgs", 0, "refused", `[render-svg NOT done: ${r.out}: ${redactSecrets(r.error)}${r.form ? `. The form: ${SVG_FORM}` : ""}]`);
+          }
+        }
+      }
+
+      // IMAGE EDITING (the media plan's Wave 3, 3B part 2): ONE edit-image a step, run in the render's browser with
+      // sandboxStageMedia + sandboxPlaceMedia (prompit_imageedit.ts).
+      for (const [bi, b] of plan.badImageEdits.entries()) say("badImageEdits", bi, "refused", `[edit-image REFUSED: ${b}. The form: ${IMAGE_EDIT_FORM}.]`);
+      if (plan.imageEdits.length) {
+        const ask = plan.imageEdits[0];
+        if (!deps.editImage) {
+          obs.push("[edit-image REFUSED: PROMPIT edits no pictures in this run (this machine's browser cannot render).]");
+          acts.rest("imageEdits", 0, "refused", obs[obs.length - 1]);
+        } else {
+          if (plan.imageEdits.length > 1) { obs.push(`[edit-image: one per step; not edited this step: ${plan.imageEdits.slice(1).map((x) => x.rel).join(", ")}.]`); acts.rest("imageEdits", 1, "not run", obs[obs.length - 1]); }
+          let r: Awaited<ReturnType<NonNullable<LoopDeps["editImage"]>>>;
+          try { r = await deps.editImage(ask); } catch (e) { r = { ok: false, out: ask.rel, src: "", error: (e as Error).message }; }
+          if (r.ok) {
+            filesWritten++; wroteThisStep++; noteWritten(r.out); deps.onFileWritten(r.out);
+            ledger.delete(r.out);
+            placedThisRun.add(fileOpKey(r.out));
+            acts.done("imageEdits", 0);
+            deps.audit("image-edit", r.audit);
+            obs.push(r.note);
+          } else {
+            deps.audit("image-edit-refused", `${r.out}${r.src ? ` from ${r.src}` : ""}: ${r.error}`);
+            say("imageEdits", 0, "refused", `[edit-image NOT done: ${r.out}: ${redactSecrets(r.error)}${r.form ? `. The form: ${IMAGE_EDIT_FORM}` : ""}]`);
+          }
+        }
+      }
+
+      // AUDIO STUDIO (the media plan's Wave 3, 3C): ONE audio-info and ONE edit-audio per step.
+      for (const [bi, b] of plan.badAudioInfos.entries()) say("badAudioInfos", bi, "refused", `[audio-info REFUSED: ${b}. The form: ${AUDIO_INFO_FORM}.]`);
+      if (plan.audioInfos.length) {
+        const ask = plan.audioInfos[0];
+        if (!deps.audioInfo) {
+          obs.push("[audio-info REFUSED: PROMPIT inspects no audio in this run (this machine's browser cannot render).]");
+          acts.rest("audioInfos", 0, "refused", obs[obs.length - 1]);
+        } else {
+          if (plan.audioInfos.length > 1) { obs.push(`[audio-info: one per step; not run this step: ${plan.audioInfos.slice(1).map((x) => x.rel).join(", ")}.]`); acts.rest("audioInfos", 1, "not run", obs[obs.length - 1]); }
+          let r: Awaited<ReturnType<NonNullable<LoopDeps["audioInfo"]>>>;
+          try { r = await deps.audioInfo(ask); } catch (e) { r = { ok: false, rel: ask.rel, out: null, error: (e as Error).message }; }
+          if (r.ok) {
+            if (r.out) { filesWritten++; wroteThisStep++; noteWritten(r.out); deps.onFileWritten(r.out); ledger.delete(r.out); placedThisRun.add(fileOpKey(r.out)); }
+            acts.done("audioInfos", 0);
+            deps.audit("audio-info", r.audit);
+            obs.push(r.note);
+          } else {
+            deps.audit("audio-info-refused", `${r.rel}: ${r.error}`);
+            say("audioInfos", 0, "refused", `[audio-info NOT done: ${r.rel}: ${redactSecrets(r.error)}${r.form ? `. The form: ${AUDIO_INFO_FORM}` : ""}]`);
+          }
+        }
+      }
+      for (const [bi, b] of plan.badAudioEdits.entries()) say("badAudioEdits", bi, "refused", `[edit-audio REFUSED: ${b}. The form: ${AUDIO_EDIT_FORM}.]`);
+      if (plan.audioEdits.length) {
+        const ask = plan.audioEdits[0];
+        if (!deps.editAudio) {
+          obs.push("[edit-audio REFUSED: PROMPIT edits no audio in this run (this machine's browser cannot render).]");
+          acts.rest("audioEdits", 0, "refused", obs[obs.length - 1]);
+        } else {
+          if (plan.audioEdits.length > 1) { obs.push(`[edit-audio: one per step; not edited this step: ${plan.audioEdits.slice(1).map((x) => x.rel).join(", ")}.]`); acts.rest("audioEdits", 1, "not run", obs[obs.length - 1]); }
+          let r: Awaited<ReturnType<NonNullable<LoopDeps["editAudio"]>>>;
+          try { r = await deps.editAudio(ask); } catch (e) { r = { ok: false, rel: ask.rel, out: ask.rel, error: (e as Error).message }; }
+          if (r.ok && r.out) {
+            filesWritten++; wroteThisStep++; noteWritten(r.out); deps.onFileWritten(r.out);
+            ledger.delete(r.out);
+            placedThisRun.add(fileOpKey(r.out));
+            acts.done("audioEdits", 0);
+            deps.audit("audio-edit", r.audit);
+            obs.push(r.note);
+          } else {
+            const errMsg = r.ok ? "no output path" : r.error;
+            const formFlag = !r.ok && r.form;
+            deps.audit("audio-edit-refused", `${ask.rel}: ${errMsg}`);
+            say("audioEdits", 0, "refused", `[edit-audio NOT done: ${ask.rel}: ${redactSecrets(errMsg)}${formFlag ? `. The form: ${AUDIO_EDIT_FORM}` : ""}]`);
           }
         }
       }

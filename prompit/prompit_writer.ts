@@ -30,9 +30,10 @@ type Req =
   | { op: "fileop"; root: string; kind: "move" | "copy" | "delete"; from: string; to?: string; replace?: boolean }
   // v12.85: `kind` "png" copies in a picture PROMPIT laid placed images on (the compose request's), as a video is copied.
   // AUD: `kind` "wav" copies in a speech file PROMPIT joined from the audio model's pieces, as a video is copied.
-  // The media plan (Wave 0.3): `kind` "mp4" copies in an MP4 PROMPIT wrote (its ftyp checked), "pdf" a PDF PROMPIT wrote or
-  // edited (its header, its end and the active-content check, on the copy that landed, before the rename).
-  | { op: "media"; root: string; rel: string; src: string; maxBytes?: number; part?: string; kind?: "webm" | "png" | "wav" | "mp4" | "pdf" }
+  // The media plan (Wave 0.3 & 3B): `kind` "mp4" copies in an MP4 PROMPIT wrote (its ftyp checked), "pdf" a PDF PROMPIT
+  // wrote or edited (its header, its end and the active-content check, on the copy that landed, before the rename), and
+  // "jpg"/"webp" pictures edited by PROMPIT's image editor (checked by their own magic bytes under PLACED_MAX_BYTES).
+  | { op: "media"; root: string; rel: string; src: string; maxBytes?: number; part?: string; kind?: "webm" | "png" | "jpg" | "webp" | "wav" | "mp4" | "pdf" }
   // v12.85 (references and placing): pictures from the project decoded and written again into the job's folder, and
   // the placed copies laid over sd-cli's picture there. See "PNG, read and written here" below.
   | { op: "refs"; root: string; dir: string; items: { rel: string; out: string }[] }
@@ -504,6 +505,17 @@ function pngHead(b: Uint8Array): boolean {
   return b.length >= 8 && SIG.every((v, i) => b[i] === v);
 }
 
+/** Wave 3B: whether the first bytes are a JPEG's signature (SOI + marker). */
+function jpgHead(b: Uint8Array): boolean {
+  return b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+}
+
+/** Wave 3B: whether the first bytes are a WebP's RIFF WEBP signature. */
+function webpHead(b: Uint8Array): boolean {
+  return b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+    b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50;
+}
+
 /** The largest PDF the worker writes, whatever the caller asks: PROMPIT's PDF_MAX_FILE_BYTES (pinned by a test). */
 const PDF_MEDIA_MAX_BYTES = 25 * 1024 * 1024;
 
@@ -712,36 +724,45 @@ async function pdfActiveContentRefusal(b: Uint8Array): Promise<string | null> {
 
 async function doMedia(req: Extract<Req, { op: "media" }>): Promise<WriteResult> {
   const rel = String(req.rel ?? "");
-  // v12.85: a picture with placed images (`kind` "png", from the compose request) is copied in the same way, under its
-  // own cap and its own header check; a video is as it was.
-  const png = req.kind === "png";
-  // AUD: a speech file (`kind` "wav") likewise, under its own cap and the RIFF WAVE check.
-  const wav = req.kind === "wav";
-  // The media plan (Wave 0.3): an MP4 (ftyp) under the video cap, and a PDF under its own cap with the active-content check.
-  const mp4 = req.kind === "mp4";
-  const pdf = req.kind === "pdf";
-  const limit = png ? PLACED_MAX_BYTES : wav ? SPEECH_MAX_BYTES : pdf ? PDF_MEDIA_MAX_BYTES : MEDIA_MAX_BYTES;
+  const kind = req.kind === "png" || req.kind === "jpg" || req.kind === "webp" || req.kind === "wav" || req.kind === "mp4" || req.kind === "pdf" ? req.kind : "webm";
+  const isPic = kind === "png" || kind === "jpg" || kind === "webp";
+  const pdf = kind === "pdf";
+  const limit = isPic ? PLACED_MAX_BYTES : kind === "wav" ? SPEECH_MAX_BYTES : pdf ? PDF_MEDIA_MAX_BYTES : MEDIA_MAX_BYTES;
   const cap = req.maxBytes && req.maxBytes > 0 ? Math.min(req.maxBytes, limit) : limit;
   const pdfHead = (b: Uint8Array) => b.length >= 8 && /^%PDF-[12]\.\d$/.test(String.fromCharCode(...b.subarray(0, 8)));
-  const head1 = png ? pngHead : wav ? wavHead : mp4 ? mp4Head : pdf ? pdfHead : webmHead;
-  const headBytes = mp4 ? 4096 : 64;
-  const what = png ? "picture" : wav ? "speech file" : pdf ? "PDF" : "video";
-  const ext = png ? /\.png$/i : wav ? /\.wav$/i : mp4 ? /\.mp4$/i : pdf ? /\.pdf$/i : /\.webm$/i;
+  const head1 = kind === "png" ? pngHead : kind === "jpg" ? jpgHead : kind === "webp" ? webpHead : kind === "wav" ? wavHead : kind === "mp4" ? mp4Head : pdf ? pdfHead : webmHead;
+  const headBytes = kind === "mp4" ? 4096 : 64;
+  const what = isPic ? "picture" : kind === "wav" ? "speech file" : pdf ? "PDF" : "video";
+  const ext = kind === "png" ? /\.png$/i : kind === "jpg" ? /\.jpe?g$/i : kind === "webp" ? /\.webp$/i : kind === "wav" ? /\.wav$/i : kind === "mp4" ? /\.mp4$/i : pdf ? /\.pdf$/i : /\.webm$/i;
+  const extErr = kind === "png" ? "only a picture PROMPIT laid images on (.png) is written this way"
+    : kind === "jpg" ? "only a JPEG picture (.jpg or .jpeg) is written this way"
+    : kind === "webp" ? "only a WebP picture (.webp) is written this way"
+    : kind === "wav" ? "only a speech file (.wav) is written this way"
+    : kind === "mp4" ? "only a video (.mp4) is written this way"
+    : pdf ? "only a PDF (.pdf) is written this way"
+    : "only a video (.webm) is written this way";
+  const headErr = kind === "png" ? "the bytes are not a PNG picture, which the name says they are"
+    : kind === "jpg" ? "the bytes are not a JPEG picture, which the name says they are"
+    : kind === "webp" ? "the bytes are not a WebP picture, which the name says they are"
+    : kind === "wav" ? "the bytes are not a WAV file, which the name says they are"
+    : kind === "mp4" ? "the bytes are not an MP4 video, which the name says they are"
+    : pdf ? "the bytes are not a PDF, which the name says they are"
+    : "the bytes are not a WebM video, which the name says they are";
   if (!rootIsSandboxable(req.root)) return { rel, ok: false, error: "the project path contains a comma, which cannot be sandboxed" };
-  if (!ext.test(rel)) return { rel, ok: false, error: png ? "only a picture PROMPIT laid images on (.png) is written this way" : wav ? "only a speech file (.wav) is written this way" : mp4 ? "only a video (.mp4) is written this way" : pdf ? "only a PDF (.pdf) is written this way" : "only a video (.webm) is written this way" };
+  if (!ext.test(rel)) return { rel, ok: false, error: extErr };
   const abs = resolveInside(req.root, rel);
   if (!abs) return { rel, ok: false, error: pathRefusalReason(req.root, rel), boundary: true };
   if (!realInside(req.root, abs)) return { rel, ok: false, error: "path resolves outside the project root (symlink?)", boundary: true };
-  // The source is the video job's own file: an absolute path OUTSIDE the project, a plain file and not a link.
+  // The source is the job's own file: an absolute path OUTSIDE the project, a plain file and not a link.
   const src = String(req.src ?? "");
   if (!src || !(src.startsWith("/") || /^[A-Za-z]:[\\/]/.test(src))) return { rel, ok: false, error: `the ${what}'s source is not a full path` };
-  if (realInside(req.root, src)) return { rel, ok: false, error: `the ${what}'s source is inside the project; only a file PROMPIT's ${png ? "image" : wav ? "speech" : "video"} job made is copied in` };
+  if (realInside(req.root, src)) return { rel, ok: false, error: `the ${what}'s source is inside the project; only a file PROMPIT's ${isPic ? "image" : kind === "wav" ? "speech" : "video"} job made is copied in` };
   let st: Deno.FileInfo;
   try { st = Deno.lstatSync(src); } catch { return { rel, ok: false, error: `the ${what}'s source file is not there` }; }
   if (!st.isFile || st.isSymlink) return { rel, ok: false, error: `the ${what}'s source is not a plain file` };
   if (st.size <= 0 || st.size > cap) return { rel, ok: false, error: `file is ${st.size} bytes, over the ${cap} byte limit` };
   const head = readHead(src, headBytes);
-  if (!head || !head1(head)) return { rel, ok: false, error: png ? "the bytes are not a PNG picture, which the name says they are" : wav ? "the bytes are not a WAV file, which the name says they are" : mp4 ? "the bytes are not an MP4 video, which the name says they are" : pdf ? "the bytes are not a PDF, which the name says they are" : "the bytes are not a WebM video, which the name says they are" };
+  if (!head || !head1(head)) return { rel, ok: false, error: headErr };
   // The copy's own name is the server's choice when it gives one (8 hex), so the server can take a copy cut short by a
   // stop or the timeout away again: this process is killed then, and cleans up nothing.
   const token = /^[0-9a-f]{8}$/.test(String(req.part ?? "")) ? String(req.part) : crypto.randomUUID().slice(0, 8);

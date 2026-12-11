@@ -7,18 +7,19 @@
 //
 // Nothing here may import from prompit_server.ts: the layering only points DOWN.
 
-import { joinPath, lstatSafe, sha256HexBytes } from "./prompit_core.ts";
+import { joinPath, sha256HexBytes } from "./prompit_core.ts";
 import { loopDirFor } from "./prompit_state.ts";
-import { safeTarget, isInsideRoot, canonicalRel, sensitiveReadReason, pathRefusalReason } from "./prompit_paths.ts";
+import { isInsideRoot, canonicalRel } from "./prompit_paths.ts";
 import { VIDEO_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
-import { sandboxPlaceMedia } from "./prompit_sandbox.ts";
+import { sandboxStageMedia, sandboxPlaceMedia, type ReaderOpts } from "./prompit_sandbox.ts";
 import { isWebm, imageKind } from "./prompit_images.ts";
+import { isMp4, parseMp4, formatMp4Summary, writeMp4 } from "./prompit_mp4.ts";
 import { placeAnchor, PLACE_ANCHORS, PICTURE_REF_MAX_BYTES } from "./prompit_imagegen.ts";
 import { plainWav, PLAIN_WAV_WORDS } from "./prompit_outfiles.ts";
 import { runEncodeBrowser, LOOP_VIEW_MAX_BYTES, type EncodeJob } from "./prompit_preview.ts";
-import { writeWebm, parseWebm, formatWebmSummary, type ParsedWebm } from "./prompit_webm.ts";
-import { parseEncodeResult, recordBitrate, RECORD_RESULT_MAX_BYTES, RECORD_SOUND_MAX_BYTES } from "./prompit_pagevideo.ts";
+import { writeWebm, parseWebm, formatWebmSummary } from "./prompit_webm.ts";
+import { parseEncodeResult, recordBitrate, RECORD_H264, RECORD_RESULT_MAX_BYTES, RECORD_SOUND_MAX_BYTES, type Mp4Caps } from "./prompit_pagevideo.ts";
 import { type VideoInfoRequest, type VideoEditRequest } from "./prompit_actions.ts";
 
 /** Limits for video inspection and editing. */
@@ -220,6 +221,7 @@ try{
     error:fail
   });
   var dc={codec:C.codec,codedWidth:C.w,codedHeight:C.h};
+  if(C.desc&&C.desc.length)dc.description=new Uint8Array(C.desc);
   var sup=await VideoDecoder.isConfigSupported(dc);
   if(!sup||!sup.supported)throw new Error("browser cannot decode "+C.codec);
   dec.configure(dc);
@@ -270,9 +272,12 @@ export const VIDEO_INFO_CSP = `default-src 'none'; script-src 'sha256-${hexToBas
  *  composites timeline segments, transitions, crop/fit, PNG overlays, and responsive captions onto OffscreenCanvas,
  *  converts to limited-range BT.709 I420 (hardware-decoder safe), encodes VP9 + Opus, and posts "PRV1". */
 export const VIDEO_EDIT_SCRIPT = `(async function(){
-var C=JSON.parse(document.getElementById("cfg").textContent),V=[],VD=[],A=[],AD=[],E=null,pre=null;
+var C=JSON.parse(document.getElementById("cfg").textContent),V=[],VD=[],A=[],AD=[],E=null,pre=null,vds=null,ads=null;
 function fail(e){if(!E)E=String(e&&e.message||e).slice(0,220);}
 function wait(ms){return new Promise(function(r){setTimeout(r,ms);});}
+function view(x){return ArrayBuffer.isView(x)?new Uint8Array(x.buffer,x.byteOffset,x.byteLength):new Uint8Array(x);}
+function b64(u){var s="",i;for(i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);return btoa(s);}
+function desc(m){return m&&m.decoderConfig&&m.decoderConfig.description?view(m.decoderConfig.description).slice():null;}
 async function send(head,parts){
   var h=new TextEncoder().encode(JSON.stringify(head)),b=new Uint8Array(8);
   b.set([80,82,86,49]);new DataView(b.buffer).setUint32(4,h.length);
@@ -358,6 +363,7 @@ function makeReader(clip,raw){
   var frames=clip.frames,dec=null,buf=[],nextFeed=0,lastFed=-1;
   async function init(){
     var dc={codec:clip.codec,codedWidth:clip.w,codedHeight:clip.h};
+    if(clip.desc&&clip.desc.length)dc.description=new Uint8Array(clip.desc);
     var sup=await VideoDecoder.isConfigSupported(dc);
     if(!sup||!sup.supported)throw new Error("browser cannot decode "+clip.codec);
     dec=new VideoDecoder({output:function(vf){buf.push(vf);},error:fail});
@@ -399,7 +405,7 @@ function makeReader(clip,raw){
 async function decodeClipAudio(clip,raw){
   var a=clip.audio;if(!a||!a.packets.length)return null;
   var ch=Math.min(2,Math.max(1,a.ch)),sr=a.rate||48000;
-  if(a.codec==="A_PCM/INT/LIT"){
+  if(a.codec==="pcm"){
     var totalBytes=0;for(var i=0;i<a.packets.length;i++)totalBytes+=a.packets[i][2];
     var samples=Math.floor(totalBytes/(2*ch));
     if(samples<=0)return null;
@@ -407,7 +413,7 @@ async function decodeClipAudio(clip,raw){
     var chans=[];for(var c=0;c<ch;c++)chans.push(ab.getChannelData(c));
     var sIdx=0;
     for(var i=0;i<a.packets.length;i++){
-      var p=a.packets[i],off=p[1],end=off+p[2];
+      var p=a.packets[i],off=p[1];
       var dv=new DataView(raw.buffer,raw.byteOffset+off,p[2]);
       for(var k=0;k+2*ch<=p[2]&&sIdx<samples;k+=2*ch,sIdx++){
         for(var c=0;c<ch;c++)chans[c][sIdx]=dv.getInt16(k+c*2,true)/32768;
@@ -415,7 +421,7 @@ async function decodeClipAudio(clip,raw){
     }
     return ab;
   }
-  if(a.codec==="A_OPUS"){
+  if(a.codec==="opus"||a.codec==="aac"){
     var chunks=[];
     var ad=new AudioDecoder({
       output:function(data){
@@ -425,7 +431,7 @@ async function decodeClipAudio(clip,raw){
         data.close();
       },error:fail
     });
-    var cfg={codec:"opus",sampleRate:48000,numberOfChannels:ch};
+    var cfg={codec:a.codec==="aac"?"mp4a.40.2":"opus",sampleRate:a.codec==="aac"?sr:48000,numberOfChannels:ch};
     if(a.priv&&a.priv.length)cfg.description=new Uint8Array(a.priv);
     ad.configure(cfg);
     for(var i=0;i<a.packets.length;i++){
@@ -436,9 +442,10 @@ async function decodeClipAudio(clip,raw){
     await ad.flush();ad.close();
     if(!chunks.length)return null;
     var tot=0;for(var i=0;i<chunks.length;i++)tot+=chunks[i].n;
-    var skip=Math.min(tot,a.preSkip||0),outLen=tot-skip;
+    var skip=a.codec==="opus"?Math.min(tot,a.preSkip||0):0,outLen=tot-skip;
     if(outLen<=0)return null;
-    var ab=new AudioBuffer({length:outLen,numberOfChannels:ch,sampleRate:48000});
+    var outRate=chunks[0].sr||(a.codec==="aac"?sr:48000);
+    var ab=new AudioBuffer({length:outLen,numberOfChannels:ch,sampleRate:outRate});
     var chans=[];for(var c=0;c<ch;c++)chans.push(ab.getChannelData(c));
     var pos=0;
     for(var i=0;i<chunks.length;i++){
@@ -453,11 +460,12 @@ async function decodeClipAudio(clip,raw){
   return null;
 }
 try{
-  var vc={codec:"vp09.00.40.08",width:C.w,height:C.h,bitrate:C.bitrate,framerate:C.fps,bitrateMode:"variable",latencyMode:"quality"};
+  var avc=!!C.mp4;
+  var vc=avc?{codec:C.vc||"avc1.640028",width:C.w,height:C.h,bitrate:C.bitrate,framerate:C.fps,avc:{format:"avc"}}:{codec:"vp09.00.40.08",width:C.w,height:C.h,bitrate:C.bitrate,framerate:C.fps,bitrateMode:"variable",latencyMode:"quality"};
   var vs=await VideoEncoder.isConfigSupported(vc);
-  if(!vs||!vs.supported)throw new Error("browser cannot encode VP9 at "+C.w+"x"+C.h);
-  var ac=C.outCh?{codec:"opus",sampleRate:48000,numberOfChannels:C.outCh,bitrate:C.outCh*48000}:null;
-  if(ac){var as=await AudioEncoder.isConfigSupported(ac);if(!as||!as.supported)throw new Error("browser cannot encode Opus audio");}
+  if(!vs||!vs.supported)throw new Error("browser cannot encode "+(avc?"H.264":"VP9")+" at "+C.w+"x"+C.h);
+  var ac=C.outCh?{codec:avc?"mp4a.40.2":"opus",sampleRate:48000,numberOfChannels:C.outCh,bitrate:C.outCh*(avc?64000:48000)}:null;
+  if(ac){var as=await AudioEncoder.isConfigSupported(ac);if(!as||!as.supported)throw new Error("browser cannot encode "+(avc?"AAC":"Opus")+" audio");}
   var rawClips=[],readers=[];
   for(var ci=0;ci<C.clips.length;ci++){
     var raw=new Uint8Array(await(await fetch("/_encode/asset/"+C.clips[ci].asset)).arrayBuffer());
@@ -469,7 +477,7 @@ try{
     var r=await fetch("/_encode/asset/"+C.overlays[oi].asset);
     ovImgs.push(await createImageBitmap(await r.blob()));
   }
-  var ve=new VideoEncoder({output:function(c){var d=new Uint8Array(c.byteLength);c.copyTo(d);V.push([c.timestamp,c.type==="key"?1:0,d.length]);VD.push(d);},error:fail});
+  var ve=new VideoEncoder({output:function(c,m){var d=new Uint8Array(c.byteLength);c.copyTo(d);V.push([c.timestamp,c.type==="key"?1:0,d.length]);VD.push(d);if(vds===null)vds=desc(m);},error:fail});
   ve.configure(vc);
   for(var i=0;i<C.n;i++){
     var t=i/C.fps;
@@ -544,8 +552,7 @@ try{
     var out=await oc.startRendering(),pcm=[];
     for(var c=0;c<C.outCh;c++)pcm.push(out.getChannelData(c));
     var ae=new AudioEncoder({output:function(k,m){var d=new Uint8Array(k.byteLength);k.copyTo(d);A.push([k.timestamp,d.length]);AD.push(d);
-      var x=m&&m.decoderConfig&&m.decoderConfig.description;if(pre===null&&x){x=ArrayBuffer.isView(x)?new Uint8Array(x.buffer,x.byteOffset,x.byteLength):new Uint8Array(x);
-      if(x.length>=12&&String.fromCharCode.apply(null,x.subarray(0,8))==="OpusHead")pre=x[10]|(x[11]<<8);}},error:fail});
+      var x=desc(m);if(x&&ads===null)ads=x;if(pre===null&&x&&x.length>=12&&String.fromCharCode.apply(null,x.subarray(0,8))==="OpusHead")pre=x[10]|(x[11]<<8);},error:fail});
     ae.configure(ac);
     for(var at=0;at<len;at+=960){
       var n=Math.min(960,len-at),p=new Float32Array(960*C.outCh);
@@ -558,7 +565,7 @@ try{
     await ae.flush();ae.close();
   }
   if(E)throw new Error(E);
-  await send({ok:true,v:V,a:A,ch:C.outCh||0,pre:pre},VD.concat(AD));
+  await send({ok:true,v:V,a:A,ch:C.outCh||0,pre:pre,vd:avc&&vds?b64(vds):null,ad:avc&&ads?b64(ads):null},VD.concat(AD));
 }catch(e){fail(e);await send({ok:false,error:E},[]);}
 })();`;
 
@@ -583,21 +590,76 @@ export function parseInfoResult(bytes: Uint8Array): { png: Uint8Array; w: number
   return { png, w: Number(head.w) || 0, h: Number(head.h) || 0 };
 }
 
-/* ---- Shared fenced media reader ---- */
+/* ---- OS-confined staging + unified WebM/MP4 parser ---- */
 
-function readFencedFile(root: string, rel: string, maxBytes: number, readRefuse: (r: string) => string | null): { bytes: Uint8Array } | { error: string; boundary?: boolean } {
-  const own = readRefuse(rel);
+const VIDEO_IN_RE = /\.(webm|mp4)$/i;
+
+export interface ParsedClip {
+  container: "webm" | "mp4";
+  w: number; h: number; fps: number; durationMs: number;
+  summary: string;
+  video: { codec: string; desc: number[] | null; frames: [number, number, number, number][] };
+  audio: { codec: "pcm" | "opus" | "aac"; rate: number; ch: number; preSkip: number; priv: number[] | null; packets: [number, number, number][] } | null;
+}
+
+/** Parse a staged WebM or MP4 clip into a unified timeline/WebCodecs descriptor. PURE. */
+export function parseVideoClip(bytes: Uint8Array, rel: string): ParsedClip | { error: string } {
+  const isMp4Path = /\.mp4$/i.test(rel);
+  if (isMp4Path) {
+    if (!isMp4(bytes.subarray(0, 4096))) return { error: `${rel} is not an MP4 video` };
+    const info = parseMp4(bytes);
+    if ("error" in info) return { error: `${rel}: ${info.error}` };
+    const v = info.video;
+    if (!v || !v.width || !v.height || !v.samples.length) return { error: `${rel} has no readable video track` };
+    const fps = v.duration > 0 ? Math.max(1, Math.round((v.samples.length * 1e6) / v.duration)) : 24;
+    const a = info.audio;
+    const aCodec = a?.codec === "opus" ? "opus" : a?.codec.startsWith("mp4a") ? "aac" : null;
+    return {
+      container: "mp4", w: v.width, h: v.height, fps, durationMs: Math.round(info.duration / 1000),
+      summary: formatMp4Summary(info, bytes.length),
+      video: {
+        codec: v.codec,
+        desc: v.description ? Array.from(v.description) : null,
+        frames: v.samples.map((s) => [s.cts, s.key ? 1 : 0, s.offset, s.size]),
+      },
+      audio: a && aCodec ? {
+        codec: aCodec, rate: a.sampleRate || 48000, ch: Math.min(2, Math.max(1, a.channels || 1)),
+        preSkip: 0, priv: a.description ? Array.from(a.description) : null,
+        packets: a.samples.map((s) => [s.cts, s.offset, s.size]),
+      } : null,
+    };
+  }
+  if (!isWebm(bytes)) return { error: `${rel} is not a WebM video` };
+  const p = parseWebm(bytes);
+  if ("error" in p) return { error: `${rel}: ${p.error}` };
+  const aCodec = p.audio?.codec === "A_PCM/INT/LIT" ? "pcm" : p.audio?.codec === "A_OPUS" ? "opus" : null;
+  return {
+    container: "webm", w: p.w, h: p.h, fps: p.fps, durationMs: p.durationMs,
+    summary: formatWebmSummary(p, bytes.length),
+    video: {
+      codec: codecStringFor(p.video.codec),
+      desc: null,
+      frames: p.video.frames.map((f) => [f.tUs, f.key ? 1 : 0, f.offset, f.length]),
+    },
+    audio: p.audio && aCodec ? {
+      codec: aCodec, rate: p.audio.sampleRate, ch: Math.min(2, Math.max(1, p.audio.channels)),
+      preSkip: p.audio.preSkip, priv: p.audio.codecPrivate ? Array.from(p.audio.codecPrivate) : null,
+      packets: p.audio.packets.map((pk) => [pk.tUs, pk.offset, pk.length]),
+    } : null,
+  };
+}
+
+async function stageInput(
+  root: string, rel: string, work: string, outName: string, maxBytes: number,
+  deps: VideoEditDeps, readerOpts: ReaderOpts,
+): Promise<{ path: string; bytes: Uint8Array } | { error: string; boundary?: boolean }> {
+  const own = deps.readRefuse(rel);
   if (own) return { error: `${rel}: ${own}` };
-  const sens = sensitiveReadReason(rel);
-  if (sens) return { error: `${rel}: ${sens}`, boundary: true };
-  const abs = safeTarget(root, rel);
-  if (!abs) return { error: `${rel}: ${pathRefusalReason(root, rel)}`, boundary: true };
-  const st = lstatSafe(abs);
-  if (!st || !st.isFile || st.isSymlink) return { error: `${rel} is not a plain file in the project` };
-  if (typeof st.nlink === "number" && st.nlink > 1) return { error: `${rel} is a hard link, which PROMPIT refuses` };
-  if (st.size > maxBytes) return { error: `${rel} is ${(st.size / 1048576).toFixed(1)} MB; ${(maxBytes / 1048576).toFixed(0)} MB is the limit` };
-  try { return { bytes: Deno.readFileSync(abs) }; }
-  catch (e) { return { error: `${rel} could not be read (${(e as Error).name})` }; }
+  const staged = await (deps.stage ?? sandboxStageMedia)(root, rel, work, outName, maxBytes, readerOpts);
+  if (deps.signal?.aborted) return { error: "the run was stopped" };
+  if (!staged.ok) return { error: `${rel}: ${say(staged.error)}`, boundary: staged.refused !== undefined };
+  try { return { path: staged.path, bytes: Deno.readFileSync(staged.path) }; }
+  catch (e) { return { error: `${rel} staged copy could not be read (${(e as Error).name})` }; }
 }
 
 /* ---- 1. video_info (inspect metadata + optional frame / contact-sheet extraction) ---- */
@@ -605,14 +667,17 @@ function readFencedFile(root: string, rel: string, maxBytes: number, readRefuse:
 export interface VideoEditDeps {
   refuse: (rel: string, bytes: number) => string | null;
   readRefuse: (rel: string) => string | null;
+  reader: () => Promise<ReaderOpts>;
+  mp4?: Mp4Caps | null;
   signal?: AbortSignal;
   say?: (line: string) => void;
+  stage?: typeof sandboxStageMedia;
   encode?: (project: string, job: Pick<EncodeJob, "page" | "csp" | "frames" | "sound" | "cap" | "assets" | "timeoutMs">, signal?: AbortSignal) => Promise<{ ok: true; bytes: Uint8Array } | { ok: false; error: string }>;
   place?: typeof sandboxPlaceMedia;
 }
 
 export type VideoInfoResult =
-  | { ok: true; rel: string; summary: string; parsed: ParsedWebm; bytes: number; outPng?: string; outBytes?: number; ms: number }
+  | { ok: true; rel: string; summary: string; parsed: ParsedClip; bytes: number; outPng?: string; outBytes?: number; ms: number }
   | { ok: false; rel: string; error: string; boundary?: boolean; form?: true };
 
 export async function inspectVideo(project: string, root: string, ask: VideoInfoRequest, deps: VideoEditDeps): Promise<VideoInfoResult> {
@@ -621,33 +686,30 @@ export async function inspectVideo(project: string, root: string, ask: VideoInfo
   const fail = (error: string, boundary = false, form = false): VideoInfoResult => ({ ok: false, rel, error, ...(boundary ? { boundary: true } : {}), ...(form ? { form: true } : {}) });
   if (!rel) return fail("no video path on the fence line", false, true);
   if (ask.stray !== undefined) return fail(`"${String(ask.stray).slice(0, 60)}" is not a line video-info takes (frame:, grid:)`, false, true);
-  if (!/\.webm$/i.test(rel)) return fail(`${rel} is not a .webm video`);
-  const got = readFencedFile(root, rel, VIDEO_MAX_FILE_BYTES, deps.readRefuse);
-  if ("error" in got) return fail(got.error, got.boundary === true);
-  if (!isWebm(got.bytes)) return fail(`${rel} is not a WebM video`);
-  const parsed = parseWebm(got.bytes);
-  if ("error" in parsed) return fail(`${rel}: ${parsed.error}`);
-  const summary = formatWebmSummary(parsed, got.bytes.length);
-
-  // Metadata only? Instant pure-TS answer!
+  if (!VIDEO_IN_RE.test(rel)) return fail(`${rel} is not a .webm or .mp4 video`);
   const outPng = (ask.frameOut ?? ask.gridOut ?? "").trim();
-  if (!outPng) return { ok: true, rel, summary, parsed, bytes: got.bytes.length, ms: Date.now() - t0 };
-
-  if (!/\.png$/i.test(outPng)) return fail(`${outPng} must end in .png`, false, true);
-  const outC = canonicalRel(outPng).toLowerCase();
-  if (outC === "outbox" || outC.startsWith("outbox/")) return fail("a frame PNG is not written into outbox/, where every file is a request for the courier");
-  const early = deps.refuse(outPng, 0);
-  if (early) return fail(early);
-  const codec = codecStringFor(parsed.video.codec);
-  if (!codec) return fail(`${rel} uses codec ${parsed.video.codec}, which browser frame extraction does not support (VP8 or VP9 only)`);
-
+  if (outPng) {
+    if (!/\.png$/i.test(outPng)) return fail(`${outPng} must end in .png`, false, true);
+    const outC = canonicalRel(outPng).toLowerCase();
+    if (outC === "outbox" || outC.startsWith("outbox/")) return fail("a frame PNG is not written into outbox/, where every file is a request for the courier");
+    const early = deps.refuse(outPng, 0);
+    if (early) return fail(early);
+  }
   const dir = joinPath(loopDirFor(project), VIDEO_EDIT_DIR);
   if (isInsideRoot(root, dir)) return fail("PROMPIT's loop folder is inside the project");
   const work = joinPath(dir, `info-${crypto.randomUUID()}`);
   try { Deno.mkdirSync(work, { recursive: true }); } catch (e) { return fail(`no scratch folder (${(e as Error).name})`); }
   try {
-    const clipCopy = joinPath(work, "src.webm");
-    Deno.writeFileSync(clipCopy, got.bytes);
+    const ext = /\.mp4$/i.test(rel) ? "mp4" : "webm";
+    const got = await stageInput(root, rel, work, `src.${ext}`, VIDEO_MAX_FILE_BYTES, deps, await deps.reader());
+    if ("error" in got) return fail(got.error, got.boundary === true);
+    const parsed = parseVideoClip(got.bytes, rel);
+    if ("error" in parsed) return fail(parsed.error);
+
+    // Metadata only? Return without launching Chrome.
+    if (!outPng) return { ok: true, rel, summary: parsed.summary, parsed, bytes: got.bytes.length, ms: Date.now() - t0 };
+    if (!parsed.video.codec) return fail(`${rel} uses a video codec browser frame extraction does not support`);
+
     const durS = parsed.durationMs / 1000;
     const isGrid = !!ask.gridOut;
     let targets: { sec: number; us: number }[];
@@ -668,13 +730,13 @@ export async function inspectVideo(project: string, root: string, ask: VideoInfo
     }
     deps.say?.(`● extracting ${isGrid ? "6-frame contact sheet" : `frame at ${targets[0].sec.toFixed(2)}s`} from ${rel} -> ${outPng}`);
     const cfg = {
-      w: parsed.w, h: parsed.h, codec, grid: isGrid, cols, rows, outW, outH, targets,
-      frames: parsed.video.frames.map((f) => [f.tUs, f.key ? 1 : 0, f.offset, f.length]),
+      w: parsed.w, h: parsed.h, codec: parsed.video.codec, desc: parsed.video.desc,
+      grid: isGrid, cols, rows, outW, outH, targets, frames: parsed.video.frames,
     };
     const enc = await (deps.encode ?? runEncodeBrowser)(project, {
       page: makePage(cfg, VIDEO_INFO_SCRIPT, "PROMPIT video inspect"),
       csp: VIDEO_INFO_CSP, frames: [], sound: null,
-      assets: [{ path: clipCopy, type: "video/webm" }],
+      assets: [{ path: got.path, type: ext === "mp4" ? "video/mp4" : "video/webm" }],
       cap: LOOP_VIEW_MAX_BYTES + 65_536, timeoutMs: 90_000,
     }, deps.signal);
     if (!enc.ok) return fail(say(enc.error));
@@ -687,7 +749,7 @@ export async function inspectVideo(project: string, root: string, ask: VideoInfo
     Deno.writeFileSync(pngPath, res.png);
     const placed = await (deps.place ?? sandboxPlaceMedia)(root, outPng, pngPath, LOOP_VIEW_MAX_BYTES, deps.signal, "png");
     if (!placed.ok) return fail(placed.error ?? "PNG could not be written", placed.boundary === true);
-    return { ok: true, rel, summary, parsed, bytes: got.bytes.length, outPng, outBytes: placed.bytes ?? res.png.length, ms: Date.now() - t0 };
+    return { ok: true, rel, summary: parsed.summary, parsed, bytes: got.bytes.length, outPng, outBytes: placed.bytes ?? res.png.length, ms: Date.now() - t0 };
   } finally {
     try { Deno.removeSync(work, { recursive: true }); } catch { /* best effort */ }
   }
@@ -722,13 +784,13 @@ export interface VideoEditSpec {
 export function judgeVideoEditAsk(ask: VideoEditRequest): VideoEditSpec | { error: string } {
   const rel = String(ask.rel ?? "").trim();
   if (!rel) return { error: "no output path on the fence line" };
-  if (!/\.webm$/i.test(rel)) return { error: `${rel}: an edited video is written as .webm` };
+  if (!VIDEO_IN_RE.test(rel)) return { error: `${rel}: an edited video is written as .webm or .mp4` };
   const relC = canonicalRel(rel).toLowerCase();
   if (relC === "outbox" || relC.startsWith("outbox/")) return { error: "a video is not written into outbox/, where every file is a request for the courier; write it elsewhere and name it in the request" };
   if (ask.stray !== undefined) return { error: `"${String(ask.stray).slice(0, 60)}" is not a valid edit-video directive` };
   const src = String(ask.src ?? "").trim();
-  if (!src) return { error: "no src: line names the input .webm video" };
-  if (!/\.webm$/i.test(src)) return { error: `src: ${src} must be a .webm video` };
+  if (!src) return { error: "no src: line names the input .webm or .mp4 video" };
+  if (!VIDEO_IN_RE.test(src)) return { error: `src: ${src} must be a .webm or .mp4 video` };
 
   let size: { w: number; h: number } | null = null;
   if (ask.size) {
@@ -764,14 +826,14 @@ export function judgeVideoEditAsk(ask: VideoEditRequest): VideoEditSpec | { erro
     const m = /^(\S+)\s+(.+)$/.exec(rp.trim());
     const r = m ? parseTimeRange(m[1]) : null;
     const p = m ? m[2].trim() : "";
-    if (!r || !/\.webm$/i.test(p)) return { error: `replace: "${rp}" must be "<start>s-<end>s <patch.webm>"` };
+    if (!r || !VIDEO_IN_RE.test(p)) return { error: `replace: "${rp}" must be "<start>s-<end>s <patch.webm|mp4>"` };
     replaces.push({ ...r, path: p });
   }
 
   const concats: string[] = [];
   for (const c of ask.concats) {
     const p = c.trim();
-    if (!/\.webm$/i.test(p)) return { error: `concat: ${p} must be a .webm video` };
+    if (!VIDEO_IN_RE.test(p)) return { error: `concat: ${p} must be a .webm or .mp4 video` };
     concats.push(p);
   }
   if (1 + replaces.length + concats.length > VIDEO_EDIT_MAX_CLIPS) return { error: `at most ${VIDEO_EDIT_MAX_CLIPS} clips in one edit` };
@@ -888,7 +950,9 @@ export type VideoEditResult =
 export async function editVideo(project: string, root: string, spec: VideoEditSpec, deps: VideoEditDeps): Promise<VideoEditResult> {
   const t0 = Date.now();
   const { rel } = spec;
+  const outMp4 = /\.mp4$/i.test(rel);
   const fail = (error: string, boundary = false): VideoEditResult => ({ ok: false, rel, error, ...(boundary ? { boundary: true } : {}) });
+  if (outMp4 && !deps.mp4?.h264) return fail("this machine's browser cannot encode H.264 MP4 video; write a .webm path instead");
   const early = deps.refuse(rel, 0);
   if (early) return fail(early);
 
@@ -898,24 +962,22 @@ export async function editVideo(project: string, root: string, spec: VideoEditSp
   try { Deno.mkdirSync(work, { recursive: true }); } catch (e) { return fail(`no scratch folder (${(e as Error).name})`); }
 
   try {
+    const readerOpts = await deps.reader();
     const assets: { path: string; type: string }[] = [];
     const clipPaths = [spec.src, ...spec.replaces.map((r) => r.path), ...spec.concats];
-    const parsedClips: { parsed: ParsedWebm; codec: string; asset: number }[] = [];
+    const parsedClips: { parsed: ParsedClip; asset: number }[] = [];
 
     for (let i = 0; i < clipPaths.length; i++) {
       const p = clipPaths[i];
-      const got = readFencedFile(root, p, VIDEO_MAX_FILE_BYTES, deps.readRefuse);
+      const ext = /\.mp4$/i.test(p) ? "mp4" : "webm";
+      const got = await stageInput(root, p, work, `clip-${i}.${ext}`, VIDEO_MAX_FILE_BYTES, deps, readerOpts);
       if ("error" in got) return fail(got.error, got.boundary === true);
-      if (!isWebm(got.bytes)) return fail(`${p} is not a WebM video`);
-      const parsed = parseWebm(got.bytes);
-      if ("error" in parsed) return fail(`${p}: ${parsed.error}`);
-      const codec = codecStringFor(parsed.video.codec);
-      if (!codec) return fail(`${p} uses codec ${parsed.video.codec}; edit-video supports VP8 and VP9 WebM`);
-      const copy = joinPath(work, `clip-${i}.webm`);
-      Deno.writeFileSync(copy, got.bytes);
+      const parsed = parseVideoClip(got.bytes, p);
+      if ("error" in parsed) return fail(parsed.error);
+      if (!parsed.video.codec) return fail(`${p} uses a video codec edit-video does not decode`);
       const asset = assets.length;
-      assets.push({ path: copy, type: "video/webm" });
-      parsedClips.push({ parsed, codec, asset });
+      assets.push({ path: got.path, type: ext === "mp4" ? "video/mp4" : "video/webm" });
+      parsedClips.push({ parsed, asset });
     }
 
     const timeline = compileTimeline({
@@ -932,7 +994,7 @@ export async function editVideo(project: string, root: string, spec: VideoEditSp
     // Captions: merge .srt file + inline cues.
     const cues: CaptionCue[] = [];
     if (spec.captionsFile) {
-      const got = readFencedFile(root, spec.captionsFile, VIDEO_EDIT_SRT_MAX_BYTES, deps.readRefuse);
+      const got = await stageInput(root, spec.captionsFile, work, "captions.srt", VIDEO_EDIT_SRT_MAX_BYTES, deps, readerOpts);
       if ("error" in got) return fail(got.error, got.boundary === true);
       const srtCues = parseSrt(new TextDecoder().decode(got.bytes));
       if (!srtCues.length) return fail(`captions: ${spec.captionsFile} contains no valid SRT cues`);
@@ -945,27 +1007,23 @@ export async function editVideo(project: string, root: string, spec: VideoEditSp
     const overlays: { asset: number; anchor: string; width: number | null; start: number; end: number }[] = [];
     for (let i = 0; i < spec.overlays.length; i++) {
       const ov = spec.overlays[i];
-      const got = readFencedFile(root, ov.path, PICTURE_REF_MAX_BYTES, deps.readRefuse);
+      const got = await stageInput(root, ov.path, work, `ov-${i}.png`, PICTURE_REF_MAX_BYTES, deps, readerOpts);
       if ("error" in got) return fail(got.error, got.boundary === true);
       if (imageKind(got.bytes) !== "png") return fail(`overlay: ${ov.path} is not a PNG`);
-      const copy = joinPath(work, `ov-${i}.png`);
-      Deno.writeFileSync(copy, got.bytes);
       overlays.push({ asset: assets.length, anchor: ov.anchor, width: ov.width, start: ov.start, end: ov.end });
-      assets.push({ path: copy, type: "image/png" });
+      assets.push({ path: got.path, type: "image/png" });
     }
 
     // Optional WAV sound track.
     let soundCfg: { asset: number; at: number; vol: number; duck: number } | null = null;
     let soundCh: 0 | 1 | 2 = 0;
     if (spec.sound) {
-      const got = readFencedFile(root, spec.sound.path, RECORD_SOUND_MAX_BYTES, deps.readRefuse);
+      const got = await stageInput(root, spec.sound.path, work, "sound.wav", RECORD_SOUND_MAX_BYTES, deps, readerOpts);
       if ("error" in got) return fail(got.error, got.boundary === true);
       if (!plainWav(got.bytes.subarray(0, 44), got.bytes.length)) return fail(`sound: ${spec.sound.path}: ${PLAIN_WAV_WORDS}`);
       soundCh = new DataView(got.bytes.buffer, got.bytes.byteOffset, 44).getUint16(22, true) as 1 | 2;
-      const copy = joinPath(work, "sound.wav");
-      Deno.writeFileSync(copy, got.bytes);
       soundCfg = { asset: assets.length, at: spec.sound.at, vol: spec.sound.vol, duck: spec.sound.duck };
-      assets.push({ path: copy, type: "audio/wav" });
+      assets.push({ path: got.path, type: "audio/wav" });
     }
 
     // Output resolution defaults to source native size (even-aligned, clamped to 1920) — zero forced letterboxing!
@@ -980,17 +1038,18 @@ export async function editVideo(project: string, root: string, spec: VideoEditSp
     let clipCh: 0 | 1 | 2 = 0;
     if (spec.keepAudio) {
       for (const c of parsedClips) {
-        if (c.parsed.audio && (c.parsed.audio.codec === "A_PCM/INT/LIT" || c.parsed.audio.codec === "A_OPUS")) {
-          clipCh = Math.max(clipCh, Math.min(2, c.parsed.audio.channels)) as 0 | 1 | 2;
-        }
+        if (c.parsed.audio) clipCh = Math.max(clipCh, Math.min(2, c.parsed.audio.ch)) as 0 | 1 | 2;
       }
     }
     const outCh = Math.max(clipCh, soundCh) as 0 | 1 | 2;
+    if (outMp4 && outCh > 0 && !deps.mp4?.aac) {
+      return fail("this machine's browser cannot encode AAC audio for MP4; pass audio: mute (with no sound:) or write a .webm path instead");
+    }
 
     deps.say?.(`● editing video ${rel} (${outW}x${outH}, ${seconds.toFixed(1)}s, ${totalFrames} frames @ ${outFps}fps${cues.length ? `, ${cues.length} caption(s)` : ""}${overlays.length ? `, ${overlays.length} overlay(s)` : ""}, ${outCh ? "with audio" : "silent"})`);
 
     const cfg = {
-      w: outW, h: outH, fps: outFps, n: totalFrames, seconds,
+      w: outW, h: outH, fps: outFps, n: totalFrames, seconds, mp4: outMp4, vc: RECORD_H264,
       bitrate: recordBitrate(outW, outH, outFps),
       outCh, keepAudio: spec.keepAudio && clipCh > 0,
       fit: spec.fit, crop: spec.crop,
@@ -999,14 +1058,8 @@ export async function editVideo(project: string, root: string, spec: VideoEditSp
       cues, overlays, sound: soundCfg,
       segs: timeline.segments,
       clips: parsedClips.map((c) => ({
-        asset: c.asset, w: c.parsed.w, h: c.parsed.h, codec: c.codec,
-        frames: c.parsed.video.frames.map((f) => [f.tUs, f.key ? 1 : 0, f.offset, f.length]),
-        audio: c.parsed.audio ? {
-          codec: c.parsed.audio.codec, rate: c.parsed.audio.sampleRate, ch: c.parsed.audio.channels,
-          preSkip: c.parsed.audio.preSkip,
-          priv: c.parsed.audio.codecPrivate ? Array.from(c.parsed.audio.codecPrivate) : null,
-          packets: c.parsed.audio.packets.map((p) => [p.tUs, p.offset, p.length]),
-        } : null,
+        asset: c.asset, w: c.parsed.w, h: c.parsed.h, codec: c.parsed.video.codec, desc: c.parsed.video.desc,
+        frames: c.parsed.video.frames, audio: c.parsed.audio,
       })),
     };
 
@@ -1018,18 +1071,25 @@ export async function editVideo(project: string, root: string, spec: VideoEditSp
     }, deps.signal);
     if (deps.signal?.aborted) return fail("the run was stopped");
     if (!enc.ok) return fail(`video edit failed: ${say(enc.error)}`);
-    const pieces = parseEncodeResult(enc.bytes, { frames: totalFrames, fps: outFps, sound: outCh });
+    const pieces = parseEncodeResult(enc.bytes, { frames: totalFrames, fps: outFps, sound: outCh, ...(outMp4 ? { mp4: true } : {}) });
     if ("error" in pieces) return fail(pieces.error);
 
     let file: Uint8Array;
-    try { file = writeWebm({ w: outW, h: outH, fps: outFps, video: pieces.video, ...(pieces.sound ? { sound: pieces.sound } : {}) }); }
-    catch (e) { return fail(`edited video could not be muxed (${say((e as Error).message)})`); }
-    if (!isWebm(file) || file.length > VIDEO_MAX_FILE_BYTES) return fail("edited video exceeded the size cap");
+    try {
+      file = !outMp4
+        ? writeWebm({ w: outW, h: outH, fps: outFps, video: pieces.video, ...(pieces.sound ? { sound: pieces.sound } : {}) })
+        : writeMp4({
+          w: outW, h: outH, fps: outFps,
+          video: { codec: "avc1", avcC: pieces.avcC!, pieces: pieces.video.map((p) => ({ t: p.t, data: p.data, key: p.key === true })) },
+          ...(pieces.sound ? { sound: { codec: "mp4a" as const, asc: pieces.sound.asc!, rate: 48000, channels: pieces.sound.channels, pieces: pieces.sound.pieces.map((p) => ({ t: p.t, data: p.data })) } } : {}),
+        });
+    } catch (e) { return fail(`edited video could not be muxed (${say((e as Error).message)})`); }
+    if (!(outMp4 ? isMp4(file.subarray(0, 4096)) : isWebm(file)) || file.length > VIDEO_MAX_FILE_BYTES) return fail("edited video exceeded the size cap");
     const late = deps.refuse(rel, file.length);
     if (late) return fail(late);
-    const outPath = joinPath(work, "out.webm");
+    const outPath = joinPath(work, outMp4 ? "out.mp4" : "out.webm");
     Deno.writeFileSync(outPath, file);
-    const placed = await (deps.place ?? sandboxPlaceMedia)(root, rel, outPath, VIDEO_MAX_FILE_BYTES, deps.signal, "webm");
+    const placed = await (deps.place ?? sandboxPlaceMedia)(root, rel, outPath, VIDEO_MAX_FILE_BYTES, deps.signal, outMp4 ? "mp4" : "webm");
     if (!placed.ok) return fail(placed.error ?? "edited video was not written", placed.boundary === true);
     return {
       ok: true, rel, size: `${outW}x${outH}`, seconds: Math.round(seconds * 100) / 100, fps: outFps, frames: totalFrames,
@@ -1061,19 +1121,19 @@ export async function editVideoForRun(c: VideoEditRunContext, ask: VideoEditRequ
 }
 
 /** Opening prompt note explaining video-info: and edit-video: (concise, shown when the browser encoder is available). */
-export function videoEditNote(): string {
+export function videoEditNote(mp4: Mp4Caps | null = null): string {
   return [
-    "Inspect or edit an existing .webm video WITHOUT regenerating it, ONE per step:",
+    "Inspect or edit an existing .webm or .mp4 video WITHOUT regenerating it, ONE per step:",
     "- Inspect metadata (and optionally extract a 6-frame contact sheet or a single PNG frame you can view or pass as make_video start/end):",
     "```video-info:clips/raw.webm",
     "grid: clips/sheet.png",
     "```",
     "(or `frame: 2.5s clips/f.png`; omit both for metadata only).",
-    "- Edit/patch a video (keeps native size and original audio by default):",
+    `- Edit/patch a video (.webm${mp4?.h264 ? " or .mp4" : ""} output; keeps native size and original audio by default):`,
     "```edit-video:clips/final.webm",
     "src: clips/raw.webm",
     "caption: 0.0-2.0 | Opening caption",
     "```",
-    "Optional lines: trim: 0.5s-4.5s, cut: 1.5s-2.0s, replace: 2.0s-3.5s clips/patch.webm, concat: clips/outro.webm, transition: crossfade 0.4s (or fade-black), speed: 1.25, crop: x,y,w,h (0..1), fit: cover|contain, captions: clips/subs.srt, caption-style: bottom|top|center|outline|box, overlay: logo.png bottom-right 15% 0s-5s, audio: keep|mute, sound: voice.wav mix vol 1 duck 0.35 at 0.2s (or replace), fade: 0.3s, fps: 12|24|30. NEVER wrap a <video> inside HTML for record: — always use edit-video:.",
+    "Optional lines: trim: 0.5s-4.5s, cut: 1.5s-2.0s, replace: 2.0s-3.5s clips/patch.webm, concat: clips/outro.mp4, transition: crossfade 0.4s (or fade-black), speed: 1.25, crop: x,y,w,h (0..1), fit: cover|contain, captions: clips/subs.srt, caption-style: bottom|top|center|outline|box, overlay: logo.png bottom-right 15% 0s-5s, audio: keep|mute, sound: voice.wav mix vol 1 duck 0.35 at 0.2s (or replace), fade: 0.3s, fps: 12|24|30. NEVER wrap a <video> inside HTML for record: — always use edit-video:.",
   ].join("\n");
 }

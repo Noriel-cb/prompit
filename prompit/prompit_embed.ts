@@ -28,10 +28,13 @@
  * (the operator, 29 October 2026). */
 
 import { joinPath, isFile, isDir, statSafe, isAbsolutePath, normAbs, IS_WIN, isFilesystemRoot } from "./prompit_core.ts";
-import { EMBED_PORT, EMBED_DIR } from "./prompit_config.ts";
+import { EMBED_PORT, EMBED_DIR, PDF_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { state, storeKeyFor, loopDirFor, projectRoot, type EmbedOpts } from "./prompit_state.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 import { safeTarget, sensitiveReadReason, isInsideRoot, BINARY_EXT_RE } from "./prompit_paths.ts";
+import { sandboxStageMedia } from "./prompit_sandbox.ts";
+import { runInspectChild, DOC_READ_SCRIPT, DOC_MAX_BYTES } from "./prompit_inspect.ts";
+import { pdfPage, PDF_CSP, parsePdfResult, PDF_RESULT_MAX_BYTES, PDF_READ_PAGES_MAX } from "./prompit_pdf.ts";
 import { modelsDir, llamaBinary, llamaSearchNote, llama, probeLlamaFlags, modelFingerprint } from "./prompit_engine.ts";
 import { broadcast } from "./prompit_wire.ts";
 import { loopAppend } from "./prompit_record.ts";
@@ -43,7 +46,7 @@ import { imageBusy } from "./prompit_imagegen.ts";
 import { listSearchFiles } from "./prompit_looptools.ts";
 import { modelViewOf } from "./prompit_rules.ts";
 import { loopAudit } from "./prompit_record.ts";
-import { projectRootRefusal } from "./prompit_preview.ts";
+import { projectRootRefusal, runEncodeBrowser } from "./prompit_preview.ts";
 import { chatFile } from "./prompit_chats.ts";
 import { HANDOFF_FILE, handoffArchiveFile, handoffFileFor } from "./prompit_handoff.ts";
 import { projectRuns } from "./prompit_runs.ts";
@@ -358,6 +361,8 @@ export interface EmbedDeps {
   signal: AbortSignal;
   say?: (line: string) => void;
   start?: typeof startSecondaryEngine;
+  /** Wave 3 (3F): override isolated document text extraction in tests. */
+  extractDoc?: (root: string, rel: string, signal?: AbortSignal) => Promise<string | null>;
   /** For an index brought up to date on the way to a search or a recall: no new file is embedded after this time (what
    *  is done is kept, and the rest follows at the next search or the background pass). Absent: no limit. */
   deadline?: number;
@@ -701,6 +706,58 @@ function toB64(bytes: Uint8Array): string {
 /** The picture extensions indexed when a vision encoder is chosen, and the biggest picture read. */
 export const EMBED_IMAGE_RE = /\.(png|jpe?g|webp)$/i;
 export const EMBED_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+/** Wave 3 (3F): document extensions indexed via isolated children (never macro files like .docm/.xlsm/.pptm). */
+export const EMBED_DOC_RE = /\.(pdf|docx|pptx|xlsx|epub)$/i;
+export const EMBED_DOC_MAX_BYTES = Math.min(16 * 1024 * 1024, DOC_MAX_BYTES, PDF_MAX_FILE_BYTES);
+export const EMBED_DOC_MAX_CHARS = 120_000;
+
+/** Wave 3 (3F): extract searchable text from a .pdf/.docx/.pptx/.xlsx/.epub via OS-confined staging + isolated child.
+ *  Never parses untrusted binary document bytes inside prompit_server.ts. */
+export async function extractDocumentText(root: string, rel: string, signal?: AbortSignal): Promise<string | null> {
+  if (sensitiveReadReason(rel)) return null;
+  const m = /\.(pdf|docx|pptx|xlsx|epub)$/i.exec(rel);
+  if (!m) return null;
+  const ext = m[1].toLowerCase() as "pdf" | "docx" | "pptx" | "xlsx" | "epub";
+  const work = joinPath(EMBED_DIR, `doc-${crypto.randomUUID()}`);
+  if (isInsideRoot(root, work)) return null;
+  try { Deno.mkdirSync(work, { recursive: true }); } catch { return null; }
+  try {
+    const staged = await sandboxStageMedia(root, rel, work, `in.${ext}`, EMBED_DOC_MAX_BYTES, { deny: null, signal });
+    if (!staged.ok || signal?.aborted) return null;
+    if (ext === "pdf") {
+      const pages = Array.from({ length: PDF_READ_PAGES_MAX }, (_, i) => i + 1);
+      const enc = await runEncodeBrowser("_profiles", {
+        page: pdfPage({ op: "read", pages, dpi: 150 }), csp: PDF_CSP, frames: [], sound: null,
+        cap: PDF_RESULT_MAX_BYTES, assets: [staged.path], libs: true,
+      }, signal);
+      if (!enc.ok || signal?.aborted) return null;
+      const r = parsePdfResult(enc.bytes, "read");
+      if ("error" in r || r.op !== "read") return null;
+      const joined = r.text.map((p) => `[Page ${p.page}]\n${p.text}`).join("\n\n").trim();
+      return joined ? redactSecrets(joined).slice(0, EMBED_DOC_MAX_CHARS) : null;
+    }
+    const parts: string[] = [];
+    let from = 0, gotChars = 0;
+    for (let slice = 0; slice < 5; slice++) {
+      if (signal?.aborted || gotChars >= EMBED_DOC_MAX_CHARS) break;
+      const askPath = joinPath(work, `ask-${slice}.json`);
+      Deno.writeTextFileSync(askPath, JSON.stringify({ kind: ext, from }));
+      const r = await runInspectChild(DOC_READ_SCRIPT, work, staged.path, askPath, signal);
+      if (r.ok !== true || r.op !== "read" || typeof r.text !== "string") break;
+      if (r.text) { parts.push(r.text); gotChars += r.text.length; }
+      const to = typeof r.to === "number" ? r.to : from + r.text.length;
+      const total = typeof r.total === "number" ? r.total : to;
+      if (to <= from || to >= total) break;
+      from = to;
+    }
+    const joined = parts.join("").trim();
+    return joined ? redactSecrets(joined).slice(0, EMBED_DOC_MAX_CHARS) : null;
+  } catch {
+    return null;
+  } finally {
+    try { Deno.removeSync(work, { recursive: true }); } catch { /* best effort */ }
+  }
+}
 
 /** Whether these bytes are a PNG, a JPEG or a WebP by their own first bytes. PURE. */
 export function isEmbeddableImage(b: Uint8Array): boolean {
@@ -745,7 +802,7 @@ export function chunkLines(text: string, maxChars: number, lines = EMBED_CHUNK_L
  * between the two leaves an index.json whose count does not match, and that index is built again, never misread. */
 
 export type SourceKind = "project" | "memory" | "folder";
-export interface IndexChunk { f: string; a: number; b: number; img?: true; t?: string }
+export interface IndexChunk { f: string; a: number; b: number; img?: true; doc?: true; t?: string }
 export interface IndexMeta {
   v: 1;
   fp: string;
@@ -768,7 +825,7 @@ export function cleanMeta(raw: unknown): IndexMeta | null {
   const chunks: IndexChunk[] = [];
   for (const c of m.chunks) {
     if (!c || typeof c.f !== "string" || !Number.isInteger(c.a) || !Number.isInteger(c.b)) return null;
-    chunks.push({ f: c.f, a: c.a, b: c.b, ...(c.img === true ? { img: true as const } : {}), ...(typeof c.t === "string" ? { t: c.t } : {}) });
+    chunks.push({ f: c.f, a: c.a, b: c.b, ...(c.img === true ? { img: true as const } : {}), ...(c.doc === true ? { doc: true as const } : {}), ...(typeof c.t === "string" ? { t: c.t } : {}) });
   }
   const files: IndexMeta["files"] = {};
   for (const [k, v] of Object.entries(m.files)) {
@@ -814,7 +871,7 @@ export function saveIndex(dir: string, meta: IndexMeta, vecs: Float32Array): voi
  *
  *  EMBED_INDEX_GEN, v12.79: an index built before the width was the answers' own holds no passage and records every file
  *  it refused as seen, so it would never ask for them again; the new generation builds every one again. */
-export const EMBED_INDEX_GEN = 2;
+export const EMBED_INDEX_GEN = 3;
 export function setupFingerprint(o: EmbedOpts): string {
   const m = audioModelPath(o.model), e = o.encoder ? audioModelPath(o.encoder) : null;
   const mf = "error" in m ? "?" : modelFingerprint(m.abs) ?? "?";
@@ -831,26 +888,28 @@ export interface SourceItem {
   size: number;
   mtime: number;
   image?: boolean;
-  /** The passages of a text item; for a picture, its bytes. Null: skip it this time (unreadable, not text). */
-  read: () => Promise<{ chunks: { a: number; b: number; text: string; keep?: boolean }[] } | { image: Uint8Array } | null>;
+  /** The passages of a text/doc item; for a picture, its bytes. Null: skip it this time (unreadable, not text). */
+  read: () => Promise<{ chunks: { a: number; b: number; text: string; keep?: boolean; doc?: boolean }[] } | { image: Uint8Array } | null>;
 }
 
 const mtimeOf = (st: Deno.FileInfo | null) => st?.mtime?.getTime() ?? 0;
 
 /** A project's files: what `search` walks (no dot folder, no link), less the credentials files, files over the cap and
  *  files that are not text; pictures too when a vision encoder is chosen. Read through safeTarget. */
-export async function projectItems(root: string, o: EmbedOpts): Promise<{ items: SourceItem[]; capped: boolean }> {
+export async function projectItems(root: string, o: EmbedOpts, deps?: Pick<EmbedDeps, "signal" | "extractDoc">): Promise<{ items: SourceItem[]; capped: boolean }> {
   const walked = await listSearchFiles(root);
   const items: SourceItem[] = [];
   const shape = modelFacts(o).shape, max = embedMaxChars(shape.ctx);
   for (const rel of walked.files) {
     if (sensitiveReadReason(rel)) continue;
     const image = EMBED_IMAGE_RE.test(rel);
-    if (image ? !o.encoder : BINARY_EXT_RE.test(rel)) continue;
+    const doc = !image && EMBED_DOC_RE.test(rel);
+    if (image ? !o.encoder : (!doc && BINARY_EXT_RE.test(rel))) continue;
     const abs = safeTarget(root, rel);
     if (!abs) continue;
     const st = statSafe(abs);
-    if (!st || !st.isFile || st.size > (image ? EMBED_IMAGE_MAX_BYTES : EMBED_FILE_MAX_BYTES)) continue;
+    const cap = image ? EMBED_IMAGE_MAX_BYTES : doc ? EMBED_DOC_MAX_BYTES : EMBED_FILE_MAX_BYTES;
+    if (!st || !st.isFile || st.size > cap) continue;
     items.push({
       f: rel, size: st.size, mtime: mtimeOf(st), image,
       read: async () => {
@@ -859,6 +918,11 @@ export async function projectItems(root: string, o: EmbedOpts): Promise<{ items:
         if (image) {
           const b = await Deno.readFile(again).catch(() => null);
           return b && isEmbeddableImage(b) ? { image: b } : null;
+        }
+        if (doc) {
+          const text = await (deps?.extractDoc ?? extractDocumentText)(root, rel, deps?.signal);
+          if (!text) return null;
+          return { chunks: chunkLines(text, max, shape.lines, shape.overlap).map((c) => ({ ...c, keep: true, doc: true })) };
         }
         const text = await Deno.readTextFile(again).catch(() => null);
         return text === null ? null : { chunks: chunkLines(modelViewOf(rel, text), max, shape.lines, shape.overlap) };
@@ -875,7 +939,7 @@ function realInside(folderReal: string, abs: string): boolean {
 }
 
 /** An extra folder's files, as a project's are walked, each read only when its real path is inside the folder's. */
-export async function folderItems(folder: string, o: EmbedOpts): Promise<{ items: SourceItem[]; capped: boolean } | { error: string }> {
+export async function folderItems(folder: string, o: EmbedOpts, deps?: Pick<EmbedDeps, "signal" | "extractDoc">): Promise<{ items: SourceItem[]; capped: boolean } | { error: string }> {
   let real: string;
   try { real = Deno.realPathSync(folder); } catch { return { error: `${folder} is not there` }; }
   const walked = await listSearchFiles(real);
@@ -884,11 +948,13 @@ export async function folderItems(folder: string, o: EmbedOpts): Promise<{ items
   for (const rel of walked.files) {
     if (sensitiveReadReason(rel)) continue;
     const image = EMBED_IMAGE_RE.test(rel);
-    if (image ? !o.encoder : BINARY_EXT_RE.test(rel)) continue;
+    const doc = !image && EMBED_DOC_RE.test(rel);
+    if (image ? !o.encoder : (!doc && BINARY_EXT_RE.test(rel))) continue;
     const abs = safeTarget(real, rel);
     if (!abs || !realInside(real, abs)) continue;
     const st = statSafe(abs);
-    if (!st || !st.isFile || st.size > (image ? EMBED_IMAGE_MAX_BYTES : EMBED_FILE_MAX_BYTES)) continue;
+    const cap = image ? EMBED_IMAGE_MAX_BYTES : doc ? EMBED_DOC_MAX_BYTES : EMBED_FILE_MAX_BYTES;
+    if (!st || !st.isFile || st.size > cap) continue;
     items.push({
       f: rel, size: st.size, mtime: mtimeOf(st), image,
       read: async () => {
@@ -897,6 +963,11 @@ export async function folderItems(folder: string, o: EmbedOpts): Promise<{ items
         if (image) {
           const b = await Deno.readFile(again).catch(() => null);
           return b && isEmbeddableImage(b) ? { image: b } : null;
+        }
+        if (doc) {
+          const text = await (deps?.extractDoc ?? extractDocumentText)(real, rel, deps?.signal);
+          if (!text) return null;
+          return { chunks: chunkLines(text, max, shape.lines, shape.overlap).map((c) => ({ ...c, keep: true, doc: true })) };
         }
         const text = await Deno.readTextFile(again).catch(() => null);
         return text === null ? null : { chunks: chunkLines(text, max, shape.lines, shape.overlap) };
@@ -1136,7 +1207,7 @@ export async function updateIndex(dir: string, label: string, items: SourceItem[
           if (v.vectors.some((x) => dims && x.length !== dims) || v.vectors.some((x) => x.length !== v.vectors[0].length)) { error = "the embedding model's width changed while indexing"; break; }
           dims = v.vectors[0].length;
           for (let i = 0; i < chunks.length; i++) {
-            keptChunks.push({ f: it.f, a: chunks[i].a, b: chunks[i].b, ...(chunks[i].keep ? { t: chunks[i].text } : {}) });
+            keptChunks.push({ f: it.f, a: chunks[i].a, b: chunks[i].b, ...(chunks[i].doc ? { doc: true as const } : {}), ...(chunks[i].keep ? { t: chunks[i].text } : {}) });
             keptVecs.push(v.vectors[i]);
           }
           res.embedded += chunks.length;
@@ -1178,7 +1249,7 @@ export async function updateIndex(dir: string, label: string, items: SourceItem[
 export async function indexProject(project: string, o: EmbedOpts, deps: EmbedDeps): Promise<IndexResult> {
   const root = projectRoot(project);
   if (!root) return { ok: false, files: 0, chunks: 0, embedded: 0, capped: false, skipped: 0, error: "no such project" };
-  const { items, capped } = await projectItems(root, o);
+  const { items, capped } = await projectItems(root, o, deps);
   return await updateIndex(sourceDir("project", project), `project ${project}`, items, o, deps, capped);
 }
 
@@ -1191,7 +1262,7 @@ export async function indexMemory(project: string, o: EmbedOpts, deps: EmbedDeps
 export async function indexFolder(folder: string, o: EmbedOpts, deps: EmbedDeps, home: string | null): Promise<IndexResult> {
   const why = embedFolderRefusal(folder, home);
   if (why) return { ok: false, files: 0, chunks: 0, embedded: 0, capped: false, skipped: 0, error: why };
-  const got = await folderItems(folder, o);
+  const got = await folderItems(folder, o, deps);
   if ("error" in got) return { ok: false, files: 0, chunks: 0, embedded: 0, capped: false, skipped: 0, error: got.error };
   return await updateIndex(sourceDir("folder", folder), `folder ${folder}`, got.items, o, deps, got.capped);
 }
@@ -1234,6 +1305,14 @@ function passageNow(abs: string | null, was: { size: number; mtime: number } | u
     const lines = Deno.readTextFileSync(abs).replace(/\r\n?/g, "\n").split("\n");
     return lines.slice(a - 1, b).join("\n");
   } catch { return null; }
+}
+
+/** Wave 3 (3F): a document passage verified before return: fence re-checked, file still present with matching size & mtime. */
+function docPassageNow(abs: string | null, was: { size: number; mtime: number } | undefined, kept: string | undefined, hiddenWhy: string | null): string | null {
+  if (hiddenWhy || !abs || !was || typeof kept !== "string") return null;
+  const st = statSafe(abs);
+  if (!st || !st.isFile || st.size !== was.size || mtimeOf(st) !== was.mtime) return null;
+  return kept;
 }
 
 /** What a caller hands a search: the run's own read fence for a project file (null: may be shown), and the stop. */
@@ -1298,7 +1377,9 @@ export async function searchByMeaning(o: EmbedOpts, project: string | null, ques
     for (const h of topK(vecs, meta.dims, qv.vectors[0], want * 2, allow)) {
       const c = meta.chunks[h.i];
       if (c.img) { all.push({ where: s.where, f: c.f, a: 0, b: 0, score: h.score, text: "", image: true }); continue; }
-      const text = passageNow(s.open(c.f), meta.files[c.f], c.a, c.b);
+      const text = c.doc
+        ? docPassageNow(s.open(c.f), meta.files[c.f], c.t, s.hidden?.(c.f) ?? null)
+        : passageNow(s.open(c.f), meta.files[c.f], c.a, c.b);
       if (text === null) { stale++; continue; }
       all.push({ where: s.where, f: c.f, a: c.a, b: c.b, score: h.score, text });
     }
