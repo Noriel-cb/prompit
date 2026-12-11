@@ -326,6 +326,13 @@ export function toolCallToFence(name: string, argsJson: string): { text: string 
       }
       return { text: `\`\`\`${name === "data_query" ? "data-query" : "archive-info"}:${p}\n${(raw as string[]).map((x) => x.trim() + "\n").join("")}\`\`\`` };
     }
+    case "doc_read": {
+      // The media plan's Wave 3 (3A): the very block a model types.
+      const p = path("path");
+      if (!p) return { error: "doc_read needs path" };
+      if (a.from !== undefined && a.from !== null && !(typeof a.from === "number" && Number.isSafeInteger(a.from) && a.from >= 0)) return { error: "doc_read: from is a whole number of characters" };
+      return { text: `\`\`\`doc-read:${p}\n${typeof a.from === "number" ? `from: ${a.from}\n` : ""}\`\`\`` };
+    }
     case "render_svg": {
       // The media plan's Wave 3 (3D): the very block a model types.
       const p = path("path"), src = path("src");
@@ -1144,7 +1151,9 @@ export interface RecordRequest {
  *  (`src:`, `page:` or `grid:`, `dpi:` lines) block, as written; judged by prompit_pdf.ts judgePdfAsk. */
 /** The media plan's Wave 3 (3E): a data-query (verb "data") or archive-info (verb "archive") block: the path on its fence
  *  line and its body as written. */
-export interface InspectRequest { verb: "data" | "archive"; rel: string; body: string }
+export interface InspectRequest { verb: "data" | "archive" | "doc"; rel: string; body: string }
+/** An inspect block's fence word (3E's two, 3A's doc-read). */
+export const inspectVerbWord = (v: InspectRequest["verb"]): "data-query" | "archive-info" | "doc-read" => v === "data" ? "data-query" : v === "archive" ? "archive-info" : "doc-read";
 /** The media plan's Wave 3 (3D): one render-svg block, `rel` the .png or .pdf to write and `body` its lines as written. */
 export interface SvgRequest { rel: string; body: string }
 
@@ -1190,6 +1199,10 @@ export const DATA_FORM = "```data-query:data/sales.csv, then lines (all optional
   `sort: amount desc, rows: 20 (up to 50), then close the fence on its own line`;
 export const ARCHIVE_FORM = "```archive-info:files/pack.zip (or .tar, .tar.gz, .tgz), then optionally read: docs/readme.txt (one entry's exact name, " +
   "as the list shows it), then close the fence on its own line";
+/** The media plan's Wave 3 (3A): the full form a refused doc-read block is answered with. Its number is prompit_docread.ts's
+ *  DOC_ANSWER_MAX_CHARS, held equal by a test. */
+export const DOC_FORM = "```doc-read:docs/report.docx (or a .pptx, .xlsx or .epub; never a macro file such as .docm), then optionally " +
+  "from: 24000 (where to start in its text; an answer is 24,000 characters at most and says where the next starts), then close the fence on its own line";
 /** The media plan's Wave 3 (3D): the full form a refused render-svg block is answered with. Its numbers are
  *  prompit_svgrender.ts's (SVG_MIN_SIDE, SVG_MAX_SIDE), held equal by a test. */
 export const SVG_FORM = "```render-svg:img/diagram.png (or a .pdf), then a line src: img/diagram.svg and optionally width: 1200 (16 to 4096 " +
@@ -1199,6 +1212,7 @@ export const SVG_FORM = "```render-svg:img/diagram.png (or a .pdf), then a line 
  *  to the very fence a model types (toolCallToFence). */
 export const INSPECT_TOOLS: unknown[] = [
   { type: "function", function: { name: "data_query", description: "Ask one .csv, .tsv or .jsonl file of the project a question: no lines gives its columns and first rows; lines such as where: region = North, group: product, sum: amount (or avg, min, max), columns: a, b, sort: amount desc, rows: 20. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, lines: { type: "array", items: { type: "string" } } }, required: ["path"] } } },
+  { type: "function", function: { name: "doc_read", description: "Read the text of one .docx, .pptx, .xlsx (cell values) or .epub of the project, 24,000 characters at a time; from is where to start (the answer says where the next part starts). One per step.", parameters: { type: "object", properties: { path: { type: "string" }, from: { type: "integer" } }, required: ["path"] } } },
   { type: "function", function: { name: "archive_info", description: "List what is in one .zip, .tar, .tar.gz or .tgz of the project, or read one text entry of it (read: its exact name). Nothing is extracted. One per step.", parameters: { type: "object", properties: { path: { type: "string" }, read: { type: "string" } }, required: ["path"] } } },
 ];
 /** The media plan's Wave 3 (3D): `render_svg` as a native call, offered where the browser renders. It maps to the very
@@ -1459,7 +1473,7 @@ export function nextLineFileAt(lines: string[], i: number): string | null {
 /** The words PROMPIT's verbs are read by (v12.73). Each verb's regex matches its word as the START of a fence's label
  *  (```runner is read as run), so none of them is ever a language label. A test reads the verb regexes in this file and
  *  fails on a word missing here. */
-export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "data-query", "archive-info", "render-svg", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
+export const FENCE_VERB_WORDS = ["file", "continue", "patch", "image", "video", "record", "pdf-info", "pdf-read", "pdf-render", "html-to-pdf", "edit-pdf", "data-query", "archive-info", "doc-read", "render-svg", "speech", "run", "read", "outline", "view", "tool", "list", "move", "copy", "delete", "skill", "search", "find", "check", "sandbox", "render", "transcribe", "speak", "meaning"];
 /** v12.74: tags that OPEN a line outside every fence and are named after a PROMPIT verb (`<render index.html>`,
  *  `<read a.js>`): an action in a form PROMPIT does not read, so nothing ran from it. Gemma 4 26B wrote `<render
  *  index.html>` after each page of a Pump run on the Windows VM (27 October 2026) and a made-up result under it, as if
@@ -2106,10 +2120,10 @@ export function parseActions(rawText: string): ActionPlan {
   // lines kept as written and judged where the block runs (prompit_inspect.ts), the fence closed on a line below it.
   const inspects: InspectRequest[] = [];
   const badInspects: string[] = [];
-  const inspectRe = /^[ \t]*`{3,}(data-query|archive-info):([^`\n]*)\n([\s\S]*?)```/gm;
+  const inspectRe = /^[ \t]*`{3,}(data-query|archive-info|doc-read):([^`\n]*)\n([\s\S]*?)```/gm;
   while ((m = inspectRe.exec(text)) !== null) {
     const head = m[2].trim();
-    if (head) { inspects.push({ verb: m[1] === "data-query" ? "data" : "archive", rel: head, body: m[3] }); at.inspects.push(lineOf(m.index)); }
+    if (head) { inspects.push({ verb: m[1] === "data-query" ? "data" : m[1] === "archive-info" ? "archive" : "doc", rel: head, body: m[3] }); at.inspects.push(lineOf(m.index)); }
     else { badInspects.push(`${m[1]}: (no path on the fence line)`); at.badInspects.push(lineOf(m.index)); }
   }
   // `render-svg:<out.png|out.pdf>` (the media plan's Wave 3, 3D): the file to write on the fence line, as pdf-render's;

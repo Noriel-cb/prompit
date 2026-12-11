@@ -22,7 +22,7 @@ import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, p
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
 import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
-import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withPdfTools, withInspectTools, withSvgTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type PdfRequest, type InspectRequest, type SvgRequest } from "./prompit_actions.ts";
+import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withPdfTools, withInspectTools, inspectVerbWord, withSvgTool, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type PdfRequest, type InspectRequest, type SvgRequest } from "./prompit_actions.ts";
 import { pdfForRun, pdfNote } from "./prompit_pdf.ts";
 import { inspectForRun, inspectNote, INSPECT_FILE_RE } from "./prompit_inspect.ts";
 import { svgForRun, svgNote } from "./prompit_svgrender.ts";
@@ -2937,7 +2937,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         // walled child (prompit_inspect.ts).
         ...(inspectOffered ? {
           inspect: async (ask: InspectRequest) => {
-            const word = ask.verb === "data" ? "data-query" : "archive-info";
+            const word = inspectVerbWord(ask.verb);
             const r = await inspectForRun({
               project, root, counts: inspectCounts,
               deps: { readRefuse: guards.pictureReadRefusal(word), reader: () => looks.readerOpts(true), signal: controller.signal },

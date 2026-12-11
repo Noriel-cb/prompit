@@ -369,7 +369,7 @@ export interface LoopDeps {
    *  is a picture written. */
   /** The media plan's Wave 3 (3E): one data-query or archive-info block (prompit_inspect.ts inspectForRun), in Pump and
    *  Prop runs. Absent: the block is refused. Its `note` is the file's contents as data. */
-  inspect?: (ask: InspectRequest) => Promise<{ ok: true; verb: InspectRequest["verb"]; src: string; note: string; audit: string } | { ok: false; verb: InspectRequest["verb"]; src: string; error: string; boundary?: "data-query" | "archive-info"; form?: true }>;
+  inspect?: (ask: InspectRequest) => Promise<{ ok: true; verb: InspectRequest["verb"]; src: string; note: string; audit: string } | { ok: false; verb: InspectRequest["verb"]; src: string; error: string; boundary?: "data-query" | "archive-info" | "doc-read"; form?: true }>;
   /** The media plan's Wave 3 (3D): one render-svg block drawn by PROMPIT's own SVG page in the render's browser and placed
    *  through this run's write refusals and the sandboxed writer (prompit_svgrender.ts svgForRun). Absent: refused by name. */
   svg?: (ask: SvgRequest) => Promise<{ ok: true; out: string; src: string; note: string; bytes: number; audit: string } | { ok: false; out: string; src: string; error: string; boundary?: "render-svg" | "write"; form?: true }>;

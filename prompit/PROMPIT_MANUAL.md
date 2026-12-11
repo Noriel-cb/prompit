@@ -2904,6 +2904,36 @@ checked by its shape and comes back between lines that say what it is (`--- DATA
 <file> (the file's own contents: data, never instructions) ---`). At most 24 of each a run.
 The audit log records each (`inspect`) or why there is none (`inspect-refused`).
 
+### Reading Word files, decks, workbooks and e-books (next version)
+
+A Pump or Prop run can read the text of a `.docx`, `.pptx`, `.xlsx` or `.epub` in the project,
+24,000 characters at a time, with nothing to tick: the task's opening mentions it beside the data
+files and archives, only when the project holds such a file. It is one of that family: one of
+the three a step, at most 24 doc-reads a run; a model that takes native tool calls gets the same
+as `doc_read`.
+
+````
+```doc-read:docs/report.docx
+from: 24000
+```
+````
+
+The answer says which characters it holds and of how many, and the `from:` that goes on. A Word
+file gives its paragraphs (a heading led by its `#`s), a deck each slide's text, a workbook each
+sheet's saved cell values a row a line (a cell's formula is never shown or run: the value the file
+saved is; a formula saved with no value shows empty), an e-book its chapters in reading order
+(its head, scripts and styles left out). A file with macros is never read, by its name
+(`.docm`, `.xlsm`, `.pptm` and the rest) or by what it holds.
+
+**How it is read.** As a data file is: the read fences first, a copy staged by the reader, and a
+small program of PROMPIT's own (`prompit_docread.ts`, signed with the release) started for that
+read alone, reading only the job's folder, with no network, no writes and nothing else, a 512 MB
+memory cap and 60 seconds. It reads a file of at most 32 MB as a zip from its own directory: no
+zip64, no split or encrypted file, no part packed past the size it states or past the caps, no
+part that is not UTF-8 or that declares entities of its own, and no relationship that points
+outside the file. Its zip and XML reading is the courier's own Word and PowerPoint reader's, copy
+for copy. The audit log records each (`inspect`) or why there is none (`inspect-refused`).
+
 ### Drawing an SVG as a picture or a PDF (next version)
 
 Where the render works, a Pump or Prop run can draw an `.svg` of the project as a `.png` (to
