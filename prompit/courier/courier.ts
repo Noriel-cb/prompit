@@ -373,6 +373,8 @@ const GUARD_WORDS: Record<string, string> = {
   "doc-read": "The model asked to read a document, workbook, slide deck or e-book it is not allowed to read.",
   "data-query": "The model asked to query a data file it is not allowed to read.",
   "archive-info": "The model asked to look inside an archive it is not allowed to read.",
+  // The media plan's Wave 3 (3D).
+  "render-svg": "The model asked to draw an SVG it is not allowed to read.",
 };
 
 /** One entry per kind PROMPIT raises: the title, what it means, what to do,
