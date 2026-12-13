@@ -1130,8 +1130,10 @@ function pdfNameOf(b: Uint8Array, from: number, to: number): string {
 }
 
 /** One pass over `b`: the active keys it names outside strings, comments and stream data, the objects it opens, and the
- *  object streams it holds (their packed bytes and whether they are packed in a way this check reads). */
-function pdfScanPass(b: Uint8Array): { names: Set<string>; objects: number; objStms: { data: Uint8Array; flate: boolean }[]; error?: string } {
+ *  object streams it holds (their packed bytes and whether they are packed in a way this check reads). Fails closed on
+ *  structural anomalies (unbalanced delimiters, strings/dicts outside objects, non-hex bytes in hex strings, or a stream
+ *  /Length that hops over an earlier `endstream ... endobj` boundary). */
+function pdfScanPass(b: Uint8Array, topLevel = true): { names: Set<string>; objects: number; objStms: { data: Uint8Array; flate: boolean }[]; error?: string } {
   const names = new Set<string>();
   const objStms: { data: Uint8Array; flate: boolean }[] = [];
   let objects = 0;
@@ -1139,14 +1141,20 @@ function pdfScanPass(b: Uint8Array): { names: Set<string>; objects: number; objS
   const n = b.length;
   /** The names of the dictionary that closed last at depth 0, and of the one being read. */
   let depth = 0;
+  let inObj = false;
+  let expectTrailerDict = false;
   let dictNames: string[] = [];
   let lastDict: string[] = [];
   let lastDictEnd = -1;
   let lengthAt = -1;
+  const isHexOrWs = (x: number): boolean =>
+    (x >= 0x30 && x <= 0x39) || (x >= 0x41 && x <= 0x46) || (x >= 0x61 && x <= 0x66) ||
+    x === 0x00 || x === 0x09 || x === 0x0a || x === 0x0c || x === 0x0d || x === 0x20;
   while (i < n) {
     const c = b[i];
     if (c === 0x25) { while (i < n && b[i] !== 0x0a && b[i] !== 0x0d) i++; continue; }                  // % comment
     if (c === 0x28) {                                                                                     // ( string )
+      if (topLevel && !inObj && depth === 0) return { names, objects, objStms, error: "it holds an unexpected string outside an object" };
       let level = 1; i++;
       while (i < n && level > 0) {
         const x = b[i];
@@ -1154,15 +1162,31 @@ function pdfScanPass(b: Uint8Array): { names: Set<string>; objects: number; objS
         if (x === 0x28) level++; else if (x === 0x29) level--;
         i++;
       }
+      if (level !== 0) return { names, objects, objStms, error: "it holds an unterminated string" };
       continue;
     }
-    if (c === 0x3c && b[i + 1] === 0x3c) { depth++; if (depth === 1) { dictNames = []; lengthAt = -1; } i += 2; continue; }
-    if (c === 0x3e && b[i + 1] === 0x3e) {
-      if (depth > 0) depth--;
-      if (depth === 0) { lastDict = dictNames; lastDictEnd = i + 2; }
+    if (c === 0x3c && b[i + 1] === 0x3c) {
+      if (topLevel && !inObj && depth === 0 && !expectTrailerDict) return { names, objects, objStms, error: "it holds an unexpected dictionary outside an object" };
+      depth++;
+      if (depth === 1) { dictNames = []; lengthAt = -1; }
       i += 2; continue;
     }
-    if (c === 0x3c) { while (i < n && b[i] !== 0x3e) i++; i++; continue; }                               // <hex string>
+    if (c === 0x3e && b[i + 1] === 0x3e) {
+      if (depth === 0) return { names, objects, objStms, error: "it holds an unbalanced dictionary delimiter" };
+      depth--;
+      if (depth === 0) { lastDict = dictNames; lastDictEnd = i + 2; expectTrailerDict = false; }
+      i += 2; continue;
+    }
+    if (c === 0x3c) {                                                                                     // <hex string>
+      if (topLevel && !inObj && depth === 0) return { names, objects, objStms, error: "it holds an unexpected hex string outside an object" };
+      i++;
+      while (i < n && b[i] !== 0x3e) {
+        if (!isHexOrWs(b[i])) return { names, objects, objStms, error: "it holds a malformed hex string" };
+        i++;
+      }
+      if (i >= n) return { names, objects, objStms, error: "it holds an unterminated hex string" };
+      i++; continue;
+    }
     if (c === 0x2f) {                                                                                     // /Name
       let j = i + 1;
       while (j < n && !pdfDelim(b[j])) j++;
@@ -1178,11 +1202,21 @@ function pdfScanPass(b: Uint8Array): { names: Set<string>; objects: number; objS
       let j = i;
       while (j < n && !pdfDelim(b[j])) j++;
       const word = String.fromCharCode(...b.subarray(i, Math.min(j, i + 16)));
-      if (word === "obj") {
+      if (topLevel && word === "obj") {
+        if (inObj || depth !== 0) return { names, objects, objStms, error: "it holds an unexpected object marker" };
         if (++objects > PDF_SCAN_MAX_OBJECTS) return { names, objects, objStms, error: `it holds more than ${PDF_SCAN_MAX_OBJECTS} objects` };
+        inObj = true; expectTrailerDict = false;
+      } else if (topLevel && word === "endobj") {
+        if (!inObj || depth !== 0) return { names, objects, objStms, error: "it holds an unbalanced object or dictionary" };
+        inObj = false; dictNames = []; lastDict = []; lastDictEnd = -1; lengthAt = -1;
+      } else if (topLevel && word === "trailer") {
+        if (inObj || depth !== 0) return { names, objects, objStms, error: "it holds an unexpected trailer marker" };
+        expectTrailerDict = true;
       } else if (word === "stream") {
+        if (!topLevel) return { names, objects, objStms, error: "an object stream holds a nested stream" };
+        if (!inObj || depth !== 0) return { names, objects, objStms, error: "a stream sits outside an object" };
         // Its data starts after one end of line; its length is the dictionary's direct /Length when that holds, else up to
-        // the first "endstream". Either way the data is never read as names.
+        // the first "endstream". A /Length may never jump past an earlier `endstream ... endobj` boundary.
         let at = j;
         if (b[at] === 0x0d && b[at + 1] === 0x0a) at += 2; else if (b[at] === 0x0a || b[at] === 0x0d) at += 1;
         let len = -1;
@@ -1191,14 +1225,31 @@ function pdfScanPass(b: Uint8Array): { names: Set<string>; objects: number; objS
           if (m) len = Number(m[1]);
         }
         let end = -1;
+        let nextI = -1;
         if (len >= 0 && at + len <= n) {
-          const tail = String.fromCharCode(...b.subarray(at + len, Math.min(n, at + len + 12)));
-          if (/^\s*endstream/.test(tail)) end = at + len;
+          const tail = String.fromCharCode(...b.subarray(at + len, Math.min(n, at + len + 16)));
+          const tm = /^(\s*endstream)(?=$|[\s\x00\x25()<>[\]{}/])/.exec(tail);
+          if (tm) {
+            // Guard against stream-/Length hopping across an earlier `endstream ... endobj`.
+            let scan = at;
+            while (scan < at + len) {
+              const early = pdfIndexOf(b, "endstream", scan);
+              if (early < 0 || early >= at + len) break;
+              const after = String.fromCharCode(...b.subarray(early + 9, Math.min(n, early + 32)));
+              if (/^\s*endobj(?=$|[\s\x00\x25()<>[\]{}/])/.test(after)) {
+                return { names, objects, objStms, error: "a stream length spans past an object boundary" };
+              }
+              scan = early + 9;
+            }
+            end = at + len;
+            nextI = at + len + tm[1].length;
+          }
         }
         if (end < 0) {
           const k = pdfIndexOf(b, "endstream", at);
           if (k < 0) return { names, objects, objStms, error: "a stream has no end" };
           end = k;
+          nextI = k + 9;
         }
         const isObjStm = lastDict.some((x, q) => x === "Type" && lastDict[q + 1] === "ObjStm");
         if (isObjStm) {
@@ -1206,13 +1257,14 @@ function pdfScanPass(b: Uint8Array): { names: Set<string>; objects: number; objS
           objStms.push({ data: b.subarray(at, end), flate: filters.length === 1 && (filters[0] === "FlateDecode" || filters[0] === "Fl") });
         }
         lastDict = []; lastDictEnd = -1; lengthAt = -1;
-        i = end + 9;
+        i = nextI;
         continue;
       }
       i = j; continue;
     }
     i++;
   }
+  if (depth !== 0 || (topLevel && inObj)) return { names, objects, objStms, error: "it holds an unterminated object or dictionary" };
   return { names, objects, objStms };
 }
 
@@ -1231,7 +1283,7 @@ async function pdfActiveContentRefusal(b: Uint8Array): Promise<string | null> {
   const head = String.fromCharCode(...b.subarray(0, 8));
   if (!/^%PDF-[12]\.\d$/.test(head)) return "it does not begin as a PDF (%PDF-1.x or %PDF-2.x)";
   if (pdfIndexOf(b.subarray(Math.max(0, b.length - 1024)), "%%EOF", 0) < 0) return "it does not end as a PDF (%%EOF in its last 1,024 bytes)";
-  const first = pdfScanPass(b);
+  const first = pdfScanPass(b, true);
   if (first.error) return first.error;
   const found = new Set(first.names);
   let total = 0;
@@ -1241,7 +1293,7 @@ async function pdfActiveContentRefusal(b: Uint8Array): Promise<string | null> {
     if (!raw) return "it holds an object stream that is damaged or too large";
     total += raw.length;
     if (total > PDF_SCAN_TOTAL_MAX) return "its object streams are too large together";
-    const inner = pdfScanPass(raw);
+    const inner = pdfScanPass(raw, false);
     if (inner.error) return inner.error;
     for (const x of inner.names) found.add(x);
   }

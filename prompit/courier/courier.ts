@@ -200,15 +200,28 @@ export async function drainQueue(
  *  connectors' own messages go, unless the phone could not be reached this pass, when they wait behind what is pending
  *  (in order, under the cap). A connector that throws is passed over: each says its own failure. Returns what is still
  *  pending. Before v12.50 every connector ran first, so a slow or stuck one held the alerts with it. */
+/** Maximum time any single connector pass may hold the courier loop before being skipped (audit M6.1). */
+export const CONNECTOR_PASS_TIMEOUT_MS = 60_000;
+
 export async function passInOrder(o: {
   pending: Message[]; alerts: Message[]; deliver: (m: Message) => Promise<boolean>;
   connectors: (() => Promise<Message[]>)[]; save: (pending: Message[]) => void;
+  connectorTimeoutMs?: number;
 }): Promise<Message[]> {
   let pending = await drainQueue([...o.pending, ...o.alerts], o.deliver);
   o.save(pending);
   const theirs: Message[] = [];
+  const capMs = o.connectorTimeoutMs ?? CONNECTOR_PASS_TIMEOUT_MS;
   for (const run of o.connectors) {
-    try { theirs.push(...await run()); } catch { /* each connector says its own failure */ }
+    let t: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const res = await Promise.race([
+        run(),
+        new Promise<Message[]>((_, reject) => { t = setTimeout(() => reject(new Error("connector pass timed out")), capMs); }),
+      ]);
+      theirs.push(...res);
+    } catch { /* each connector says its own failure */ }
+    finally { if (t !== undefined) clearTimeout(t); }
     o.save(pending);
   }
   pending = await drainQueue([...pending, ...theirs], pending.length ? () => Promise.resolve(false) : o.deliver);
@@ -727,7 +740,19 @@ export async function processLines(
       prevRaw = line; expected = h;
       continue;
     }
-    if (typeof a.seq !== "number") continue;
+    if (typeof a.seq !== "number" || !Number.isFinite(a.seq)) {
+      const h = await sha256Hex(line);
+      if (!unreadableSeen.includes(h)) {
+        messages.push({ title: "Damaged line in the alert log",
+          message: `A line in PROMPIT's alert log (alerts.jsonl) is missing its sequence number. It comes after alert #${st.last_seq}. ` +
+            "Check the record with PROMPIT's --doctor.",
+          priority: 8 });
+        unreadableSeen.push(h);
+        if (unreadableSeen.length > UNREADABLE_SEEN_MAX) unreadableSeen.splice(0, unreadableSeen.length - UNREADABLE_SEEN_MAX);
+      }
+      prevRaw = line; expected = h;
+      continue;
+    }
     if (a.seq > maxSeqSeen) maxSeqSeen = a.seq;
     if (a.seq <= st.last_seq) { prevRaw = line; expected = await sha256Hex(line); continue; }   // already delivered; keep the hash current
     // Chain: the first NEW line must chain to the last line we saw (or to

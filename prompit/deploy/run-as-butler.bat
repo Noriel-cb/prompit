@@ -9,4 +9,4 @@ if not exist "%INSTALL%\prompit.bat" (
   exit /b 1
 )
 echo Starting PROMPIT as %BUTLER_USER% from %INSTALL% ...
-runas /user:%BUTLER_USER% "cmd /k cd /d %INSTALL% && whoami && prompit.bat"
+runas /user:%BUTLER_USER% "cmd /k cd /d \"%INSTALL%\" && whoami && prompit.bat --no-open"

@@ -66,7 +66,7 @@ Powers the built-in terminal window. It has a notable lineage: xterm.js was fork
 
 *Mozilla and the PDF.js contributors.*
 
-Reads and draws PDF files inside PROMPIT's sandboxed browser page.
+Reads PDFs inside PROMPIT's confined reader child and draws PDF pages inside PROMPIT's sandboxed browser viewer.
 
 ## Visual Studio Code
 

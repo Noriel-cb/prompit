@@ -459,7 +459,7 @@ const RENDER_STEP_KEYS: Readonly<Record<string, readonly [string, string, boolea
   Home: ["Home", "Home", false], End: ["End", "End", false], PageUp: ["PageUp", "PageUp", false], PageDown: ["PageDown", "PageDown", false],
 };
 
-/** What the model is told, once a run, in the first render report (VOLKS's pick: no growth in the protocol). */
+/** What the model is told, once a run, in the first render report (the operator's pick: no growth in the protocol). */
 export const RENDER_STEPS_TEACH = "[A ```render block's later lines can drive the page before it is measured, one step a line, at most " +
   `${RENDER_MAX_STEPS}: click <selector>, type <selector> "text", key Enter, wait <ms>, assert_text <selector> "text".]`;
 
@@ -1001,12 +1001,17 @@ function rangeStream(file: Deno.FsFile, length: number): ReadableStream<Uint8Arr
   let left = length;
   return new ReadableStream<Uint8Array>({
     async pull(ctl) {
-      if (left <= 0) { file.close(); ctl.close(); return; }
-      const buf = new Uint8Array(Math.min(left, 256 * 1024));
-      const n = await file.read(buf);
-      if (n === null || n === 0) { file.close(); ctl.close(); return; }
-      left -= n;
-      ctl.enqueue(buf.subarray(0, n));
+      if (left <= 0) { try { file.close(); } catch { /* closed */ } ctl.close(); return; }
+      try {
+        const buf = new Uint8Array(Math.min(left, 256 * 1024));
+        const n = await file.read(buf);
+        if (n === null || n === 0) { try { file.close(); } catch { /* closed */ } ctl.close(); return; }
+        left -= n;
+        ctl.enqueue(buf.subarray(0, n));
+      } catch (e) {
+        try { file.close(); } catch { /* closed */ }
+        ctl.error(e);
+      }
     },
     cancel() { try { file.close(); } catch { /* closed */ } },
   });
@@ -1354,15 +1359,17 @@ try{
 P.GlobalWorkerOptions.workerSrc="/_pdfview/lib/pdf_worker.mjs";
 var r=await fetch(C.src,{credentials:"same-origin",cache:"no-store",redirect:"error"});if(!r.ok)throw new Error("it could not be read");
 var doc=await P.getDocument({data:new Uint8Array(await r.arrayBuffer()),isEvalSupported:false,enableScripting:false,disableAutoFetch:true,disableStream:true,disableRange:true,useSystemFonts:false,disableFontFace:true,enableXfa:false}).promise;
-say.textContent=C.name+": "+doc.numPages+" page"+(doc.numPages===1?"":"s");
+var maxPages=Math.min(doc.numPages,500);
+say.textContent=C.name+": "+doc.numPages+" page"+(doc.numPages===1?"":"s")+(doc.numPages>maxPages?" (showing first "+maxPages+")":"");
 var v1=(await doc.getPage(1)).getViewport({scale:1}),io;
+var v1w=Math.max(1,v1.width||1),v1h=Math.max(1,v1.height||1);
 async function draw(c){if(c.dataset.done)return;c.dataset.done="1";io.unobserve(c);
-var pg=await doc.getPage(Number(c.dataset.p)),one=pg.getViewport({scale:1}),want=Math.max(1,box.clientWidth)*(window.devicePixelRatio||1);
-var vp=pg.getViewport({scale:Math.min(want/one.width,C.maxSide/one.width,C.maxSide/one.height)});
-c.width=Math.floor(vp.width);c.height=Math.floor(vp.height);c.style.aspectRatio=one.width+" / "+one.height;
+var pg=await doc.getPage(Number(c.dataset.p)),one=pg.getViewport({scale:1}),ow=Math.max(1,one.width||1),oh=Math.max(1,one.height||1),want=Math.max(1,box.clientWidth)*(window.devicePixelRatio||1);
+var vp=pg.getViewport({scale:Math.min(want/ow,C.maxSide/ow,C.maxSide/oh)});
+c.width=Math.max(1,Math.floor(vp.width));c.height=Math.max(1,Math.floor(vp.height));c.style.aspectRatio=ow+" / "+oh;
 await pg.render({canvas:c,viewport:vp,annotationMode:P.AnnotationMode.ENABLE}).promise;}
 io=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isIntersecting)draw(e.target).catch(function(x){say.textContent="Page "+e.target.dataset.p+" could not be drawn: "+clip(x&&x.message||x,160);});});},{rootMargin:"1200px"});
-for(var i=1;i<=doc.numPages;i++){var c=document.createElement("canvas");c.dataset.p=String(i);c.style.aspectRatio=v1.width+" / "+v1.height;box.appendChild(c);io.observe(c);}
+for(var i=1;i<=maxPages;i++){var c=document.createElement("canvas");c.dataset.p=String(i);c.style.aspectRatio=v1w+" / "+v1h;box.appendChild(c);io.observe(c);}
 }catch(e){say.textContent=C.name+" could not be shown: "+(e&&e.name==="PasswordException"?"it is password-protected":clip(e&&e.message||e,160));}`;
 export const PDF_VIEW_STYLE = "body{margin:0;padding:12px;font:12px sans-serif}#say{margin:0 0 10px}#pages{display:flex;flex-direction:column;align-items:center;gap:12px}canvas{display:block;width:100%;max-width:1100px;height:auto;outline:1px solid}";
 const sha256Base64 = (text: string): string => btoa(String.fromCharCode(...(sha256HexBytes(new TextEncoder().encode(text)).match(/../g) ?? []).map((h) => parseInt(h, 16))));
@@ -1521,7 +1528,7 @@ export async function runEncodeBrowser(
     return {
       ok: false,
       error: res.spawnError ? `could not start the browser: ${res.spawnError}`
-        : res.timedOut ? `the encode run did not finish in ${ENCODE_TIMEOUT_MS / 1000} s`
+        : res.timedOut ? `the encode run did not finish in ${Math.round((job.timeoutMs ?? ENCODE_TIMEOUT_MS) / 1000)} s`
         : res.memoryCapped ? `the encode run used more than the render's ${Math.round(SANDBOX_JOB_MEMORY_BYTES / 1048576)} MB of memory, and the browser was stopped`
         : `the browser exited ${res.code} before it handed the result back`,
     };

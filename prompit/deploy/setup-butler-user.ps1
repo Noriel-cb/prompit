@@ -126,20 +126,34 @@ if (Test-Path $Gotify) {
 # this runs again: run it after every update.
 foreach ($sub in @("deploy", "courier", ".prompit_tools")) {
   $d = Join-Path $Install $sub
-  if (Test-Path $d) { & icacls $d /deny "${acct}:(OI)(CI)(W,D)" | Out-Null; Write-Host "[ok] DENIED  $User writing in $d" }
+  if (Test-Path $d) {
+    & icacls $d /deny "${acct}:(OI)(CI)(W,D)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls deny failed on $d (exit $LASTEXITCODE)" }
+    Write-Host "[ok] DENIED  $User writing in $d"
+  }
 }
+# Audit S10: keep .prompit_update out of the Prop user's reach too (prompit.bat reads putback/ from there).
+$updDir = Join-Path $Install ".prompit_update"
+if (-not (Test-Path $updDir)) { New-Item -ItemType Directory -Path $updDir -Force | Out-Null }
+& icacls $updDir /deny "${acct}:(OI)(CI)(W,D)" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "icacls deny failed on $updDir (exit $LASTEXITCODE)" }
+Write-Host "[ok] DENIED  $User writing in $updDir"
 $manifest = Join-Path $Install "prompit_manifest.json"
 if (Test-Path $manifest) {
   $code = @((Get-Content $manifest -Raw | ConvertFrom-Json).files.PSObject.Properties.Name | Where-Object { $_ -notmatch "[\\/]" })
-  $code += "prompit_manifest.json"
+  $code += @("prompit_manifest.json", "deno.json", "deno.jsonc", "deno.exe")
 } else {
   $code = @(Get-ChildItem -LiteralPath $Install -File | Where-Object { @(".ts", ".js", ".html", ".css", ".bat", ".ps1", ".sh", ".svg") -contains $_.Extension.ToLower() } | ForEach-Object { $_.Name })
-  $code += "deno.json"
+  $code += @("deno.json", "deno.jsonc", "deno.exe")
 }
 $denied = 0
-foreach ($f in $code) {
+foreach ($f in ($code | Select-Object -Unique)) {
   $p = Join-Path $Install $f
-  if (Test-Path -LiteralPath $p) { & icacls $p /deny "${acct}:(W,D)" | Out-Null; $denied++ }
+  if (Test-Path -LiteralPath $p) {
+    & icacls $p /deny "${acct}:(W,D)" | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls deny failed on $p (exit $LASTEXITCODE)" }
+    $denied++
+  }
 }
 Write-Host "[ok] DENIED  $User writing or deleting $denied code file(s) in $Install (run this again after every update)"
 

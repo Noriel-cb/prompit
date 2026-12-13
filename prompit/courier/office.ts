@@ -203,7 +203,10 @@ function walkXml(xml: string, onTag: (t: Tag) => void, onText: (s: string) => vo
     const attrs = close ? [] : raw.filter(([k]) => k !== "xmlns" && !k.startsWith("xmlns:")).map(([k, v]) => ({ ...split(k, false), value: v }));
     onTag({ ns: name.ns, local: name.local, attrs, close, self });
     if (close) { if (scopes.length > 1) scopes.pop(); }
-    else if (!self) scopes.push(scope);
+    else if (!self) {
+      if (scopes.length >= 256) no("a part is nested too deeply");
+      scopes.push(scope);
+    }
   }
 }
 

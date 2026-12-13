@@ -567,7 +567,7 @@ export async function spawnScoped(
    *  home and Deno cache are `scratch` (the project's own, never one folder every project shares), and on Linux it runs
    *  in the scripts' tight wrap (unixScriptWrapArgs) when the self-test proved that wrap (`force`: the proof itself).
    *  Set only by sandboxRun, sandboxTypeCheck and scriptWrapProof. */
-  opts: { restricted?: boolean; scratch?: string; exe?: string; processes?: number; modelCode?: boolean; reader?: { code: string; root: string; force?: boolean; stage?: string }; wall?: { root: string; scratch: string; force?: boolean } } = {},
+  opts: { restricted?: boolean; scratch?: string; exe?: string; processes?: number; modelCode?: boolean; reader?: { code: string; root: string; force?: boolean; stage?: string }; wall?: { root: string; scratch: string; force?: boolean }; job?: { code: string; extraRead?: string[]; dir: string; writeDirs?: string[]; force?: boolean } } = {},
 ): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean; flooded: boolean; spawnError?: string; memoryCapped?: boolean }> {
   // v12.75 (review F3): a run already stopped starts no child. The stop is heard through an "abort" listener, which a
   // signal that has ALREADY fired never calls, so a child spawned after STOP ran on to its wall clock.
@@ -593,7 +593,7 @@ export async function spawnScoped(
     const why = mod ? mod.restrictedUnavailable(systemRoot()) : (ptyErr ?? "the terminal module could not be loaded");
     // The note belongs to the SCRIPT sandbox's report; a foreign child's failure is not a
     // fact about model scripts (see the globals below).
-    if (why) { if (!opts.exe && !opts.reader) sandboxLowNote ??= why; }
+    if (why) { if (!opts.exe && !opts.reader && !opts.job) sandboxLowNote ??= why; }
     else restricted = true;
   }
   try {
@@ -611,8 +611,8 @@ export async function spawnScoped(
       // A foreign child (the render's Chrome, opts.exe) must not write them, or a render's
       // job of 8 gets reported as the script sandbox's job of 1, and a render's icacls
       // failure is later printed as the reason SCRIPTS run at Medium.
-      // The media plan's stage reader (opts.reader) is not a model script either.
-      if (!opts.exe && !opts.reader) { sandboxLowOn = true; sandboxJobsOn = true; }
+      // The media plan's stage reader (opts.reader) and job parser children (opts.job) are not model scripts either.
+      if (!opts.exe && !opts.reader && !opts.job) { sandboxLowOn = true; sandboxJobsOn = true; }
     } else {
       // Off Windows: wrap the child in the platform's own kernel sandbox
       // (v11.22) when one is present; the Deno flags stay exactly as built.
@@ -627,6 +627,14 @@ export async function spawnScoped(
         readerTmp = readerTmpDir();
         const w = unixReaderWrapArgs(readerRuntime, args, opts.reader.code, opts.reader.root, readerTmp, readerSystemDirs(), cwd, opts.reader.stage ?? null);
         file = w.file; argv = [...(READER_WRAP_TEST_SEAM.extraArgs ?? []), ...w.args];
+        env = { ...env, DENO_DIR: joinPath(readerTmp, ".deno"), TMPDIR: readerTmp, HOME: readerTmp };
+      } else if (kind === "bwrap" && opts.job && (opts.job.force || readerWrapState?.on !== false)) {
+        // Confined job child (PDF reader/editor, data/archive/doc/image inspector, GIF writer): tight wrap showing only
+        // system dirs, runtime, the script + extraRead files RO, job dir RO/RW, and a fresh empty temp dir.
+        readerRuntime ??= Deno.realPathSync(Deno.execPath());
+        readerTmp = readerTmpDir();
+        const w = unixJobWrapArgs(readerRuntime, args, opts.job.code, opts.job.extraRead ?? [], opts.job.dir, opts.job.writeDirs ?? [], readerTmp, readerSystemDirs(), cwd);
+        file = w.file; argv = w.args;
         env = { ...env, DENO_DIR: joinPath(readerTmp, ".deno"), TMPDIR: readerTmp, HOME: readerTmp };
       } else if (kind === "bwrap" && opts.wall && (opts.wall.force || scriptWrapState?.on)) {
         // Wave C (audit S2): the project, its scratch and the system's libraries, nothing else; see unixScriptWrapArgs.
@@ -955,6 +963,80 @@ export function unixReaderWrapArgs(runtime: string, args: string[], code: string
   return { file: "bwrap", args: a };
 }
 
+/** Tight bubblewrap argv around a confined job child (PDF reader/editor, data/archive/doc/image inspector, GIF writer),
+ *  PURE. Binds only system libraries RO, the runtime RO, `code` and `extraRead` files RO, `jobDir` RO (or RW if in
+ *  `writeDirs`), any `writeDirs` RW, and a fresh empty `scratch` RW. No `/`, no home, no PROMPIT folder, no network. */
+export function unixJobWrapArgs(
+  runtime: string, args: string[], code: string, extraRead: string[], jobDir: string, writeDirs: string[], scratch: string, system: SystemDir[], cwd: string = jobDir,
+): { file: string; args: string[] } {
+  const a: string[] = [];
+  for (const d of system) {
+    if (d.link === null) a.push("--ro-bind", d.path, d.path);
+    else a.push("--symlink", d.link, d.path);
+  }
+  const rwSet = new Set(writeDirs.map((d) => normAbs(d)));
+  a.push("--ro-bind", runtime, runtime, "--ro-bind", code, code);
+  for (const f of extraRead) a.push("--ro-bind", f, f);
+  a.push(rwSet.has(normAbs(jobDir)) ? "--bind" : "--ro-bind", jobDir, jobDir);
+  for (const wd of writeDirs) {
+    if (normAbs(wd) !== normAbs(jobDir)) a.push("--bind", wd, wd);
+  }
+  a.push("--bind", scratch, scratch, "--dev", "/dev", "--proc", "/proc");
+  a.push("--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent", "--new-session", "--chdir", cwd, "--", runtime, ...args);
+  return { file: "bwrap", args: a };
+}
+
+/** Run a confined job child (prompit_pdfread.ts, prompit_pdfedit.ts, prompit_dataquery.ts, prompit_archive.ts,
+ *  prompit_docread.ts, prompit_imageinfo.ts, prompit_gifwriter.ts) through spawnScoped: explicit --deny-* flags,
+ *  --no-config --no-npm --no-remote --allow-import=127.0.0.1:1, V8 heap cap, bounded pipe draining (drainCapped),
+ *  Windows Job Object + Low integrity (when labelable), and Linux tight bwrap + systemd MemoryMax scope. */
+export async function spawnJobChild(opts: {
+  script: string;
+  extraRead?: string[];
+  jobDir: string;
+  writePath?: string | null;
+  writeDir?: string | null;
+  scriptArgs: string[];
+  timeoutMs: number;
+  heapMb: number;
+  outputCap: number;
+  signal?: AbortSignal;
+}): Promise<{ code: number; stdout: string; stderr: string; timedOut: boolean; flooded: boolean; spawnError?: string }> {
+  const extraRead = opts.extraRead ?? [];
+  const readPaths = [opts.jobDir, ...extraRead];
+  if (readPaths.some((p) => p.includes(",")) || (opts.writePath && opts.writePath.includes(","))) {
+    return { code: -1, stdout: "", stderr: "", timedOut: false, flooded: false, spawnError: "PROMPIT's folder holds a comma, which a permission line cannot carry" };
+  }
+  const args = [
+    "run", "--no-prompt", "--no-config", "--no-npm", "--no-remote", "--allow-import=127.0.0.1:1",
+    "--deny-net", "--deny-run", "--deny-env", "--deny-sys", "--deny-ffi",
+    `--v8-flags=--max-old-space-size=${opts.heapMb}`,
+    `--allow-read=${readPaths.join(",")}`,
+    ...(opts.writePath ? [`--allow-write=${opts.writePath}`] : ["--deny-write"]),
+    opts.script, ...opts.scriptArgs,
+  ];
+  const writeDirs: string[] = [];
+  if (opts.writePath) writeDirs.push(opts.writeDir ?? opts.jobDir);
+  const note = sandboxLowNote;
+  let low = false;
+  if (IS_WIN) {
+    low = ensureLowLabel(opts.jobDir);
+    if (low && opts.writeDir && normAbs(opts.writeDir) !== normAbs(opts.jobDir)) {
+      low = ensureLowLabel(opts.writeDir);
+    }
+  }
+  sandboxLowNote = note;
+  try {
+    return await spawnScoped(args, opts.jobDir, null, opts.timeoutMs, opts.signal, opts.outputCap, {
+      modelCode: true,
+      job: { code: opts.script, extraRead, dir: opts.jobDir, writeDirs },
+      ...(low ? { restricted: true, scratch: opts.jobDir } : {}),
+    });
+  } finally {
+    if (low) { try { Deno.removeSync(joinPath(opts.jobDir, ".deno"), { recursive: true }); } catch { /* absent or busy */ } }
+  }
+}
+
 /* ---- the scripts' tight wrap (Wave C, audit S2; Linux only) -------------------------------------------------------------
  *
  * Script runs and type checks ran in today's wrap, `--ro-bind / /`: inside it the whole disk was readable, and only Deno's
@@ -1264,7 +1346,7 @@ export async function sandboxWrite(
     // generous cap. Sharing the display cap truncated the JSON and turned a
     // batch of successful writes into a parse failure reported as failures.
     const res = await spawnScoped(
-      [...sandboxFlags(root), SANDBOX_WORKER],
+      ["--no-config", ...sandboxFlags(root), SANDBOX_WORKER],
       root,
       payload,
       SANDBOX_WRITE_TIMEOUT_MS,
@@ -1332,6 +1414,8 @@ export interface ReaderOpts {
   /** The deny list, or null to start the reader without one (a `list` request, W3; or a list that could not be made
    *  complete, item 12). */
   deny: string[] | null;
+  /** In-worker deny-read / canary glob patterns (audit S4 defense-in-depth when --deny-read degrades). */
+  fences?: string[];
   signal?: AbortSignal;
   /** Each reader that started, and how long it took in milliseconds (item 16). */
   onStart?: (ms: number) => void;
@@ -1354,8 +1438,8 @@ async function runReader(root: string, req: Record<string, unknown>, opts: Reade
   // The reply is protocol, as the write worker's is, under the same cap: a 5,000,000-byte text comes back as at most
   // 6,666,668 characters of base64 and a 4 MiB image as 5,592,408, both inside SANDBOX_REPLY_CAP (item 9).
   const code = opts.file ?? SANDBOX_READER;
-  const res = await spawnScoped([...readerFlags(root, opts.deny, stageDir), code], root,
-    JSON.stringify({ ...req, root }), stageDir ? SANDBOX_MEDIA_TIMEOUT_MS : SANDBOX_READ_TIMEOUT_MS, opts.signal, SANDBOX_REPLY_CAP,
+  const res = await spawnScoped(["--no-config", ...readerFlags(root, opts.deny, stageDir), code], root,
+    JSON.stringify({ ...req, root, ...(opts.fences?.length ? { fences: opts.fences } : {}) }), stageDir ? SANDBOX_MEDIA_TIMEOUT_MS : SANDBOX_READ_TIMEOUT_MS, opts.signal, SANDBOX_REPLY_CAP,
     { reader: { code, root, ...(stageDir ? { stage: stageDir } : {}) }, ...(low && stageDir ? { restricted: true, scratch: stageDir } : {}) });
   if (!res.spawnError) opts.onStart?.(Date.now() - t0);
   let failure: string;
@@ -1554,7 +1638,7 @@ export async function readerSelfTest(probeDir: string, probeFile: string, escape
     }
     // The boundary probe once more, from a process holding exactly a reader's flags: a write anywhere, even inside, is
     // refused, and so are a read outside, a program, the environment, the network and fetched code.
-    const res = await spawnScoped([...readerFlags(probeDir, deny), probeFile, escapeTarget, insideTarget, Deno.execPath()], probeDir, null, SANDBOX_WRITE_TIMEOUT_MS, signal);
+    const res = await spawnScoped(["--no-config", ...readerFlags(probeDir, deny), probeFile, escapeTarget, insideTarget, Deno.execPath()], probeDir, null, SANDBOX_WRITE_TIMEOUT_MS, signal);
     if (res.spawnError) return `a reader could not be started: ${res.spawnError}`;
     if (res.timedOut) return "the reader's probe did not finish in time, so its boundary could not be confirmed.";
     if (res.code !== 0) return `the reader's probe exited ${res.code}: ${res.stderr.trim().slice(0, 300) || "(no output)"}`;
@@ -1623,7 +1707,7 @@ export async function sandboxPlaceMedia(root: string, rel: string, src: string, 
   // v12.85: `kind` "png" is a picture the worker laid placed images on (sandboxCompose); a video's request is as it was.
   // AUD: `kind` "wav" is a speech file PROMPIT joined (prompit_audio.ts speakFile), under the worker's own cap and check.
   const payload = JSON.stringify({ op: "media", root, rel, src, maxBytes, part: token, ...(kind !== "webm" ? { kind } : {}) });
-  const res = await spawnScoped([...sandboxFlags(`${root},${srcDir}`, root), SANDBOX_WORKER], root, payload, SANDBOX_MEDIA_TIMEOUT_MS, signal, SANDBOX_REPLY_CAP);
+  const res = await spawnScoped(["--no-config", ...sandboxFlags(`${root},${srcDir}`, root), SANDBOX_WORKER], root, payload, SANDBOX_MEDIA_TIMEOUT_MS, signal, SANDBOX_REPLY_CAP);
   const dropPart = () => {
     const p = safeTarget(root, `${rel}.prompit-${token}.part`);
     try { if (p && Deno.lstatSync(p).isFile) Deno.removeSync(p); } catch { /* never made, or gone */ }
@@ -1675,13 +1759,14 @@ function jobDirRefusal(root: string | null, dir: string): string | null {
 /** Read each picture `items` names from the project, check it is a PNG within the limits, and write a plain PNG of the
  *  worker's own into `dir` under `out`. The child may READ the project and the job's folder and WRITE only the job's
  *  folder. One result per item, in order; a worker that fails answers every item with why. */
-export async function sandboxPrepPictures(root: string, items: { rel: string; out: string }[], dir: string, signal?: AbortSignal): Promise<PreparedPicture[]> {
+export async function sandboxPrepPictures(root: string, items: { rel: string; out: string }[], dir: string, signal?: AbortSignal, deny?: string[] | null): Promise<PreparedPicture[]> {
   if (!items.length) return [];
   const unsandboxable = unsandboxableReason(root);
   const why = unsandboxable ?? jobDirRefusal(root, dir);
   if (why) return items.map((it) => ({ rel: it.rel, ok: false, error: why }));
   const payload = JSON.stringify({ op: "refs", root, dir, items });
-  const res = await spawnScoped([...sandboxFlags(`${root},${dir}`, dir), SANDBOX_WORKER], dir, payload, SANDBOX_PICTURE_TIMEOUT_MS, signal, SANDBOX_REPLY_CAP);
+  const denyFlag = deny?.length ? [`--deny-read=${deny.join(",")}`] : [];
+  const res = await spawnScoped(["--no-config", ...sandboxFlags(`${root},${dir}`, dir), ...denyFlag, SANDBOX_WORKER], dir, payload, SANDBOX_PICTURE_TIMEOUT_MS, signal, SANDBOX_REPLY_CAP);
   const fail = (error: string) => items.map((it) => ({ rel: it.rel, ok: false, error }));
   if (res.spawnError) return fail(`the sandbox worker could not start (${res.spawnError})`);
   if (res.timedOut) return fail("the sandbox worker timed out reading the pictures");
@@ -1703,7 +1788,7 @@ export async function sandboxCompose(dir: string, base: string, out: string, pla
   const why = jobDirRefusal(null, dir);
   if (why) return { ok: false, error: why };
   const payload = JSON.stringify({ op: "compose", dir, base, out, places });
-  const res = await spawnScoped([...sandboxFlags(dir, dir), SANDBOX_WORKER], dir, payload, SANDBOX_PICTURE_TIMEOUT_MS, signal, SANDBOX_REPLY_CAP);
+  const res = await spawnScoped(["--no-config", ...sandboxFlags(dir, dir), SANDBOX_WORKER], dir, payload, SANDBOX_PICTURE_TIMEOUT_MS, signal, SANDBOX_REPLY_CAP);
   if (res.spawnError) return { ok: false, error: `the sandbox worker could not start (${res.spawnError})` };
   if (res.timedOut) return { ok: false, error: "the sandbox worker timed out laying the images on the picture" };
   if (res.flooded) return { ok: false, error: "the sandbox worker produced an impossible amount of output" };
@@ -1792,7 +1877,7 @@ export async function sandboxFileOp(
     ? JSON.stringify({ op: "fileop", root, kind: "move", from: fromSent, to: trashRel })
     : JSON.stringify({ op: "fileop", root, kind, from: fromSent, to: kind === "delete" ? undefined : toSent, replace: replace || undefined });
   const res = await spawnScoped(
-    [...sandboxFlags(root), SANDBOX_WORKER],
+    ["--no-config", ...sandboxFlags(root), SANDBOX_WORKER],
     root,
     payload,
     SANDBOX_WRITE_TIMEOUT_MS,
@@ -2037,7 +2122,8 @@ export interface LintFinding { line: number; code: string; message: string }
 export async function sandboxLint(rel: string, text: string, signal?: AbortSignal): Promise<{ findings: LintFinding[]; syntax: string | null; error?: string }> {
   const ext = (/\.(js|mjs|ts|mts)$/i.exec(rel)?.[1] ?? "").toLowerCase();
   if (!ext) return { findings: [], syntax: null, error: "only .js, .mjs, .ts and .mts files are linted" };
-  const cwd = lowTmpDir() ?? (IS_WIN ? null : unixScratchDir());
+  // sandboxLint does not run under a Low token, so fall back to an ordinary scratch folder when lowTmpDir is unavailable.
+  const cwd = lowTmpDir() ?? unixScratchDir();
   if (!cwd) return { findings: [], syntax: null, error: "no scratch folder for the linter" };
   const res = await spawnScoped(
     ["lint", "--no-config", "--json", `--ext=${ext}`, "--rules-tags=", `--rules-include=${LINT_BUG_RULES.join(",")}`, "-"],
@@ -2066,12 +2152,39 @@ export async function sandboxLint(rel: string, text: string, signal?: AbortSigna
  * 2.9.8): `--no-config --import-map=data:...` resolves a vendored package, and `deno info` with the same flags lists
  * the file, so the graph gate judges exactly what the check reads. A fenced deno.json is not read.
  */
+function stripJsonComments(s: string): string {
+  let out = "", inStr = false, esc = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inStr) {
+      out += c;
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === "\"") inStr = false;
+      continue;
+    }
+    if (c === "\"") { inStr = true; out += c; continue; }
+    if (c === "/" && s[i + 1] === "/") { while (i < s.length && s[i] !== "\n") i++; out += "\n"; continue; }
+    if (c === "/" && s[i + 1] === "*") { i += 2; while (i < s.length && !(s[i] === "*" && s[i + 1] === "/")) i++; i++; continue; }
+    out += c;
+  }
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+
 export function typeCheckImportMap(root: string, fence?: ScriptReadFence): string | null {
-  if (fence?.("deno.json")) return null;
-  const abs = safeTarget(root, "deno.json");
-  if (!abs || !isFile(abs)) return null;
+  let abs: string | null = null;
+  let isJsonc = false;
+  for (const name of ["deno.json", "deno.jsonc"] as const) {
+    if (fence?.(name)) continue;
+    const candidate = safeTarget(root, name);
+    if (candidate && isFile(candidate)) { abs = candidate; isJsonc = name === "deno.jsonc"; break; }
+  }
+  if (!abs) return null;
   let imports: unknown;
-  try { imports = (JSON.parse(readTextCapped(abs, 200_000)) as { imports?: unknown })?.imports; } catch { return null; }
+  try {
+    const raw = readTextCapped(abs, 200_000);
+    imports = (JSON.parse(isJsonc ? stripJsonComments(raw) : raw) as { imports?: unknown })?.imports;
+  } catch { return null; }
   if (!imports || typeof imports !== "object" || Array.isArray(imports)) return null;
   const out: Record<string, string> = {};
   let n = 0;
@@ -2128,7 +2241,7 @@ export async function sandboxTypeCheck(root: string, rel: string, signal?: Abort
     const denied = scriptDenyList(root, fence);
     const graph = scriptGraphVerdict(root, abs, info.stdout, fence, "type-checked", "refuse" in denied || denied.multi === true || !!denied.partial);
     if (graph) return fail(graph.error, graph.reaches);
-    const res = await spawnScoped(["check", "--quiet", `--v8-flags=--max-old-space-size=${SANDBOX_MEM_MB}`, ...flags, url], root, null, CODECHECK_TIMEOUT_MS, signal, CODECHECK_OUTPUT_CAP, aw.opts);
+    const res = await spawnScoped(["check", "--quiet", `--v8-flags=--max-old-space-size=${SANDBOX_MEM_MB}`, ...flags, url], root, null, CODECHECK_TIMEOUT_MS, signal, CODECHECK_OUTPUT_CAP, { ...aw.opts, modelCode: true });
     if (res.spawnError) return fail(`the type check could not start: ${res.spawnError}`);
     if (res.timedOut) return fail(`the type check was still running after ${Math.round(CODECHECK_TIMEOUT_MS / 1000)}s and was stopped`);
     if (res.flooded) return fail("the type check printed too much and was stopped");
@@ -2398,7 +2511,7 @@ export async function sandboxSelfTest(
 
     // 2. the boundary itself, from a process holding exactly the loop's flags
     const res = await spawnScoped(
-      [...sandboxFlags(probeDir, probeDir), probeFile, escapeTarget, insideTarget, Deno.execPath()],
+      ["--no-config", ...sandboxFlags(probeDir, probeDir), probeFile, escapeTarget, insideTarget, Deno.execPath()],
       probeDir,
       null,
       SANDBOX_WRITE_TIMEOUT_MS,

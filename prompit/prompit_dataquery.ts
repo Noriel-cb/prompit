@@ -75,8 +75,11 @@ export function* dqDelimitedRows(text: string, sep: "," | "\t"): Generator<strin
           i = q + 1;
           break;
         }
-        // Anything between the closing quote and the separator is kept, as spreadsheets do.
-        while (i < n && text[i] !== sep && text[i] !== "\n" && text[i] !== "\r") { field += text[i]; i++; }
+        // Anything between the closing quote and the separator is kept, as spreadsheets do (bounded by DQ_MAX_FIELD).
+        while (i < n && text[i] !== sep && text[i] !== "\n" && text[i] !== "\r") {
+          if (field.length >= DQ_MAX_FIELD) throw new Error(`a field is over ${DQ_MAX_FIELD} characters`);
+          field += text[i]; i++;
+        }
       } else {
         const start = i;
         while (i < n && text[i] !== sep && text[i] !== "\n" && text[i] !== "\r") i++;
@@ -240,7 +243,7 @@ export function dqRun(text: string, kind: "csv" | "tsv" | "jsonl", q: DqQuery): 
     matched++;
     aggs.forEach((a, j) => feed(all[j], r[a.k]));
     if (g >= 0) {
-      const key = r[g].trim();
+      const key = cut(r[g].trim(), 200);
       let e = groups.get(key);
       if (!e) {
         if (groups.size >= DQ_MAX_GROUPS) throw new Error(`over ${DQ_MAX_GROUPS.toLocaleString("en-US")} groups in "${cut(columns[g], 60)}"`);

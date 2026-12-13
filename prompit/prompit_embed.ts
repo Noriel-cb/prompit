@@ -27,14 +27,15 @@
  * Search is a dot product over the stored vectors in plain TypeScript. No vector database, no library, no download
  * (the operator, 29 October 2026). */
 
-import { joinPath, isFile, isDir, statSafe, isAbsolutePath, normAbs, IS_WIN, isFilesystemRoot } from "./prompit_core.ts";
+import { joinPath, isFile, isDir, statSafe, lstatSafe, isAbsolutePath, normAbs, IS_WIN, isFilesystemRoot } from "./prompit_core.ts";
 import { EMBED_PORT, EMBED_DIR, PDF_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { state, storeKeyFor, loopDirFor, projectRoot, type EmbedOpts } from "./prompit_state.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
-import { safeTarget, sensitiveReadReason, isInsideRoot, BINARY_EXT_RE } from "./prompit_paths.ts";
+import { safeTarget, sensitiveReadReason, isInsideRoot, linkedRel, BINARY_EXT_RE } from "./prompit_paths.ts";
+import { parseEnforce, readPrompit, canaryRefusal, denyReadRefusal } from "./prompit_rules.ts";
 import { sandboxStageMedia } from "./prompit_sandbox.ts";
 import { runInspectChild, DOC_READ_SCRIPT, DOC_MAX_BYTES } from "./prompit_inspect.ts";
-import { pdfPage, PDF_CSP, parsePdfResult, PDF_RESULT_MAX_BYTES, PDF_READ_PAGES_MAX } from "./prompit_pdf.ts";
+import { readPdfFileToText, PDF_READ_PAGES_MAX } from "./prompit_pdf.ts";
 import { modelsDir, llamaBinary, llamaSearchNote, llama, probeLlamaFlags, modelFingerprint } from "./prompit_engine.ts";
 import { broadcast } from "./prompit_wire.ts";
 import { loopAppend } from "./prompit_record.ts";
@@ -46,7 +47,7 @@ import { imageBusy } from "./prompit_imagegen.ts";
 import { listSearchFiles } from "./prompit_looptools.ts";
 import { modelViewOf } from "./prompit_rules.ts";
 import { loopAudit } from "./prompit_record.ts";
-import { projectRootRefusal, runEncodeBrowser } from "./prompit_preview.ts";
+import { projectRootRefusal } from "./prompit_preview.ts";
 import { chatFile } from "./prompit_chats.ts";
 import { HANDOFF_FILE, handoffArchiveFile, handoffFileFor } from "./prompit_handoff.ts";
 import { projectRuns } from "./prompit_runs.ts";
@@ -725,16 +726,9 @@ export async function extractDocumentText(root: string, rel: string, signal?: Ab
     const staged = await sandboxStageMedia(root, rel, work, `in.${ext}`, EMBED_DOC_MAX_BYTES, { deny: null, signal });
     if (!staged.ok || signal?.aborted) return null;
     if (ext === "pdf") {
-      const pages = Array.from({ length: PDF_READ_PAGES_MAX }, (_, i) => i + 1);
-      const enc = await runEncodeBrowser("_profiles", {
-        page: pdfPage({ op: "read", pages, dpi: 150 }), csp: PDF_CSP, frames: [], sound: null,
-        cap: PDF_RESULT_MAX_BYTES, assets: [staged.path], libs: true,
-      }, signal);
-      if (!enc.ok || signal?.aborted) return null;
-      const r = parsePdfResult(enc.bytes, "read");
-      if ("error" in r || r.op !== "read") return null;
-      const joined = r.text.map((p) => `[Page ${p.page}]\n${p.text}`).join("\n\n").trim();
-      return joined ? redactSecrets(joined).slice(0, EMBED_DOC_MAX_CHARS) : null;
+      const r = await readPdfFileToText(staged.path, work, PDF_READ_PAGES_MAX, signal);
+      if (!r.ok || signal?.aborted) return null;
+      return r.text ? redactSecrets(r.text).slice(0, EMBED_DOC_MAX_CHARS) : null;
     }
     const parts: string[] = [];
     let from = 0, gotChars = 0;
@@ -900,16 +894,20 @@ export async function projectItems(root: string, o: EmbedOpts, deps?: Pick<Embed
   const walked = await listSearchFiles(root);
   const items: SourceItem[] = [];
   const shape = modelFacts(o).shape, max = embedMaxChars(shape.ctx);
+  let enforce = parseEnforce("");
+  try { enforce = parseEnforce(readPrompit(root)); } catch { /* no rules file */ }
   for (const rel of walked.files) {
-    if (sensitiveReadReason(rel)) continue;
+    if (sensitiveReadReason(rel) || canaryRefusal(enforce, rel) || denyReadRefusal(enforce, rel)) continue;
+    const real = linkedRel(root, rel);
+    if (real !== null && (sensitiveReadReason(real) || canaryRefusal(enforce, real, rel) || denyReadRefusal(enforce, real))) continue;
     const image = EMBED_IMAGE_RE.test(rel);
     const doc = !image && EMBED_DOC_RE.test(rel);
     if (image ? !o.encoder : (!doc && BINARY_EXT_RE.test(rel))) continue;
     const abs = safeTarget(root, rel);
     if (!abs) continue;
-    const st = statSafe(abs);
+    const st = lstatSafe(abs);
     const cap = image ? EMBED_IMAGE_MAX_BYTES : doc ? EMBED_DOC_MAX_BYTES : EMBED_FILE_MAX_BYTES;
-    if (!st || !st.isFile || st.size > cap) continue;
+    if (!st || !st.isFile || st.isSymlink || (typeof st.nlink === "number" && st.nlink > 1) || st.size > cap) continue;
     items.push({
       f: rel, size: st.size, mtime: mtimeOf(st), image,
       read: async () => {

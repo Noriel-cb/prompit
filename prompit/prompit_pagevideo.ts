@@ -27,7 +27,7 @@ import { loopDirFor } from "./prompit_state.ts";
 import { safeTarget, isInsideRoot, sensitiveReadReason, pathRefusalReason } from "./prompit_paths.ts";
 import { VIDEO_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
-import { sandboxPlaceMedia } from "./prompit_sandbox.ts";
+import { sandboxPlaceMedia, sandboxStageMedia, type ReaderOpts } from "./prompit_sandbox.ts";
 import { isWebm, imageKind } from "./prompit_images.ts";
 import { plainWav, PLAIN_WAV_WORDS } from "./prompit_outfiles.ts";
 import { renderPageAt, renderBrowserPath, runEncodeBrowser, RENDER_VIRTUAL_TIME_MS, LOOP_VIEW_MAX_BYTES, type RenderResult, type EncodeJob } from "./prompit_preview.ts";
@@ -407,6 +407,7 @@ export function mp4RecordRefusal(caps: Mp4Caps | null, sound: boolean): string |
 export interface RecordDeps {
   refuse: (rel: string, bytes: number) => string | null;
   readRefuse: (rel: string) => string | null;
+  reader?: () => Promise<ReaderOpts>;
   signal?: AbortSignal;
   boundary?: (kind: string, what: string, immediate?: boolean) => void;
   say?: (line: string) => void;
@@ -455,15 +456,32 @@ export async function recordPage(project: string, root: string, enforce: Enforce
       if (why) return fail(`sound: ${why}`, true);
       const abs = safeTarget(root, spec.sound);
       if (!abs) return fail(`sound: ${pathRefusalReason(root, spec.sound)}`, true);
-      const st = lstatSafe(abs);
-      if (!st || !st.isFile || st.isSymlink) return fail(`sound: ${spec.sound} is not a file in the project`);
-      if (st.size > RECORD_SOUND_MAX_BYTES) return fail(`sound: ${spec.sound} is ${(st.size / 1048576).toFixed(1)} MB; ${RECORD_SOUND_MAX_BYTES / 1048576} MB is the most a recording's sound may be`);
-      let wav: Uint8Array;
-      try { wav = Deno.readFileSync(abs); } catch (e) { return fail(`sound: ${spec.sound} could not be read (${(e as Error).name})`); }
-      if (wav.length > RECORD_SOUND_MAX_BYTES || !plainWav(wav.subarray(0, 44), wav.length)) return fail(`sound: ${spec.sound}: ${PLAIN_WAV_WORDS}`);
-      channels = new DataView(wav.buffer, wav.byteOffset, 44).getUint16(22, true) as 1 | 2;
       sound = joinPath(work, "sound.wav");
-      try { Deno.writeFileSync(sound, wav); } catch (e) { return fail(`the sound could not be copied (${(e as Error).name})`); }
+      if (deps.reader) {
+        const staged = await sandboxStageMedia(root, spec.sound, work, "sound.wav", RECORD_SOUND_MAX_BYTES, await deps.reader());
+        if (deps.signal?.aborted) return fail("the run was stopped");
+        if (!staged.ok) return fail(`sound: ${spec.sound}: ${staged.error}`, staged.refused !== undefined);
+        const head = new Uint8Array(44);
+        let f: Deno.FsFile | null = null;
+        try {
+          f = Deno.openSync(staged.path, { read: true });
+          let n = 0;
+          while (n < 44) { const got = f.readSync(head.subarray(n)); if (got === null) break; n += got; }
+          if (n < 44 || !plainWav(head, staged.size)) return fail(`sound: ${spec.sound}: ${PLAIN_WAV_WORDS}`);
+        } catch (e) { return fail(`sound: ${spec.sound} could not be read (${(e as Error).name})`); }
+        finally { try { f?.close(); } catch { /* closed */ } }
+        channels = new DataView(head.buffer, head.byteOffset, 44).getUint16(22, true) as 1 | 2;
+      } else {
+        const st = lstatSafe(abs);
+        if (!st || !st.isFile || st.isSymlink) return fail(`sound: ${spec.sound} is not a file in the project`);
+        if (typeof st.nlink === "number" && st.nlink > 1) return fail(`sound: ${spec.sound} has another name (a hard link), so it is not read`);
+        if (st.size > RECORD_SOUND_MAX_BYTES) return fail(`sound: ${spec.sound} is ${(st.size / 1048576).toFixed(1)} MB; ${RECORD_SOUND_MAX_BYTES / 1048576} MB is the most a recording's sound may be`);
+        let wav: Uint8Array;
+        try { wav = Deno.readFileSync(abs); } catch (e) { return fail(`sound: ${spec.sound} could not be read (${(e as Error).name})`); }
+        if (wav.length > RECORD_SOUND_MAX_BYTES || !plainWav(wav.subarray(0, 44), wav.length)) return fail(`sound: ${spec.sound}: ${PLAIN_WAV_WORDS}`);
+        channels = new DataView(wav.buffer, wav.byteOffset, 44).getUint16(22, true) as 1 | 2;
+        try { Deno.writeFileSync(sound, wav); } catch (e) { return fail(`the sound could not be copied (${(e as Error).name})`); }
+      }
     }
     // 1. The frames: render frame 1 first as a pre-flight check (catches fenced reads, <video> traps, and layout overflow
     //    before spending time on frames 2..N), then render the rest with bounded concurrency (RECORD_PARALLEL).
@@ -485,7 +503,7 @@ export async function recordPage(project: string, root: string, enforce: Enforce
       if (!r.ok) return `frame ${n} of ${spec.frames} (page time ${at} ms): ${r.error ?? "the render failed"}`;
       if (n === 1) {
         const rep = r.main?.report;
-        if (spec.kind === "webm" && (rep?.videos ?? 0) > 0) {
+        if (spec.kind !== "png" && (rep?.videos ?? 0) > 0) {
           return "this page embeds a <video> element, which virtual-time page recording cannot animate smoothly (it freezes and drops audio). Use edit-video: (edit_video) to add captions, overlays, trim, or splice an existing .webm instead";
         }
         const issues: string[] = [];

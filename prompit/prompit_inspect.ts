@@ -19,9 +19,9 @@
 
 import { joinPath } from "./prompit_core.ts";
 import { loopDirFor } from "./prompit_state.ts";
-import { redactSecrets, windowsProgram } from "./prompit_secrets.ts";
-import { sandboxStageMedia, sandboxEnv, type ReaderOpts } from "./prompit_sandbox.ts";
-import { sensitiveReadReason } from "./prompit_paths.ts";
+import { redactSecrets } from "./prompit_secrets.ts";
+import { sandboxStageMedia, spawnJobChild, type ReaderOpts } from "./prompit_sandbox.ts";
+import { sensitiveReadReason, isInsideRoot } from "./prompit_paths.ts";
 import { SCRIPT_DIR } from "./prompit_config.ts";
 import { type InspectRequest, inspectVerbWord } from "./prompit_actions.ts";
 
@@ -169,28 +169,26 @@ export function judgeInspect(ask: InspectRequest): InspectSpec | { error: string
 
 /** Run one child on the job's folder: it reads only that folder. Its one JSON line, or why there is none. */
 export async function runInspectChild(script: string, job: string, file: string, ask: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  if (job.includes(",")) return { ok: false, error: "PROMPIT's folder holds a comma, which a permission line cannot carry" };
-  const stop = AbortSignal.any([AbortSignal.timeout(INSPECT_TIMEOUT_MS), ...(signal ? [signal] : [])]);
-  try {
-    const r = await new Deno.Command(windowsProgram(Deno.execPath()), {
-      args: [
-        "run", "--no-prompt", "--no-config", "--no-npm", "--no-remote", "--allow-import=127.0.0.1:1",
-        `--v8-flags=--max-old-space-size=${INSPECT_HEAP_MB}`, `--allow-read=${job}`,
-        joinPath(SCRIPT_DIR, script), file, ask,
-      ],
-      // Its environment is the sandbox's short list (no secrets, nothing it does not need); output capped below.
-      cwd: job, env: sandboxEnv(), clearEnv: true, stdin: "null", stdout: "piped", stderr: "piped", signal: stop,
-    }).output();
-    const text = new TextDecoder().decode(r.stdout.subarray(0, INSPECT_OUT_MAX)).trim().split(/\r?\n/).pop() ?? "";
-    let said: unknown = null;
-    try { said = JSON.parse(text); } catch { /* not its line */ }
-    if (said && typeof said === "object" && !Array.isArray(said)) return said as Record<string, unknown>;
-    const err = new TextDecoder().decode(r.stderr.subarray(0, 8192)).trim().split(/\r?\n/).pop() || `the reader exited ${r.code}`;
-    return { ok: false, error: /out of memory|heap/i.test(err) ? `it needed more than ${INSPECT_HEAP_MB} MB` : err.slice(0, 200) };
-  } catch (e) {
-    if (signal?.aborted) return { ok: false, error: "the run was stopped" };
-    return { ok: false, error: stop.aborted ? `it did not finish in ${INSPECT_TIMEOUT_MS / 1000} s` : `it could not start (${(e as Error).name})` };
-  }
+  const r = await spawnJobChild({
+    script: joinPath(SCRIPT_DIR, script),
+    jobDir: job,
+    writePath: null,
+    scriptArgs: [file, ask],
+    timeoutMs: INSPECT_TIMEOUT_MS,
+    heapMb: INSPECT_HEAP_MB,
+    outputCap: INSPECT_OUT_MAX,
+    signal,
+  });
+  if (signal?.aborted) return { ok: false, error: "the run was stopped" };
+  if (r.spawnError) return { ok: false, error: r.spawnError.includes("comma") ? r.spawnError : `it could not start (${r.spawnError.slice(0, 120)})` };
+  if (r.timedOut) return { ok: false, error: `it did not finish in ${INSPECT_TIMEOUT_MS / 1000} s` };
+  if (r.flooded) return { ok: false, error: "it produced too much output" };
+  const text = r.stdout.slice(0, INSPECT_OUT_MAX).trim().split(/\r?\n/).pop() ?? "";
+  let said: unknown = null;
+  try { said = JSON.parse(text); } catch { /* not its line */ }
+  if (said && typeof said === "object" && !Array.isArray(said)) return said as Record<string, unknown>;
+  const err = r.stderr.slice(0, 8192).trim().split(/\r?\n/).pop() || `the reader exited ${r.code}`;
+  return { ok: false, error: /out of memory|heap/i.test(err) ? `it needed more than ${INSPECT_HEAP_MB} MB` : err.slice(0, 200) };
 }
 
 /* ---- the answer, in words ---- */
@@ -316,6 +314,7 @@ export async function inspectJob(project: string, root: string, spec: InspectSpe
   const fenced = deps.readRefuse(spec.src);
   if (fenced) return fail(fenced);
   const work = joinPath(inspectDirFor(project), `job-${crypto.randomUUID()}`);
+  if (isInsideRoot(root, work)) return fail("the job's folder sits inside the project");
   try { Deno.mkdirSync(work, { recursive: true }); } catch (e) { return fail(`no folder for the job (${(e as Error).name})`); }
   try {
     const name = `in.${spec.kind === "tgz" ? "tgz" : spec.kind}`;

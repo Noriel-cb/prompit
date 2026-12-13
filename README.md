@@ -30,16 +30,16 @@ Your models, your files, your computer. No account, no telemetry.</p>
 
 | | Mode | What it does |
 |:-:|---|---|
-| <img src="docs/images/modes/pep.svg" width="28" alt=""> | **Pep** | Chat about a project. The model reads your files and writes changes back to them. |
-| <img src="docs/images/modes/pump.svg" width="28" alt=""> | **Pump** | Give it a task and let it work on its own, inside a sandbox, within the time and token budget you set. |
-| <img src="docs/images/modes/prop.svg" width="28" alt=""> | **Prop** | An assistant with its own restricted account. It takes tasks and reports back on Discord, Telegram, Slack or email. |
+| <img src="docs/images/modes/pep.svg" width="28" alt=""> | **Pep** | Chat about a project. Reads, patches, inspects files and PDFs, records pages, runs sandboxed scripts and compacts long chats. |
+| <img src="docs/images/modes/pump.svg" width="28" alt=""> | **Pump** | Give it a task to work on its own in a sandbox—code, documents, PDFs, images, audio and video—within your time and token budget. |
+| <img src="docs/images/modes/prop.svg" width="28" alt=""> | **Prop** | An assistant with its own restricted account. It takes tasks, schedules reminders, and sends replies and files on Discord, Telegram, Slack or email. |
 | <img src="docs/images/modes/cli.svg" width="28" alt=""> | **Pipe** | Run your own command-line AI tool in the built-in terminal. |
 
 Optional local models add images, video, speech, routing and search.
 
-## Cycles and handoffs
+## Compaction vs. handoff
 
-A long job does not fit in a local model's context window, so the run is broken into cycles. When the prompt nears the **HANDOFF AT** limit, the model writes a short note: what is done, what is next, what it learned, what is blocked. Then the context is dropped and a fresh cycle starts from your goal, the current file listing and that note. Work carries across; the transcript does not.
+**Compaction** (used in Pep) folds older turns into a running summary so the conversation stays continuous—suited for long context (`>64k`). **Handoff** (used in Pump and Prop) drops the transcript at **HANDOFF AT** and starts a fresh cycle from your goal, the current files and a short note (done, next, learned, blocked)—best suited for a lower context budget (`<64k`).
 
 <p align="center">
   <img src="docs/images/handoff.svg" width="100%" alt="Compaction compared with handoff: with compaction a summary grows and the room left for work shrinks; with a handoff each cycle starts from the goal, a short note and the re-read files, so the room for work stays the same while finished work piles up on disk">
@@ -90,7 +90,7 @@ Want another engine? [Porting an engine to PROMPIT](prompit/PORTING.md) says wha
 - **Reachable only from your machine.** Each launch uses a new key.
 - **Sandboxed work.** In Pump and Prop, everything the model writes or runs goes through a layered sandbox. In Pep, every write passes the same path checks and the project's PROMPIT.md fences.
 - **Signed releases.** Prompit checks its own files every time it starts.
-- **No third-party server code.** The page bundles one library, xterm.js, for the terminal.
+- **No third-party server code.** The page bundles two libraries: xterm.js for the terminal and PDF.js for viewing PDFs.
 
 Found a security problem? Please report it privately, as [SECURITY.md](SECURITY.md) explains.
 

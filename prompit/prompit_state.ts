@@ -5,7 +5,7 @@
 // from prompit_server.ts: the layering only points DOWN, so module init can
 // never meet a binding in its temporal dead zone.
 
-import { joinPath, sha256HexSync, statSafe, lstatSafe, djb2, baseName, normAbs, isFilesystemRoot, isDir, isAbsolutePath, exists, IS_WIN, programName } from "./prompit_core.ts";
+import { joinPath, sha256HexSync, statSafe, lstatSafe, djb2, baseName, normAbs, isFilesystemRoot, isDir, isAbsolutePath, exists, IS_WIN, programName, writeFileAtomic } from "./prompit_core.ts";
 import { STATE_FILE, SCRIPT_DIR, LOOP_DIR, PORT, HOST, CHAT_DIR } from "./prompit_config.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
 
@@ -972,7 +972,7 @@ export function claimStateOwnership(): void {
     // -Restart, a second instance failed on AddrInUse beside the hung one.
     // performance.timeOrigin is the runtime's own start: measured 43 ms
     // after the Windows process StartTime on this machine.
-    Deno.writeTextFileSync(STATE_LOCK, JSON.stringify({ pid: Deno.pid, port: PORT, started: new Date(performance.timeOrigin).toISOString() }));
+    writeFileAtomic(STATE_LOCK, JSON.stringify({ pid: Deno.pid, port: PORT, started: new Date(performance.timeOrigin).toISOString() }));
   } catch { /* a missing lock only weakens the guard for OTHER processes */ }
   releaseHeldAlerts();
 }
@@ -1570,7 +1570,8 @@ export function appendAlert(kind: string, project: string, detail: string, sever
     alertsDropped = 0;   // it landed, and it carried whatever was owed
     return line;
   } catch (e) {
-    // COUNTED, not merely logged to a console nobody reads.
+    // COUNTED, not merely logged to a console nobody reads; forget cached head so the next alert re-primes from disk.
+    alertHead = null;
     alertsDropped++;
     console.error(`[prompit] could not append an alert (${alertsDropped} lost so far): ${e}`);
     return null;

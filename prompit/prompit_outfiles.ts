@@ -372,7 +372,7 @@ export const capped = (got: PreparedOut): boolean => got.kind === "folder" || go
  * bytes it hashed; one that holds script, actions, links, attached files or a form that sends, or is encrypted, is
  * refused. Its bytes then come through the reader in pieces (assemblePieces), kept only if they hash to what was checked.
  * The courier checks the frozen bytes once more before it sends them (courier/images.ts docBytesOk). It goes the way its
- * reply goes (VOLKS, 11 December 2026: "Same as other files"). */
+ * reply goes (the operator, 11 December 2026: "Same as other files"). */
 /** Whether a request's `file` is a PDF. */
 export const isPdfRel = (rel: string): boolean => /\.pdf$/i.test(rel);
 /** The first bytes a PDF begins with (the check's own first test, asked of the digest's head here too). */

@@ -24,8 +24,8 @@ import { joinPath, sha256HexBytes, lstatSafe, isDir, statSafe } from "./prompit_
 import { loopDirFor, CONNECTOR_IMAGE_MAX_BYTES } from "./prompit_state.ts";
 import { safeTarget, isInsideRoot, OUTBOX_DIR } from "./prompit_paths.ts";
 import { SCRIPT_DIR } from "./prompit_config.ts";
-import { windowsProgram, redactSecrets } from "./prompit_secrets.ts";
-import { sandboxEnv } from "./prompit_sandbox.ts";
+import { redactSecrets } from "./prompit_secrets.ts";
+import { spawnJobChild } from "./prompit_sandbox.ts";
 import { imageKind, type OutImage } from "./prompit_images.ts";
 import { parseOutboxItem, heldItems } from "./prompit_outbox.ts";
 import { deployDirs } from "./prompit_deploy.ts";
@@ -105,28 +105,29 @@ export function gifWriteRefusal(content: string | undefined, courierDir: string 
 
 /** Run the writer child: read the frames in `frames`, write `out`. What it said, or why it did not. */
 export async function runGifWriter(frames: string, out: string, count: number, signal?: AbortSignal): Promise<{ ok: true; frames: number; moved: boolean } | { ok: false; error: string }> {
-  if (frames.includes(",") || out.includes(",")) return { ok: false, error: "PROMPIT's folder holds a comma, which a permission line cannot carry" };
-  const stop = AbortSignal.any([AbortSignal.timeout(GIF_WRITER_TIMEOUT_MS), ...(signal ? [signal] : [])]);
-  try {
-    const r = await new Deno.Command(windowsProgram(Deno.execPath()), {
-      args: [
-        "run", "--no-prompt", "--no-config", "--no-npm", "--no-remote", "--allow-import=127.0.0.1:1",
-        `--allow-read=${frames}`, `--allow-write=${out}`,
-        joinPath(SCRIPT_DIR, GIF_WRITER_SCRIPT), frames, out, String(count),
-      ],
-      // Its environment is the sandbox's short list (no secrets, nothing it does not need); output capped below.
-      cwd: frames, env: sandboxEnv(), clearEnv: true, stdin: "null", stdout: "piped", stderr: "piped", signal: stop,
-    }).output();
-    const text = new TextDecoder().decode(r.stdout.subarray(0, 65536)).trim().split(/\r?\n/).pop() ?? "";
-    let said: Record<string, unknown> = {};
-    try { said = JSON.parse(text); } catch { /* not its line */ }
-    if (r.code === 0 && said.ok === true && typeof said.frames === "number") return { ok: true, frames: said.frames, moved: said.moved === true };
-    const err = typeof said.error === "string" ? said.error : new TextDecoder().decode(r.stderr.subarray(0, 8192)).trim().split(/\r?\n/).pop() || `the writer exited ${r.code}`;
-    return { ok: false, error: String(err).slice(0, 300) };
-  } catch (e) {
-    if (signal?.aborted) return { ok: false, error: "the run was stopped" };
-    return { ok: false, error: stop.aborted ? `the GIF writer did not finish in ${GIF_WRITER_TIMEOUT_MS / 1000} s` : `the GIF writer could not start (${(e as Error).name})` };
-  }
+  const cut = Math.max(out.lastIndexOf("/"), out.lastIndexOf("\\"));
+  const outDir = cut > 0 ? out.slice(0, cut) : frames;
+  const r = await spawnJobChild({
+    script: joinPath(SCRIPT_DIR, GIF_WRITER_SCRIPT),
+    jobDir: frames,
+    writePath: out,
+    writeDir: outDir,
+    scriptArgs: [frames, out, String(count)],
+    timeoutMs: GIF_WRITER_TIMEOUT_MS,
+    heapMb: 512,
+    outputCap: 256 * 1024,
+    signal,
+  });
+  if (signal?.aborted) return { ok: false, error: "the run was stopped" };
+  if (r.spawnError) return { ok: false, error: r.spawnError.includes("comma") ? r.spawnError : `the GIF writer could not start (${r.spawnError.slice(0, 120)})` };
+  if (r.timedOut) return { ok: false, error: `the GIF writer did not finish in ${GIF_WRITER_TIMEOUT_MS / 1000} s` };
+  if (r.flooded) return { ok: false, error: "the GIF writer produced too much output" };
+  const text = r.stdout.slice(0, 65536).trim().split(/\r?\n/).pop() ?? "";
+  let said: Record<string, unknown> = {};
+  try { said = JSON.parse(text); } catch { /* not its line */ }
+  if (r.code === 0 && said.ok === true && typeof said.frames === "number") return { ok: true, frames: said.frames, moved: said.moved === true };
+  const err = typeof said.error === "string" ? said.error : r.stderr.slice(0, 8192).trim().split(/\r?\n/).pop() || `the writer exited ${r.code}`;
+  return { ok: false, error: String(err).slice(0, 300) };
 }
 
 type Render = typeof renderPageAt;

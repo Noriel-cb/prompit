@@ -2985,7 +2985,7 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
     - **Windows:** the app's `%LOCALAPPDATA%\PROMPIT\deno.exe`, which the installer replaces. The installs on the Windows
       VM pause and restart the courier task around it.
     - **Linux:** the courier runs on the shell's COPY `~/.local/share/PROMPIT/deno` (`courier.sh`:
-      `DENO="/home/pat/.local/share/PROMPIT/deno"`), not on `/usr/lib/PROMPIT/deno`. Observed on the Linux VM on 22
+      `DENO="/home/<user>/.local/share/PROMPIT/deno"`), not on `/usr/lib/PROMPIT/deno`. Observed on the Linux VM on 22
       October: the copy has the bundled binary's hash and was written at 13:12, after the 0.2.47 `.deb` at 12:45, so the
       shell refreshes it at the first start after an install. **For the shell:** keep doing that for 2.9.8. A running
       courier holds the old binary, so replace the copy by rename, never by overwriting it in place, and then restart
@@ -5537,9 +5537,7 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
     writes a `restart` marker and closes.
   - **For the shell:** everything under "Self-install (`--shell-update`)" (§5), then pass the argument. Until then
     nothing changes.
-- **v0.2.0: PRs #23-#47 (the "Next version" entries above), the connector hardening, the review's fixes, and "Connectors: Every file goes where its reply goes". No new
-  route, port, network destination, file or permission. The courier's code changes (`DISCORD_USER_AGENT` 0.2.0, and its
-  own changes under `courier/`), so every courier needs UPDATE CODE (a signed install does it at its next start, as before).**
+- **v0.2.0: PRs #23-#47 (the "Next version" entries above), connector hardening, Media & PDF Waves 0-3, and "Connectors: Every file goes where its reply goes". One new preview viewer route (`/_pdfview/` on the preview origin, never the app origin), no new port, network destination or server permission; new signed shipped files (`prompit_pdf.mjs`, `prompit_pdf_worker.mjs`, `PDFJS_LICENSE.txt`, `prompit_pdfread.ts`, `prompit_pdfedit.ts`, `prompit_dataquery.ts`, `prompit_archive.ts`, `prompit_docread.ts`, `prompit_imageinfo.ts`) and bundled server modules. The courier's code changes (`DISCORD_USER_AGENT` 0.2.0, PDF/XLSX/MP4/image-metadata support under `courier/`), so every courier needs UPDATE CODE (a signed install does it at its next start, as before).**
   - **Every file goes where its reply goes:** a reply's picture (or GIF), video, file (text, zip, speech, Word or
     PowerPoint) and page now goes the way the reply goes: where that connector's replies go without approval (no link in
     the words, within the daily count) and its Images, Videos or Files tick is on, it goes unseen; everything else waits

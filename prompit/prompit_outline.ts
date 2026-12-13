@@ -7,8 +7,8 @@
 
 import { type EnforceRules, canaryRefusal, denyReadRefusal, modelViewOf } from "./prompit_rules.ts";
 import { SNAPSHOT_SKIP_DIRS } from "./prompit_snapshots.ts";
-import { joinPath, statSafe } from "./prompit_core.ts";
-import { BINARY_EXT_RE, sensitiveReadReason, safeTarget } from "./prompit_paths.ts";
+import { joinPath, lstatSafe } from "./prompit_core.ts";
+import { BINARY_EXT_RE, sensitiveReadReason, safeTarget, linkedRel } from "./prompit_paths.ts";
 
 /** How much of a too-large file's SHAPE is worth sending. Small, deliberately:
  *  this replaces something that did not fit, so it must not become the new
@@ -166,10 +166,12 @@ export function renderRepoMap(root: string, enforce: EnforceRules, budget = LOOP
       const rel = prefix + e.name;
       if (BINARY_EXT_RE.test(rel)) continue;
       if (canaryRefusal(enforce, rel) || sensitiveReadReason(rel) || denyReadRefusal(enforce, rel)) continue;
+      const real = linkedRel(root, rel);
+      if (real !== null && (canaryRefusal(enforce, real, rel) || sensitiveReadReason(real) || denyReadRefusal(enforce, real))) continue;
       const abs = safeTarget(root, rel);
       if (!abs) continue;
-      const st = statSafe(abs);
-      if (!st || !st.isFile || st.size > LOOP_MAP_FILE_MAX_BYTES) continue;
+      const st = lstatSafe(abs);
+      if (!st || !st.isFile || st.isSymlink || (typeof st.nlink === "number" && st.nlink > 1) || st.size > LOOP_MAP_FILE_MAX_BYTES) continue;
       cands.push({ rel, abs, mtime: st.mtime?.getTime() ?? 0, size: st.size });
     }
   };

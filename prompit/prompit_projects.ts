@@ -126,7 +126,7 @@ export function outboxVideoEndpoint(url: URL): Response {
   return new Response(got.bytes as BodyInit, {
     status: 200,
     headers: {
-      "content-type": "video/webm", "content-length": String(got.bytes.length), "cache-control": "no-store",
+      "content-type": /\.mp4$/i.test(parsed.item.video) ? "video/mp4" : "video/webm", "content-length": String(got.bytes.length), "cache-control": "no-store",
       "x-content-type-options": "nosniff", "content-security-policy": "default-src 'none'", "x-prompit-video-sha256": got.sha256,
     },
   });
@@ -830,7 +830,7 @@ export function fileHead(path: string, n = 8192): Uint8Array | null {
  *  WebM by its header too, as readFileEndpoint shows one. */
 export function binaryOnDisk(path: string): boolean {
   const head = isFile(path) ? fileHead(path) : null;
-  return !!head && (imageKind(head) !== null || isWebmHead(head) || audioHeadKind(head) !== null || head.includes(0));
+  return !!head && (imageKind(head) !== null || isWebmHead(head) || isMp4(head) || audioHeadKind(head) !== null || isPdfHead(head) || head.includes(0));
 }
 
 /** The text a file holds now, hashed the way readFileEndpoint hashed it at open; null when it cannot be read (gone,

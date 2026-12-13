@@ -87,7 +87,8 @@ export const VERBATIM = [
   "prompit_engineunpack.ts",
   // The GIF writer's child (next version), REQUIRED likewise.
   "prompit_gifwriter.ts",
-  // The PDF editor's child (the media plan's Wave 2, edit-pdf), REQUIRED likewise.
+  // The PDF text/metadata reader and editor children (Wave 2), REQUIRED likewise.
+  "prompit_pdfread.ts",
   "prompit_pdfedit.ts",
   // The data query and archive children (the media plan's Wave 3, 3E), REQUIRED likewise.
   "prompit_dataquery.ts",
@@ -166,9 +167,14 @@ export const MUST_NEVER_SHIP = [
   // example ships.
   "courier/courier.json",
   "courier/courier.state.json",
+  "courier/connectors.json",
+  "courier/courier.status.json",
   "llama-crashes.log",
   ".prompit_chats",
   ".prompit_loop",
+  ".prompit_run",
+  ".prompit_trash",
+  ".prompit_secaudit",
   ".prompit_skills",
   // Rollback points hold copies of the OPERATOR's project files.
   ".prompit_snapshots",

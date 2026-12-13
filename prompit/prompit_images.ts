@@ -559,7 +559,7 @@ export function requestVideoPath(v: unknown): string | null {
 }
 
 /** The media plan's Wave 1: whether a video a request names is an .mp4, by its name (its bytes must then be an MP4:
- *  MP4_MEDIA). It goes the way a .webm does (VOLKS, 11 December 2026: "Same as .webm"). */
+ *  MP4_MEDIA). It goes the way a .webm does (the operator, 11 December 2026: "Same as .webm"). */
 export function isMp4Rel(rel: string): boolean {
   return /\.mp4$/i.test(rel);
 }

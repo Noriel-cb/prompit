@@ -1545,10 +1545,13 @@ export function withInspectTools(tools: unknown[] | undefined, on: boolean): voi
   }
 }
 
-/** The run's tool list with the pdf tools added, when `on` and the list is sent at all; in place, as withRecordTool. */
-export function withPdfTools(tools: unknown[] | undefined, on: boolean): void {
+/** The run's tool list with the pdf tools added, when `on` and the list is sent at all; in place, as withRecordTool.
+ *  When `renderOk` is false, only the Chrome-free PDF tools (pdf_info, pdf_read, edit_pdf) are offered. */
+export function withPdfTools(tools: unknown[] | undefined, on: boolean, renderOk = on): void {
   if (!tools || !on) return;
   for (const t of PDF_TOOLS) {
+    const name = (t as { function?: { name?: string } }).function?.name ?? "";
+    if (!renderOk && (name === "pdf_render" || name === "html_to_pdf")) continue;
     if (tools.includes(t)) continue;
     const at = tools.findIndex((x) => (x as { function?: { name?: string } }).function?.name === "task_complete");
     if (at < 0) tools.push(t); else tools.splice(at, 0, t);

@@ -148,12 +148,25 @@ export async function zipEntryBytes(b: Uint8Array, e: ZipEntry): Promise<Uint8Ar
   const p = e.local;
   if (p + 30 > b.length || u32(b, p) !== 0x04034b50) throw new Error("its local header is missing");
   const start = p + 30 + u16(b, p + 26) + u16(b, p + 28);
-  const end = start + (e.packed ?? 0);
+  const packedLen = e.packed ?? 0;
+  const end = start + packedLen;
   if (end > b.length) throw new Error("its data runs past the end of the zip");
+  if (e.method === 8 && packedLen > Math.max(e.size * 2 + 1024, 65_536)) throw new Error("its compressed data is far larger than its stated size");
   const data = b.slice(start, end);
   let out: Uint8Array | null;
   if (e.method === 0) out = data;
-  else if (e.method === 8) out = await capped(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw")), e.size).catch(() => { throw new Error("its compressed data is broken"); });
+  else if (e.method === 8) {
+    let pos = 0;
+    const sliced = new ReadableStream<BufferSource>({
+      pull(c) {
+        if (pos >= data.length) { c.close(); return; }
+        const chunk = data.slice(pos, pos + 4096);
+        pos += chunk.length;
+        c.enqueue(chunk);
+      },
+    }, { highWaterMark: 0 });
+    out = await capped(sliced.pipeThrough(new DecompressionStream("deflate-raw")), e.size).catch(() => { throw new Error("its compressed data is broken"); });
+  }
   else throw new Error(`it is compressed a way PROMPIT does not read (method ${e.method})`);
   if (!out) throw new Error("it unpacks past its stated size");
   if (out.length !== e.size) throw new Error("it unpacks to another size than it states");

@@ -8,7 +8,7 @@
 import { baseName, isFile, joinPath, sha256HexSync, statSafe } from "./prompit_core.ts";
 import { LOOP_DIR } from "./prompit_config.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
-import { ALERTS_FILE, type AlertLine, CHAIN_GENESIS, appendAlert, auditHeadFor, auditHeads, danglingLine, loopDirFor } from "./prompit_state.ts";
+import { ALERTS_FILE, type AlertLine, CHAIN_GENESIS, appendAlert, auditHeadFor, auditHeads, danglingLine, foreignStateOwner, loopDirFor } from "./prompit_state.ts";
 
 /** Past this, an append-only log is rotated. These files are written every
  *  cycle and read by nobody: on a real project `handoffs.md` reached 123 KB
@@ -119,6 +119,7 @@ export const auditDropped = new Map<string, number>();
 // Record kinds a Prop writes (`butler-done`, `butler-task`, `butler-halted`, ...) keep their word since the v12.65
 // rename: they sit in hash-chained logs, and the courier reads the alert kinds.
 export function loopAudit(project: string, kind: string, text: string): void {
+  if (foreignStateOwner()) return;
   const stamp = new Date().toISOString();
   const flat = redactSecrets(String(text)).replace(/[\r\n]+/g, " / ");
   const body = flat.length > AUDIT_LINE_MAX

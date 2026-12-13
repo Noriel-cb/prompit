@@ -164,9 +164,11 @@ export function scriptGraphVerdict(
   const unresolved: string[] = [];
   for (const m of mods as { dependencies?: unknown }[]) {
     if (!Array.isArray(m?.dependencies)) continue;
-    for (const d of m.dependencies as { specifier?: unknown; code?: { specifier?: unknown }; type?: { specifier?: unknown } }[]) {
-      const to = typeof d?.code?.specifier === "string" ? d.code.specifier : typeof d?.type?.specifier === "string" ? d.type.specifier : null;
-      if (to === null && unresolved.length < 4) unresolved.push(redactSecrets(String(d?.specifier ?? "?")).slice(0, 80));
+    for (const d of m.dependencies as { specifier?: unknown; code?: { specifier?: unknown; error?: unknown }; type?: { specifier?: unknown; error?: unknown } }[]) {
+      const codeBad = d?.code !== undefined && typeof d.code.specifier !== "string";
+      const typeBad = d?.type !== undefined && typeof d.type.specifier !== "string";
+      const neither = d?.code === undefined && d?.type === undefined;
+      if ((codeBad || typeBad || neither) && unresolved.length < 4) unresolved.push(redactSecrets(String(d?.specifier ?? "?")).slice(0, 80));
     }
   }
   if (unresolved.length) {
@@ -216,7 +218,7 @@ const SCRIPT_DENY_MAX_CHARS = 20_000;
 const SCRIPT_DENY_MAX_DEPTH = 40;
 const SCRIPT_DENY_MAX_IGNORED = 500_000;
 
-const PROBE = "\u0001prompit\u0001";
+const PROBE = "\u0001\u0002\u0003";
 
 /**
  * The `--deny-read` list for one script run: every EXISTING path under `root`

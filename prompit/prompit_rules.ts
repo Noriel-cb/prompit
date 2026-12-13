@@ -193,33 +193,50 @@ interface SectionRange { at: number; end: number; fenced: boolean }
  */
 function sectionRanges(lines: string[], name: string): SectionRange[] {
   const head = new RegExp(`^\\s{0,3}#{1,6}\\s*${sectionAlternatives(name)}\\s*$`, "i");
-  const fence = /^\s{0,3}(```|~~~)/;
+  const fenceOpen = /^\s{0,3}(`{3,}|~{3,})/;
   const out: SectionRange[] = [];
-  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
   for (let i = 0; i < lines.length; i++) {
-    if (fence.test(lines[i])) { inFence = !inFence; continue; }
-    if (head.test(lines[i])) out.push({ at: i, end: sectionEnd(lines, i, inFence), fenced: inFence });
+    const fm = fenceOpen.exec(lines[i]);
+    if (fm) {
+      const ch = fm[1][0], len = fm[1].length;
+      if (!fenceChar) { fenceChar = ch; fenceLen = len; continue; }
+      if (ch === fenceChar && len >= fenceLen && new RegExp(`^\\s{0,3}${ch}{${fenceLen},}\\s*$`).test(lines[i])) {
+        fenceChar = ""; fenceLen = 0; continue;
+      }
+    }
+    if (head.test(lines[i])) out.push({ at: i, end: sectionEnd(lines, i, !!fenceChar, fenceChar, fenceLen), fenced: !!fenceChar });
   }
   return out;
 }
 
-function sectionEnd(lines: string[], at: number, fenced: boolean): number {
+function sectionEnd(lines: string[], at: number, fenced: boolean, openChar = "", openLen = 3): number {
   const anyHead = /^\s{0,3}#{1,6}\s/;
-  const fence = /^\s{0,3}(```|~~~)/;
+  const fenceOpen = /^\s{0,3}(`{3,}|~{3,})/;
   if (fenced) {
     // A heading inside a code fence ends at that fence's close (or the next heading inside the same block), never
     // swallowing prose or real headings after the code block.
+    const closeRe = openChar ? new RegExp(`^\\s{0,3}${openChar}{${openLen},}\\s*$`) : fenceOpen;
     let i = at + 1;
     for (; i < lines.length; i++) {
-      if (fence.test(lines[i]) || anyHead.test(lines[i])) break;
+      if (closeRe.test(lines[i]) || anyHead.test(lines[i])) break;
     }
     return i;
   }
-  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
   let i = at + 1;
   for (; i < lines.length; i++) {
-    if (fence.test(lines[i])) { inFence = !inFence; continue; }
-    if (!inFence && anyHead.test(lines[i])) break;
+    const fm = fenceOpen.exec(lines[i]);
+    if (fm) {
+      const ch = fm[1][0], len = fm[1].length;
+      if (!fenceChar) { fenceChar = ch; fenceLen = len; continue; }
+      if (ch === fenceChar && len >= fenceLen && new RegExp(`^\\s{0,3}${ch}{${fenceLen},}\\s*$`).test(lines[i])) {
+        fenceChar = ""; fenceLen = 0; continue;
+      }
+    }
+    if (!fenceChar && anyHead.test(lines[i])) break;
   }
   return i;
 }
@@ -506,7 +523,9 @@ export function parseTestScript(md: string): string | null {
   // v12.75 (review F16): the real section's script, not an example's in a code fence above it.
   const body = prompitSectionOutsideFences(md, "PROMPIT-TEST") ?? prompitSection(md, "PROMPIT-TEST");
   for (const raw of body.split("\n")) {
-    const l = raw.trim().replace(/^[-*]\s+/, "").replace(/^`(.*)`$/, "$1").trim();
+    const trimmed = raw.trim();
+    if (/^(```|~~~)/.test(trimmed)) continue;
+    const l = trimmed.replace(/^[-*]\s+/, "").replace(/^`(.*)`$/, "$1").trim();
     if (!l || l.startsWith("#") || l.startsWith("<!--")) continue;
     return l.replace(/\\/g, "/").replace(/^\.\//, "");
   }

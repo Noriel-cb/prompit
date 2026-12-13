@@ -177,7 +177,10 @@ function walkXml(xml: string, onTag: (t: Tag) => void, onText: (s: string) => vo
     const attrs = close ? [] : raw.filter(([k]) => k !== "xmlns" && !k.startsWith("xmlns:")).map(([k, v]) => ({ ...split(k, false), value: v }));
     onTag({ ns: name.ns, local: name.local, attrs, close, self });
     if (close) { if (scopes.length > 1) scopes.pop(); }
-    else if (!self) scopes.push(scope);
+    else if (!self) {
+      if (scopes.length >= 256) no("a part is nested too deeply");
+      scopes.push(scope);
+    }
   }
 }
 
@@ -354,18 +357,25 @@ async function workbookText(read: (name: string) => Promise<string>, has: (name:
     if (!target || !has(target)) continue;
     text += `Sheet: ${sh.name}\n`;
     const rows = new Map<number, string[]>();
-    let row = 0, col = -1, type = "", val: string | null = null, inV = 0, inIs = 0, inT = 0, isText = "";
+    let row = 0, col = -1, type = "", val: string | null = null, inV = 0, inIs = 0, inT = 0, isText = "", sheetChars = 0;
     walkXml(await read(target), (t) => {
       switch (t.local) {
         case "row": if (!t.close) row = Number(attrOf(t, "r") ?? row + 1) || row + 1; break;
         case "c":
           if (!t.close) { col = columnOf(attrOf(t, "r") ?? ""); type = attrOf(t, "t") ?? ""; val = null; isText = ""; }
           if (t.close || t.self) {
-            const shown = type === "s" ? strings[Number(val)] ?? "" : type === "inlineStr" ? isText : type === "b" ? (val === "1" ? "TRUE" : "FALSE") : val ?? "";
+            if (total + sheetChars > DOC_TEXT_MAX_CHARS) break;
+            const rawShown = type === "s" ? strings[Number(val)] ?? "" : type === "inlineStr" ? isText : type === "b" ? (val === "1" ? "TRUE" : "FALSE") : val ?? "";
+            const shown = rawShown.length > 32_768 ? rawShown.slice(0, 32_768) : rawShown;
             if (shown !== "") {
               const cells = rows.get(row) ?? [];
               const at = col >= 0 ? col : cells.length;
-              if (at < DOC_COLUMNS_MAX) { while (cells.length < at) cells.push(""); cells[at] = shown.replace(/[\t\r\n]+/g, " "); }
+              if (at < DOC_COLUMNS_MAX) {
+                while (cells.length < at) cells.push("");
+                const clean = shown.replace(/[\t\r\n]+/g, " ");
+                cells[at] = clean;
+                sheetChars += clean.length + 1;
+              }
               rows.set(row, cells);
             }
           }

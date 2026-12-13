@@ -234,9 +234,8 @@ export function parseWebm(b: Uint8Array): ParsedWebm | { error: string } {
   };
   const readFloat = (at: number, n: number): number => {
     const dv = new DataView(b.buffer, b.byteOffset + at, n);
-    if (n === 4) return dv.getFloat32(0);
-    if (n === 8) return dv.getFloat64(0);
-    return 0;
+    const v = n === 4 ? dv.getFloat32(0) : n === 8 ? dv.getFloat64(0) : 0;
+    return Number.isFinite(v) ? v : 0;
   };
   const readStr = (at: number, n: number): string => {
     const slice = b.subarray(at, at + Math.min(n, 64));
@@ -409,7 +408,8 @@ export function parseWebm(b: Uint8Array): ParsedWebm | { error: string } {
   if (!(fps >= 1 && fps <= 120)) fps = 24;
 
   const lastFrameEndMs = vFrames[vFrames.length - 1].tUs / 1000 + 1000 / fps;
-  const durationMs = infoDuration > 0 ? Math.max(lastFrameEndMs, infoDuration * tsScale / 1e6) : lastFrameEndMs;
+  const infoMs = Number.isFinite(infoDuration) && infoDuration > 0 ? infoDuration * tsScale / 1e6 : 0;
+  const durationMs = Number.isFinite(infoMs) && infoMs > 0 ? Math.max(lastFrameEndMs, infoMs) : lastFrameEndMs;
 
   let audio: ParsedWebm["audio"] = null;
   if (aTr && aTr.num !== null && aPackets.length) {
@@ -419,10 +419,11 @@ export function parseWebm(b: Uint8Array): ParsedWebm | { error: string } {
     } else if (aTr.codecDelay > 0 && aTr.codec === "A_OPUS") {
       preSkip = Math.round(aTr.codecDelay * OPUS_RATE / 1e9);
     }
+    const rawRate = Number.isFinite(aTr.rate) && aTr.rate > 0 ? Math.round(aTr.rate) : 0;
     audio = {
       track: aTr.num,
       codec: aTr.codec || "unknown",
-      sampleRate: Math.round(aTr.rate) || (aTr.codec === "A_OPUS" ? OPUS_RATE : 48_000),
+      sampleRate: rawRate || (aTr.codec === "A_OPUS" ? OPUS_RATE : 48_000),
       channels: aTr.ch || 1,
       bitDepth: aTr.depth || 16,
       preSkip,

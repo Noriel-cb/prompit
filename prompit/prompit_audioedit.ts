@@ -350,7 +350,7 @@ async function drawWave(buf,st,label){
   for(var i=0;i<C.mixes.length;i++){
     var mx=C.mixes[i],mb=mixBufs[i],ms=oc.createBufferSource();ms.buffer=mb;
     var mg=oc.createGain();mg.gain.value=mx.vol;ms.connect(mg);mg.connect(master);ms.start(mx.at);
-    if(mx.duck<1){var d0=mx.at,d1=Math.min(at,d0+mb.duration);mainBus.gain.setValueAtTime(1,Math.max(0,d0-0.08));mainBus.gain.linearRampToValueAtTime(mx.duck,d0);mainBus.gain.setValueAtTime(mx.duck,d1);mainBus.gain.linearRampToValueAtTime(1,Math.min(at,d1+0.12));}
+    if(mx.duck<1&&mx.at<at){var d0=mx.at,d1=Math.min(at,d0+mb.duration);mainBus.gain.setValueAtTime(1,Math.max(0,d0-0.08));mainBus.gain.linearRampToValueAtTime(mx.duck,d0);mainBus.gain.setValueAtTime(mx.duck,d1);mainBus.gain.linearRampToValueAtTime(1,Math.min(at,d1+0.12));}
   }
   var rendered=await oc.startRendering();
   var linGain=C.gain?Math.pow(10,C.gain/20):1;

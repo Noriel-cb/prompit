@@ -3,7 +3,7 @@
 This guide is for anyone, person or agent, who wants PROMPIT to run an inference engine it does not ship with. It
 states what PROMPIT asks of an engine. How an engine works inside is up to you.
 
-It was last checked against **PROMPIT v0.1.111**. It names symbols and tests, never line numbers. It is updated with
+It was last checked against **PROMPIT v0.2.0**. It names symbols and tests, never line numbers. It is updated with
 every change to PROMPIT that alters what it says. If this file and the code ever disagree, the code is right: fix
 this file in the same change.
 

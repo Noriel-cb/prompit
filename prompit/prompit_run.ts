@@ -5,7 +5,7 @@
 // from prompit_server.ts: the layering only points DOWN, so module init can
 // never meet a binding in its temporal dead zone.
 
-import { SCRIPT_DIR, SANDBOX_JOB_MEMORY_BYTES, SANDBOX_MEM_MB, SCRIPT_SCOPE_TASKS, SANDBOX_SCRATCH_DIR, SANDBOX_MAX_FILE_BYTES, SANDBOX_RUN_TIMEOUT_MS, EngineError, userProfileDir, PLACED_MAX_FILE_BYTES } from "./prompit_config.ts";
+import { SCRIPT_DIR, SANDBOX_JOB_MEMORY_BYTES, SANDBOX_MEM_MB, SCRIPT_SCOPE_TASKS, SANDBOX_SCRATCH_DIR, SANDBOX_MAX_FILE_BYTES, SANDBOX_RUN_TIMEOUT_MS, EngineError, userProfileDir, PLACED_MAX_FILE_BYTES, PDF_MAX_FILE_BYTES } from "./prompit_config.ts";
 import { type Session, sendSafe, broadcast } from "./prompit_wire.ts";
 import { type SamplingPrefs, type KvChoice, isEngineProvider, projectRoot, state, CONNECTOR_IMAGE_MAX_BYTES, appendAlert, loopDirFor, LOOP_HANDOFF_FLOOR, roundTo1024, type LlamaProfile, type ImageProfile, type VideoProfile, existsPath, auditHeadFor, sealPin, chatKey, CONNECTOR_MINE_CAP_DEFAULT, STRATA_PROVIDER, VLLM_PROVIDER, type LlamaOpts } from "./prompit_state.ts";
 import { type ConnectorGrants, type ReminderItem, type ScheduleItem, connectorGrantsFor, outboxRequestCheck, requestWriteRefusal, outboxAutoSends, parseOutboxItem, autoSendDest, divertHeldWrites, heldMoveRefusal, heldItems, releasePlan, dropHeld, OUTBOX_MAX_BYTES, outboxGrantVerdict, goesOutByItself, OUTBOX_NAME_RE, videoOverCap, docOf, docWords, type ListedVideo } from "./prompit_outbox.ts";
@@ -16,14 +16,14 @@ import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedP
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
 import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
 import { claimProjectRun, ownsProjectRun, releaseProjectRun, runningProjects, projectRunHeld, projectRuns, readyHeld } from "./prompit_runs.ts";
-import { chatGeneration, type ChatMsg, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures, chatForPage, cleanLooked } from "./prompit_chats.ts";
+import { chatGeneration, type ChatMsg, type ChatImage, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures, chatForPage, cleanLooked } from "./prompit_chats.ts";
 import { readPrompit, rulesBlockForModel, modelViewOf, scriptFenceFor, rulesCopyRefusal, parseEnforce, parseDoneChecks, parseTestScript, hasPrompitSection, canaryRefusal, denyWriteRefusal, persistenceRefusal, enforceRefusal, denyReadRefusal, denyReadChangeRefusal, denyReadMoveRefusal, FencedMoves, evaluateDone, projectRulesPath, type EnforceRules, unrunTestsIn, testsRunIn } from "./prompit_rules.ts";
 import { PROTOCOL_LOOP, PROTOCOL_PEP, composeLoopProtocol, PROTOCOL_PEP_EDITS, protocolPepShelf, PROTOCOL_PEP_LOOKS } from "./prompit_protocol.ts";
 import { renderSkillIndex, listSkills, readSkillBody } from "./prompit_skills.ts";
-import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio } from "./prompit_attachments.ts";
+import { buildAttachmentDigests, splitAttachments, visionAvailable, isAttachedAudio, transcribeAttachedAudio, isAttachedPdf, extractAttachedPdfs } from "./prompit_attachments.ts";
 import { makeStreamModel, addUsage, requestBudget } from "./prompit_stream.ts";
-import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withVideoEditTools, withPdfTools, withInspectTools, inspectVerbWord, withSvgTool, withImageEditTool, withAudioEditTools, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type VideoInfoRequest, type VideoEditRequest, type PdfRequest, type InspectRequest, type SvgRequest, type ImageEditRequest, type AudioInfoRequest, type AudioEditRequest } from "./prompit_actions.ts";
-import { pdfForRun, pdfNote } from "./prompit_pdf.ts";
+import { parseActions, nativeLookCallsToText, loopToolsFor, withRenderTool, withRecordTool, withVideoEditTools, withPdfTools, pdfVerbWord, withInspectTools, inspectVerbWord, withSvgTool, withImageEditTool, withAudioEditTools, actRecorder, extractFileFences, type ActOutcome, type ActOutcomeKind, type ActionPlan, type RecordRequest, type VideoInfoRequest, type VideoEditRequest, type PdfRequest, type InspectRequest, type SvgRequest, type ImageEditRequest, type AudioInfoRequest, type AudioEditRequest } from "./prompit_actions.ts";
+import { pdfForRun, pdfNote, pdfDirFor, readPdfFileToText, PDF_READ_PAGES_MAX } from "./prompit_pdf.ts";
 import { inspectForRun, inspectNote, INSPECT_FILE_RE } from "./prompit_inspect.ts";
 import { svgForRun, svgNote } from "./prompit_svgrender.ts";
 import { imageEditForRun, imageEditNote } from "./prompit_imageedit.ts";
@@ -55,10 +55,10 @@ import { fromBase64 } from "./prompit_terminals.ts";
 import { THINK_BUF_FLUSH_BYTES, appendThinking, THINK_LOG_FILE } from "./prompit_thinking.ts";
 import { pepWritePlan, pepUnappliedLine, pepTranscript, pepTurnFigures, type PepVerdict, pepCompactPlan, pepCompactPoint, pepSummaryCap, pepAcceptSummary, pepCompactNote, PEP_SUMMARY_REFUSALS } from "./prompit_pep.ts";
 import { PEP_MAX_STEPS, PEP_LOOK_KINDS, pepLookCount, PEP_LOOKS_HEAD, PEP_LOOKS_LIMIT, PEP_LOOKS_LIMIT_NOTICE, PEP_LOOKS_LOCAL, PEP_LOOKS_PROVIDER_NOTICE, PEP_LOOKS_ROOM_NOTICE, PEP_LOOKS_NO_FOLDER, pepLooksOff, pepLookedItem, pepLookedLine, PEP_SLIP_HEAD, PEP_SLIP_NOTICE, pepLookSlips } from "./prompit_pep.ts";
-import { lookReads, lookReadsOver, lookOutlines, lookLists, lookSearches, lookFinds, lookSandboxes, lookRender, lookRecord, type LookStep } from "./prompit_loop.ts";
+import { lookReads, lookReadsOver, lookOutlines, lookLists, lookSearches, lookFinds, lookSandboxes, lookRender, lookRecord, lookVideoEdit, lookPdf, lookInspect, lookSvg, lookImageEdit, lookAudioEdit, lookView, type LookStep } from "./prompit_loop.ts";
 // v0.2.0: a Pep reply is cut where a Pump step is (replyCutAt); a Pep recording is placed after the message's rollback point.
 import { replyCutAt, type ReplyCut, LOOP_THINK_CHECK_EVERY } from "./prompit_loop.ts";
-import { sandboxPlaceMedia } from "./prompit_sandbox.ts";
+import { sandboxPlaceMedia, sandboxStageMedia } from "./prompit_sandbox.ts";
 import { droppedOutcomes, ACT_MAX_ITEMS } from "./prompit_actions.ts";
 import { redactSecrets, secretHoldBack } from "./prompit_secrets.ts";
 import { engineMatches, ProfileRefused, taskNeedsSwitch, pickWithProfiles, engineProfiles, effectiveProfileName, profileByName, profileRunFields, imageProfileForModels, videoProfileForModels } from "./prompit_profiles.ts";
@@ -421,9 +421,11 @@ function readerVideoWords(r: ReaderFailure): string {
 }
 
 /** The reader's deny list for this project: the scripts' own (scriptDenyList, then denySpellings on Windows), unchanged. */
-async function readerDenyList(root: string, fence: ScriptReadFence, signal?: AbortSignal): Promise<{ deny: string[] } | { refuse: string }> {
+async function readerDenyList(root: string, fence: ScriptReadFence, signal?: AbortSignal): Promise<{ deny: string[]; partial?: string } | { refuse: string }> {
   const listed = scriptDenyList(root, fence);
-  return "refuse" in listed ? listed : await denySpellings(root, listed.deny, signal);
+  if ("refuse" in listed) return listed;
+  const spelled = await denySpellings(root, listed.deny, signal);
+  return "refuse" in spelled ? spelled : { deny: spelled.deny, ...(listed.partial ? { partial: listed.partial } : {}) };
 }
 
 /** Is a path a READ-type verb refused only MALFORMED, not a reach (v12.5)?
@@ -1054,12 +1056,13 @@ export function runLookDeps(c: {
     readWall.ms = 0;
     readWall.builds = 0;
   };
+  const readerFences = [...enforce.denyRead, ...enforce.canary];
   const readerOpts = async (withList: boolean): Promise<ReaderOpts> => {
     if (withList && readWall.deny === undefined) {
       readWall.builds++;
       const made = await readerDenyList(root, scriptFence, controller.signal);
       if ("refuse" in made) {
-        // Item 12: the reader starts without it, and reads are served. Audited once each time the reason changes.
+        // Item 12: the reader starts without --deny-read (in-worker `fences` still enforce deny-read/canary), and reads are served.
         if (readWall.off !== made.refuse) {
           loopAudit(project, "read-wall", `the fence list is off for this project: ${made.refuse}`);
           alertReadWallOff(project, "list", `the fence list is off for this project: ${made.refuse}`);
@@ -1067,12 +1070,19 @@ export function runLookDeps(c: {
         readWall.off = made.refuse;
         readWall.deny = null;
       } else {
-        readWall.off = null;
+        if (made.partial && readWall.off !== made.partial) {
+          loopAudit(project, "read-wall", `the fence list is partial for this project: ${made.partial}`);
+          alertReadWallOff(project, "list", `the fence list is partial for this project: ${made.partial}`);
+          readWall.off = made.partial;
+        } else if (!made.partial) {
+          readWall.off = null;
+        }
         readWall.deny = made.deny;
       }
     }
     return {
       deny: withList ? readWall.deny ?? null : null,
+      ...(withList && readerFences.length ? { fences: readerFences } : {}),
       signal: controller.signal,
       ...(READ_WALL_TEST_SEAM.readerFile ? { file: READ_WALL_TEST_SEAM.readerFile } : {}),
       onStart: (ms) => {
@@ -1187,10 +1197,23 @@ export function runLookDeps(c: {
     // listing shows fenced names, sizes and times as before; the list guards contents. Never listed in this process.
     listDir: async (rel) => {
       const target = rel === "." || rel === "" ? "" : rel;
-      if (target && !safeTarget(root, target)) {
-        const why = pathRefusalReason(root, rel);
-        refusedPath("list", rel, why);
-        return why;
+      if (target) {
+        const clean = target.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+        if (clean.split("/").some((s) => s.toLowerCase() === ".prompit_trash")) {
+          const why = `${rel} is in PROMPIT's trash and may not be listed`;
+          c.boundary("list", `${rel}: ${why}`);
+          return why;
+        }
+        const bait = canaryRefusal(enforce, clean) ?? canaryRefusal(enforce, `${clean}/_`);
+        if (bait) {
+          c.boundary("list", `${rel}: ${bait}`, true);
+          return bait;
+        }
+        if (!safeTarget(root, target)) {
+          const why = pathRefusalReason(root, rel);
+          refusedPath("list", rel, why);
+          return why;
+        }
       }
       return await listFolderVia(root, rel, async (real) => {
         const r = await sandboxList(root, real, LIST_MAX_ENTRIES, await readerOpts(false));
@@ -1476,6 +1499,44 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       for (const f of t.failed) {
         loopAudit(project, "transcribe-refused", `${f.label} (attached): ${f.error}`);
         say(`● the attached ${f.label} was not transcribed: ${f.error}`);
+      }
+    }
+    if (Array.isArray(attachments) && attachments.some(isAttachedPdf)) {
+      const say = (line: string) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false });
+      const attEnforce = parseEnforce(projectRules);
+      const attDeny = root ? await readerDenyList(root, scriptFenceFor(attEnforce), controller.signal) : null;
+      const p = await extractAttachedPdfs(attachments, root, attEnforce, PDF_MAX_FILE_BYTES, async (input) => {
+        const work = project ? joinPath(pdfDirFor(project), `att-${crypto.randomUUID()}`) : Deno.makeTempDirSync({ prefix: "prompit_pdfatt_" });
+        try {
+          if (project) Deno.mkdirSync(work, { recursive: true });
+          let stagedPath: string;
+          if (input.kind === "project") {
+            if (!root) return { ok: false, error: "no project is open" };
+            if (attDeny && "refuse" in attDeny) return { ok: false, error: attDeny.refuse };
+            const staged = await sandboxStageMedia(root, input.rel, work, "in.pdf", PDF_MAX_FILE_BYTES, {
+              deny: attDeny && "deny" in attDeny ? attDeny.deny : null, signal: controller.signal,
+            });
+            if (!staged.ok) return { ok: false, error: staged.error };
+            stagedPath = staged.path;
+          } else {
+            stagedPath = joinPath(work, "in.pdf");
+            Deno.writeFileSync(stagedPath, input.bytes, { createNew: true });
+          }
+          return await readPdfFileToText(stagedPath, work, PDF_READ_PAGES_MAX, controller.signal);
+        } catch (e) {
+          return { ok: false, error: (e as Error).message || "PDF read failed" };
+        } finally {
+          try { Deno.removeSync(work, { recursive: true }); } catch { /* best effort */ }
+        }
+      });
+      attachments = p.attachments;
+      for (const d of p.done) {
+        if (project) loopAudit(project, "pdf-read", `${d.label} (attached): ${d.pages} page(s), ${d.chars} chars, ${d.hidden} hidden left out`);
+        say(`● extracted text from attached ${d.label} (${d.pages} page(s), ${d.chars} chars)`);
+      }
+      for (const f of p.failed) {
+        if (project) loopAudit(project, "pdf-read-refused", `${f.label} (attached): ${f.error}`);
+        say(`● the attached ${f.label} could not be read: ${f.error}`);
       }
     }
     const digests = isLocal && state().subagents
@@ -1843,9 +1904,12 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       const recordOffered = encoderState?.ok === true;
       withRecordTool(offeredTools, recordOffered);
       withVideoEditTools(offeredTools, recordOffered);
-      // PDFS (the media plan's Wave 2): offered to every Pump and Prop run where the render's self-test passed, as render is.
+      // PDFS (Wave 2): pdf-info, pdf-read and non-redact edit-pdf run in confined Deno children (no browser needed),
+      // so text/metadata/structural PDF tools are always offered in loop runs; visual verbs (pdf-render, html-to-pdf,
+      // edit-pdf redact) require renderState.ok.
+      const pdfTextOffered = mode === "loop";
       const pdfOffered = mode === "loop" && renderState.ok;
-      withPdfTools(offeredTools, pdfOffered);
+      withPdfTools(offeredTools, pdfTextOffered, pdfOffered);
       // DATA AND ARCHIVES (the media plan's Wave 3, 3E): answered in every Pump and Prop run (a walled Deno child, no browser).
       // The opening's note only where the project held a data file or an archive when the run began, decided once so the
       // opening stays the same every cycle; the verbs work either way.
@@ -2523,8 +2587,8 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             ...(videoNote ? [`--- VIDEOS (made by PROMPIT and written into the project through the same refusals as a write) ---`, videoNote, ``] : []),
             // Next version ("Pump: Record a page as a video"): here and nowhere else, only where the record verb is offered.
             ...(recordOffered ? [`--- PAGE RECORDINGS ---`, recordNote(!!vidProfile, !!imgProfile, encoderState?.ok ? encoderState.mp4 ?? null : null), ``] : []),
-            // The media plan's Wave 2: only where the pdf verbs are offered.
-            ...(pdfOffered ? [`--- PDFS ---`, pdfNote(), ``] : []),
+            // The media plan's Wave 2: offered in every loop run (pdf-info/read/edit work without Chrome; render/print/redact require renderState.ok).
+            ...(pdfTextOffered ? [`--- PDFS ---`, pdfNote(pdfOffered), ``] : []),
             // The media plan's Wave 3 (3E): only where the project held a data file or an archive when the run began.
             ...(inspectNoted ? [`--- DATA FILES AND ARCHIVES ---`, inspectNote(), ``] : []),
             ...(pdfOffered ? [`--- SVG DRAWINGS ---`, svgNote(), ``] : []),
@@ -2859,10 +2923,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             return r;
           },
         } : {}),
-        // PDFS (the media plan's Wave 2), only where offered: judged, held to this run's counts, the PDF read under this run's
-        // read fences and staged by the reader with the run's own deny list, read by PROMPIT's PDF page in the render's
-        // browser; a render's PNG placed through this run's writeRefusal and the sandboxed writer (prompit_pdf.ts).
-        ...(pdfOffered ? {
+        // PDFS (Wave 2): pdf-info, pdf-read and non-redact edit-pdf run in confined Deno children (no browser needed);
+        // pdf-render, html-to-pdf and edit-pdf redact use the render browser when renderState.ok is true.
+        ...(pdfTextOffered ? {
           pdf: async (ask: PdfRequest) => {
             const r = await pdfForRun({
               project, root, counts: pdfCounts,
@@ -2871,12 +2934,15 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
                 readRefuse: guards.pictureReadRefusal("pdf-read"),
                 reader: () => looks.readerOpts(true),
                 signal: controller.signal,
+                canRender: renderState.ok,
                 // html-to-pdf: the page printed by the render's browser, under the render's walls and boundary (as a recording's
                 // frames are rendered).
-                print: async (page, out) => {
-                  const p = await renderPageAt(project, root, enforce, page, controller.signal, boundary, { print: { out }, small: false, disk: false });
-                  return p.ok && p.main?.pdf ? { ok: true } : { ok: false, error: p.error ?? p.main?.error ?? "the browser printed no PDF" };
-                },
+                ...(renderState.ok ? {
+                  print: async (page: string, out: string) => {
+                    const p = await renderPageAt(project, root, enforce, page, controller.signal, boundary, { print: { out }, small: false, disk: false });
+                    return p.ok && p.main?.pdf ? { ok: true } : { ok: false, error: p.error ?? p.main?.error ?? "the browser printed no PDF" };
+                  },
+                } : {}),
               },
             }, ask);
             if (!r.ok && r.boundary) boundary(r.boundary, `${r.boundary === "write" ? r.out : r.src}: ${r.error}`);
@@ -2893,6 +2959,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
               deps: {
                 refuse: (rel, bytes) => writeRefusal(rel, bytes),
                 readRefuse: guards.pictureReadRefusal("record"),
+                reader: () => readerOpts(true),
                 signal: controller.signal, boundary,
                 say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
               },
@@ -3349,7 +3416,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         d.checkDone = () => { readerDirty(); return checkDone().finally(readerDirty); };
         d.onHandoff = (h, ledger, learned) => { onHandoff(h, ledger, learned); readerDirty(); };
         const fileOp = d.fileOp, runTool = d.runTool, keepGreen = d.keepGreen, renderPage = d.renderPage;
-        const makeImage = d.makeImage, makeVideo = d.makeVideo, recordPage = d.recordPage, inspectVideo = d.inspectVideo, editVideo = d.editVideo, transcribe = d.transcribe, speak = d.speak, makeSpeechDep = d.makeSpeech, typeCheck = d.typeCheck;
+        const makeImage = d.makeImage, makeVideo = d.makeVideo, recordPage = d.recordPage, inspectVideo = d.inspectVideo, editVideo = d.editVideo, pdf = d.pdf, svg = d.svg, editImage = d.editImage, audioInfo = d.audioInfo, editAudio = d.editAudio, transcribe = d.transcribe, speak = d.speak, makeSpeechDep = d.makeSpeech, typeCheck = d.typeCheck;
         if (fileOp) d.fileOp = (op) => { readerDirty(); return fileOp(op).finally(readerDirty); };
         if (runTool) d.runTool = (name, args) => { readerDirty(); return runTool(name, args).finally(readerDirty); };
         if (keepGreen) d.keepGreen = (rels) => { readerDirty(); return keepGreen(rels).finally(readerDirty); };
@@ -3359,6 +3426,11 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         if (recordPage) d.recordPage = (ask) => { readerDirty(); return recordPage(ask).finally(readerDirty); };
         if (inspectVideo) d.inspectVideo = (ask) => { readerDirty(); return inspectVideo(ask).finally(readerDirty); };
         if (editVideo) d.editVideo = (ask) => { readerDirty(); return editVideo(ask).finally(readerDirty); };
+        if (pdf) d.pdf = (ask) => { readerDirty(); return pdf(ask).finally(readerDirty); };
+        if (svg) d.svg = (ask) => { readerDirty(); return svg(ask).finally(readerDirty); };
+        if (editImage) d.editImage = (ask) => { readerDirty(); return editImage(ask).finally(readerDirty); };
+        if (audioInfo) d.audioInfo = (ask) => { readerDirty(); return audioInfo(ask).finally(readerDirty); };
+        if (editAudio) d.editAudio = (ask) => { readerDirty(); return editAudio(ask).finally(readerDirty); };
         if (transcribe) d.transcribe = (rel) => { readerDirty(); return transcribe(rel).finally(readerDirty); };
         if (speak) d.speak = (rel) => { readerDirty(); return speak(rel).finally(readerDirty); };
         if (makeSpeechDep) d.makeSpeech = (ask) => { readerDirty(); return makeSpeechDep(ask).finally(readerDirty); };
@@ -3623,16 +3695,21 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
        *  and PROMPIT's asks between them, which are never trimmed away. */
       // Next version, Pep's looks: the same request for a step's results (pepTurnRequest), the results before the ask when a
       // reply leaves a cut file and holds looks (Planning's R7: one step and one ask). `room` is what the chat had left.
-      const pepTurnRequest = (turn: string): { msgs: ChatMsg[]; room: number } => {
+      const pepTurnRequest = (turn: string, turnImages?: ChatImage[]): { msgs: ChatMsg[]; room: number } => {
         const replies = (transcriptToSave ?? fullTurn).slice(fullTurn.length);
         const tail: ChatMsg[] = [];
-        replies.forEach((m, i) => tail.push({ role: "assistant", content: m.content }, { role: "user", content: i < pepAsks.length ? pepAsks[i] : turn }));
+        replies.forEach((m, i) => tail.push(
+          { role: "assistant", content: m.content },
+          i < pepAsks.length
+            ? { role: "user", content: pepAsks[i] }
+            : { role: "user", content: turn, ...(turnImages?.length ? { images: turnImages } : {}) },
+        ));
         const room = budget - tail.reduce((n, m) => n + m.content.length, 0);
         return { msgs: [...pepTranscript(fullTurn, room).messages, ...tail], room };
       };
-      const pepAskRequest = (h: PepHeld, before = ""): { msgs: ChatMsg[]; ask: string } => {
+      const pepAskRequest = (h: PepHeld, before = "", turnImages?: ChatImage[]): { msgs: ChatMsg[]; ask: string } => {
         const ask = before + pepAskText(h, finish.replyCap ?? SAMPLING.max_tokens);
-        return { msgs: pepTurnRequest(ask).msgs, ask };
+        return { msgs: pepTurnRequest(ask, turnImages).msgs, ask };
       };
       /** One reply of this message: its files written as before, the rest of a cut file joined when it answers PROMPIT's
        *  ask, its cards told and kept, and the request that asks for the rest of a file it leaves cut, or null. */
@@ -3681,11 +3758,20 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
       /** The dedupe of one message, as the loop keeps one cycle's (R3: its words byte for byte). */
       const pepSeen = { reads: new Map<string, string>(), outlines: new Map<string, string>(), lists: new Map<string, string>() };
       const pepAt = { reads: new Map<string, number>(), outlines: new Map<string, number>(), lists: new Map<string, number>() };
+      const pepPdfCounts = { info: 0, read: 0, render: 0, print: 0, edit: 0 };
+      const pepInspectCounts = { data: 0, archive: 0, doc: 0, image: 0 };
+      const pepSvgCounts = { svg: 0 };
+      const pepImageEditCounts = { imageEdit: 0 };
+      const pepAudioEditCounts = { info: 0, edit: 0 };
+      const pepVideoEditCounts = { edits: 0, infos: 0 };
       type PepLookEnv = { off: string } | {
         deps: LookStep["deps"]; looks: ReturnType<typeof runLookDeps>; renderTried: boolean;
         hits: Map<string, string>; exits: Map<string, number>; renders: Map<string, RenderResult>;
         // Next version ("Pep: Record a page"): what a recording needs, and whether the render's self-test passed.
         lookRoot: string; scope: string; enforce: EnforceRules; guards: ReturnType<typeof runWriteGuards>; renderOk: boolean; recordTried: boolean;
+        refuseWrite: (frel: string, bytes: number) => string | null;
+        scopedReadRefuse: (guard: string) => (rel: string) => string | null;
+        placeWithRollback: typeof sandboxPlaceMedia;
       };
       let pepEnv: Promise<PepLookEnv> | null = null;
       const pepLookEnv = (): Promise<PepLookEnv> => pepEnv ??= (async (): Promise<PepLookEnv> => {
@@ -3712,9 +3798,36 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           at: () => `Pep message step ${pepSteps + 1}`, runTimeoutMs: SANDBOX_RUN_TIMEOUT_MS, tests: true,
           ...(scope ? { render: { root, scope }, skip: (rel: string) => readFenceVerdict(enforce, `${scope}/${rel}`, true, root) !== null } : {}),
         });
+        const wall = (rel: string) => supportWallRefusal(project, root, enforce, rel) ?? issuesWallRefusal(project, enforce, rel);
+        const refuseWrite = (frel: string, bytes: number): string | null => {
+          const rel = scope ? `${scope}/${frel}` : frel;
+          const why = pepWriteRefusal(lookRoot, rel, frel, enforce, wall, bytes);
+          if (why) return why;
+          const abs = safeTarget(lookRoot, frel);
+          if (!abs) return pathRefusalReason(lookRoot, frel);
+          return hardLinkWriteRefusal(abs, rel) ?? pepLinkedRefusal(lookRoot, rel, frel, enforce, root, wall);
+        };
+        const scopedReadRefuse = (guard: string) => {
+          const inner = guards.pictureReadRefusal(guard);
+          if (!scope) return inner;
+          return (rel: string): string | null => {
+            const home = readFenceVerdict(enforce, `${scope}/${rel}`, false, root);
+            if (home) {
+              if (home.count) guards.boundary(guard, `${rel}: ${home.why}`, home.immediate);
+              return home.why;
+            }
+            return inner(rel);
+          };
+        };
+        const placeWithRollback: typeof sandboxPlaceMedia = async (...a) => {
+          await pepBeforeChange();
+          looks.readerDirty();
+          try { return await sandboxPlaceMedia(...a); } finally { looks.readerDirty(); }
+        };
         const hits = new Map<string, string>(), exits = new Map<string, number>(), renders = new Map<string, RenderResult>();
-        const env: PepLookEnv = {
+        const env: Exclude<PepLookEnv, { off: string }> = {
           looks, hits, exits, renders, renderTried: false, lookRoot, scope, enforce, guards, renderOk: false, recordTried: false,
+          refuseWrite, scopedReadRefuse, placeWithRollback,
           deps: {
             readFile: !scope ? looks.readFile : (rel, opts) => {
               const home = readFenceVerdict(enforce, `${scope}/${rel}`, opts?.probe === true, root);
@@ -3728,7 +3841,67 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // Watched, never changed: the counts of the record (pepLookedLine).
             search: async (needle, opts) => { const h = await looks.search(needle, opts); hits.set(needle, h); return h; },
             findFiles: looks.findFiles,
-            runSandbox: async (rel) => { const res = await looks.runSandbox(rel); exits.set(rel, res.code); return res; },
+            runSandbox: async (rel) => { looks.readerDirty(); try { const res = await looks.runSandbox(rel); exits.set(rel, res.code); return res; } finally { looks.readerDirty(); } },
+            // Parity with Pump & Prop: PDFs (text/info/non-redact edit without Chrome; render/print/redact lazily prove render),
+            // inspect (data-query, archive-info, doc-read, image-info), and view (when local vision is available).
+            pdf: async (ask: PdfRequest) => {
+              const needsBrowser = ask.verb === "render" || ask.verb === "print" ||
+                (ask.verb === "edit" && (ask.edits ?? []).some(([k]) => k === "redact"));
+              if (needsBrowser) await pepRenderReady(env);
+              const r = await pdfForRun({
+                project, root: lookRoot, counts: pepPdfCounts,
+                deps: {
+                  refuse: refuseWrite,
+                  readRefuse: scopedReadRefuse("pdf-read"),
+                  reader: () => looks.readerOpts(true),
+                  signal: controller.signal,
+                  canRender: env.renderOk,
+                  place: placeWithRollback,
+                  ...(env.renderOk ? {
+                    print: async (page: string, out: string) => {
+                      const p = await renderPageAt(project, root, enforce, page, controller.signal, guards.boundary, { print: { out }, small: false, disk: false, ...(scope ? { scope } : {}) });
+                      return p.ok && p.main?.pdf ? { ok: true } : { ok: false, error: p.error ?? p.main?.error ?? "the browser printed no PDF" };
+                    },
+                  } : {}),
+                },
+              }, ask);
+              if (!r.ok && r.boundary && r.boundary !== "write") guards.boundary(r.boundary, `${r.src}: ${r.error}`);
+              if (r.ok && r.out) emit({ event: "FILE_WRITTEN", rel: scope ? `${scope}/${r.out}` : r.out });
+              return r;
+            },
+            inspect: async (ask: InspectRequest) => {
+              const word = ask.verb === "image" ? "image-edit" : inspectVerbWord(ask.verb);
+              const r = await inspectForRun({
+                project, root: lookRoot, counts: pepInspectCounts,
+                deps: { readRefuse: scopedReadRefuse(word), reader: () => looks.readerOpts(true), signal: controller.signal },
+              }, ask);
+              if (!r.ok && r.boundary) guards.boundary(r.boundary === "image-info" ? "image-edit" : r.boundary, `${r.src}: ${r.error}`);
+              return r;
+            },
+            ...(visionAvailable(provider) ? {
+              viewImage: (rel: string) => {
+                const fenced = scopedReadRefuse("view")(rel);
+                if (fenced) return Promise.reject(new Error(fenced));
+                const mime = imageMimeOf(rel);
+                if (!mime) return Promise.reject(new Error(`${rel} is not an image PROMPIT can show (.png, .jpg, .jpeg, .gif, .webp)`));
+                const abs = safeTarget(lookRoot, rel);
+                if (!abs) {
+                  const why = pathRefusalReason(lookRoot, rel);
+                  return Promise.reject(new Error(looks.refusedPath("view", rel, why)));
+                }
+                const st = statSafe(abs);
+                if (!st || !st.isFile) return Promise.reject(new Error("file not found"));
+                if (st.size > LOOP_VIEW_MAX_BYTES) return Promise.reject(new Error(`${rel} is ${Math.round(st.size / 1048576)} MB; images to view are capped at ${LOOP_VIEW_MAX_BYTES / 1048576} MB`));
+                const real = looks.realRelOf(rel, abs);
+                return looks.readerOpts(true).then((o) => sandboxReadFile(lookRoot, real, "bytes", LOOP_VIEW_MAX_BYTES, o)).then((r) => {
+                  if (r.ok) return { mime, b64: r.b64 };
+                  if (r.refused) throw new Error(looks.wallRefused("view", rel, real, r.refused, "all"));
+                  if (r.missing || r.notFile) throw new Error("file not found");
+                  throw new Error(r.error);
+                });
+              },
+            } : {}),
+            obsBudget: () => observationBudget(modelContextTokens()),
             audit: (kind, text) => loopAudit(project, kind, text),
             emitStep: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
             now: () => Date.now(),
@@ -3738,7 +3911,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         };
         return env;
       })();
-      /** The render, offered after its self-test passed, once a message, at the first render asked for. */
+      /** The render, offered after its self-test passed, once a message, at the first browser-assisted verb asked for. */
       const pepRenderReady = async (env: Exclude<PepLookEnv, { off: string }>): Promise<void> => {
         if (env.renderTried || !project || !root) return;
         env.renderTried = true;
@@ -3754,14 +3927,51 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             if (abs) { try { Deno.removeSync(abs); } catch { /* not empty, or not there: left as it is */ } }
           }
         }
-        if (st.ok) env.deps.renderPage = async (rel, steps) => { const r = await env.looks.renderPage(rel, steps); env.renders.set(rel, r); return r; };
+        if (st.ok) {
+          const { lookRoot, scope, guards, refuseWrite, scopedReadRefuse, placeWithRollback } = env;
+          env.deps.renderPage = async (rel, steps) => { const r = await env.looks.renderPage(rel, steps); env.renders.set(rel, r); return r; };
+          env.deps.svg = async (ask: SvgRequest) => {
+            const r = await svgForRun({
+              project, root: lookRoot, counts: pepSvgCounts,
+              deps: { refuse: refuseWrite, readRefuse: scopedReadRefuse("render-svg"), reader: () => env.looks.readerOpts(true), signal: controller.signal, place: placeWithRollback },
+            }, ask);
+            if (!r.ok && r.boundary && r.boundary !== "write") guards.boundary(r.boundary, `${r.src}: ${r.error}`);
+            if (r.ok) emit({ event: "FILE_WRITTEN", rel: scope ? `${scope}/${r.out}` : r.out });
+            return r;
+          };
+          env.deps.editImage = async (ask: ImageEditRequest) => {
+            const r = await imageEditForRun({
+              project, root: lookRoot, counts: pepImageEditCounts,
+              deps: { refuse: refuseWrite, readRefuse: scopedReadRefuse("image-edit"), reader: () => env.looks.readerOpts(true), signal: controller.signal, place: placeWithRollback },
+            }, ask);
+            if (!r.ok && r.boundary && r.boundary !== "write") guards.boundary(r.boundary, `${r.src}: ${r.error}`);
+            if (r.ok) emit({ event: "FILE_WRITTEN", rel: scope ? `${scope}/${r.out}` : r.out });
+            return r;
+          };
+          env.deps.audioInfo = async (ask: AudioInfoRequest) => {
+            const r = await audioInfoForRun({
+              project, root: lookRoot, counts: pepAudioEditCounts,
+              deps: { refuse: refuseWrite, readRefuse: scopedReadRefuse("audio-edit"), reader: () => env.looks.readerOpts(true), signal: controller.signal, place: placeWithRollback },
+            }, ask);
+            if (!r.ok && r.boundary && r.boundary !== "write") guards.boundary(r.boundary, `${r.rel}: ${r.error}`);
+            if (r.ok && r.out) emit({ event: "FILE_WRITTEN", rel: scope ? `${scope}/${r.out}` : r.out });
+            return r;
+          };
+          env.deps.editAudio = async (ask: AudioEditRequest) => {
+            const r = await audioEditForRun({
+              project, root: lookRoot, counts: pepAudioEditCounts,
+              deps: { refuse: refuseWrite, readRefuse: scopedReadRefuse("audio-edit"), reader: () => env.looks.readerOpts(true), signal: controller.signal, place: placeWithRollback },
+            }, ask);
+            if (!r.ok && r.boundary && r.boundary !== "write") guards.boundary(r.boundary, `${r.rel}: ${r.error}`);
+            if (r.ok && r.out) emit({ event: "FILE_WRITTEN", rel: scope ? `${scope}/${r.out}` : r.out });
+            return r;
+          };
+        }
       };
       /** Next version ("Pep: Record a page"): this message's recordings, as a run's (RECORD_VIDEOS_PER_RUN, RECORD_PICTURES_PER_RUN). */
       const pepRecordCounts = { videos: 0, pictures: 0 };
-      /** Recording, offered by a Pump run's own decision (pageRecordingOffered: the render's self-test, then the encoder's), proven
-       *  once a message at its first record block (Planning's R8). A recording is judged by Pep's own write checks (never
-       *  charged, R6), its sound read under this message's read fences (charged, as a look's read is), and in PROMPIT Chats
-       *  every frame is rendered under the chat's scope (R2), the file placed in the chat's folder. */
+      /** Recording and video editing, offered by a Pump run's own decision (pageRecordingOffered), proven once a message
+       *  at its first record / video-info / edit-video block. */
       const pepRecordReady = async (env: Exclude<PepLookEnv, { off: string }>): Promise<void> => {
         if (env.recordTried || !project || !root) return;
         env.recordTried = true;
@@ -3773,26 +3983,22 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         const enc = asked ? await asked : null;
         if (enc) loopAudit(project, "pep-looks", `record self-test ${enc.ok ? "passed" : `failed (${enc.error})`} in ${Date.now() - t0} ms`);
         if (!enc?.ok) return;
-        const { lookRoot, scope, enforce, guards } = env;
-        const wall = (rel: string) => supportWallRefusal(project, root, enforce, rel) ?? issuesWallRefusal(project, enforce, rel);
-        const refuse = (frel: string, bytes: number): string | null => {
-          const rel = scope ? `${scope}/${frel}` : frel;
-          const why = pepWriteRefusal(lookRoot, rel, frel, enforce, wall, bytes);
-          if (why) return why;
-          const abs = safeTarget(lookRoot, frel);
-          if (!abs) return pathRefusalReason(lookRoot, frel);
-          return hardLinkWriteRefusal(abs, rel) ?? pepLinkedRefusal(lookRoot, rel, frel, enforce, root, wall);
-        };
+        const { lookRoot, scope, enforce, guards, refuseWrite, scopedReadRefuse, placeWithRollback } = env;
+        const mp4Caps = "mp4" in enc ? enc.mp4 ?? null : null;
         env.deps.recordPage = async (ask) => {
           const r = await recordForRun({
             project, root: lookRoot, enforce, counts: pepRecordCounts,
             deps: {
-              refuse, readRefuse: guards.pictureReadRefusal("record"), signal: controller.signal, boundary: guards.boundary,
+              refuse: refuseWrite, readRefuse: scopedReadRefuse("record"), reader: () => env.looks.readerOpts(true), signal: controller.signal, boundary: guards.boundary,
               say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
               ...(PEP_RECORD_SEAM.parts ?? {}),
               // v0.2.0: a recording that lands is a change (it replaces a file of that name), so the message's rollback point
               // is taken before it is placed, as before any other Pep change (pepBeforeChange: once, never in PROMPIT Chats).
-              place: async (...a: Parameters<typeof sandboxPlaceMedia>) => { await pepBeforeChange(); return (PEP_RECORD_SEAM.parts?.place ?? sandboxPlaceMedia)(...a); },
+              place: async (...a: Parameters<typeof sandboxPlaceMedia>) => {
+                await pepBeforeChange();
+                env.looks.readerDirty();
+                try { return await (PEP_RECORD_SEAM.parts?.place ?? sandboxPlaceMedia)(...a); } finally { env.looks.readerDirty(); }
+              },
               // In PROMPIT Chats every frame is rendered against the home, under the chat's scope (R2).
               ...(scope ? { render: (p: string, _r: string, e: EnforceRules, page: string, sg?: AbortSignal, b?: (kind: string, what: string, immediate?: boolean) => void, o: Parameters<typeof renderPageAt>[6] = {}) => (PEP_RECORD_SEAM.parts?.render ?? renderPageAt)(p, root, e, page, sg, b, { ...o, scope }) } : {}),
             },
@@ -3802,10 +4008,37 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           if (r.ok) emit({ event: "FILE_WRITTEN", rel: scope ? `${scope}/${r.rel}` : r.rel });
           return r;
         };
+        env.deps.inspectVideo = async (ask: VideoInfoRequest) => {
+          const r = await inspectVideoForRun({
+            project, root: lookRoot, counts: pepVideoEditCounts,
+            deps: {
+              refuse: refuseWrite, readRefuse: scopedReadRefuse("video-info"), reader: () => env.looks.readerOpts(true),
+              mp4: mp4Caps, signal: controller.signal, place: placeWithRollback,
+              say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
+            },
+          }, ask);
+          if (!r.ok && r.boundary) guards.boundary("video-info", `${r.rel}: ${r.error}`);
+          if (r.ok && r.outPng) emit({ event: "FILE_WRITTEN", rel: scope ? `${scope}/${r.outPng}` : r.outPng });
+          return r;
+        };
+        env.deps.editVideo = async (ask: VideoEditRequest) => {
+          const r = await editVideoForRun({
+            project, root: lookRoot, counts: pepVideoEditCounts,
+            deps: {
+              refuse: refuseWrite, readRefuse: scopedReadRefuse("edit-video"), reader: () => env.looks.readerOpts(true),
+              mp4: mp4Caps, signal: controller.signal, place: placeWithRollback,
+              say: (line) => emit({ event: "SHELL_OUTPUT", payload: redactSecrets(line), is_error: false }),
+            },
+          }, ask);
+          if (!r.ok && r.boundary) guards.boundary("edit-video", `${r.rel}: ${r.error}`);
+          if (r.ok) emit({ event: "FILE_WRITTEN", rel: scope ? `${scope}/${r.rel}` : r.rel });
+          return r;
+        };
       };
-      /** One step's looks, in the loop's order, on `acts` (a reply's card recorder): the PROMPIT turn with their results. */
-      const pepLooks = async (answer: string, plan: ActionPlan, acts: ReturnType<typeof actRecorder>): Promise<string> => {
+      /** One step's looks (and media/PDF/inspect/edit steps), in the loop's order, on `acts`: the PROMPIT turn with results + any viewed image. */
+      const pepLooks = async (answer: string, plan: ActionPlan, acts: ReturnType<typeof actRecorder>): Promise<{ turn: string; images: ChatImage[] }> => {
         const obs: string[] = [];
+        const images: ChatImage[] = [];
         const say = (kind: PlanAtKind, i: number, o: ActOutcomeKind, line: string) => { obs.push(line); acts.set(kind, i, o, line); };
         const env = await pepLookEnv();
         if ("off" in env) {
@@ -3813,26 +4046,35 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
           obs.push(line);
           for (const k of PEP_LOOK_KINDS) acts.rest(k, 0, "refused", line);
         } else {
-          if (plan.renders.length) await pepRenderReady(env);
-          if (plan.records.length) await pepRecordReady(env);
+          if (plan.renders.length || plan.svgs.length || plan.imageEdits.length || plan.audioInfos.length || plan.audioEdits.length) await pepRenderReady(env);
+          if (plan.records.length || plan.videoInfos.length || plan.videoEdits.length) await pepRecordReady(env);
           const look: LookStep = { obs, acts, say, deps: env.deps, obsChars: observationBudget(modelContextTokens()) };
-          // The loop's order: a recording before the reads (runLoopCore).
+          // The loop's order: media/PDF/inspect before reads, views and renders (runLoopCore). Stop early if aborted (e.g. canary trip).
           await lookRecord(look, { records: plan.records, badRecords: plan.badRecords });
+          if (!controller.signal.aborted) await lookVideoEdit(look, { videoInfos: plan.videoInfos, badVideoInfos: plan.badVideoInfos, videoEdits: plan.videoEdits, badVideoEdits: plan.badVideoEdits });
+          if (!controller.signal.aborted) await lookPdf(look, { pdfs: plan.pdfs, badPdfs: plan.badPdfs });
+          if (!controller.signal.aborted) await lookInspect(look, { inspects: plan.inspects, badInspects: plan.badInspects });
+          if (!controller.signal.aborted) await lookSvg(look, { svgs: plan.svgs, badSvgs: plan.badSvgs });
+          if (!controller.signal.aborted) await lookImageEdit(look, { imageEdits: plan.imageEdits, badImageEdits: plan.badImageEdits });
+          if (!controller.signal.aborted) await lookAudioEdit(look, { audioInfos: plan.audioInfos, badAudioInfos: plan.badAudioInfos, audioEdits: plan.audioEdits, badAudioEdits: plan.badAudioEdits });
+          if (!controller.signal.aborted) await lookView(look, { views: plan.views, onImage: (img) => images.push(img) });
           const where = (k: "reads" | "outlines" | "lists") => ({ cycle: 1, step: pepSteps, seen: pepSeen[k], at: pepAt[k], memoryFile: null });
           // The room is the message's (R4): what the last request sent and this reply, against the chat's room.
-          await lookReads(look, {
-            reads: plan.reads, ...where("reads"), promptNow: Math.ceil(pepLastSent / CHARS_PER_TOKEN),
-            limit: Math.floor((systemContent.length + budget) / CHARS_PER_TOKEN), text: answer, served: () => {},
-          });
-          await lookOutlines(look, { outlines: plan.outlines, ...where("outlines") });
-          await lookLists(look, { lists: plan.lists, ...where("lists") });
-          await lookSearches(look, { searches: plan.searches, searchOpts: plan.searchOpts });
-          await lookFinds(look, { finds: plan.finds });
+          if (!controller.signal.aborted) {
+            await lookReads(look, {
+              reads: plan.reads, ...where("reads"), promptNow: Math.ceil(pepLastSent / CHARS_PER_TOKEN),
+              limit: Math.floor((systemContent.length + budget) / CHARS_PER_TOKEN), text: answer, served: () => {},
+            });
+          }
+          if (!controller.signal.aborted) await lookOutlines(look, { outlines: plan.outlines, ...where("outlines") });
+          if (!controller.signal.aborted) await lookLists(look, { lists: plan.lists, ...where("lists") });
+          if (!controller.signal.aborted) await lookSearches(look, { searches: plan.searches, searchOpts: plan.searchOpts });
+          if (!controller.signal.aborted) await lookFinds(look, { finds: plan.finds });
           lookReadsOver(look, plan.reads);
-          await lookSandboxes(look, { sandboxes: plan.sandboxes, served: () => {} });
-          await lookRender(look, { renders: plan.renders, queue: [], steps: plan.renderSteps, taught: pepRenderTaught });
+          if (!controller.signal.aborted) await lookSandboxes(look, { sandboxes: plan.sandboxes, served: () => {} });
+          if (!controller.signal.aborted) await lookRender(look, { renders: plan.renders, queue: [], steps: plan.renderSteps, taught: pepRenderTaught });
         }
-        return `${PEP_LOOKS_HEAD}\n\n${formatObservation(pepSteps + 1, obs)}`;
+        return { turn: `${PEP_LOOKS_HEAD}\n\n${formatObservation(pepSteps + 1, obs)}`, images };
       };
       /** What the looks that were done showed, names and counts only, for the record (brief, section 5). */
       const pepNoteLooked = (plan: ActionPlan, log: PepLookCall[], env: PepLookEnv | null) => {
@@ -3852,6 +4094,15 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
         plan.sandboxes.forEach((x, i) => { if (done("sandboxes", i)) pepLooked.push(pepLookedItem("sandbox", x, `exit ${got?.exits.get(x) ?? "?"}`)); });
         // Next version ("Pep: Record a page"): a recording that landed, by its kind.
         plan.records.slice(0, 1).forEach((x, i) => { if (done("records", i)) pepLooked.push(pepLookedItem("record", x.rel, /\.png$/i.test(x.rel) ? "picture" : "video")); });
+        plan.videoInfos.slice(0, 1).forEach((x, i) => { if (done("videoInfos", i)) pepLooked.push(pepLookedItem("video-info", x.rel)); });
+        plan.videoEdits.slice(0, 1).forEach((x, i) => { if (done("videoEdits", i)) pepLooked.push(pepLookedItem("edit-video", x.rel)); });
+        plan.pdfs.slice(0, 1).forEach((x, i) => { if (done("pdfs", i)) pepLooked.push(pepLookedItem(pdfVerbWord(x.verb), x.rel)); });
+        plan.inspects.slice(0, 1).forEach((x, i) => { if (done("inspects", i)) pepLooked.push(pepLookedItem(inspectVerbWord(x.verb), x.rel)); });
+        plan.svgs.slice(0, 1).forEach((x, i) => { if (done("svgs", i)) pepLooked.push(pepLookedItem("render-svg", x.rel)); });
+        plan.imageEdits.slice(0, 1).forEach((x, i) => { if (done("imageEdits", i)) pepLooked.push(pepLookedItem("edit-image", x.rel)); });
+        plan.audioInfos.slice(0, 1).forEach((x, i) => { if (done("audioInfos", i)) pepLooked.push(pepLookedItem("audio-info", x.rel)); });
+        plan.audioEdits.slice(0, 1).forEach((x, i) => { if (done("audioEdits", i)) pepLooked.push(pepLookedItem("edit-audio", x.rel)); });
+        plan.views.slice(0, 1).forEach((x, i) => { if (done("views", i)) pepLooked.push(pepLookedItem("view", x)); });
         plan.renders.slice(0, 1).forEach((x, i) => {
           if (!done("renders", i)) return;
           const rep = got?.renders.get(x)?.main?.report;
@@ -3945,6 +4196,12 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
                 ...pepFiles.map((f) => ({ what: "write", rel: full(f.rel) })),
                 ...plan.patches.map((p) => ({ what: "patch", rel: full(p.rel) })),
                 ...plan.fileOps.flatMap((o) => [{ what: o.kind, rel: full(o.from) }, ...(o.kind === "delete" ? [] : [{ what: o.kind, rel: full(o.to) }])]),
+                ...plan.records.map((r) => ({ what: "record", rel: full(r.rel) })),
+                ...plan.pdfs.filter((p) => p.verb === "render" || p.verb === "print" || p.verb === "edit").map((p) => ({ what: "pdf", rel: full(p.rel) })),
+                ...plan.svgs.map((s) => ({ what: "render-svg", rel: full(s.rel) })),
+                ...plan.imageEdits.map((e) => ({ what: "edit-image", rel: full(e.rel) })),
+                ...plan.audioEdits.map((e) => ({ what: "edit-audio", rel: full(e.rel) })),
+                ...plan.videoEdits.map((e) => ({ what: "edit-video", rel: full(e.rel) })),
               ];
               for (const hit of pepCanaryHits(parseEnforce(projectRules), root, named)) {
                 loopAudit(project, "pep-canary", `${hit.what}: ${hit.rel}: ${hit.why}`);
@@ -4001,6 +4258,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
                 written = { wrote, refused: filePlan.notes.filter((n): n is string => n !== undefined), verdicts: filePlan.verdicts };
               }
               const { wrote, refused, verdicts } = written;
+              if (wrote.length && pepEnv) { const e = await pepEnv; if (!("off" in e)) e.looks.readerDirty(); }
               for (const rel of wrote) emit({ event: "FILE_WRITTEN", rel });
               if (wrote.length) tell(`Written to disk: ${wrote.join(", ")}`);
               for (const r of refused) tell(`NOT written — ${redactSecrets(r)}`);
@@ -4026,6 +4284,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
                 chatsHome: pepInChatsHome, beforeChange: pepBeforeChange, grants: connectorGrantsFor(state().connectors, chatKey(project)),
               }, plan);
               pepEditSets = edits.sets;
+              if (edits.changed.length && pepEnv) { const e = await pepEnv; if (!("off" in e)) e.looks.readerDirty(); }
               for (const rel of edits.changed) emit({ event: "FILE_WRITTEN", rel });
               for (const e of edits.sets) if (e.o === "refused" && e.why) tell(redactSecrets(e.why));
             }
@@ -4033,6 +4292,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // or their cards saying why they were not run. A stopped reply looks at nothing, as it writes nothing.
             const lookLog: PepLookCall[] = [];
             let lookTurn: string | null = null;
+            let lookImages: ChatImage[] = [];
             if (pepLookCount(plan)) {
               const lookActs = pepLookRecorder(answer, plan, lookLog);
               if (halted) {
@@ -4045,7 +4305,9 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
                 for (const k of PEP_LOOK_KINDS) lookActs.rest(k, 0, "not run", PEP_LOOKS_LIMIT);
                 if (!pepLimitSaid) { pepLimitSaid = true; tell(PEP_LOOKS_LIMIT_NOTICE); }
               } else {
-                lookTurn = await pepLooks(answer, plan, lookActs);
+                const res = await pepLooks(answer, plan, lookActs);
+                lookTurn = res.turn;
+                lookImages = res.images;
                 pepSteps++;
                 pepNoteLooked(plan, lookLog, pepEnv ? await pepEnv : null);
               }
@@ -4090,7 +4352,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // the chat leaves no room to answer in (replyBudget's "floor"): then the file is not written, and that is said.
             if (next) {
               const n: PepHeld = next;
-              const asking = asks < PEP_MAX_ASKS ? pepAskRequest(n, lookTurn !== null ? lookTurn + "\n\n" : "") : null;
+              const asking = asks < PEP_MAX_ASKS ? pepAskRequest(n, lookTurn !== null ? lookTurn + "\n\n" : "", lookImages) : null;
               if (!asking) {
                 pepNotWritten(n, `${n.rel} was NOT written: the reply was cut off part-way through it, and PROMPIT had already asked ${PEP_MAX_ASKS} times for the rest of a file in this message, the most it asks.`, tell);
               } else if (requestBudget(systemContent, asking.msgs, isLocal, false, samp, "reduced").budget.limitedBy === "floor") {
@@ -4108,7 +4370,7 @@ export async function runGeneration(session: Session, msg: Record<string, any>, 
             // Next version, Pep's looks: a step's results go back by themselves when no ask carries them, unless this message's
             // own turns no longer fit the room (brief, section 5): then it ends here, and nothing is cut out of the middle.
             if (lookTurn !== null && !askFor && !controller.signal.aborted) {
-              const step = pepTurnRequest(lookTurn);
+              const step = pepTurnRequest(lookTurn, lookImages);
               if (step.room <= 0 || requestBudget(systemContent, step.msgs, isLocal, false, samp, "full").budget.limitedBy === "floor") tell(PEP_LOOKS_ROOM_NOTICE);
               else { pepAsks.push(lookTurn); askFor = { msgs: step.msgs, rel: "" }; }
             }

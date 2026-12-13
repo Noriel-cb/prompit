@@ -78,7 +78,7 @@ function clip(s,n){s=String(s==null?"":s);return s.length>n?s.slice(0,n):s;}
 async function send(head,parts){var h=new TextEncoder().encode(JSON.stringify(head)),b=new Uint8Array(8);b.set([80,82,86,49]);new DataView(b.buffer).setUint32(4,h.length);await fetch("/_encode/result",{method:"POST",body:new Blob([b,h].concat(parts))});}
 var NS="http://www.w3.org/2000/svg",GONE={script:1,foreignobject:1,iframe:1,object:1,embed:1,audio:1,video:1,handler:1,listener:1};
 function own(v){v=String(v||"").trim();return v.charAt(0)==="#"||/^data:image\\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+\\/=\\s]*$/i.test(v);}
-function size(v){var m=/^\\s*([0-9]*\\.?[0-9]+)\\s*(px)?\\s*$/.exec(String(v||""));return m?Number(m[1]):0;}
+function size(v){var m=/^\\s*([0-9]*\\.?[0-9]+)\\s*(px)?\\s*$/.exec(String(v||""));var n=m?Number(m[1]):0;return isFinite(n)&&n>0?n:0;}
 (async function(){try{
 var r=await fetch("/_encode/asset/0");if(!r.ok)throw new Error("the SVG could not be fetched");
 var text;try{text=new TextDecoder("utf-8",{fatal:true}).decode(await r.arrayBuffer());}catch(e){throw new Error("it is not UTF-8 text");}
@@ -92,15 +92,17 @@ for(j=el.attributes.length-1;j>=0;j--){at=el.attributes[j];var n=at.localName.to
 if(n.indexOf("on")===0||((n==="href"||n==="src")&&!own(at.value))){el.removeAttributeNode(at);removed++;}}}
 var vb=String(root.getAttribute("viewBox")||"").trim().split(/[\\s,]+/).map(Number),hasVb=vb.length===4&&vb.every(isFinite)&&vb[2]>0&&vb[3]>0;
 var ow=size(root.getAttribute("width")),oh=size(root.getAttribute("height"));
-var ratio=ow>0&&oh>0?oh/ow:hasVb?vb[3]/vb[2]:1;
+var ratio=ow>0&&oh>0?oh/ow:hasVb?vb[3]/vb[2]:1;if(!isFinite(ratio)||ratio<=0)ratio=1;
 var W=C.width||(ow>0?ow:hasVb?vb[2]:C.dflt);W=Math.max(C.min,Math.min(C.max,Math.round(W)));var H=Math.max(1,Math.round(W*ratio));
+if(!isFinite(H)||H<1)H=C.dflt;
 if(H>C.max){W=Math.max(1,Math.round(W*C.max/H));H=C.max;}
 if(!hasVb&&ow>0&&oh>0)root.setAttribute("viewBox","0 0 "+ow+" "+oh);
 root.setAttribute("width",String(W));root.setAttribute("height",String(H));
 var url=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(root)],{type:"image/svg+xml"})),img=new Image();
-img.src=url;try{await img.decode();}catch(e){throw new Error("the browser could not draw it");}
-var cv=new OffscreenCanvas(W,H),g=cv.getContext("2d");if(C.kind==="pdf"){g.fillStyle="#ffffff";g.fillRect(0,0,W,H);}
-g.drawImage(img,0,0,W,H);URL.revokeObjectURL(url);
+var cv=new OffscreenCanvas(W,H),g=cv.getContext("2d");
+try{img.src=url;try{await img.decode();}catch(e){throw new Error("the browser could not draw it");}
+if(C.kind==="pdf"){g.fillStyle="#ffffff";g.fillRect(0,0,W,H);}
+g.drawImage(img,0,0,W,H);}finally{URL.revokeObjectURL(url);}
 if(C.kind==="png"){var png=new Uint8Array(await (await cv.convertToBlob({type:"image/png"})).arrayBuffer());await send({ok:true,kind:"png",w:W,h:H,removed:removed,n:png.length},[png]);return;}
 var px=g.getImageData(0,0,W,H).data,rgb=new Uint8Array(W*H*3),k;for(i=0,k=0;i<px.length;i+=4){rgb[k++]=px[i];rgb[k++]=px[i+1];rgb[k++]=px[i+2];}
 var z=new Uint8Array(await new Response(new Blob([rgb]).stream().pipeThrough(new CompressionStream("deflate"))).arrayBuffer());

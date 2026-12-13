@@ -35,7 +35,7 @@ export const PAGECHECK_DENIALS = [
   // memory ceiling as the sandbox — it was missed when the gate shipped and a
   // bombed page would have hurt the host exactly like a bombed script.
   `--v8-flags=--max-old-space-size=${SANDBOX_MEM_MB}`,
-  "--no-prompt", "--deny-net", "--deny-run", "--deny-env", "--deny-sys", "--deny-ffi",
+  "--no-prompt", "--no-config", "--deny-net", "--deny-run", "--deny-env", "--deny-sys", "--deny-ffi",
   "--allow-import=127.0.0.1:1",
   // v12.69 (S13): an npm: import is fetched past every flag above without this (prompit_sandbox.ts, sandboxFlags).
   "--no-npm",
