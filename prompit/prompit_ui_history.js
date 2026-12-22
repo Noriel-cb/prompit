@@ -20,6 +20,19 @@ async function openChatsHome() {
   return AT();
 }
 
+/** How many folder tabs may generate at once on this local engine provider.
+ *  llama.cpp is always 1 (slot 0 is pinned to one conversation; slot 1 is reserved for SUBAGENTS digests).
+ *  Pro-Strata allows up to its live --batch slot count when running in concurrent batch mode (batchSlots >= 2).
+ *  vLLM supports continuous batching once running. */
+function engineSlotLimit(prov) {
+  if (prov === "strata" && llama && llama.running && !llama.starting && llama.engine === "strata"
+      && llama.strata && Number.isInteger(llama.strata.batchSlots) && llama.strata.batchSlots >= 2) {
+    return llama.strata.batchSlots;
+  }
+  if (prov === "vllm" && llama && llama.running && !llama.starting && llama.engine === "vllm") return Infinity;
+  return 1;
+}
+
 async function send() {
   let t = AT();
   // v12.69 (B4): read before anything can switch tabs. Opening the chats home activates its tab, and activate puts
@@ -41,21 +54,29 @@ async function send() {
   if (!ws || ws.readyState !== 1) { prompitAlert("Backend socket is offline."); return; }
   if (t.running) { prompitAlert("This project is already generating. Stop it first with ■, where SEND was."); return; }
 
-  // llama.cpp is ONE engine with one model loaded, shared by every folder. Two
-  // folders generating on it at once would contend for the same slot. So it is
-  // claimed by whichever folder is mid-run — and released the moment that run
-  // finishes. Idle means any folder may use it; this is not an assignment.
-  if (isEngineProv(providerFor(t))) {
-    let busyIn = null;
+  // llama.cpp (and solo Pro-Strata) is ONE engine with one active chat slot, shared by every folder.
+  // Batched Pro-Strata (--batch N, N >= 2) serves up to N folders at once on the same loaded model;
+  // vLLM supports continuous batching once running.
+  const prov = providerFor(t);
+  if (isEngineProv(prov)) {
+    const busy = [];
     for (const other of tabs.values()) {
-      if (other.id !== t.id && other.running && isEngineProv(providerFor(other))) { busyIn = other.name; break; }
+      if (other.id !== t.id && other.running && isEngineProv(providerFor(other))) busy.push(other.name);
     }
-    if (busyIn) {
+    const limit = engineSlotLimit(prov);
+    if (busy.length >= limit) {
       const eng = ENGINE_WORD[llama.engine || "llama"] || "llama.cpp";
-      prompitAlert(eng + " is running in “" + busyIn + "”.\n\n"
-        + "One model is loaded at a time and it is shared, so it finishes there first. "
-        + "Nothing here has changed engine, wait for that run, or stop it with ■ in “"
-        + busyIn + "”.", eng.toUpperCase() + " IS BUSY");
+      if (limit <= 1) {
+        prompitAlert(eng + " is running in “" + busy[0] + "”.\n\n"
+          + "One model is loaded at a time and it is shared, so it finishes there first. "
+          + "Nothing here has changed engine, wait for that run, or stop it with ■ in “"
+          + busy[0] + "”.", eng.toUpperCase() + " IS BUSY");
+      } else {
+        const names = busy.map((n) => "“" + n + "”").join(", ");
+        prompitAlert(eng + " is using all " + limit + " parallel slots (" + names + ").\n\n"
+          + "Wait for one of those runs to finish, stop one with ■, or raise PARALLEL SLOTS in ENGINE settings (needs a restart).",
+          eng.toUpperCase() + " IS BUSY");
+      }
       return;
     }
   }

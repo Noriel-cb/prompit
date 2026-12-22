@@ -5,7 +5,7 @@
 // from prompit_server.ts: the layering only points DOWN, so module init can
 // never meet a binding in its temporal dead zone.
 
-import { llama, modelContextTokens, llamaManaged, LLAMA_KEY, llamaBase, slots2Active, engineUseBegin, engineUseEnd } from "./prompit_engine.ts";
+import { llama, modelContextTokens, llamaManaged, LLAMA_KEY, llamaBase, slots2Active, strataBatchSlotsActive, engineUseBegin, engineUseEnd } from "./prompit_engine.ts";
 import { isEngineProvider } from "./prompit_state.ts";
 import { CHARS_PER_TOKEN, validSessionId, readSessionRaw, sessionAsContext, type ChatImage } from "./prompit_chats.ts";
 import { redactSecrets } from "./prompit_secrets.ts";
@@ -157,7 +157,7 @@ export async function buildAttachmentDigests(
 ): Promise<Map<string, string> | undefined> {
   if (!Array.isArray(attachments) || !attachments.length) return undefined;
   const rules = enforce ?? (root ? parseEnforce(readPrompit(root)) : parseEnforce(""));
-  const out = new Map<string, string>();
+  const items: { key: string; label: string; content: string }[] = [];
   for (const a of attachments as Record<string, unknown>[]) {
     if (signal?.aborted) break;
     let key = "", label = "", content = "";
@@ -180,14 +180,32 @@ export async function buildAttachmentDigests(
       } else continue;
     } catch { continue; }
     if (content.length <= MAX_ATTACH_BYTES) continue;   // it may still fit whole
-    emit({ event: "DIGEST", payload: { name: label, phase: "start", chars: content.length } });
-    const d = await digestOversized(label, content, hint, signal, project);
-    if (d) {
-      out.set(key, d.text);
-      emit({ event: "DIGEST", payload: { name: label, phase: "done", chars: content.length, digest_chars: d.text.length, chunks: d.chunks } });
-    } else {
-      emit({ event: "DIGEST", payload: { name: label, phase: "failed", chars: content.length } });
+    items.push({ key, label, content });
+  }
+  if (!items.length) return undefined;
+  const results = new Array<string | null>(items.length).fill(null);
+  const maxConc = Math.max(1, Math.min(items.length, strataBatchSlotsActive()));
+  let cursor = 0;
+  const runOne = async (): Promise<void> => {
+    while (cursor < items.length) {
+      if (signal?.aborted) return;
+      const idx = cursor++;
+      const it = items[idx];
+      emit({ event: "DIGEST", payload: { name: it.label, phase: "start", chars: it.content.length } });
+      const d = await digestOversized(it.label, it.content, hint, signal, project);
+      if (d) {
+        results[idx] = d.text;
+        emit({ event: "DIGEST", payload: { name: it.label, phase: "done", chars: it.content.length, digest_chars: d.text.length, chunks: d.chunks } });
+      } else {
+        emit({ event: "DIGEST", payload: { name: it.label, phase: "failed", chars: it.content.length } });
+      }
     }
+  };
+  if (maxConc === 1) await runOne();
+  else await Promise.all(Array.from({ length: maxConc }, () => runOne()));
+  const out = new Map<string, string>();
+  for (let i = 0; i < items.length; i++) {
+    if (results[i] !== null) out.set(items[i].key, results[i]!);
   }
   return out.size ? out : undefined;
 }

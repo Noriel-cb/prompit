@@ -260,10 +260,16 @@ Pro-Strata is two programs: a **front end** (llama.cpp's server code, with its o
   - If it is `strata-poly` (`.exe` on Windows), PROMPIT also passes:
     - `--model` and `--threads`.
     - KV QUANT and DECODING as `--kv`, `--no-draft` and `--draft-model`.
-    - The tuning flags `--tail-skip`, `--cache-bias`, `--vram-reserve-mib` and `--resident-budget-gib`, each only if
-      that program's `--help` lists it.
-    - KV QUANT and the four tuning values come from a Prop profile's own Pro-Strata settings when the profile names
-      them, else from the ENGINE panel (`strataKvOf`, `strataTuneOfOpts`). Either way they reach the line the same way.
+    - The tuning flags `--tail-skip`, `--cache-bias`, `--vram-reserve-mib`, `--resident-budget-gib`, `--batch` and
+      `--batch-mtp` (`strata` only), each only if that program's `--help` lists it (`--batch` and `--batch-mtp` also
+      require the front end's `tuning for strata:` line to list them; `--batch-mtp` also requires `plan: batch-mtp yes`
+      and `--batch >= 2`).
+    - KV QUANT and the Pro-Strata tuning values come from a Prop profile's own Pro-Strata settings when the profile
+      names them, else from the ENGINE panel (`strataKvOf`, `strataTuneOfOpts`). Either way they reach the line the same
+      way.
+    - When `--batch N` (`N >= 2`) is active, `/props`'s `total_slots` reports the live slot count (`strataBatchSlotsActive`).
+      PROMPIT never sends `id_slot` to Pro-Strata (`slots2Active()` stays false); the front end schedules requests onto
+      slots itself.
     - It also asks `--plan` (4.4).
   - Any other engine name gets `--max-context` and the user's options only. If KV QUANT or DECODING is set, a note
     says they were not passed.
@@ -316,6 +322,8 @@ decides what happens:
 | `cache-bias` | yes | `yes` or `no` | Whether `--cache-bias` is passed |
 | `kv8` | no | One name | The model's 8-bit cache name |
 | `draft` | no | Names | `dflash` allows DECODING = Draft model with a DFlash drafter of the model's width |
+| `batch` | no | Integer `2..32` | Max concurrent slots per GPU (`--batch N`); caps explicit PARALLEL SLOTS values (default Off / 1 solo slot) |
+| `batch-mtp` | no | `yes` | Allows optional `--batch-mtp` on `strata` models when PARALLEL SLOTS ≥ 2 |
 | `refuse` | no | Text (control characters become spaces, 600 characters kept) | START is refused: "Pro-Strata would refuse this load: <text>" |
 
 **A missing or malformed `model`, `kv` or `cache-bias` line voids the whole plan**, and so does a bad `kv8`. PROMPIT

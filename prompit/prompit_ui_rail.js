@@ -150,8 +150,10 @@ function syncChip() {
     // v12.40: while the engine runs, the chip names the model it RUNS, never only the field's pick.
     $("chip-model").textContent = (llama && llama.running && llama.opts && llama.opts.model) || $("mdl").value || "no model";
     // GPU LAYERS is llama.cpp's; Strata's engine places the model itself.
+    const strataSlots = prov === "strata" && llama && llama.running && !llama.starting && llama.strata && llama.strata.batchSlots >= 2
+      ? " · " + llama.strata.batchSlots + " slots" : "";
     sepText($("chip-nums"), kb(sliderTokens("ctx")) + " ctx · "
-      + kb(sliderTokens("maxreply")) + " reply" + (prov === "local" ? " · gpu " + $("ngl").value : ""));
+      + kb(sliderTokens("maxreply")) + " reply" + (prov === "local" ? " · gpu " + $("ngl").value : "") + strataSlots);
     if (chip) chip.title = "Engine settings · " + PROV_NAME[prov] + " · " + $("chip-nums").textContent;
   }
 }

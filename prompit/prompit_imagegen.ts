@@ -1026,7 +1026,7 @@ export async function makeImage(project: string | null, root: string, profile: {
         if (p && (p.step !== job.step || job.stage !== "drawing")) {
           job.stage = "drawing"; job.step = p.step; job.of = p.of; job.secsPerStep = p.secs; broadcastImage();
           // v12.75: one line a step in the Shell pane, as llama.cpp's own lines are (runSd has redacted it already).
-          broadcast({ event: "LLAMA_LOG", src: "image", severity: "info", is_error: false, payload: `${rel}: step ${p.step}/${p.of}${p.secs ? ` · ${p.secs.toFixed(2)} s/it` : ""}` });
+          broadcast({ event: "LLAMA_LOG", src: "image", severity: "info", is_error: false, payload: `${rel}: step ${p.step}/${p.of}${p.secs ? ` · ${p.secs.toFixed(2)} s/it` : ""}`, ...(project ? { project } : {}) });
         }
       };
       let ran = await runSd(bin, args, work, o.minutes * 60_000, controller.signal, onLine);

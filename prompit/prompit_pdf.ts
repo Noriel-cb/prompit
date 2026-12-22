@@ -28,7 +28,7 @@ import { type PdfRequest, pdfVerbWord } from "./prompit_actions.ts";
 /** Most of each verb one run asks. */
 export const PDF_INFO_PER_RUN = 24;
 export const PDF_READ_PER_RUN = 24;
-export const PDF_RENDER_PER_RUN = 12;
+export const PDF_RENDER_PER_RUN = 48;
 export const PDF_PRINT_PER_RUN = 12;
 export const PDF_EDIT_PER_RUN = 12;
 /** Pages one read takes at most, and the pages it reads when none are named. */
@@ -246,7 +246,9 @@ export type PdfCounts = { info: number; read: number; render: number; print: num
 /** Why a run may not do `verb` now, or null. PURE. */
 export function pdfCountRefusal(verb: PdfSpec["verb"], counts: PdfCounts): string | null {
   const max = verb === "info" ? PDF_INFO_PER_RUN : verb === "read" ? PDF_READ_PER_RUN : verb === "print" ? PDF_PRINT_PER_RUN : verb === "edit" ? PDF_EDIT_PER_RUN : PDF_RENDER_PER_RUN;
-  return (counts[verb] ?? 0) >= max ? `this run already asked ${pdfVerbWord(verb)} ${max} times, the most one run asks` : null;
+  if ((counts[verb] ?? 0) < max) return null;
+  const extra = verb === "render" ? " (this limit is for the whole run and does not reset on handoff; use grid: 1-6 to draw up to 6 pages in one call)" : "";
+  return `this run already asked ${pdfVerbWord(verb)} ${max} times, the most one run asks${extra}`;
 }
 
 /* ---- PROMPIT's PDF page (never a project file) ---- */

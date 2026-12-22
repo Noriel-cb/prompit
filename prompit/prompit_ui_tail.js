@@ -87,6 +87,9 @@ function initTerminals() {
   $("insp-hide").innerHTML = IC_PANEL_R_ON;
   $("chat-open-r").innerHTML = IC_PANEL_R;
   $("term-open-r").innerHTML = IC_PANEL_R;
+  paintPanelBlur("left");
+  paintPanelBlur("mid");
+  paintPanelBlur("right");
   if (window.ResizeObserver) {
     new ResizeObserver(() => { termRelayout(); keepNewVisible(); }).observe($("term-col"));
   }

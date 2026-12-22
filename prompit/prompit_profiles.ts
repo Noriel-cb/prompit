@@ -6,7 +6,7 @@
 // never meet a binding in its temporal dead zone.
 
 import { type PropTask, type PropState, PROFILE_NAME_RE } from "./prompit_propstate.ts";
-import { type EngineProfile, type LlamaProfile, type ImageProfile, type ImageOpts, type VideoProfile, type VideoOpts, roundTo1024, LOOP_HANDOFF_FLOOR, state, type LlamaOpts, kvChoiceOf, strataTuneValue } from "./prompit_state.ts";
+import { type EngineProfile, type LlamaProfile, type ImageProfile, type ImageOpts, type VideoProfile, type VideoOpts, roundTo1024, LOOP_HANDOFF_FLOOR, state, type LlamaOpts, kvChoiceOf, strataTuneValue, strataBatchMtpValue } from "./prompit_state.ts";
 import { sanitizeImageOpts, sanitizeImageDraft, imageModelPath, sdBinary, sdSearchNote } from "./prompit_imagegen.ts";
 import { sanitizeVideoOpts, sanitizeVideoDraft, videoRequired, videoFiles, VIDEO_FAMILIES } from "./prompit_videogen.ts";
 import { sanitizeOpts, SAMPLING, SAMPLING_DEFAULTS, llama, loadModeOf, LOAD_MODES, engineKindOf, vllmParsersOf, strataKvOf, strataTuneOfOpts } from "./prompit_engine.ts";
@@ -63,14 +63,21 @@ export function sanitizeProfile(raw: unknown): EngineProfile | null {
     load: (LOAD_MODES as readonly string[]).includes(String(rawEngine.load)) ? rawEngine.load : rawEngine.mmap === true ? "mmap" : "auto",
   });
   if (!engine.model) return null;
-  // Part D: a Pro-Strata profile's own KV QUANT and four Pro-Strata settings, used for its start in place of the ENGINE
-  // panel's. Absent, the four are Auto and KV QUANT off: what PROMPIT ships, never the live dials (as sampling, below).
+  // Part D: a Pro-Strata profile's own KV QUANT and Pro-Strata settings, used for its start in place of the ENGINE
+  // panel's. Absent, the settings are Auto/off and KV QUANT off: what PROMPIT ships, never the live dials (as sampling, below).
   if (engine.engine === "strata") {
     const set = (rawEngine.strataSet && typeof rawEngine.strataSet === "object") ? rawEngine.strataSet as Record<string, unknown> : {};
     const t = (set.tune && typeof set.tune === "object") ? set.tune as Record<string, unknown> : {};
     engine.strataSet = {
       kv: kvChoiceOf(set.kv),
-      tune: { skip: strataTuneValue("skip", t.skip), bias: strataTuneValue("bias", t.bias), reserve: strataTuneValue("reserve", t.reserve), ram: strataTuneValue("ram", t.ram) },
+      tune: {
+        skip: strataTuneValue("skip", t.skip),
+        bias: strataTuneValue("bias", t.bias),
+        reserve: strataTuneValue("reserve", t.reserve),
+        ram: strataTuneValue("ram", t.ram),
+        batch: strataTuneValue("batch", t.batch),
+        batchMtp: strataBatchMtpValue(t.batchMtp),
+      },
     };
   }
   // v12.75 (review g2 E4): a sampler field the profile lacks reads what PROMPIT ships (SAMPLING_DEFAULTS), never the
@@ -291,10 +298,15 @@ export function engineMatches(loaded: LlamaOpts | null, want: LlamaOpts): boolea
   // Part D: a Pro-Strata line is built from the model, CTX, threads, the vision file, DECODING (and its file), KV QUANT and
   // the four Pro-Strata settings (strataArgs, strataPlan, strataTuneFor); GPU LAYERS, flash attention and MMAP are not on
   // it. KV QUANT and the four are read as the start reads them: a profile's own, else the ENGINE panel's.
-  const strata = (o: LlamaOpts) => JSON.stringify({
-    engine: "strata", model: o.model, ctx: o.ctx, threads: o.threads, mmproj: o.mmproj ?? null, decoding: o.decoding,
-    draft: o.decoding === "draft" || o.decoding === "mtp" ? (o.draft ?? null) : null, kv: strataKvOf(o), tune: strataTuneOfOpts(o),
-  });
+  const strata = (o: LlamaOpts) => {
+    const t = strataTuneOfOpts(o);
+    const batch = typeof t.batch === "number" && t.batch >= 2 ? t.batch : 0;
+    return JSON.stringify({
+      engine: "strata", model: o.model, ctx: o.ctx, threads: o.threads, mmproj: o.mmproj ?? null, decoding: o.decoding,
+      draft: o.decoding === "draft" || o.decoding === "mtp" ? (o.draft ?? null) : null, kv: strataKvOf(o),
+      tune: { skip: t.skip, bias: t.bias, reserve: t.reserve, ram: t.ram, batch, batchMtp: batch >= 2 && t.batchMtp === true },
+    });
+  };
   const norm = (o: LlamaOpts) => engineKindOf(o) === "strata" ? strata(o) : engineKindOf(o) === "vllm" ? JSON.stringify({ engine: "vllm", model: o.model, ctx: o.ctx, parsers: vllmParsersOf(o.parsers) }) : JSON.stringify({
     // The load mode, not the old mmap boolean (v12.16): it is what the launch line is built from.
     model: o.model, ctx: o.ctx, ngl: o.ngl, threads: o.threads, flashAttn: o.flashAttn, load: loadModeOf(o),

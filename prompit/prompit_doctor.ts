@@ -199,9 +199,11 @@ export async function runDoctor(): Promise<void> {
  */
 // 2.9.7 since v12.23 (the operator, 1 October 2026: "Move everything to 2.9.7"). 2.9.8 since v12.68
 // (the operator, 22 October 2026, "Go with 1 and 2"): 2.9.7 still trusts emSign ECC Root CA - G3, the
-// root behind the eight eMudhra keys found weak in October 2026, and 2.9.8 drops it. A test holds it
-// equal to CLAUDE.md's runtime line, so the two move together.
-export const MIN_DENO = "2.9.8";
+// root behind the eight eMudhra keys found weak in October 2026, and 2.9.8 drops it. 2.9.9 since
+// 15 December 2026: V8 15.8.62.23-rusty (rusty_v8 158.0.0), CLI source-map read-permission enforcement,
+// ext/node FD permission checks, napi/brotli safety fixes, and rustls/quinn-proto TLS/QUIC updates on
+// the 2.9 LTS branch. A test holds it equal to CLAUDE.md's runtime line, so the two move together.
+export const MIN_DENO = "2.9.9";
 
 export function denoTooOld(): string | null {
   const parse = (v: string) => v.split(".").map((n) => parseInt(n, 10) || 0);

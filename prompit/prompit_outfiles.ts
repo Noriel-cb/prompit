@@ -433,6 +433,22 @@ export async function assemblePieces(size: number, sha256: string, step: number,
  *  it is not imported, so the layering stays one way). */
 const LINK_RE = /https?:\/\/|www\./i;
 
+/** Fixed W3C XML namespace URIs (SVG, XLink, XHTML, MathML, XML, XMLNS) in markup declarations or DOM `*NS(...)` calls.
+ *  These are constant namespace identifiers that no browser or XML parser fetches and that carry zero attacker-controlled
+ *  characters (a standalone `.svg` or inline `<svg>` is invalid without `xmlns="http://www.w3.org/2000/svg"`). Only the
+ *  exact quoted URI value is replaced (keeping the attribute name/prefix intact so a crafted prefix like `xmlns:www.evil=`
+ *  still trips LINK_RE); any query, fragment, extra path, or other attribute (`href`, `src`, `fetch`, DTD) still waits. */
+const XMLNS_URI = "http:\\/\\/www\\.w3\\.org\\/(?:2000\\/svg|1999\\/xlink|1999\\/xhtml|1998\\/Math\\/MathML|XML\\/1998\\/namespace|2000\\/xmlns\\/)";
+const XMLNS_DECL_RE = new RegExp(
+  `(\\b(?:xmlns(?::[A-Za-z_][A-Za-z0-9_.-]*)?\\s*=\\s*|(?:createElementNS|createAttributeNS|setAttributeNS|getElementsByTagNameNS)\\s*\\(\\s*))(?:"${XMLNS_URI}"|'${XMLNS_URI}')`,
+  "g",
+);
+
+/** Whether a file's text holds an outside address (`LINK_RE`), ignoring exact fixed W3C XML namespace declarations. */
+export function hasOutsideLink(text: string): boolean {
+  return LINK_RE.test(text.replace(XMLNS_DECL_RE, '$1""'));
+}
+
 /** Make what goes from a file's bytes, read through the reader: its kind by its name, then real text, then a page's lock. */
 export function prepareFile(rel: string, bytes: Uint8Array): PreparedOut | { error: string } {
   const ext = fileExtOf(rel);
@@ -445,13 +461,13 @@ export function prepareFile(rel: string, bytes: Uint8Array): PreparedOut | { err
   if ("error" in t) return t;
   const name = sentName(rel, ext === "htm" ? "page.html" : `file.${ext}`);
   if (ext !== "html" && ext !== "htm") {
-    return { kind: "text", rel, name, ext, bytes, sha256: sha256HexBytes(bytes), text: t.text, link: LINK_RE.test(t.text) };
+    return { kind: "text", rel, name, ext, bytes, sha256: sha256HexBytes(bytes), text: t.text, link: hasOutsideLink(t.text) };
   }
   const loads = relativeLoads(t.text);
   if (loads.length) return { error: `this page loads ${loads[0]} from its folder, which would not go with it: put it inside the page` };
   const out = new TextEncoder().encode(lockPage(name, t.text));
   if (out.length > PAGE_SENT_MAX_BYTES) return { error: `the page as sent is ${mbOf(out.length)}; a page may be ${mbOf(PAGE_SENT_MAX_BYTES)} at most` };
-  return { kind: "page", rel, name: ext === "htm" ? name.replace(/\.htm$/i, ".html") : name, ext: "html", bytes: out, sha256: sha256HexBytes(out), text: t.text, link: LINK_RE.test(t.text) };
+  return { kind: "page", rel, name: ext === "htm" ? name.replace(/\.htm$/i, ".html") : name, ext: "html", bytes: out, sha256: sha256HexBytes(out), text: t.text, link: hasOutsideLink(t.text) };
 }
 
 /* ---- a Word or a PowerPoint file, written from Markdown ------------------------------------------------------------
@@ -507,7 +523,7 @@ export async function prepareOffice(rel: string, as: OfficeKind, bytes: Uint8Arr
     out = await zipFiles("", parts);
   }
   if (out.length > OFFICE_SENT_MAX_BYTES) return { error: `the ${officeWord(as)} file is ${mbOf(out.length)}; it may be ${mbOf(OFFICE_SENT_MAX_BYTES)} at most` };
-  return { kind: "office", rel, name: sentName(named, `file.${as}`), ext: as, bytes: out, sha256: sha256HexBytes(out), text: t.text, link: LINK_RE.test(t.text) };
+  return { kind: "office", rel, name: sentName(named, `file.${as}`), ext: as, bytes: out, sha256: sha256HexBytes(out), text: t.text, link: hasOutsideLink(t.text) };
 }
 
 /** The file a request names, read with `read` (the reader) and never in this process: inside the project (safeTarget), a
@@ -779,7 +795,7 @@ async function preparePacked(rel: string, text: string, io: PackIO): Promise<Pre
   const name = sentName(rel, ext === "htm" ? "page.html" : "file.html").replace(/\.htm$/i, ".html");
   const out = new TextEncoder().encode(lockPage(name, p.html));
   if (out.length > PAGE_SENT_MAX_BYTES) return { error: `the page as sent is ${mbOf(out.length)}; a page may be ${mbOf(PAGE_SENT_MAX_BYTES)} at most` };
-  return { kind: "page", rel, name, ext: "html", bytes: out, sha256: sha256HexBytes(out), text, link: LINK_RE.test(p.linkText), packed: p.packed, leftOut: p.leftOut };
+  return { kind: "page", rel, name, ext: "html", bytes: out, sha256: sha256HexBytes(out), text, link: hasOutsideLink(p.linkText), packed: p.packed, leftOut: p.leftOut };
 }
 
 /** What the Prop is told of the files its packed page leaves out (at most PACK_LEFT_OUT_NAMES, then a count), or "". */
@@ -873,7 +889,7 @@ export async function readOutFolderWith(folder: string, io: PackIO): Promise<Pre
   const texts = files.filter((f) => f.text !== undefined).map((f) => f.text!);
   return {
     kind: "folder", rel: folder, name, ext: "zip", bytes: zip, sha256: sha256HexBytes(zip), text: "",
-    link: texts.some((t) => LINK_RE.test(t)), entries, manifest: folderManifest(entries),
+    link: texts.some((t) => hasOutsideLink(t)), entries, manifest: folderManifest(entries),
   };
 }
 

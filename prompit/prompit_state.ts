@@ -218,6 +218,10 @@ export interface UiPrefs {
   right_tab?: string;
   /** The right panel's split view: Shell and Resources as two rows. */
   right_split?: boolean;
+  /** Stream-privacy blur per panel (left, middle, right), kept across reloads so sensitive panels never flash. */
+  blur_left?: boolean;
+  blur_mid?: boolean;
+  blur_right?: boolean;
   /** VIEW (v11.41): the desk, or the Promport city drawn over the same state. */
   view?: "desktop" | "promport";
   /** Where each Promport building was dragged to, in grid cells, keyed on the
@@ -309,42 +313,62 @@ const KEPT_PROVIDERS: readonly string[] = [...ENGINE_PROVIDERS, "claudecode"];
  *  strata_reserve) and the engine flag it owns. --tail-skip 0 (off) or a rank 1 to 9 of the 10 experts a Qwen picks
  *  (strata takes 1-9, docs/DETAILS.md); --cache-bias 0 (off) to 16 (src/poly/engine.cpp); --vram-reserve-mib 256 at least.
  *  Next version: RAM CACHE (State.strata_ram), the front end's --resident-budget-gib for a model it hands to strata, whole
- *  GiB from 0 (none) to 256 (the front end takes up to 1024; strata keeps no more than the RAM available less 4 GiB). */
+ *  GiB from 0 (none) to 256 (the front end takes up to 1024; strata keeps no more than the RAM available less 4 GiB).
+ *  Concurrent batching: PARALLEL SLOTS (State.strata_batch, --batch / --slots), 0 (off / solo) or 2 to 32 concurrent slots,
+ *  and BATCH MTP (State.strata_batch_mtp, --batch-mtp, strata only). */
 export const STRATA_TUNE = {
   skip: { flag: "--tail-skip", lo: 0, hi: 9, int: true },
   bias: { flag: "--cache-bias", lo: 0, hi: 16, int: false },
   reserve: { flag: "--vram-reserve-mib", lo: 256, hi: 262_144, int: true },
   ram: { flag: "--resident-budget-gib", lo: 0, hi: 256, int: true },
+  batch: { flag: "--batch", lo: 0, hi: 32, int: true },
 } as const;
 export type StrataTuneKey = keyof typeof STRATA_TUNE;
-export type StrataTune = Record<StrataTuneKey, number | null>;
+export type StrataTune = Record<"skip" | "bias" | "reserve" | "ram", number | null> & {
+  batch?: number | null;
+  batchMtp?: boolean | null;
+};
 
-/** One stored tuning value: a number in its range (a whole one where the flag takes one), else null (Auto). Pure. */
+/** One stored tuning value: a number in its range (a whole one where the flag takes one; batch refuses 1), else null (Auto). Pure. */
 export function strataTuneValue(key: StrataTuneKey, v: unknown): number | null {
   const r = STRATA_TUNE[key];
   if (typeof v !== "number" && !(typeof v === "string" && /^\d+(\.\d+)?$/.test(v.trim()))) return null;
   const n = Number(v);
   if (!Number.isFinite(n) || n < r.lo || n > r.hi || (r.int && !Number.isInteger(n))) return null;
+  if (key === "batch" && n === 1) return null;
   return n;
 }
 
-/** v12.115: a stored engine-options line from before the ENGINE panel's Pro-Strata settings: each of their three flags it
- *  carries (`--tail-skip 4`, or `--tail-skip=4`) is taken out of the line and becomes that setting, unless the setting is
- *  already set, so a START runs what it ran before and each flag has one owner. A flag whose value is not one the
- *  setting takes is left in the line, where the options check refuses it in words at SAVE and at START. Every other word
- *  is kept, in order, one space apart. Pure. */
+/** Stored BATCH MTP setting: true (on), false (off), or null (default off). Pure. */
+export function strataBatchMtpValue(v: unknown): boolean | null {
+  if (v === true || v === "on" || v === "true") return true;
+  if (v === false || v === "off" || v === "false") return false;
+  return null;
+}
+
+/** v12.115: a stored engine-options line from before the ENGINE panel's Pro-Strata settings: each of their flags it
+ *  carries (`--tail-skip 4`, `--tail-skip=4`, `--batch 4`, `--slots 4`, `--batch-mtp`) is taken out of the line and
+ *  becomes that setting, unless the setting is already set, so a START runs what it ran before and each flag has one
+ *  owner. A flag whose value is not one the setting takes is left in the line, where the options check refuses it in
+ *  words at SAVE and at START. Every other word is kept, in order, one space apart. Pure. */
 export function strataTuneFromOptions(options: string | null, tune: StrataTune): { options: string | null; tune: StrataTune } {
   if (!options) return { options, tune };
   const words = options.split(/\s+/).filter(Boolean), out: string[] = [], next = { ...tune };
-  const byFlag = new Map(Object.entries(STRATA_TUNE).map(([k, r]) => [r.flag as string, k as StrataTuneKey]));
+  const byFlag = new Map<string, StrataTuneKey>(Object.entries(STRATA_TUNE).map(([k, r]) => [r.flag as string, k as StrataTuneKey]));
+  byFlag.set("--slots", "batch");
   for (let i = 0; i < words.length; i++) {
-    const w = words[i], eq = w.startsWith("--") ? w.indexOf("=") : -1;
+    const w = words[i];
+    if (w === "--batch-mtp") {
+      if (next.batchMtp == null) next.batchMtp = true;
+      continue;
+    }
+    const eq = w.startsWith("--") ? w.indexOf("=") : -1;
     const flag = eq > 0 ? w.slice(0, eq) : w, key = byFlag.get(flag);
     if (!key) { out.push(w); continue; }
     const raw = eq > 0 ? w.slice(eq + 1) : words[i + 1];
     const v = raw === undefined ? null : strataTuneValue(key, raw);
     if (v === null) { out.push(w); continue; }
-    if (next[key] === null) next[key] = v;
+    if (next[key] == null) next[key] = v;
     if (eq < 0) i++;
   }
   return { options: out.length ? out.join(" ") : null, tune: next };
@@ -408,6 +432,9 @@ export function sanitizeUiPrefs(raw: unknown): UiPrefs {
   if (iw !== undefined) out.insp_width = iw;
   if (typeof r.insp_collapsed === "boolean") out.insp_collapsed = r.insp_collapsed;
   if (typeof r.right_split === "boolean") out.right_split = r.right_split;
+  if (typeof r.blur_left === "boolean") out.blur_left = r.blur_left;
+  if (typeof r.blur_mid === "boolean") out.blur_mid = r.blur_mid;
+  if (typeof r.blur_right === "boolean") out.blur_right = r.blur_right;
   if (typeof r.preview_wide === "boolean") out.preview_wide = r.preview_wide;
   if (typeof r.mission_folded === "boolean") out.mission_folded = r.mission_folded;
   if (typeof r.budgets_hidden === "boolean") out.budgets_hidden = r.budgets_hidden;
@@ -562,6 +589,12 @@ export interface State {
    *  `--resident-budget-gib`, 0 none. Null is Auto: nothing passed, the front end's own (2 GiB in builds from 21
    *  November 2026). The same one owner as the three above. */
   strata_ram?: number | null;
+  /** PARALLEL SLOTS on the ENGINE panel: concurrent slots for Pro-Strata (`--batch N`, 0 = off / solo, 2..32 slots).
+   *  Null or 0 is off (1 solo slot), independent of SUBAGENTS. */
+  strata_batch?: number | null;
+  /** BATCH MTP on the ENGINE panel: optional `--batch-mtp` for `strata` models with MTP when PARALLEL SLOTS >= 2.
+   *  Null / false is off (default). Never passed to `strata-poly`. */
+  strata_batch_mtp?: boolean | null;
   /** Next version, vLLM (Linux): the `vllm` program's full path (normally inside a virtual environment), the folder that
    *  holds its model folders, and its options as typed, checked at SAVE and at every launch (vllmOptionsCheck in
    *  prompit_engine.ts). Never searched for. `vllm_parsers`: the tool-call and reasoning parser picked for each model
@@ -1018,15 +1051,21 @@ export function readStateFromDisk(): State {
         llama_build: data.llama_build && typeof data.llama_build === "object" && typeof data.llama_build.id === "string" && /^llama\.cpp-b\d{3,6}-(windows|linux)-(nvidia|vulkan|cpu)$/.test(data.llama_build.id) ? { id: data.llama_build.id } : null,
         strata_frontend: typeof data.strata_frontend === "string" ? data.strata_frontend : null,
         strata_engine: typeof data.strata_engine === "string" ? data.strata_engine : null,
-        // v12.115: the three Pro-Strata settings, and an options line from before them handed over (strataTuneFromOptions).
+        // v12.115: the Pro-Strata settings, and an options line from before them handed over (strataTuneFromOptions).
         // Only for strata-poly (strataReadsGguf's rule): PROMPIT passes these to no other engine, whose options keep them.
-        // Next version: and RAM CACHE, the fourth.
         ...(() => {
           const opts = typeof data.strata_options === "string" ? data.strata_options.slice(0, 2000) : null;
-          const tune = { skip: strataTuneValue("skip", data.strata_skip), bias: strataTuneValue("bias", data.strata_bias), reserve: strataTuneValue("reserve", data.strata_reserve), ram: strataTuneValue("ram", data.strata_ram) };
+          const tune: StrataTune = {
+            skip: strataTuneValue("skip", data.strata_skip),
+            bias: strataTuneValue("bias", data.strata_bias),
+            reserve: strataTuneValue("reserve", data.strata_reserve),
+            ram: strataTuneValue("ram", data.strata_ram),
+            batch: strataTuneValue("batch", data.strata_batch),
+            batchMtp: strataBatchMtpValue(data.strata_batch_mtp),
+          };
           const poly = typeof data.strata_engine === "string" && programName(data.strata_engine) === "strata-poly";
           const t = poly ? strataTuneFromOptions(opts, tune) : { options: opts, tune };
-          return { strata_options: t.options, strata_skip: t.tune.skip, strata_bias: t.tune.bias, strata_reserve: t.tune.reserve, strata_ram: t.tune.ram };
+          return { strata_options: t.options, strata_skip: t.tune.skip, strata_bias: t.tune.bias, strata_reserve: t.tune.reserve, strata_ram: t.tune.ram, strata_batch: t.tune.batch ?? null, strata_batch_mtp: t.tune.batchMtp ?? null };
         })(),
         vllm_program: typeof data.vllm_program === "string" ? data.vllm_program : null,
         vllm_models_dir: typeof data.vllm_models_dir === "string" ? data.vllm_models_dir : null,

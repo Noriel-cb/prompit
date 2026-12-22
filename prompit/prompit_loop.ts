@@ -3075,7 +3075,9 @@ export async function runLoopCore(deps: LoopDeps): Promise<LoopResult> {
         const baseHistory = rawTool.recovered > 0
           ? [rawTool.stripped, rawTool.text].filter(Boolean).join("\n")
           : assistantText;
-        const cleaned = plan.actionCount > 0 && usedForeignToolSyntax(baseHistory) ? stripForeignToolWrappers(baseHistory) : "";
+        const cleaned = plan.actionCount > 0 && (usedForeignToolSyntax(baseHistory) || /<\/?(?:tool_call|\|tool[_▁]?call\|?)|<tool[_▁]?call\|>/i.test(baseHistory))
+          ? stripForeignToolWrappers(baseHistory)
+          : "";
         const historyText = cleaned || baseHistory || assistantText;
         // Next version, KEEP THINKING: the reasoning stays with the reply, so the next request re-sends the reply as the
         // engine generated it and its prompt cache matches it whole. It is window spent, and counted as such. Never the

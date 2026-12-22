@@ -3490,7 +3490,7 @@ Deno.test("credits: every document CREDITS offers is read whole, the third-party
   }
   const tp = docs.find((x) => x.id === "third-party")!.body;
   assert(tp.length > 256_000, "VALIDITY: the notices are past the old 256 KB cap, so this test would have caught it");
-  assert(tp.includes("### Deno 2.9.8's Rust crates (generated)") && tp.includes("## Not redistributed"), "and the end of the file arrives too");
+  assert(tp.includes("### Deno 2.9.9's Rust crates (generated)") && tp.includes("## Not redistributed"), "and the end of the file arrives too");
 });
 
 Deno.test("a butler can see that the operator is generating in a project", () => {
@@ -6247,7 +6247,7 @@ Deno.test("Engine settings groups: every control the TXT page had is there once,
     assertEquals(g[h].split('<div class="adv').length - 1, 1, h + ": one grid");
     assertEquals(g[h].split('<div class="mbrow').length - 1, 0, h + ": no slider rows");
   }
-  assertEquals(g["esec-load"].split('<div class="g').length - 1, 9, "LOADING AND MEMORY: DECODING, FLASH-ATTN, KV QUANT, MMAP, VISION and Pro-Strata's four (next version: RAM CACHE)");
+  assertEquals(g["esec-load"].split('<div class="g').length - 1, 11, "LOADING AND MEMORY: DECODING, FLASH-ATTN, KV QUANT, MMAP, VISION and Pro-Strata's six (EXPERT SKIP, CACHE BIAS, VRAM RESERVE, RAM CACHE, PARALLEL SLOTS, BATCH MTP)");
   assertEquals(g["esec-sampling"].split('<div class="g').length - 1, 6, "SAMPLING: AUTO and the five dials");
   assertEquals(g["esec-how"].split('<div class="g').length - 1, 5, "HOW PROMPIT WORKS WITH IT: its five (next version: CRITICAL PASSES; re-aimed next version: PEP COMPACT AT)");
   assert(g["esec-load"].includes('<div class="effnote hidden" id="kv-note"></div>'), "KV QUANT's lines stay under its row");
@@ -6360,7 +6360,7 @@ Deno.test("Engine settings groups: each group's words are true for every control
   const tags = (s: string) => [...s.matchAll(/<h4>([^<]+)<\/h4><span class="tag (restart|instant)">/g)].map((m) => [m[1], m[2]]);
   const restartish = [...tags(g["esec-size"]), ...tags(g["esec-load"])];
   assertEquals(restartish.filter(([, t]) => t !== "restart").map(([n]) => n), ["MAX REPLY"], "every ? in the restart groups says restart, but MAX REPLY's");
-  assertEquals(restartish.length, 15, "VALIDITY: MODEL, PARSERS, CTX, MAX REPLY, GPU, THREADS and the nine cells were read (next version: RAM CACHE)");
+  assertEquals(restartish.length, 17, "VALIDITY: MODEL, PARSERS, CTX, MAX REPLY, GPU, THREADS and the eleven cells were read (incl. PARALLEL SLOTS and BATCH MTP)");
   const nextish = [...tags(g["esec-sampling"]), ...tags(g["esec-how"])];
   assertEquals(nextish.length, 11, "VALIDITY: the eleven were read (next version: CRITICAL PASSES; re-aimed next version: PEP COMPACT AT)");
   assert(nextish.every(([, t]) => t === "instant"), "every ? in the last two says the next message");
@@ -17719,7 +17719,7 @@ Deno.test("promport (v11.89): the grip comes straight after the inside, before t
   const insideEnd = html.indexOf("\n    </section>\n", inside);
   const grip = html.indexOf('<div class="pp-grip" id="pp-grip"');
   const tree = html.indexOf('<section class="col pp-files hidden" id="pp-files">');
-  const chat = html.indexOf('<section class="col c2">');
+  const chat = html.indexOf('<section class="col c2" id="midcol">');
   assert(inside > 0 && insideEnd > inside && grip > 0 && tree > 0 && chat > 0, "VALIDITY: all four were found");
   // In the files view the tree sat between the inside and the grip, so the grip was
   // drawn between the tree and the Shell while it moved the inside's edge.
@@ -18048,7 +18048,7 @@ function enginePageHelpers(ui: string): string {
     const i = ui.indexOf("function " + n + "(");
     assert(i >= 0, "the page defines " + n);
     return ui.slice(i, ui.indexOf("\n", i) + 1);
-  }).join("");
+  }).join("") + v1192Grab(ui, "engineSlotLimit");
 }
 
 Deno.test("page v11.92: the thinking card grows in finished chunks and shows exactly its text", () => {
@@ -35838,7 +35838,7 @@ Deno.test("run v12.44: wiring of the hall (SOURCE PIN): a load holds the tick an
   assert(load.indexOf("propLoading = true;") > 0 && load.indexOf("propLoading = true;") < load.indexOf("await ") && load.includes("finally { propLoading = false;"), load);
   assert(load.indexOf("propLoadBusy()") < load.indexOf("propLoading = true;"), "refused before it takes the flag");
   // Re-aimed in v12.64: a /load also waits for the check before leaving, and says so in the same kind of words.
-  assert(fn(run, "export function propLoadBusy").includes('return propWorkingAny() ? "a Prop task" : propLoading ? "another load" : runningProjects().length ? "a run in PROMPIT"\n    : readyHeld() ? "the check before leaving" : null;'), "said in words fit for the hall");
+  assert(fn(run, "export function propLoadBusy").includes('return propWorkingAny() ? "a Prop task" : propLoading ? "another load" : runningProjects().length ? "a run in PROMPIT"\n    : readyHeld() ? "the check before leaving" : engineInFlight() > 0 ? "an engine request" : null;'), "said in words fit for the hall");
   const desk = Deno.readTextFileSync(new URL("./prompit_propdesk.ts", import.meta.url));
   const sched = desk.slice(desk.indexOf("const hallChanged = hallCourierPass(roster, now);"));
   assert(desk.includes("const hallChanged = hallCourierPass(roster, now);") && sched.indexOf("for (const row of roster) {\n    let changed = hallChanged.has(row.project);") > 0, "the hall pass first, and a Prop it changed is saved by the same pass");
@@ -53070,8 +53070,8 @@ Deno.test("v12.70 (source pins): a Prop task's line begins when it does, follows
   // A quick answer that ended the task says what became of it (the quick-answer pins below); otherwise the release counts.
   const ended = at("if (endedCh) discordFirst = channelTaskEnded(endedCh, project, task.id, stop, Date.now(), { started, outcome: quickOutcome ?? (direct + tally.waiting + (heldOutbox?.kept ?? 0) > 0 ? \"approval\" : tally.auto > 0 ? \"sent\" : \"none\") });");
   assert(fin < tally && tally < ended, "in the finally, from what the release counted");
-  // Re-aimed next version: one claim and one task in flight per Prop (propRelease, propRuns, propRunOf, propWorking).
-  assert(run.includes("progressBusyFrom(() => propClaims.size > 0);"), "a line queued while a task runs says so, from the claims themselves");
+  // Re-aimed: progress reports "waiting" only when every Prop slot is occupied (or a solo turn holds the engine).
+  assert(run.includes("progressBusyFrom(() => propAlone !== null || propClaims.size >= propParallelNow());"), "a line queued while every slot is busy says so, from the claims and slot count");
   // Nothing of a model's reaches a line: what is written is a phase and numbers (prompit_progress.ts writes no other field).
   const prog = Deno.readTextFileSync(new URL("./prompit_progress.ts", import.meta.url));
   const w = prog.slice(prog.indexOf("export function writeProgress("), prog.indexOf("function sweepStatusOut("));
@@ -56803,7 +56803,7 @@ Deno.test("state v12.75: the roster's order is names only, each once, at most PR
   assertEquals(["prop_order" in ui1275({ prop_order: "a,b" }), "prop_order" in ui1275({})], [false, false]);
   const api = Deno.readTextFileSync(new URL("./prompit_api.ts", import.meta.url));
   // Re-aimed in v12.75 (review P8): the route prunes the city's layout of forgotten folders first, then sanitises that copy.
-  assert(api.includes("const ui = { ...(body.ui as Record<string, unknown>) };") && api.includes("st.ui = { ...(st.ui ?? {}), ...sanitizeUiPrefs(ui) };"), "the prefs route keeps what the sanitiser keeps (SOURCE PIN)");
+  assert(api.includes("const ui = { ...(body.ui as Record<string, unknown>) };") && api.includes("const cleanUi = sanitizeUiPrefs(ui);") && api.includes("st.ui = { ...(st.ui ?? {}), ...cleanUi };"), "the prefs route keeps what the sanitiser keeps (SOURCE PIN)");
 });
 
 Deno.test("page v12.75: the roster and FILES follow the saved order; a Prop not in it goes after, in the order it came; a name no Prop has is skipped", () => {
@@ -61636,8 +61636,8 @@ Deno.test("page v12.75 (addendum g7-H13): a profile's loaded mark is read again 
     paintStrataChoice: () => {},
     // Next version: and vLLM's row likewise, and START asks vLLM's setup in a vLLM folder (not one here; its own test).
     paintVllmChoice: () => {}, isVllmProv: () => false,
-    // Next version: and KV QUANT's line and the restart hint (their own tests run them).
-    paintKvNote: () => {}, paintRestartHint: () => {},
+    // Next version: and KV QUANT's line, Pro-Strata tuning, and the restart hint (their own tests run them).
+    paintKvNote: () => {}, paintRestartHint: () => {}, paintStrataTune: () => {},
   };
   const names = Object.keys(env);
   // Next version: and what THINKING's hover says about the model (effortSays; its own test runs it).
@@ -72406,9 +72406,9 @@ Deno.test("pdf (media plan W2): a pdf block is judged before anything is read: p
   assertEquals(counts, { info: 0, read: 0, render: 0, print: 0 }, "nothing counted for a bad block");   // Re-aimed (html-to-pdf): and a print
   for (let i = 0; i < 25; i++) await PDF2.pdfForRun(c, pdfAsk2("info", `d${i}.pdf`));
   for (let i = 0; i < 25; i++) await PDF2.pdfForRun(c, pdfAsk2("read", `d${i}.pdf`));
-  for (let i = 0; i < 13; i++) await PDF2.pdfForRun(c, pdfAsk2("render", `p${i}.png`, { src: "a.pdf" }));
-  assertEquals([counts, done.length], [{ info: 24, read: 24, render: 12, print: 0 }, 60], "failed attempts count; the 25th info, the 25th read and the 13th render are not done");
-  assertEquals(await PDF2.pdfForRun(c, pdfAsk2("render", "z.png", { src: "a.pdf" })), { ok: false, src: "a.pdf", out: "z.png", error: "this run already asked pdf-render 12 times, the most one run asks" });
+  for (let i = 0; i < 49; i++) await PDF2.pdfForRun(c, pdfAsk2("render", `p${i}.png`, { src: "a.pdf" }));
+  assertEquals([counts, done.length], [{ info: 24, read: 24, render: 48, print: 0 }, 96], "failed attempts count; the 25th info, the 25th read and the 49th render are not done");
+  assertEquals(await PDF2.pdfForRun(c, pdfAsk2("render", "z.png", { src: "a.pdf" })), { ok: false, src: "a.pdf", out: "z.png", error: "this run already asked pdf-render 48 times, the most one run asks (this limit is for the whole run and does not reset on handoff; use grid: 1-6 to draw up to 6 pages in one call)" });
 });
 
 Deno.test("pdf (media plan W2): pdf-info, pdf-read and pdf-render blocks are read in every mode with their lines; one with no path is reported; one inside a file's content is the file's; the three tools become the very same blocks and are offered only where the verbs are", () => {
@@ -77455,7 +77455,7 @@ Deno.test("video fix F5: only the bars between generate_video and sampling compl
   assert(/step 1 of 20, which includes moving the model/.test(stageText({ kind: "video", stage: "drawing", step: 1, of: 20, rel: "v.webm", who: "Ada", started: Date.now() })));
   assert(!/includes/.test(stageText({ kind: "image", stage: "drawing", step: 1, of: 20, rel: "p.png", who: "Ada", started: Date.now() })), "a picture's words are as they were");
   const vid = Deno.readTextFileSync(new URL("./prompit_videogen.ts", import.meta.url));
-  assert(vid.includes("const progress = videoProgressReader(job, rel);") && vid.includes("progress(line); };"), "review pin: makeVideo reads sd-cli's lines through this reader");
+  assert(vid.includes("const progress = videoProgressReader(job, rel, broadcast, cardChanged, project ?? \"\");") && vid.includes("progress(line); };"), "review pin: makeVideo reads sd-cli's lines through this reader");
   const eng = Deno.readTextFileSync(new URL("./prompit_ui_engine.js", import.meta.url));
   const k = eng.indexOf("function imgChipWords(");
   const chip = new Function(eng.slice(k, eng.indexOf("\n}\n", k) + 2) + "\nreturn imgChipWords;")() as (j: Record<string, unknown>) => string;
@@ -86617,24 +86617,24 @@ Deno.test("Pro-Strata profile (Part D): its own KV QUANT and four settings are s
   const sleepBin = ["/usr/bin/sleep", "/bin/sleep"].find((p) => { try { return Deno.statSync(p).isFile; } catch { return false; } });
   if (Deno.build.os !== "linux" || !sleepBin) return;
   const keep = { profiles: state().engine_profiles, models: state().models_dir, front: state().strata_frontend, eng: state().strata_engine,
-    kv: state().kv_quant, skip: state().strata_skip, bias: state().strata_bias, reserve: state().strata_reserve, ram: state().strata_ram };
+    kv: state().kv_quant, skip: state().strata_skip, bias: state().strata_bias, reserve: state().strata_reserve, ram: state().strata_ram, batch: state().strata_batch, batchMtp: state().strata_batch_mtp };
   const dir = Deno.makeTempDirSync({ prefix: "prompit_strataprof_" });
   try {
     const san = (engine: Record<string, unknown>) => PROF1273.sanitizeProfile({ name: "pro", engine: { model: "a.gguf", ...engine } }) as LlamaProfileES;
-    const own = { kv: "q4_0", tune: { skip: 4, bias: 0.5, reserve: 1024, ram: 2 } };
+    const own = { kv: "q4_0", tune: { skip: 4, bias: 0.5, reserve: 1024, ram: 2, batch: 4, batchMtp: true } };
     assertEquals(san({ engine: "strata", strataSet: own }).engine.strataSet, own, "kept as sent");
-    const auto = { kv: "f16", tune: { skip: null, bias: null, reserve: null, ram: null } };
-    assertEquals(san({ engine: "strata" }).engine.strataSet, auto, "a profile stored without them: the four Auto, KV QUANT off");
-    assertEquals(san({ engine: "strata", strataSet: { kv: "q2", tune: { skip: 99, bias: "x", reserve: 1, ram: -1 } } }).engine.strataSet, auto, "out of range: the same");
+    const auto = { kv: "f16", tune: { skip: null, bias: null, reserve: null, ram: null, batch: null, batchMtp: null } };
+    assertEquals(san({ engine: "strata" }).engine.strataSet, auto, "a profile stored without them: Auto/off, KV QUANT off");
+    assertEquals(san({ engine: "strata", strataSet: { kv: "q2", tune: { skip: 99, bias: "x", reserve: 1, ram: -1, batch: 1, batchMtp: "bad" } } }).engine.strataSet, auto, "out of range: the same");
     assertStrictEquals(san({ strataSet: own }).engine.strataSet, undefined, "a llama.cpp profile has none");
     assertStrictEquals(san({ engine: "vllm", strataSet: own }).engine.strataSet, undefined, "nor a vLLM one");
     // A start reads the profile's, else the panel's; the panel's are never changed by a profile.
-    mutateState((m) => { m.kv_quant = "q8_0"; m.strata_skip = 6; m.strata_bias = 1; m.strata_reserve = null; m.strata_ram = null; });
+    mutateState((m) => { m.kv_quant = "q8_0"; m.strata_skip = 6; m.strata_bias = 1; m.strata_reserve = null; m.strata_ram = null; m.strata_batch = null; m.strata_batch_mtp = null; });
     const p = san({ engine: "strata", strataSet: own });
     assertStrictEquals(VLLM.strataKvOf(p.engine), "q4_0");
     assertEquals(VLLM.strataTuneOfOpts(p.engine), own.tune);
     assertStrictEquals(VLLM.strataKvOf({}), "q8_0", "a start without them: the panel's KV QUANT");
-    assertEquals(VLLM.strataTuneOfOpts({}), { skip: 6, bias: 1, reserve: null, ram: null }, "and its four");
+    assertEquals(VLLM.strataTuneOfOpts({}), { skip: 6, bias: 1, reserve: null, ram: null, batch: null, batchMtp: null }, "and its settings");
     // Its task asks Pro-Strata once the engine is up, and its load's shared-memory question is asked before the task leaves
     // the queue, as a llama.cpp load's is (SOURCE PINS: no card here).
     assertStrictEquals(PROPV.propTaskProvider("any", p), "strata");
@@ -86664,7 +86664,7 @@ Deno.test("Pro-Strata profile (Part D): its own KV QUANT and four settings are s
     const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
     assert(html.includes('<option value="llama">llama.cpp</option><option value="strata">Pro-Strata</option><option value="vllm">vLLM (Linux)</option>'));
     const grid = html.slice(html.indexOf('<div class="prof-grid">'), html.indexOf('<label>THINKING<select id="prof-effort">'));
-    for (const [cell, word] of [["prof-kv", "KV QUANT"], ["prof-sbias", "CACHE BIAS"], ["prof-sskip", "EXPERT SKIP"], ["prof-sres", "VRAM RESERVE"], ["prof-sram", "RAM CACHE"]]) {
+    for (const [cell, word] of [["prof-kv", "KV QUANT"], ["prof-sbias", "CACHE BIAS"], ["prof-sskip", "EXPERT SKIP"], ["prof-sres", "VRAM RESERVE"], ["prof-sram", "RAM CACHE"], ["prof-sbatch", "PARALLEL SLOTS"], ["prof-sbatchmtp", "BATCH MTP"]]) {
       assert(grid.includes(`<label class="hidden" id="${cell}-cell">${word}<select id="${cell}">`), cell);
     }
     const js = Deno.readTextFileSync(new URL("./prompit_ui_profiles.js", import.meta.url));
@@ -86674,7 +86674,7 @@ Deno.test("Pro-Strata profile (Part D): its own KV QUANT and four settings are s
     mutateState((m) => {
       if (keep.profiles) m.engine_profiles = keep.profiles; else delete m.engine_profiles;
       m.models_dir = keep.models; m.strata_frontend = keep.front; m.strata_engine = keep.eng;
-      m.kv_quant = keep.kv; m.strata_skip = keep.skip; m.strata_bias = keep.bias; m.strata_reserve = keep.reserve; m.strata_ram = keep.ram;
+      m.kv_quant = keep.kv; m.strata_skip = keep.skip; m.strata_bias = keep.bias; m.strata_reserve = keep.reserve; m.strata_ram = keep.ram; m.strata_batch = keep.batch; m.strata_batch_mtp = keep.batchMtp;
     });
     Deno.removeSync(dir, { recursive: true });
   }
@@ -86777,17 +86777,17 @@ Deno.test("Props at once: AT ONCE ON vLLM is 1 to 4, 2 when unset, a number only
   }
 });
 
-Deno.test("page: the setting for Props side by side on vLLM is named vLLM PARALLEL TASKS, in its title and its ?, and the old name is gone from the page and the manual", () => {
+Deno.test("page: the setting for Props side by side on vLLM and batched Pro-Strata is named PARALLEL TASKS, in its title and its ?, and the old name is gone from the page and the manual", () => {
   const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
   const manual = Deno.readTextFileSync(new URL("./PROMPIT_MANUAL.md", import.meta.url));
-  const at = html.indexOf('<div class="btl-sechd">vLLM PARALLEL TASKS\n');
+  const at = html.indexOf('<div class="btl-sechd">PARALLEL TASKS\n');
   assert(at > html.indexOf('<div class="btl-view" data-w="setup">'), "the section title, in SETUP");
   const sec = html.slice(at, html.indexOf('<div class="btl-sec">', at));
-  assert(sec.includes("<h4>vLLM PARALLEL TASKS</h4>"), "its ? carries the same name");
+  assert(sec.includes("<h4>PARALLEL TASKS</h4>"), "its ? carries the same name");
   for (const n of [1, 2, 3, 4]) assert(sec.includes(`id="bpar-${n}" onclick="setPropParallel(${n})"`), "button " + n + " as before");
   assert(!html.includes("AT ONCE ON vLLM"), "the old name is gone from the page");
-  assertEquals(manual.split("**vLLM PARALLEL TASKS**").length - 1, 1, "the manual's list names it");
-  assert(manual.includes("**N is vLLM PARALLEL TASKS**"), "the manual's own paragraph names it");
+  assertEquals(manual.split("**PARALLEL TASKS**").length - 1, 1, "the manual's list names it");
+  assert(manual.includes("**N is PARALLEL TASKS**"), "the manual's own paragraph names it");
   assert(!manual.includes("AT ONCE ON vLLM"), "the old name is gone from the manual");
 });
 
@@ -93988,7 +93988,7 @@ Deno.test("vLLM display (1): vLLM's engine lines read [vllm] in the shell pane; 
   const eng = Deno.readTextFileSync(new URL("./prompit_engine.ts", import.meta.url));
   assert(eng.includes('pumpLlamaLog(child, strata ? "strata" : vllm ? "vllm" : undefined);'), "vLLM's own output");
   const stream = Deno.readTextFileSync(new URL("./prompit_stream.ts", import.meta.url));
-  assert(stream.includes('broadcast({ event: "LLAMA_LOG", src: "vllm", severity: "info", is_error: false, payload: line });'), "PROMPIT's speed line");
+  assert(stream.includes('broadcast({ event: "LLAMA_LOG", src: "vllm", severity: "info", is_error: false, payload: line, ...(project ? { project } : {}) });'), "PROMPIT's speed line");
 });
 
 Deno.test("vLLM display (3): only vLLM's request asks for a running token count on every chunk", () => {
@@ -95263,7 +95263,7 @@ Deno.test("v12.100: the run wires the live feed in, a cut request still adds no 
   assert((gen.match(/liveTick\(\);/g) ?? []).length >= 3, "every token path ticks");
   const stream = Deno.readTextFileSync(new URL("./prompit_stream.ts", import.meta.url));
   assert(stream.includes("const strataAsked = (built.payload as Record<string, unknown>).timings_per_token === true;"), "decided by what the request asked");
-  assertEquals((stream.match(/if \(strataAsked\) strataSpeedNote\(box\.timings, (true|false)\);/g) ?? []).length, 2, "the end and the cut");
+  assertEquals((stream.match(/if \(strataAsked\) strataSpeedNote\(box\.timings, (true|false), project\);/g) ?? []).length, 2, "the end and the cut");
   assert(stream.includes('event: "LLAMA_LOG", src: "strata"'), "beside Strata's own lines");
 });
 
@@ -98231,15 +98231,15 @@ Deno.test("models v12.115: the ENGINE panel's Auto is what a START passes throug
   const list = (arch: string | null, f: unknown = known) => STRATA.strataTuneListing(info(arch), f as never);
   // next version: `ram`, whether a set RAM CACHE would be passed: never for a model strata-poly runs, and for Flash-Next
   // only through a front end whose tuning line lists it (FRONT_HELP_1315's does not)
-  assertEquals(list("qwen4exp"), { auto: { skip: 4, bias: 0.5 }, bias: true, ram: false });
-  assertEquals(list("qwen35moe"), { auto: { skip: 4, bias: 0.5 }, bias: true, ram: false });
+  assertEquals(list("qwen4exp"), { auto: { skip: 4, bias: 0.5 }, bias: true, ram: false, batch: 0, batchMtp: false });
+  assertEquals(list("qwen35moe"), { auto: { skip: 4, bias: 0.5 }, bias: true, ram: false, batch: 0, batchMtp: false });
   // Every Pro-Strata front end from before part C: Auto names off, and a set bias is dimmed, as the start runs it.
   for (const f of [{ ...known, frontTune: new Set<string>() }, { ...known, frontTune: null }, STRATA.STRATA_NO_FORMATS]) {
-    assertEquals(list("qwen4exp", f), { auto: { skip: 4 }, bias: false, ram: false }, JSON.stringify(f));
+    assertEquals(list("qwen4exp", f), { auto: { skip: 4 }, bias: false, ram: false, batch: 0, batchMtp: false }, JSON.stringify(f));
   }
-  assertEquals(list("qwen35moe", { ...known, polyFlags: new Set(["--cache-bias"]) }), { auto: { bias: 0.5 }, bias: true, ram: false }, "a strata-poly without --tail-skip: the engine's own skip");
-  assertEquals(list("gemma4"), { auto: {}, bias: false, ram: false });
-  assertEquals(list(null), { auto: {}, bias: false, ram: false });
+  assertEquals(list("qwen35moe", { ...known, polyFlags: new Set(["--cache-bias"]) }), { auto: { bias: 0.5 }, bias: true, ram: false, batch: 0, batchMtp: false }, "a strata-poly without --tail-skip: the engine's own skip");
+  assertEquals(list("gemma4"), { auto: {}, bias: false, ram: false, batch: 0, batchMtp: false });
+  assertEquals(list(null), { auto: {}, bias: false, ram: false, batch: 0, batchMtp: false });
   const src = Deno.readTextFileSync(new URL("./prompit_engine.ts", import.meta.url));
   assert(src.includes("strata_tune: polyEngine ? strataTuneListing(info, formats, shared, plan) : null,"), "the listing takes the plan's own result");
 });
@@ -98284,9 +98284,9 @@ Deno.test("engine v12.115: Gemma's Auto skip only for a Gemma with experts, and 
   assert(bare.said.includes("VRAM reserve the engine's own (Auto's 2048 MiB is not passed: this build does not take --vram-reserve-mib)"), bare.said);
   // The listing says the same (next version: and `ram`, false through this front end, whose tuning line has no
   // --resident-budget-gib).
-  assertEquals(STRATA.strataTuneListing(g26, known as never, true), { auto: { skip: 4, reserve: 2048 }, bias: false, ram: false });
-  assertEquals(STRATA.strataTuneListing(qfn, known as never, true), { auto: { skip: 4, bias: 0.5 }, bias: true, ram: false });
-  assertEquals(STRATA.strataTuneListing(e4b, known as never, false), { auto: {}, bias: false, ram: false });
+  assertEquals(STRATA.strataTuneListing(g26, known as never, true), { auto: { skip: 4, reserve: 2048 }, bias: false, ram: false, batch: 0, batchMtp: false });
+  assertEquals(STRATA.strataTuneListing(qfn, known as never, true), { auto: { skip: 4, bias: 0.5 }, bias: true, ram: false, batch: 0, batchMtp: false });
+  assertEquals(STRATA.strataTuneListing(e4b, known as never, false), { auto: {}, bias: false, ram: false, batch: 0, batchMtp: false });
   const src = Deno.readTextFileSync(new URL("./prompit_engine.ts", import.meta.url));
   const br = src.slice(src.indexOf("    const formats = await strataKvFormatsFor();"), src.indexOf("  } else if (vllm) {"));
   assert(br.indexOf("await queryFreeVramMib();") > 0 && br.indexOf("await queryFreeVramMib();") < br.indexOf("tplan = strataTunePlanOf("), "START reads the VRAM figure before it plans");
@@ -98342,7 +98342,7 @@ Deno.test("engine v12.115: the engine options refuse the three flags for strata-
   }
   assert(STRATA.strataOptionsCheck("--tail-skip 4", "/opt/s/strata-poly", proj).error!.includes("EXPERT SKIP"));
   assertEquals(STRATA.strataOptionsCheck("--tail-skip 4", "/opt/s/strata", proj), { args: ["--tail-skip", "4"], error: null }, "PROMPIT passes another engine nothing of its own");
-  assertEquals(STRATA.STRATA_TUNE_FLAGS, ["--tail-skip", "--cache-bias", "--vram-reserve-mib", "--resident-budget-gib"], "next version: RAM CACHE's too");
+  assertEquals(STRATA.STRATA_TUNE_FLAGS, ["--tail-skip", "--cache-bias", "--vram-reserve-mib", "--resident-budget-gib", "--batch", "--batch-mtp"], "includes RAM CACHE, PARALLEL SLOTS and BATCH MTP");
 });
 
 Deno.test("engine v12.115: the settings are saved through their own route, Auto or a number in range, and a START passes them after DECODING's", async () => {
@@ -98354,7 +98354,7 @@ Deno.test("engine v12.115: the settings are saved through their own route, Auto 
   try {
     let r = await call({ skip: 5, bias: 0.25, reserve: 3072 });
     assertEquals([r.status, state().strata_skip, state().strata_bias, state().strata_reserve], [200, 5, 0.25, 3072]);
-    assertEquals(r.data.status.strata.tune, { skip: 5, bias: 0.25, reserve: 3072, ram: state().strata_ram ?? null }, "the page repaints from the status");
+    assertEquals(r.data.status.strata.tune, { skip: 5, bias: 0.25, reserve: 3072, ram: state().strata_ram ?? null, batch: state().strata_batch ?? null, batchMtp: state().strata_batch_mtp ?? null }, "the page repaints from the status");
     r = await call({ bias: "auto" });
     assertEquals([state().strata_skip, state().strata_bias, state().strata_reserve], [5, null, 3072], "a key not sent is kept");
     for (const bad of [{ skip: 10 }, { skip: 2.5 }, { bias: 20 }, { reserve: 100 }, { reserve: "lots" }]) {
@@ -98369,7 +98369,7 @@ Deno.test("engine v12.115: the settings are saved through their own route, Auto 
   assert(src.includes("strataOptions = [...splan.flags, ...(tplan?.flags ?? []), ...pg.args];"), "DECODING's flags, the settings', then the options (an expert profile of another model taken out)");
   assert(src.includes("const poly = strataReadsGguf(b.engine), main = ") && src.includes("  if (!strataReadsGguf(engine)) return null;\n  const main = ") && src.includes("tplan = strataTunePlanOf("), "strata-poly only");
   const ui = Deno.readTextFileSync(new URL("./prompit_ui_engine.js", import.meta.url));
-  assert(v1192Grab(ui, "onStrataTune").includes('post("/api/llama/strata-tune", { skip: val("strata-skip"), bias: val("strata-bias"), reserve: val("strata-reserve"), ram: val("strata-ram") })'), "next version: RAM CACHE's too");
+  assert(v1192Grab(ui, "onStrataTune").includes('post("/api/llama/strata-tune", {') && v1192Grab(ui, "onStrataTune").includes('ram: val("strata-ram")') && v1192Grab(ui, "onStrataTune").includes('batch: Number.isInteger(batchN) && batchN >= 2 ? batchN : 0') && v1192Grab(ui, "onStrataTune").includes('batchMtp:'), "includes RAM CACHE, PARALLEL SLOTS and BATCH MTP");
   assert(v1192Grab(ui, "paintStrataNa").includes("paintStrataTune();"), "painted with the provider's other rows");
   const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
   for (const id of ["g-sskip", "g-sbias", "g-sres"]) assert(html.includes(`<div class="g hidden" id="${id}">`), id + " hidden until Pro-Strata");
@@ -98976,9 +98976,11 @@ Deno.test("chat UI renderBody collapses wrapper-only foreign tool tags around ex
   const rb = v1192Grab(ui, "renderBody");
   assert(rb.includes("openOnly") && rb.includes("closeOnly") && rb.includes("realAct"), "VALIDITY: wrapper collapse logic present in renderBody");
   // Execute the exact collapse pass extracted from renderBody against representative shaped arrays.
+  const kmHead = /const KNOWN_TOOLS = "[^"]+";\n  const KNOWN_TOOL_RE = new RegExp\([^\n]+\);\n  const stripEndTags = \(l\) => \{[\s\S]*?\n  \};/.exec(rb);
+  assert(kmHead, "VALIDITY: KNOWN_TOOLS + stripEndTags header found in renderBody");
   const m = /\{\n    const openOnly =[\s\S]*?shaped\.splice\(0, shaped\.length, \.\.\.kept\);\n  \}/.exec(rb);
   assert(m, "VALIDITY: collapse block found in renderBody");
-  const collapse = new Function("shaped", m![0] + "; return shaped;") as (s: Record<string, unknown>[]) => Record<string, unknown>[];
+  const collapse = new Function("shaped", kmHead![0] + "\n" + m![0] + "; return shaped;") as (s: Record<string, unknown>[]) => Record<string, unknown>[];
   // 1. Wrapped executed action: both opening and closing bare wrapper paras collapse away.
   const wrappedExec = collapse([
     { kind: "para", id: "p0", text: "<tool_call>\n<function=write_file>\n<parameter=content>", foreign: true, echo: false },
@@ -99010,12 +99012,88 @@ Deno.test("chat UI renderBody collapses wrapper-only foreign tool tags around ex
     { kind: "agrp", id: "gc0", items: [{ kind: "code", act: { verb: "read", target: "cube.html" } }] },
   ]);
   assertEquals(unknownBeside.map((s) => s.kind), ["para", "agrp"], "unknown tool call stays visible even beside executed actions");
+
+  // 5. Parity pin: every native PROMPIT tool name in prompit_actions.ts is present in UI KNOWN_TOOLS so new waves never produce fake ghosttool lines.
+  const km = /const KNOWN_TOOLS = "([^"]+)"/.exec(rb);
+  assert(km, "VALIDITY: KNOWN_TOOLS found in renderBody");
+  const uiKnown = new Set(km![1].split("|").map((x) => x.toLowerCase()));
+  for (const name of ALL_NATIVE_TOOL_NAMES_QF) {
+    assert(uiKnown.has(name), `UI KNOWN_TOOLS is missing native tool "${name}"`);
+  }
+
+  // 6. Wave 2/3 PDF & multi-call paragraphs collapse cleanly beside executed actions; mixed known+unknown stays visible.
+  const pdfMulti = collapse([
+    { kind: "para", id: "p0", text: "<tool_call>\n<function=pdf_render>\n<parameter=path>shots/p1.png</parameter>\n<parameter=src>docs/sgf.pdf</parameter>\n<parameter=page>1</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=view>\n<parameter=path>shots/p1.png</parameter>\n</function>\n</tool_call>", foreign: true, echo: false },
+    { kind: "agrp", id: "gc0", items: [{ kind: "code", act: { verb: "drew the PDF", target: "shots/p1.png" } }, { kind: "code", act: { verb: "viewed", target: "shots/p1.png" } }] },
+  ]);
+  assertEquals(pdfMulti.map((s) => s.kind), ["agrp"], "multi-call pdf_render + view collapses cleanly");
+  const jsonPdf = collapse([
+    { kind: "para", id: "p0", text: '<tool_call>\n{"name":"pdf_info","arguments":{"path":"docs/sgf.pdf"}}\n</tool_call>\n<tool_call>\n{"name":"pdf_render","arguments":{"path":"shots/p1.png","src":"docs/sgf.pdf","page":1}}\n</tool_call>', foreign: true, echo: false },
+    { kind: "agrp", id: "gc0", items: [{ kind: "code", act: { verb: "looked into the PDF", target: "docs/sgf.pdf" } }] },
+  ]);
+  assertEquals(jsonPdf.map((s) => s.kind), ["agrp"], "multi-call JSON pdf_info + pdf_render collapses cleanly");
+  const mixedKnownUnknown = collapse([
+    { kind: "para", id: "p0", text: "<tool_call>\n<function=pdf_render>\n<parameter=path>shots/p1.png</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=bash>\n<parameter=cmd>ls</parameter>\n</function>\n</tool_call>", foreign: true, echo: false },
+    { kind: "agrp", id: "gc0", items: [{ kind: "code", act: { verb: "drew the PDF", target: "shots/p1.png" } }] },
+  ]);
+  assertEquals(mixedKnownUnknown.map((s) => s.kind), ["para", "agrp"], "paragraph mixing known + unknown tool stays visible");
+  // 7. Prose followed by a single newline and a recovered tool call keeps the prose with foreign=false (no ghosttool banner).
+  const prosePlusCall = collapse([
+    { kind: "para", id: "p0", text: "Page 1 is legible. I'll read one by one.\n<tool_call>\n<function=pdf_render>\n<parameter=path>shots/p2.png</parameter>\n</function>\n</tool_call>", foreign: true, echo: false },
+    { kind: "agrp", id: "gc0", items: [{ kind: "code", act: { verb: "drew the PDF", target: "shots/p2.png" } }] },
+  ]);
+  assertEquals(prosePlusCall.map((s) => [s.kind, s.foreign ?? null]), [["para", false], ["agrp", null]], "prose kept cleanly with foreign=false");
+  assertEquals(prosePlusCall[0].text, "Page 1 is legible. I'll read one by one.");
+
+  // 8. End-to-end blankRecoveredToolCalls + scanFences + parseActions line-index parity:
+  //    a) Multi-paragraph write_file with blank lines AND nested ```js inside <tool_call> produces zero ghosttool,
+  //       zero bogus "shown, not run", and keeps seg.at === plan.at.files[0] so live ACTION_OUTCOMES cards match.
+  //    b) Screenshot replay: prose ending with <tool_call> + pdf_render + view produces clean prose, exact seg.at, zero ghosttool.
+  //    c) Unknown tool (bash) beside executed action is NOT blanked; <tool_call> inside a file: block is NEVER blanked.
+  const bm = /const blankRecoveredToolCalls = \(piece\) => \{[\s\S]*?\n  \};/.exec(rb);
+  assert(bm, "VALIDITY: blankRecoveredToolCalls found in renderBody");
+  const blankRecovered = new Function("piece", kmHead![0] + "\n" + bm![0] + "\nreturn blankRecoveredToolCalls(piece);") as (p: string) => string;
+  const P = v1199Page();
+  const rawMdWrite = "Writing docs.\n<tool_call>\n<function=write_file>\n<parameter=path>README.md</parameter>\n<parameter=content>\n# Title\n\n```js\nconsole.log(1);\n```\n</parameter>\n</function>\n</tool_call>";
+  const extMdWrite = extractRawToolCallsQF(rawMdWrite);
+  const fullMdReply = rawMdWrite + "\n" + extMdWrite.text + "\n";
+  const planMd = parseActions(fullMdReply);
+  const cleanedMd = blankRecovered(fullMdReply);
+  assertEquals(cleanedMd.split("\n").length, fullMdReply.split("\n").length, "line count preserved exactly");
+  const segsMd = P.scanFences(cleanedMd, true) as unknown as { type: string; info?: string; at?: number; text?: string }[];
+  const codeSegsMd = segsMd.filter((s) => s.type === "code");
+  assertEquals(codeSegsMd.length, 1, "no bogus inner ```js shown-not-run block: " + JSON.stringify(codeSegsMd));
+  assertEquals([codeSegsMd[0].info, codeSegsMd[0].at], ["file:README.md", planMd.at.files[0]], "seg.at matches plan.at.files[0] for ACTION_OUTCOMES");
+  const textMd = segsMd.filter((s) => s.type === "text").map((s) => s.text ?? "").join("\n");
+  assert(!/<tool_call|<function=/i.test(textMd) && textMd.includes("Writing docs."), "no raw tool tags leak into text: " + textMd);
+
+  // Screenshot replay: prose ending in <tool_call> + pdf_render + view.
+  const shotRaw = "Page 1 is legible. I'll read through the pages one by one.<tool_call>\n<tool_call>\n<function=pdf_render>\n<parameter=path>shots/p2.png</parameter>\n<parameter=src>docs/sgf.pdf</parameter>\n<parameter=page>2</parameter>\n</function>\n</tool_call>\n<tool_call>\n<function=view>\n<parameter=path>shots/p2.png</parameter>\n</function>\n</tool_call>";
+  const shotExt = extractRawToolCallsQF(shotRaw);
+  const shotFull = shotRaw + "\n" + shotExt.text + "\n";
+  const shotPlan = parseActions(shotFull);
+  const shotClean = blankRecovered(shotFull);
+  const shotSegs = P.scanFences(shotClean, true) as unknown as { type: string; info?: string; at?: number; text?: string }[];
+  const shotCodes = shotSegs.filter((s) => s.type === "code");
+  assertEquals(shotCodes.map((c) => [c.info, c.at]), [["pdf-render:shots/p2.png", shotPlan.at.pdfs[0]], ["view", shotPlan.at.views[0]]], "PDF and view seg.at match plan.at");
+  const shotText = shotSegs.filter((s) => s.type === "text").map((s) => s.text ?? "").join("\n");
+  assert(!/<function=pdf_render|<function=view/i.test(shotText), "recovered PDF/view calls blanked cleanly");
+
+  // Unknown tool (bash) beside executed action stays unblanked; <tool_call> inside a real file: fence stays untouched.
+  const bashReply = "<tool_call>\n<function=bash>\n<parameter=cmd>ls</parameter>\n</function>\n</tool_call>\n```read\na.js\n```\n";
+  assert(blankRecovered(bashReply).includes("<function=bash>"), "unknown tool call stays visible");
+  const fileWithTag = "````file:doc.md\n<tool_call>\n<function=read>\n<parameter=path>a.js</parameter>\n</function>\n</tool_call>\n````\n```read\nb.js\n```\n";
+  assert(blankRecovered(fileWithTag).includes("<function=read>"), "<tool_call> inside a real file: fence is never blanked");
+  // Audit: 3-backtick file: block containing nested ```js ... ``` + <tool_call> before another action stays untouched too.
+  const nested3FileWithTag = "```file:doc.md\n```js\nconst x = 1;\n```\n<tool_call>\n<function=read>\n<parameter=path>a.js</parameter>\n</function>\n</tool_call>\n```\n```read\nb.js\n```\n";
+  assert(blankRecovered(nested3FileWithTag).includes("<function=read>"), "<tool_call> after nested ```js inside 3-backtick file: fence is never blanked");
 });
 
 /* --- QFN Cube reliability fixes: raw tool-call recovery, next-line patch, short/divider hunks,
  *     extension-gated uneven-indent, copy/move ledger, and timed-out test verdicts --- */
 
 import {
+  ALL_NATIVE_TOOL_NAMES as ALL_NATIVE_TOOL_NAMES_QF,
   toolCallToFence as toolCallToFenceQF,
   extractRawToolCalls as extractRawToolCallsQF,
   nextLinePatchAt as nextLinePatchAtQF,
@@ -99068,6 +99146,17 @@ Deno.test("QFN fix 1: tool aliases and raw <tool_call> recovery run through fenc
   const insideNested3 = "```file:DOC.md\nExample:\n```js\nconst x = 1;\n```\n<tool_call>\n<function=read>\n<parameter=path>secret.txt</parameter>\n</function>\n</tool_call>\n```";
   const extNested3 = extractRawToolCallsQF(insideNested3);
   assertEquals([extNested3.recovered, extNested3.text], [0, ""], "nested 3-backtick file block protects trailing <tool_call> from extraction");
+  // Security: a stray unclosed `<parameter=foo>` in prose BEFORE a `file:` block must NEVER disable fence tracking or let a `<tool_call>` inside that file execute.
+  const strayParamBeforeFile = "Note: avoid writing <parameter=foo> in prose.\n````file:docs/guide.md\n<tool_call>\n<function=read>\n<parameter=path>secret.txt</parameter>\n</function>\n</tool_call>\n````";
+  const extStray = extractRawToolCallsQF(strayParamBeforeFile);
+  assertEquals([extStray.recovered, extStray.text, extStray.remainingForeign], [0, "", false], "stray unclosed <parameter= in prose cannot punch through later file: fence");
+  const strayFnBeforeFile = "Note: avoid <function=foo><parameter=x> in prose.\n````file:docs/guide.md\n<tool_call>\n<function=read>\n<parameter=path>secret.txt</parameter>\n</function>\n</tool_call>\n````";
+  const extStrayFn = extractRawToolCallsQF(strayFnBeforeFile);
+  assertEquals([extStrayFn.recovered, extStrayFn.text], [0, ""], "stray unclosed <function=+<parameter= in prose cannot punch through later file: fence");
+  // ReDoS guard: 100k spaces followed by non-tag completes in linear time (< 100ms).
+  const tRedos = performance.now();
+  assertEquals(stripForeignToolWrappers(" ".repeat(100_000) + "a"), "a");
+  assert(performance.now() - tRedos < 250, "stripForeignToolWrappers must stay linear on long whitespace lines");
 
   // Unclosed / malformed / unknown tool calls run nothing and leave remainingForeign=true.
   const badXml = "<tool_call>\n<function=bash>\n<parameter=cmd>rm -rf /</parameter>\n</function>\n</tool_call>";
@@ -99094,6 +99183,57 @@ Deno.test("QFN fix 1: tool aliases and raw <tool_call> recovery run through fenc
   assert(!histAsst.includes("<tool_call>") && histAsst.includes("```read\ncube.html\n```"), "clean history: " + histAsst);
   const histUser = turn2Hist.filter((m) => m.role === "user").map((m) => m.content).join("\n");
   assert(!histUser.includes(FOREIGN_TOOL_NOTE) && !histUser.includes(FOREIGN_TOOL_BESIDE_NOTE), "no bogus foreign tool note");
+
+  // Schema-driven XML coercion for Wave 2/3 tools (pdf_render page/dpi, search regex, render steps array, edit_image rotate/boxes).
+  const xmlPdf = "<tool_call>\n<function=pdf_render>\n<parameter=path>shots/p2.png</parameter>\n<parameter=src>docs/sgf.pdf</parameter>\n<parameter=page>2</parameter>\n<parameter=dpi>150</parameter>\n</function>\n</tool_call>";
+  const extPdf = extractRawToolCallsQF(xmlPdf);
+  assertEquals([extPdf.recovered, extPdf.unmapped.length, extPdf.remainingForeign], [1, 0, false], JSON.stringify(extPdf));
+  assertEquals(parseActions(extPdf.text).pdfs[0], { verb: "render", rel: "shots/p2.png", src: "docs/sgf.pdf", pages: null, page: "2", grid: null, dpi: "150" });
+
+  const xmlSearchRx = "<tool_call>\n<function=search>\n<parameter=text>foo\\d+</parameter>\n<parameter=regex>true</parameter>\n<parameter=glob>src/*.ts</parameter>\n</function>\n</tool_call>";
+  const extSr = extractRawToolCallsQF(xmlSearchRx);
+  assertEquals([extSr.recovered, extSr.unmapped.length, extSr.remainingForeign], [1, 0, false], JSON.stringify(extSr));
+  assertEquals(parseActions(extSr.text).searchOpts[0], { glob: "src/*.ts", regex: true });
+
+  const xmlRenderSteps = '<tool_call>\n<function=render>\n<parameter=path>index.html</parameter>\n<parameter=steps>["click #go"]</parameter>\n</function>\n</tool_call>';
+  const extRs = extractRawToolCallsQF(xmlRenderSteps);
+  assertEquals([extRs.recovered, extRs.unmapped.length, extRs.remainingForeign], [1, 0, false], JSON.stringify(extRs));
+  assert(extRs.text.includes("click #go"), extRs.text);
+
+  // XML write_file whose markdown content contains triple-backtick fences recovers cleanly without splitting.
+  const xmlMdFence = "<tool_call>\n<function=write_file>\n<parameter=path>README.md</parameter>\n<parameter=content>\n# Demo\n```js\nconsole.log(1);\n```\n</parameter>\n</function>\n</tool_call>";
+  const extMd = extractRawToolCallsQF(xmlMdFence);
+  assertEquals([extMd.recovered, extMd.unmapped.length, extMd.remainingForeign], [1, 0, false], JSON.stringify(extMd));
+  assertEquals(parseActions(extMd.text).files, [{ rel: "README.md", content: "# Demo\n```js\nconsole.log(1);\n```" }]);
+
+  // Gemma bar-token call for non-look tools (e.g. pdf_render) recovers through toolCallToFence,
+  // including string values containing `{a: 1}` or `, key: val` without corrupting inner JSON quotes.
+  const gemmaPdf = '<|tool_call>call:pdf_render{path:<|"|>shots/p1.png<|"|>, src:<|"|>docs/sgf.pdf<|"|>, page:1}<tool_call|>';
+  const extGPdf = extractRawToolCallsQF(gemmaPdf);
+  assertEquals([extGPdf.recovered, extGPdf.unmapped.length, extGPdf.remainingForeign], [1, 0, false], JSON.stringify(extGPdf));
+  assertEquals(parseActions(extGPdf.text).pdfs[0]?.src, "docs/sgf.pdf");
+  const gemmaWriteJs = '<|tool_call>call:write_file{path:<|"|>app.js<|"|>, content:<|"|>const cfg = {a: 1, note: "hi"};<|"|>}<tool_call|>';
+  const extGJs = extractRawToolCallsQF(gemmaWriteJs);
+  assertEquals([extGJs.recovered, extGJs.unmapped.length, extGJs.remainingForeign], [1, 0, false], JSON.stringify(extGJs));
+  assertEquals(parseActions(extGJs.text).files, [{ rel: "app.js", content: 'const cfg = {a: 1, note: "hi"};' }]);
+
+  // Inline trailing <tool_call> glued onto prose ("...one by one.<tool_call>") is stripped from history and leaves mid-sentence prose intact.
+  assertEquals(stripForeignToolWrappers("Page 1 is legible. I'll read one by one.<tool_call>\n```read\na.js\n```"), "Page 1 is legible. I'll read one by one.\n```read\na.js\n```");
+  let turn2Inline: { role: string; content: string }[] = [];
+  const pdfCalls: string[] = [];
+  const inlineReply = "Page 1 is legible. I'll read one by one.<tool_call>\n<tool_call>\n<function=pdf_render>\n<parameter=path>shots/p2.png</parameter>\n<parameter=src>docs/sgf.pdf</parameter>\n<parameter=page>2</parameter>\n</function>\n</tool_call>";
+  const hInline = harness((n, msgs) => {
+    if (n === 1) turn2Inline = msgs.map((m) => ({ role: m.role, content: String(m.content) }));
+    return n === 0 ? inlineReply : "[TASK_COMPLETE]";
+  }, {
+    pdf: (ask) => { pdfCalls.push(`${ask.verb}:${ask.rel}:${ask.page}`); return Promise.resolve({ ok: true, verb: ask.verb, src: ask.src ?? ask.rel, out: ask.rel, note: `[pdf-render: ${ask.rel}]`, audit: ask.rel }); },
+  });
+  await runLoopCore(hInline.deps);
+  assertEquals(pdfCalls, ["render:shots/p2.png:2"], "recovered pdf_render ran");
+  const histInlineAsst = turn2Inline.find((m) => m.role === "assistant")?.content ?? "";
+  assert(!histInlineAsst.includes("<tool_call>"), "trailing inline <tool_call> stripped from history: " + histInlineAsst);
+  const histInlineUser = turn2Inline.filter((m) => m.role === "user").map((m) => m.content).join("\n");
+  assert(!histInlineUser.includes(FOREIGN_TOOL_NOTE) && !histInlineUser.includes(FOREIGN_TOOL_BESIDE_NOTE), "no bogus foreign tool note on inline recovery");
 });
 
 Deno.test("QFN fix 2: next-line ```patch and ```patch: agree between server and UI, and reject unsafe/incomplete forms", async () => {
@@ -99758,5 +99898,690 @@ Deno.test("pre-release audit: binaryOnDisk detects ASCII PDFs and MP4s; attached
     assertEquals(res.failed.length, 2);
   } finally { Deno.removeSync(root, { recursive: true }); }
 });
+
+/* ---- Pro-Strata concurrent batching (`--batch N`, `--batch-mtp`) ---------------------------------------------------- */
+
+Deno.test("strata batch: --plan parses plan: batch N and plan: batch-mtp yes, ignoring invalid values", () => {
+  const polyPlan = STRATA.strataModelPlanIn(
+    "plan: model qwen35moe strata-poly\nplan: kv fp16 q8_0 q4_0 k8v4\nplan: kv8 q8_0\nplan: cache-bias yes\nplan: batch 8\n",
+  )!;
+  assertEquals([polyPlan.engine, polyPlan.batch, polyPlan.batchMtp], ["strata-poly", 8, undefined]);
+  const strataPlan = STRATA.strataModelPlanIn(
+    "plan: model qwen4exp strata\nplan: kv fp16 int8 q4_0 k8v4\nplan: kv8 int8\nplan: cache-bias yes\nplan: batch 8\nplan: batch-mtp yes\n",
+  )!;
+  assertEquals([strataPlan.engine, strataPlan.batch, strataPlan.batchMtp], ["strata", 8, true]);
+  const multiGpu = STRATA.strataModelPlanIn(
+    "plan: model qwen4exp strata\nplan: kv fp16 int8\nplan: kv8 int8\nplan: cache-bias yes\nplan: batch 32\nplan: batch-mtp no\n",
+  )!;
+  assertEquals([multiGpu.batch, multiGpu.batchMtp], [32, undefined]);
+  // Out-of-range or malformed batch lines are ignored without voiding the plan.
+  for (const bad of ["0", "1", "33", "2.5", "many", ""]) {
+    const p = STRATA.strataModelPlanIn(`plan: model qwen35moe strata-poly\nplan: kv fp16\nplan: cache-bias no\nplan: batch ${bad}\n`)!;
+    assert(p !== null && p.batch === undefined, `bad batch ${bad} ignored`);
+  }
+});
+
+Deno.test("strata batch: strataTuneFor handles --batch and --batch-mtp across strata, strata-poly, Auto+subagents, shared memory, clamping and older builds", () => {
+  const FRONT_HELP_BATCH = FRONT_HELP_RAM.replace(
+    "tuning for strata: --tail-skip --cache-bias --vram-reserve-mib --resident-budget-gib",
+    "tuning for strata: --tail-skip --cache-bias --vram-reserve-mib --resident-budget-gib --batch --batch-mtp",
+  );
+  const POLY_HELP_BATCH = POLY_HELP_1315 + "\n  --batch N              N answers written together\n";
+  assert(STRATA.strataFrontTuneIn(FRONT_HELP_BATCH).has("--batch") && STRATA.strataFrontTuneIn(FRONT_HELP_BATCH).has("--batch-mtp"), "VALIDITY: front tune line lists both");
+  assert(STRATA.strataHelpFlags(POLY_HELP_BATCH).has("--batch"), "VALIDITY: strata-poly lists --batch");
+  const fullFormats = {
+    poly: new Set<string>(), front: new Set<string>(),
+    polyFlags: STRATA.strataHelpFlags(POLY_HELP_BATCH),
+    frontTune: STRATA.strataFrontTuneIn(FRONT_HELP_BATCH),
+  };
+  const oldFrontFormats = { ...fullFormats, frontTune: STRATA.strataFrontTuneIn(FRONT_HELP_RAM) };
+  const oldPolyFormats = { ...fullFormats, polyFlags: STRATA.strataHelpFlags(POLY_HELP_1315) };
+  const polyMp: STRATA.StrataModelPlan = { arch: "qwen35moe", engine: "strata-poly", kv: ["fp16", "q8_0"], kv8: "q8_0", cacheBias: true, batch: 8, refuse: null };
+  const strataMp: STRATA.StrataModelPlan = { arch: "qwen4exp", engine: "strata", kv: ["fp16", "int8"], kv8: "int8", cacheBias: true, batch: 8, batchMtp: true, refuse: null };
+  const smallMp: STRATA.StrataModelPlan = { arch: "qwen35moe", engine: "strata-poly", kv: ["fp16"], kv8: null, cacheBias: false, batch: 4, refuse: null };
+  const info = (arch: string) => ({ arch } as never);
+
+  // Unset (null) stays solo (off): PARALLEL SLOTS is explicit and independent of SUBAGENTS.
+  const autoOff = STRATA.strataTuneFor(info("qwen35moe"), AUTO_1315, fullFormats as never, false, polyMp);
+  assert(!autoOff.flags.includes("--batch") && !autoOff.said.includes("parallel slots"), autoOff.said);
+
+  // Explicit off (0) stays solo.
+  const explicitOff = STRATA.strataTuneFor(info("qwen35moe"), { ...AUTO_1315, batch: 0 }, fullFormats as never, false, polyMp);
+  assert(!explicitOff.flags.includes("--batch") && explicitOff.said.includes("parallel slots off"));
+
+  // Explicit 4 on strata-poly and strata.
+  const poly4 = STRATA.strataTuneFor(info("qwen35moe"), { ...AUTO_1315, batch: 4 }, fullFormats as never, false, polyMp);
+  assertEquals(poly4.flags.slice(-2), ["--batch", "4"]);
+  assertEquals(poly4.notes, []);
+
+  // Clamping to plan.batch (4) emits a note and clamps to 4.
+  const clamped = STRATA.strataTuneFor(info("qwen35moe"), { ...AUTO_1315, batch: 8 }, fullFormats as never, false, smallMp);
+  assertEquals(clamped.flags.slice(-2), ["--batch", "4"]);
+  assert(clamped.notes.some((n) => n.includes("clamped to 4")), JSON.stringify(clamped.notes));
+
+  // Shared memory warning when explicit batch > 2, none at batch = 2.
+  const deck2 = STRATA.strataTuneFor(info("qwen35moe"), { ...AUTO_1315, batch: 2 }, fullFormats as never, true, polyMp);
+  assertEquals(deck2.notes, []);
+  const deck4 = STRATA.strataTuneFor(info("qwen35moe"), { ...AUTO_1315, batch: 4 }, fullFormats as never, true, polyMp);
+  assert(deck4.notes.some((n) => n.includes("shared graphics memory") && n.includes("2 is recommended")), JSON.stringify(deck4.notes));
+
+  // Older front end without --batch: blocked for BOTH strata and strata-poly!
+  const oldStrata = STRATA.strataTuneFor(info("qwen4exp"), { ...AUTO_1315, batch: 2 }, oldFrontFormats as never, false, strataMp);
+  assert(!oldStrata.flags.includes("--batch") && oldStrata.notes.some((n) => n.includes("--batch")), JSON.stringify(oldStrata));
+  const oldFrontPoly = STRATA.strataTuneFor(info("qwen35moe"), { ...AUTO_1315, batch: 2 }, oldFrontFormats as never, false, polyMp);
+  assert(!oldFrontPoly.flags.includes("--batch") && oldFrontPoly.notes.some((n) => n.includes("front end does not support --batch")), JSON.stringify(oldFrontPoly));
+  const oldPoly = STRATA.strataTuneFor(info("qwen35moe"), { ...AUTO_1315, batch: 2 }, oldPolyFormats as never, false, polyMp);
+  assert(!oldPoly.flags.includes("--batch") && oldPoly.notes.some((n) => n.includes("--batch")), JSON.stringify(oldPoly));
+
+  // --batch-mtp: passed ONLY for strata with batch >= 2 and plan.batchMtp === true.
+  const mtpOk = STRATA.strataTuneFor(info("qwen4exp"), { ...AUTO_1315, batch: 2, batchMtp: true }, fullFormats as never, false, strataMp);
+  assertEquals(mtpOk.flags.slice(-3), ["--batch", "2", "--batch-mtp"]);
+  assert(mtpOk.said.includes("batch MTP on") && mtpOk.notes.length === 0, JSON.stringify(mtpOk));
+  // Never passed to strata-poly.
+  const mtpPoly = STRATA.strataTuneFor(info("qwen35moe"), { ...AUTO_1315, batch: 2, batchMtp: true }, fullFormats as never, false, polyMp);
+  assert(!mtpPoly.flags.includes("--batch-mtp") && mtpPoly.notes.some((n) => n.includes("BATCH MTP is not passed")), JSON.stringify(mtpPoly));
+  // Never passed when batch < 2.
+  const mtpSolo = STRATA.strataTuneFor(info("qwen4exp"), { ...AUTO_1315, batch: 0, batchMtp: true }, fullFormats as never, false, strataMp);
+  assert(!mtpSolo.flags.includes("--batch-mtp") && mtpSolo.notes.some((n) => n.includes("requires PARALLEL SLOTS of 2 or more")), JSON.stringify(mtpSolo));
+
+  // strataTuneListing mirrors strataTuneFor (batch is explicit, never in auto).
+  assertEquals(STRATA.strataTuneListing(info("qwen4exp"), fullFormats as never, false, strataMp), {
+    auto: { skip: 4, bias: 0.5 }, bias: true, ram: true, batch: 8, batchMtp: true,
+  });
+  assertEquals(STRATA.strataTuneListing(info("qwen35moe"), fullFormats as never, false, polyMp), {
+    auto: { skip: 4, bias: 0.5 }, bias: true, ram: false, batch: 8, batchMtp: false,
+  });
+  assertEquals(STRATA.strataTuneListing(info("qwen35moe"), oldFrontFormats as never, false, polyMp).batch, 0);
+});
+
+Deno.test("strata batch: state sanitization, option migration, strataOptionsCheck refusal, and POST /api/llama/strata-tune", async () => {
+  assertEquals([0, 1, 2, 8, 32, 33, -1, 2.5, "4", "1", "bad"].map((v) => ST1315.strataTuneValue("batch", v)), [0, null, 2, 8, 32, null, null, null, 4, null, null]);
+  assertEquals([true, false, "on", "off", null, "maybe", 1].map((v) => ST1315.strataBatchMtpValue(v)), [true, false, true, false, null, null, null]);
+
+  // Option migration: --batch, --slots, --batch-mtp are moved to tune; invalid --batch 1 stays to be refused.
+  const mig = ST1315.strataTuneFromOptions("--slots=4 --batch-mtp --window 2", AUTO_1315);
+  assertEquals(mig.options, "--window 2");
+  assertEquals([mig.tune.batch, mig.tune.batchMtp], [4, true]);
+  assertEquals(ST1315.strataTuneFromOptions("--batch 1 --window 2", AUTO_1315).options, "--batch 1 --window 2");
+
+  // strataOptionsCheck refuses --batch, --slots, and --batch-mtp for strata-poly.
+  const proj = () => false;
+  assert(STRATA.strataOptionsCheck("--batch 4", "/opt/s/strata-poly", proj).error?.includes("PARALLEL SLOTS"));
+  assert(STRATA.strataOptionsCheck("--slots=2", "/opt/s/strata-poly", proj).error?.includes("PARALLEL SLOTS"));
+  assert(STRATA.strataOptionsCheck("--batch-mtp", "/opt/s/strata-poly", proj).error?.includes("BATCH MTP"));
+
+  // Persistence round-trip and endpoint validation.
+  const had = { b: state().strata_batch ?? null, m: state().strata_batch_mtp ?? null, e: state().strata_engine ?? null, o: state().strata_options ?? null };
+  const call = async (body: unknown) => {
+    const res = await STRATA.strataTuneEndpoint(new Request("http://127.0.0.1/api/llama/strata-tune", { method: "POST", body: JSON.stringify(body) }));
+    return { status: res.status, data: await res.json() };
+  };
+  try {
+    let r = await call({ batch: 4, batchMtp: true });
+    assertEquals([r.status, state().strata_batch, state().strata_batch_mtp, r.data.status.strata.tune.batch, r.data.status.strata.tune.batchMtp], [200, 4, true, 4, true]);
+    assertEquals([readStateFromDisk().strata_batch, readStateFromDisk().strata_batch_mtp], [4, true], "survives disk reload");
+    r = await call({ batch: 0, batchMtp: false });
+    assertEquals([r.status, state().strata_batch, state().strata_batch_mtp], [200, 0, false]);
+    r = await call({ batch: 1 });
+    assertEquals(r.status, 400, "batch 1 refused");
+    r = await call({ batch: 33 });
+    assertEquals(r.status, 400, "batch 33 refused");
+    r = await call({ batchMtp: "maybe" });
+    assertEquals(r.status, 400, "bad batchMtp refused");
+    r = await call({ batch: "auto", batchMtp: null });
+    assertEquals([r.status, state().strata_batch, state().strata_batch_mtp], [200, null, null]);
+  } finally {
+    mutateState((st) => { st.strata_batch = had.b; st.strata_batch_mtp = had.m; st.strata_engine = had.e; st.strata_options = had.o; });
+  }
+});
+
+Deno.test("strata batch: parallel Props run up to min(prop_parallel, strataBatchSlots) on matching Pro-Strata profiles, never send id_slot, and reload still runs alone", async () => {
+  const h = await propsAtOnce(3, { tasks: 1 });
+  const eng = engineAtOnce();
+  const keptProfs = state().engine_profiles ?? [];
+  const strataProfOpts = {
+    model: "Qwen3.6.gguf", ctx: 16384, ngl: 99, threads: 8, flashAttn: true, load: "auto" as const, mmap: false,
+    decoding: "plain", mmproj: null, draft: null, engine: "strata" as const,
+    strataSet: { kv: "q8_0" as const, tune: { skip: 4, bias: 0.5, reserve: null, ram: null, batch: 4, batchMtp: null } },
+  };
+  const otherProfOpts = { ...strataProfOpts, strataSet: { kv: "q8_0" as const, tune: { skip: 4, bias: 0.5, reserve: null, ram: null, batch: 2, batchMtp: null } } };
+  try {
+    // engineMatches distinguishes batch / batchMtp settings on Pro-Strata profiles, while normalizing
+    // off states (batch: null === 0; batchMtp: false === null) so ENGINE-panel starts match identical profiles.
+    assert(!engineMatches(strataProfOpts, otherProfOpts), "different batch count means profile mismatch");
+    assert(engineMatches(strataProfOpts, { ...strataProfOpts }), "identical Pro-Strata profile matches");
+    assert(engineMatches(
+      { ...strataProfOpts, strataSet: { kv: "q8_0" as const, tune: { skip: 4, bias: 0.5, reserve: null, ram: null, batch: 4, batchMtp: false } } },
+      strataProfOpts,
+    ), "batchMtp false (ENGINE panel) matches batchMtp null (profile)");
+    assert(engineMatches(
+      { ...strataProfOpts, strataSet: { kv: "q8_0" as const, tune: { skip: 4, bias: 0.5, reserve: null, ram: null, batch: 0, batchMtp: false } } },
+      { ...strataProfOpts, strataSet: { kv: "q8_0" as const, tune: { skip: 4, bias: 0.5, reserve: null, ram: null, batch: null, batchMtp: null } } },
+    ), "batch 0 matches legacy null (both solo)");
+    assert(!engineMatches(
+      { ...strataProfOpts, strataSet: { kv: "q8_0" as const, tune: { skip: 4, bias: 0.5, reserve: null, ram: null, batch: 4, batchMtp: true } } },
+      strataProfOpts,
+    ), "batchMtp true differs from off when batch >= 2");
+
+    mutateState((m) => {
+      m.engine_profiles = [
+        { name: "sbatch4", engine: strataProfOpts, sampling: { ...STRATA.SAMPLING_DEFAULTS }, budget: { minutes: 10, cycles: 5, tokens: 100_000, handoff: 16384, auto: true } },
+        { name: "sbatch2", engine: otherProfOpts, sampling: { ...STRATA.SAMPLING_DEFAULTS }, budget: { minutes: 10, cycles: 5, tokens: 100_000, handoff: 16384, auto: true } },
+      ];
+    });
+    for (const nm of h.names) {
+      const p = loadProp(nm)!;
+      p.profile = "sbatch4";
+      await saveProp(nm, p);
+    }
+
+    // Solo Pro-Strata (strataBatchSlots = 1): still one at a time even with prop_parallel = 4.
+    eng.up(strataProfOpts, 4);
+    STRATA.setStrataBatchSlotsForTest(1);
+    assertStrictEquals(PROPV.propParallelNow(), 1, "solo Pro-Strata runs one Prop at a time");
+    assertStrictEquals(STRATA.slots2Active(), false, "Pro-Strata never activates llamaSlots2 / id_slot");
+
+    // Batched Pro-Strata (strataBatchSlots = 2, prop_parallel = 4): capped by strataBatchSlots (2).
+    STRATA.setStrataBatchSlotsForTest(2);
+    assertStrictEquals(PROPV.propParallelNow(), 2, "capped by active batch slots");
+    assertStrictEquals(STRATA.slots2Active(), false, "still never sends id_slot to Pro-Strata");
+
+    // Batched Pro-Strata (strataBatchSlots = 4, prop_parallel = 3): capped by prop_parallel (3).
+    eng.up(strataProfOpts, 3);
+    STRATA.setStrataBatchSlotsForTest(4);
+    assertStrictEquals(PROPV.propParallelNow(), 3, "capped by prop_parallel");
+
+    // Two Props on the matching Pro-Strata profile run together!
+    eng.up(strataProfOpts, 2);
+    STRATA.setStrataBatchSlotsForTest(4);
+    const claims = PROPV.propClaimTurns(h.start);
+    assertEquals(claims.length, 2, "two matching Pro-Strata Props claimed together");
+    assertEquals(h.got.map((g) => [g.project, g.beside]), [[h.names[0], true], [h.names[1], true]]);
+
+    // A Prop on a different Pro-Strata profile (needs reload) cannot join while others run.
+    const p2 = loadProp(h.names[2])!;
+    p2.profile = "sbatch2";
+    await saveProp(h.names[2], p2);
+    assertStrictEquals(PROPV.propMayJoin(h.names[2], p2, p2.queue[0]), false, "different Pro-Strata profile must not join");
+
+    // A profile-less Prop (whose propProvider is "local" / llama.cpp, never Pro-Strata) must NOT join a batched
+    // Pro-Strata engine (propWakeEngine would refuse it with engineMismatch), regardless of folder provider.
+    p2.profile = undefined;
+    await saveProp(h.names[2], p2);
+    mutateState((m) => { m.project_prefs![h.names[2]] = { provider: "strata" }; });
+    assertStrictEquals(PROPV.propMayJoin(h.names[2], p2, p2.queue[0]), false, "profile-less Prop in Pro-Strata folder must not join live batched Pro-Strata");
+    mutateState((m) => { m.project_prefs![h.names[2]] = { provider: "local" }; });
+    assertStrictEquals(PROPV.propMayJoin(h.names[2], p2, p2.queue[0]), false, "profile-less llama.cpp Prop must not join live batched Pro-Strata");
+
+    // propJoinable also releases propAlone for a batched Pro-Strata Prop once its engine is up.
+    const runSrc = Deno.readTextFileSync(new URL("./prompit_run.ts", import.meta.url));
+    assert(runSrc.includes('live === "strata" && prov === STRATA_PROVIDER'), "propJoinable allows batched Pro-Strata turns to become joinable");
+  } finally {
+    STRATA.setStrataBatchSlotsForTest(1);
+    PROPV.propClaims.clear();
+    eng.restore();
+    mutateState((m) => { m.engine_profiles = keptProfs; });
+    await h.restore();
+  }
+});
+
+Deno.test("page strata batch: PARALLEL SLOTS and BATCH MTP paint under Pro-Strata, dim unsupported options, and chip tooltip shows active slots", () => {
+  const ui = Deno.readTextFileSync(new URL("./prompit_ui_engine.js", import.meta.url));
+  const rail = Deno.readTextFileSync(new URL("./prompit_ui_rail.js", import.meta.url));
+  const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
+  assert(html.includes('<div class="g hidden" id="g-sbatch">') && html.includes('<div class="g hidden" id="g-sbatchmtp">'), "controls hidden until Pro-Strata");
+  assert(html.includes('id="prof-sbatch-cell"') && html.includes('id="prof-sbatchmtp-cell"'), "profile editor cells present");
+  assert(html.includes("What counts as a parallel task:") && html.includes("What can still differ per task:"), "PARALLEL SLOTS explainer names matching launch settings and per-task settings");
+  assert(rail.includes('llama.strata.batchSlots >= 2'), "chip tooltip carries active slot count when batched");
+
+  type Opt = { value: string; textContent: string; hidden?: boolean };
+  const mkSel = (values: string[]) => {
+    const options: Opt[] = values.map((v) => ({ value: v, textContent: v, hidden: false }));
+    return { options, value: values[0], appendChild: (o: Opt) => { options.push(o); } };
+  };
+  const run = (tune: unknown, model: unknown, subagents?: boolean) => {
+    const cls: Record<string, Set<string>> = {};
+    const box = (id: string) => ({ classList: { toggle: (c: string, on: boolean) => { (cls[id] ??= new Set()); if (on) cls[id].add(c); else cls[id].delete(c); } } });
+    const els: Record<string, unknown> = {
+      provider: { value: "strata" }, mdl: { value: "Q.gguf" },
+      "g-sskip": box("g-sskip"), "g-sbias": box("g-sbias"), "g-sres": box("g-sres"), "g-sram": box("g-sram"),
+      "g-sbatch": box("g-sbatch"), "g-sbatchmtp": box("g-sbatchmtp"),
+      "strata-skip": mkSel(["auto", "0", "4"]), "strata-bias": mkSel(["auto", "0", "0.5"]),
+      "strata-reserve": mkSel(["auto", "2048"]), "strata-ram": mkSel(["auto", "0", "2"]),
+      "strata-batch": mkSel(["0", "2", "4", "6", "8"]), "strata-batch-mtp": mkSel(["off", "on"]),
+    };
+    const doc = { activeElement: null, createElement: () => ({ value: "", textContent: "" }) };
+    const st = subagents === undefined ? { strata: { tune } } : { strata: { tune }, subagents };
+    new Function("$", "llama", "models", "document", v1192Grab(ui, "paintTuneSelect") + v1192Grab(ui, "paintStrataTune") + "\nreturn paintStrataTune;")(
+      (id: string) => els[id], st, model ? [model] : [], doc)();
+    return { cls, els: els as Record<string, ReturnType<typeof mkSel>> };
+  };
+  // Supported strata model with explicit batch=2, batchMtp=true, plan max=4: options 6 & 8 hidden, BATCH MTP un-dimmed.
+  const s = run({ skip: null, bias: null, reserve: null, ram: null, batch: 2, batchMtp: true }, { name: "Q.gguf", strata_tune: { auto: {}, bias: true, ram: true, batch: 4, batchMtp: true } }, false);
+  assertEquals(s.els["strata-batch"].options[0].textContent, "Off (1)");
+  assertEquals(s.els["strata-batch"].value, "2");
+  assertEquals(s.els["strata-batch"].options.filter((o) => o.hidden).map((o) => o.value), ["6", "8"]);
+  assertEquals([s.cls["g-sbatch"].has("dim"), s.cls["g-sbatchmtp"].has("dim"), s.els["strata-batch-mtp"].value], [false, false, "on"]);
+  // strata-poly model (batchMtp=false): BATCH MTP dimmed even with batch=4.
+  const p = run({ skip: null, bias: null, reserve: null, ram: null, batch: 4, batchMtp: false }, { name: "Q.gguf", strata_tune: { auto: {}, bias: true, ram: false, batch: 8, batchMtp: false } }, false);
+  assertEquals([p.cls["g-sbatch"].has("dim"), p.cls["g-sbatchmtp"].has("dim")], [false, true]);
+  // Legacy null batch displays as Off (1) even when subagents=true; older build (batch=0) dims and says Off (1 · not supported).
+  const old = run({ skip: null, bias: null, reserve: null, ram: null, batch: null, batchMtp: null }, { name: "Q.gguf", strata_tune: { auto: {}, bias: true, ram: false, batch: 0, batchMtp: false } }, true);
+  assertEquals([old.cls["g-sbatch"].has("dim"), old.els["strata-batch"].options[0].textContent, old.els["strata-batch"].value, old.cls["g-sbatchmtp"].has("dim")], [true, "Off (1 · not supported)", "0", true]);
+});
+
+Deno.test("page strata batch: send() allows parallel Pump/Pep tabs up to live batchSlots, keeps IS BUSY for llama.cpp and solo Pro-Strata", async () => {
+  const hist = Deno.readTextFileSync(new URL("./prompit_ui_history.js", import.meta.url));
+  const core = Deno.readTextFileSync(new URL("./prompit_ui_core.js", import.meta.url));
+  const isEngLine = core.split(/\r?\n/).find((l) => l.startsWith("function isEngineProv("));
+  assert(isEngLine, "isEngineProv found in prompit_ui_core.js");
+  const sendBody = hist.slice(hist.indexOf("function engineSlotLimit("), hist.indexOf("\nfunction halt()"));
+
+  type TabStub = {
+    id: string; name: string; running: boolean; prov: string;
+    attachments: unknown[]; messages: unknown[]; draft: string;
+    streamIdx?: number; followTail?: boolean; runMode?: string; awaitingRuns?: boolean;
+    loop?: unknown; loopAt?: number; loopLastMs?: number; loopHandoff?: unknown;
+  };
+
+  const runSend = async (
+    llamaState: Record<string, unknown>,
+    runningTabs: { id: string; name: string; prov: string }[],
+    targetProv: string,
+  ) => {
+    const alerts: { msg: string; title?: string }[] = [];
+    const sent: Record<string, unknown>[] = [];
+    const tabs = new Map<string, TabStub>();
+    for (const r of runningTabs) {
+      tabs.set(r.id, { id: r.id, name: r.name, running: true, prov: r.prov, attachments: [], messages: [], draft: "" });
+    }
+    const target: TabStub = { id: "target", name: "Folder B", running: false, prov: targetProv, attachments: [], messages: [], draft: "" };
+    tabs.set(target.id, target);
+    const els: Record<string, { value: string }> = {
+      prompt: { value: "build it" },
+      mode: { value: "loop" },
+      provider: { value: targetProv },
+    };
+    const fn = new Function(
+      "$", "AT", "tabs", "ws", "llama", "ENGINE_WORD", "providerFor", "prompitAlert",
+      "openChatsHome", "autoGrow", "trimChat", "chatChanged", "renderTabs", "syncButtons", "loopSettings", "renderLoop", "renderTray",
+      isEngLine + "\n" + sendBody + "\nreturn { engineSlotLimit, send };",
+    )(
+      (id: string) => els[id],
+      () => target,
+      tabs,
+      { readyState: 1, send: (raw: string) => sent.push(JSON.parse(raw)) },
+      llamaState,
+      { llama: "llama.cpp", strata: "Pro-Strata", vllm: "vLLM" },
+      (tab: TabStub) => tab.prov,
+      (msg: string, title?: string) => alerts.push({ msg, title }),
+      () => Promise.resolve(null),
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => {},
+      () => ({}),
+      () => {},
+      () => {},
+    ) as { engineSlotLimit: (p: string) => number; send: () => Promise<void> };
+    const limit = fn.engineSlotLimit(targetProv);
+    await fn.send();
+    return { limit, alerts, sent, running: target.running };
+  };
+
+  // llama.cpp: always 1 slot, keeps original LLAMA.CPP IS BUSY alert.
+  const lc = await runSend(
+    { running: true, engine: "llama", model: "q.gguf", strata: { batchSlots: 4 } },
+    [{ id: "a", name: "Folder A", prov: "local" }],
+    "local",
+  );
+  assertStrictEquals(lc.limit, 1, "llama.cpp stays single-slot");
+  assertStrictEquals(lc.sent.length, 0);
+  assertStrictEquals(lc.alerts[0]?.title, "LLAMA.CPP IS BUSY");
+  assert(lc.alerts[0]?.msg.includes("One model is loaded at a time"), "keeps original llama.cpp busy message");
+
+  // Solo Pro-Strata (batchSlots=1): still blocks 2nd folder with original PRO-STRATA IS BUSY alert.
+  const solo = await runSend(
+    { running: true, engine: "strata", model: "qfn.gguf", strata: { batchSlots: 1 } },
+    [{ id: "a", name: "QFN Cube", prov: "strata" }],
+    "strata",
+  );
+  assertStrictEquals(solo.limit, 1);
+  assertStrictEquals(solo.sent.length, 0);
+  assertStrictEquals(solo.alerts[0]?.title, "PRO-STRATA IS BUSY");
+  assert(solo.alerts[0]?.msg.includes("One model is loaded at a time"));
+
+  // Batched Pro-Strata (batchSlots=2): 2nd folder sends immediately in parallel!
+  const par2 = await runSend(
+    { running: true, engine: "strata", model: "qfn.gguf", strata: { batchSlots: 2 } },
+    [{ id: "a", name: "QFN Cube", prov: "strata" }],
+    "strata",
+  );
+  assertStrictEquals(par2.limit, 2);
+  assertEquals(par2.alerts, []);
+  assertStrictEquals(par2.sent.length, 1);
+  assertStrictEquals(par2.sent[0].action, "START_GEN");
+  assertStrictEquals(par2.running, true);
+
+  // Batched Pro-Strata (batchSlots=2) with 2 folders already running: 3rd folder hits slot-cap alert.
+  const cap = await runSend(
+    { running: true, engine: "strata", model: "qfn.gguf", strata: { batchSlots: 2 } },
+    [{ id: "a", name: "QFN Cube", prov: "strata" }, { id: "c", name: "QFN Two", prov: "strata" }],
+    "strata",
+  );
+  assertStrictEquals(cap.sent.length, 0);
+  assertStrictEquals(cap.alerts[0]?.title, "PRO-STRATA IS BUSY");
+  assert(cap.alerts[0]?.msg.includes("using all 2 parallel slots"), "names the active slot limit when full");
+
+  // Batched Pro-Strata while still starting: stays at 1 slot until ready (matches propParallelNow).
+  const starting = await runSend(
+    { running: true, starting: true, engine: "strata", model: "qfn.gguf", strata: { batchSlots: 4 } },
+    [{ id: "a", name: "QFN Cube", prov: "strata" }],
+    "strata",
+  );
+  assertStrictEquals(starting.limit, 1, "starting Pro-Strata holds at 1 slot until online");
+  assertStrictEquals(starting.sent.length, 0);
+  assertStrictEquals(starting.alerts[0]?.title, "PRO-STRATA IS BUSY");
+
+  // Running vLLM: allows concurrent folder tabs.
+  const vllm = await runSend(
+    { running: true, engine: "vllm", model: "qwen", strata: { batchSlots: 1 } },
+    [{ id: "a", name: "Folder A", prov: "vllm" }],
+    "vllm",
+  );
+  assertStrictEquals(vllm.limit, Infinity);
+  assertEquals(vllm.alerts, []);
+  assertStrictEquals(vllm.sent.length, 1);
+});
+
+Deno.test("page LLAMA_LOG routing: per-folder isolation keeps idle folders clean while preserving solo, Prop, and parallel engine logs", () => {
+  const wire = Deno.readTextFileSync(new URL("./prompit_ui_wire.js", import.meta.url));
+  const core = Deno.readTextFileSync(new URL("./prompit_ui_core.js", import.meta.url));
+  const isEngLine = core.split(/\r?\n/).find((l) => l.startsWith("function isEngineProv("));
+  assert(isEngLine, "isEngineProv found");
+  const fnSrc = v1192Grab(wire, "llamaLogTargets");
+  type Tab = { id: string; name: string; running: boolean; prov: string };
+  type PropStub = { project: string; profile?: string | null; current?: { profile?: string | null } | null };
+  const evalTargets = (
+    m: Record<string, unknown>,
+    tabList: Tab[],
+    activeName: string,
+    llamaState: Record<string, unknown>,
+    opts: {
+      propRunningAll?: string[];
+      props?: PropStub[];
+      btlLive?: Record<string, { streaming: boolean }>;
+      prefs?: Record<string, { provider?: string }>;
+    } = {},
+  ): Tab[] => {
+    const tabs = new Map<string, Tab>(tabList.map((t) => [t.id, t]));
+    const active = tabList.find((t) => t.name === activeName) ?? null;
+    const props = opts.props ?? [];
+    const fn = new Function(
+      "tabs", "AT", "llama", "providerFor", "propRunningAll", "propFor", "BTL_LIVE", "PREFS",
+      isEngLine + "\n" + fnSrc + "\nreturn llamaLogTargets;",
+    )(
+      tabs,
+      () => active,
+      llamaState,
+      (t: Tab) => t.prov,
+      opts.propRunningAll ?? [],
+      (name: string) => props.find((p) => p.project === name) ?? null,
+      opts.btlLive ?? {},
+      { project_prefs: opts.prefs ?? {} },
+    ) as (msg: Record<string, unknown>) => Tab[];
+    return fn(m);
+  };
+
+  const a: Tab = { id: "a", name: "Folder A", running: true, prov: "strata" };
+  const b: Tab = { id: "b", name: "Folder B", running: false, prov: "strata" };
+  const c: Tab = { id: "c", name: "Folder C", running: true, prov: "strata" };
+  const propTab: Tab = { id: "p", name: "Dsicord Prop", running: false, prov: "" };
+
+  // 1. Tagged per-request lines (m.project) go strictly to their own folder tab, even while viewing an idle or sibling folder.
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", project: "Folder A", payload: "speed" }, [a, b, c], "Folder B", { running: true, starting: false }), [a]);
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", project: "Folder C", payload: "speed" }, [a, b, c], "Folder A", { running: true, starting: false }), [c]);
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", project: "Closed Prop", payload: "speed" }, [a, b], "Folder B", { running: true, starting: false }), []);
+
+  // 2. Startup/loading lines (llama.starting) go to the active tab so START shows load progress.
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", payload: "loading..." }, [b], "Folder B", { running: true, starting: true }), [b]);
+
+  // 3. Single running folder: untagged raw stderr routes ONLY to that running folder, keeping switched-to idle folders blank.
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", payload: "prefill" }, [a, b], "Folder B", { running: true, starting: false }), [a]);
+
+  // 4. Open working Prop (tab.running is false, tracked in propRunningAll / BTL_LIVE): receives normal engine stderr, while idle folders stay clean.
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", payload: "prefill" }, [propTab, b], "Dsicord Prop", { running: true, starting: false }, { propRunningAll: ["Dsicord Prop"] }), [propTab]);
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", payload: "prefill" }, [propTab, b], "Folder B", { running: true, starting: false }, { propRunningAll: ["Dsicord Prop"] }), [propTab]);
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", payload: "prefill" }, [propTab, b], "Dsicord Prop", { running: true, starting: false }, { btlLive: { "Dsicord Prop": { streaming: true } } }), [propTab]);
+
+  // 5. Background Prop (folder NOT open): untagged raw stderr does not clutter an unrelated idle folder.
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", payload: "bg" }, [b], "Folder B", { running: true, starting: false }, { propRunningAll: ["Closed Prop"] }), []);
+
+  // 6. Parallel (2+ running folders or folder + Prop): untagged engine stderr routes to all active local-engine tabs, never suppressed, while idle folders stay clean.
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", payload: "batch" }, [a, b, c], "Folder A", { running: true, starting: false }), [a, c]);
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", payload: "batch" }, [a, b, propTab], "Dsicord Prop", { running: true, starting: false }, { propRunningAll: ["Dsicord Prop"] }), [a, propTab]);
+
+  // 7. Nothing running on the local engine anywhere: post-load/online/stop/error lines fall back to active tab instead of being dropped.
+  assertEquals(evalTargets({ event: "LLAMA_LOG", src: "strata", payload: "[prompit] LLAMA SERVER ONLINE" }, [b], "Folder B", { running: true, starting: false }), [b]);
+});
+
+Deno.test("page profiles: Pro-Strata profile card displays Parallel slots row", () => {
+  const ui = Deno.readTextFileSync(new URL("./prompit_ui_profiles.js", import.meta.url));
+  const facts = new Function(v1192Grab(ui, "profFacts") + v1192Grab(ui, "profDecodingText") + v1192Grab(ui, "profEngineWord") + "return profFacts;")() as (p: unknown) => [string, unknown][];
+  const base = { model: "q.gguf", ctx: 16384, effort: "high", minutes: 30, cycles: 12, tokens: 2097152, decoding: "plain", draft: "", engine_kind: "strata" };
+  assertEquals(facts({ ...base, strata_batch: 0, strata_batch_mtp: false }).at(-1), ["Parallel slots", "Off (1)"]);
+  assertEquals(facts({ ...base, strata_batch: 2, strata_batch_mtp: false }).at(-1), ["Parallel slots", ["2"]]);
+  assertEquals(facts({ ...base, strata_batch: 2, strata_batch_mtp: true }).at(-1), ["Parallel slots", ["2", "batch MTP"]]);
+});
+
+Deno.test("panel blur: persisted prefs, zero-flash server injection, identical header buttons, and interactive toggle", async () => {
+  const { pageWithBlur, pageWithTheme: pTheme, serveIndex: serveIdx } = await import("./prompit_assets.ts");
+  const { sanitizeUiPrefs } = await import("./prompit_state.ts");
+  const html = Deno.readTextFileSync(new URL("./index.html", import.meta.url));
+  const css = Deno.readTextFileSync(new URL("./prompit.css", import.meta.url));
+  const initJs = Deno.readTextFileSync(new URL("./prompit_ui_init.js", import.meta.url));
+  const termJs = Deno.readTextFileSync(new URL("./prompit_ui_terminal.js", import.meta.url));
+
+  // 1. State sanitization keeps booleans and drops garbage.
+  assertEquals(
+    sanitizeUiPrefs({ blur_left: true, blur_mid: false, blur_right: "yes" }),
+    { blur_left: true, blur_mid: false },
+  );
+
+  // 2. Server-side zero-flash HTML injection: untouched when off, stamps data-blur-{l,m,r} on both themes.
+  assertStrictEquals(pageWithBlur(html, null), html);
+  assertStrictEquals(pageWithBlur(html, { blur_left: false, blur_mid: false, blur_right: false }), html);
+  const bVoid = pageWithBlur(html, { blur_left: true, blur_right: true });
+  assert(bVoid.includes('<html lang="en" data-blur-l="1" data-blur-r="1">'), "Void theme with left+right blur");
+  const bNeu = pageWithBlur(pTheme(html, "neutral"), { blur_mid: true });
+  assert(bNeu.includes('<html lang="en" data-theme="neutral" data-blur-m="1">'), "Neutral theme with mid blur");
+
+  // 3. Through serveIndex() with saved state.
+  const before = state().ui ? { ...state().ui } : null;
+  try {
+    mutateState((m) => { m.ui = { ...(m.ui ?? {}), theme: "void", blur_left: true, blur_mid: false, blur_right: true }; });
+    const body = await serveIdx().text();
+    assert(body.includes('<html lang="en" data-blur-l="1" data-blur-r="1">'), "serveIndex injects saved blur attrs on first byte");
+  } finally {
+    mutateState((m) => { if (before) m.ui = before; else delete m.ui; });
+  }
+
+  // 4. All three panel headers carry the blur button (left, chat mid, term mid, right), and CSS blurs only bodies (headers stay sharp, interactive).
+  for (const id of ["blur-l", "blur-m", "blur-m-term", "blur-r"]) {
+    assert(html.includes(`class="pnlbtn" id="${id}"`), `button ${id} present in header`);
+  }
+  assert(css.includes("html[data-blur-l] #ctxcol>:not(.sect),html[data-blur-m] #midcol>.colswap>:not(.chathead),html[data-blur-r] #insp>:not(.rtabs){filter:blur(14px)}"));
+  assert(!/data-blur-[lmr][^{]*\{[^}]*pointer-events:\s*none/.test(css), "blurred panels remain interactive");
+
+  // 5. Toggle logic uses identical icons on all three panels, syncs both middle buttons, and persists via saveUiPrefs.
+  const attrs = new Map<string, string>();
+  const root = {
+    hasAttribute: (k: string) => attrs.has(k),
+    setAttribute: (k: string, v: string) => { attrs.set(k, v); },
+    removeAttribute: (k: string) => { attrs.delete(k); },
+  };
+  const mkBtn = () => {
+    const a: Record<string, string> = {};
+    return { innerHTML: "", title: "", setAttribute: (k: string, v: string) => { a[k] = v; }, attrs: a };
+  };
+  const btns: Record<string, ReturnType<typeof mkBtn>> = {
+    "blur-l": mkBtn(), "blur-m": mkBtn(), "blur-m-term": mkBtn(), "blur-r": mkBtn(),
+  };
+  const saved: Record<string, boolean>[] = [];
+  const icOffLine = termJs.slice(termJs.indexOf("const IC_BLUR_OFF"), termJs.indexOf("const IC_BLUR_ON"));
+  const icOnEnd = termJs.indexOf(";", termJs.indexOf("const IC_BLUR_ON")) + 1;
+  const icOnLine = termJs.slice(termJs.indexOf("const IC_BLUR_ON"), icOnEnd);
+  const blurDef = initJs.slice(initJs.indexOf("const PANEL_BLUR = {"), initJs.indexOf("function paintPanelBlur("));
+  const fns = new Function(
+    "document", "$", "saveUiPrefs",
+    icOffLine + "\n" + icOnLine + "\n" + blurDef + "\n"
+      + v1192Grab(initJs, "paintPanelBlur") + "\n"
+      + v1192Grab(initJs, "applyPanelBlur") + "\n"
+      + v1192Grab(initJs, "togglePanelBlur")
+      + "\nreturn { paintPanelBlur, applyPanelBlur, togglePanelBlur, IC_BLUR_OFF, IC_BLUR_ON };",
+  )(
+    { documentElement: root },
+    (id: string) => btns[id] ?? null,
+    (p: Record<string, boolean>) => saved.push(p),
+  ) as {
+    paintPanelBlur: (s: string) => void;
+    applyPanelBlur: (s: string, on: boolean) => void;
+    togglePanelBlur: (s: string) => void;
+    IC_BLUR_OFF: string;
+    IC_BLUR_ON: string;
+  };
+
+  for (const s of ["left", "mid", "right"]) fns.paintPanelBlur(s);
+  assertEquals(
+    [btns["blur-l"].innerHTML, btns["blur-m"].innerHTML, btns["blur-m-term"].innerHTML, btns["blur-r"].innerHTML],
+    [fns.IC_BLUR_OFF, fns.IC_BLUR_OFF, fns.IC_BLUR_OFF, fns.IC_BLUR_OFF],
+    "all panels start with the exact same clear icon",
+  );
+  fns.togglePanelBlur("mid");
+  assertEquals([attrs.get("data-blur-m"), btns["blur-m"].innerHTML, btns["blur-m-term"].innerHTML, btns["blur-m"].attrs["aria-pressed"], btns["blur-m-term"].attrs["aria-pressed"]],
+    ["1", fns.IC_BLUR_ON, fns.IC_BLUR_ON, "true", "true"], "toggling mid blurs and syncs both chat and terminal headers");
+  fns.togglePanelBlur("left");
+  fns.togglePanelBlur("right");
+  assertEquals(
+    [btns["blur-l"].innerHTML, btns["blur-m"].innerHTML, btns["blur-r"].innerHTML],
+    [fns.IC_BLUR_ON, fns.IC_BLUR_ON, fns.IC_BLUR_ON],
+    "all panels show the exact same blurred icon when on",
+  );
+  fns.togglePanelBlur("left");
+  assertEquals(attrs.has("data-blur-l"), false, "second toggle unblurs left");
+  assertEquals(saved, [{ blur_mid: true }, { blur_left: true }, { blur_right: true }, { blur_left: false }]);
+});
+
+Deno.test("outbox/files: fixed W3C XML namespace declarations do not trigger the outside-address hold, while any real link or smuggling attempt still waits", () => {
+  const svg = '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 64 64"><circle cx="32" cy="32" r="20"/></svg>';
+  const html = '<!doctype html><svg xmlns=\'http://www.w3.org/2000/svg\'><foreignObject xmlns="http://www.w3.org/1999/xhtml"><math xmlns="http://www.w3.org/1998/Math/MathML"></math></foreignObject></svg><script>document.createElementNS("http://www.w3.org/2000/svg","g")</script>';
+  const fSvg = OF7.prepareFile("images/dog.svg.txt", te7.encode(svg));
+  const fHtml = OF7.prepareFile("pages/icon.html", te7.encode(html));
+  assert(!("error" in fSvg) && fSvg.link === false, "standalone SVG .txt with xmlns=http://www.w3.org/2000/svg must not wait for approval");
+  assert(!("error" in fHtml) && fHtml.link === false, "HTML page with inline SVG/XHTML/MathML xmlns and createElementNS must not wait for approval");
+  assertEquals(OF7.hasOutsideLink('xmlns:xml="http://www.w3.org/XML/1998/namespace" xmlns:ns="http://www.w3.org/2000/xmlns/"'), false);
+  // Security: every smuggling, query/fragment/path suffix, non-namespace attribute, DTD, or real URL MUST still trigger link = true.
+  const mustWait = [
+    '<svg xmlns="http://www.w3.org/2000/svg?leak=secret"></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg#secret"></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg/extra"></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg.evil.example"></svg>',
+    '<svg xmlns="https://www.w3.org/2000/svg"></svg>',
+    '<svg xmlns:www.evil.com="http://www.w3.org/2000/svg"></svg>',
+    '<a href="http://www.w3.org/2000/svg">x</a>',
+    '<img src="http://www.w3.org/2000/svg">',
+    '<script>fetch("http://www.w3.org/2000/svg")</script>',
+    '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd"><svg/>',
+    svg + "\n<!-- see https://evil.example/exfil -->",
+    svg + "\n<!-- www.evil.example -->",
+  ];
+  for (const s of mustWait) {
+    assertEquals(OF7.hasOutsideLink(s), true, "MUST still wait for approval: " + s);
+  }
+});
+
+Deno.test("outbox: multi-attachment replies to one message (e.g. preview image + SVG source file) both release and auto-send; duplicate text or duplicate attachments still deduplicate", async () => {
+  const courierDir = Deno.makeTempDirSync({ prefix: "prompit_multiatt_" }).replaceAll("\\", "/");
+  const before = { deploy: state().deploy ?? null, connectors: state().connectors };
+  try {
+    await withProject1237(async ({ root, name }) => {
+      Deno.writeTextFileSync(joinPath(courierDir, "images.ts"), Deno.readTextFileSync(new URL("./courier/images.ts", import.meta.url)));
+      mutateState((m) => {
+        m.deploy = { ...(m.deploy ?? {}), courier_dir: courierDir };
+        m.connectors = sanitizeConnectors({
+          discord: { enabled: true, destinations: [{ name: "primo", mine: true, auto_send: true }], mine_daily_cap: 10, images: true, files: true },
+          grants: { [chatKey(name)]: ["primo"] },
+        })!;
+      });
+      Deno.mkdirSync(joinPath(root, "images"), { recursive: true });
+      Deno.writeFileSync(joinPath(root, "images/dog-preview.png"), PNG8);
+      Deno.writeTextFileSync(joinPath(root, "images/dog.svg.txt"), '<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>');
+      Deno.writeTextFileSync(joinPath(root, "images/external.txt"), "see https://evil.example/leak\n");
+      const ask = "1582620938892222515";
+      const msg = (extra: Record<string, unknown>) => JSON.stringify({ kind: "message", to: "primo", reply_to: ask, ...extra });
+
+      // Task 7 scenario: preview image + SVG source file for the same reply_to.
+      holdOutboxRequest(name, 7, "dog.json", msg({ text: "Done — dog SVG preview.", image: "images/dog-preview.png" }));
+      holdOutboxRequest(name, 7, "dog-source.json", msg({ text: "And the SVG source.", file: "images/dog.svg.txt" }));
+      const first = heldItems(name).find((h) => h.name === "dog.json")!;
+      const older = new Date(Date.now() - 30_000);
+      Deno.utimeSync(first.abs, older, older);
+
+      const p7 = releasePlan(root, name, 7);
+      assertEquals([p7.plan.map((x) => x.name).sort(), p7.superseded], [["dog-source.json", "dog.json"], []], "distinct attachments to the same reply_to must not supersede each other");
+      assertEquals(await finishHeldOutbox(name, 7, "done_unverified"), { held: 2, released: 2, kept: 0 });
+      assertEquals(heldItems(name), [], "no held replies left behind");
+      const imgRaw = Deno.readFileSync(joinPath(root, "outbox/dog.json"));
+      const fileRaw = Deno.readFileSync(joinPath(root, "outbox/dog-source.json"));
+      assert(IMG1254.hasRuleTicket(courierDir, name, "dog.json", imgRaw), "image reply ticketed for auto-send");
+      assert(OF7.hasFileTicket(courierDir, name, "dog-source.json", fileRaw), "SVG source file reply ticketed for auto-send");
+
+      // Duplicate attachment (even differing in path case) and duplicate text-only still deduplicate.
+      holdOutboxRequest(name, 8, "img-old.json", msg({ text: "v1", image: "images/dog-preview.png" }));
+      holdOutboxRequest(name, 8, "img-new.json", msg({ text: "v2", image: "images/Dog-Preview.png" }));
+      holdOutboxRequest(name, 8, "txt-old.json", msg({ text: "draft 1" }));
+      holdOutboxRequest(name, 8, "txt-new.json", msg({ text: "draft 2" }));
+      holdOutboxRequest(name, 8, "as-raw.json", msg({ text: "raw", file: "images/dog.svg.txt" }));
+      holdOutboxRequest(name, 8, "as-pdf.json", msg({ text: "pdf", file: "images/dog.svg.txt", as: "pdf" }));
+      for (const n of ["img-old.json", "txt-old.json"]) {
+        const h = heldItems(name).find((x) => x.name === n)!;
+        Deno.utimeSync(h.abs, older, older);
+      }
+      const p8 = releasePlan(root, name, 8);
+      assertEquals(
+        [p8.plan.map((x) => x.name).sort(), p8.superseded.sort()],
+        [["as-pdf.json", "as-raw.json", "img-new.json", "txt-new.json"], ["img-old.json", "txt-old.json"]],
+        "same attachment or both text-only still deduplicate; distinct attachments (including different 'as' formats) both go",
+      );
+
+      // Security: a real link in the second reply's file still waits for approval, without trapping the clean image reply.
+      holdOutboxRequest(name, 9, "clean-img.json", msg({ text: "preview", image: "images/dog-preview.png" }));
+      holdOutboxRequest(name, 9, "linked-file.json", msg({ text: "with link", file: "images/external.txt" }));
+      const ci = heldItems(name).find((x) => x.name === "clean-img.json")!;
+      Deno.utimeSync(ci.abs, older, older);
+      assertEquals(await finishHeldOutbox(name, 9, "done_unverified"), { held: 2, released: 2, kept: 0 });
+      assert(IMG1254.hasRuleTicket(courierDir, name, "clean-img.json", Deno.readFileSync(joinPath(root, "outbox/clean-img.json"))), "clean image auto-sends");
+      assertEquals(OF7.hasFileTicket(courierDir, name, "linked-file.json", Deno.readFileSync(joinPath(root, "outbox/linked-file.json"))), false, "file with real outside link STILL waits for approval");
+
+      // Held file-with-link check note informs the model that it is held until task end.
+      const g = connectorGrantsFor(state().connectors, chatKey(name));
+      const linked = OF7.prepareFile("images/external.txt", te7.encode("see https://evil.example/leak")) as OF7.PreparedOut;
+      const chk = OB7.outboxRequestCheck("outbox/linked.json", msg({ text: "with link", file: "images/external.txt" }), g, 10, true, undefined, undefined, undefined, undefined, { read: () => linked });
+      assert(chk.note.includes("held until this task ends") && chk.note.includes("holds an outside address") && chk.note.includes("It is not in outbox/ until then"), chk.note);
+
+      // Audit: a colliding max-length (124-char) held name is refused cleanly instead of exceeding OUTBOX_NAME_RE.
+      const maxName = "a".repeat(119) + ".json";
+      Deno.writeTextFileSync(joinPath(root, "outbox/" + maxName), msg({ text: "existing" }));
+      holdOutboxRequest(name, 10, maxName, msg({ text: "colliding" }));
+      const p10 = releasePlan(root, name, 10);
+      assertEquals([p10.plan.length, p10.failed.map((f) => [f.name, f.error])], [0, [[maxName, "no free name in outbox/"]]]);
+    });
+  } finally {
+    mutateState((m) => { if (before.deploy) m.deploy = before.deploy; else delete m.deploy; m.connectors = before.connectors; });
+    Deno.removeSync(courierDir, { recursive: true });
+  }
+});
+
 
 

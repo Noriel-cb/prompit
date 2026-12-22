@@ -30,19 +30,15 @@ differently, that goes through the PROMPIT side's plan, build, test, merge and r
   other legal files, and says where to get the exact source it was built from (AGPL
   section 6). The shell's own licence is a separate decision, not made yet.
 - **`deno.exe`, the version PROMPIT is tested on** (the version line in `CLAUDE.md` §4,
-  **2.9.8 since 22 October 2026**, the operator's word, because 2.9.7 still trusts the root behind the
-  eight eMudhra keys found weak in October 2026 (v12.68 below); it was 2.9.7 from 1 October, and 2.9.6,
-  which the 0.2.3 builds ship, before). **For the shell:** ship `deno.exe` 2.9.8 from the next build, and treat it as a
+  **2.9.9 since 15 December 2026**, the operator's word; it was 2.9.8 from 22 October, 2.9.7 from 1 October, and 2.9.6,
+  which the 0.2.3 builds ship, before). **For the shell:** ship `deno.exe` 2.9.9 from the next build, and treat it as a
   bundler change for the Linux release (`deno bundle` comes with the runtime, CLAUDE.md §4.1):
   re-check the Linux bundle. A PROMPIT run on an older Deno prints a warning at start
   (`MIN_DENO`), never a refusal. `deno compile` is not an option: it crashes on this machine (`CLAUDE.md`
-  §4.1). Shipping `deno.exe` requires the Deno section of `THIRD_PARTY_NOTICES.md` to be
-  completed first. That is an open release blocker. **30 September 2026: a DRAFT is in
-  place, moved to Deno 2.9.7 on 1 October and to 2.9.8 on 22 October** (rusty_v8 150.4.0, V8 and the components rusty_v8 builds in, 14 licence
-  texts verbatim at their pinned commits), with its open items listed at the section's end:
-  Deno's Rust crates, the link map, three LLVM licence copies, PartitionAlloc and Chromium's
-  Rust crates, NOTICE files, the choices among dual licences, and a review. **Not done, so
-  this blocker stays open.**
+  §4.1). Shipping `deno.exe` requires the Deno section of `THIRD_PARTY_NOTICES.md` to match the bundled runtime
+  (moved to Deno 2.9.9 / rusty_v8 158.0.0 on 15 December 2026, with Deno's Rust crates regenerated via `cargo-about` 0.9.3
+  against `v2.9.9` tag `2dd4b99c`, ICU's `LICENSE` updated verbatim at `2a51536d`, and the remaining 12 C++/LLVM/V8 texts
+  verified byte-identical).
 - **Install location: per-user, `%LOCALAPPDATA%\PROMPIT`,** never Program Files.
   PROMPIT keeps its state, audit logs, alerts, rollback points and transcripts beside its
   own files, so that folder must be writable. A later PROMPIT change may move those stores
@@ -5568,3 +5564,27 @@ The operator reported the app as laggy and heavier on the CPU than PROMPIT in a 
     timed-out or killed sandbox tests are never adopted or declared passing.
   - **For the shell:** this is the first desktop build that passes `--shell-update` and carries the shell's half of
     "Self-install" (§5). Nothing else to change.
+- **v0.2.1 (15–20 December 2026): Deno 2.9.9 (V8 15.8.62.23-rusty), Pro-Strata concurrent batching (`--batch` / `--batch-mtp`), stream-privacy panel blur, raw `<tool_call>` recovery & UI collapse, PDF render cap 12 → 48, per-folder engine log routing, and outbox multi-attachment / XML-namespace fixes. No new route, port, shipped file or network destination; new optional state fields (`strata_batch`, `strata_batch_mtp`, `ui.blur_left`, `ui.blur_mid`, `ui.blur_right`); `DISCORD_USER_AGENT` bumped to `0.2.1` (`courier/discord.ts`), so couriers pick up the update code on next restart.**
+  - Local `deno.exe` replaced cleanly in place with verified 2.9.9 (`v8 15.8.62.23-rusty`, `typescript 6.0.3`, `rusty_v8` 158.0.0).
+  - **Why 2.9.9:** first monthly maintenance release on the 2.9 LTS branch (7 December 2026): CLI source-map
+    read-permission enforcement, `ext/node` FD path permission checks (`fstat`/`futimes`/`fchmod`/`fchown`),
+    `napi_create_typedarray` and `brotliDecompressSync` safety fixes, `rustls`/`quinn-proto` TLS/QUIC dependency
+    updates, and V8 15.8.62.23-rusty.
+  - **The archives (verified against GitHub `.sha256sum` and release digest):**
+    - Windows: `https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-pc-windows-msvc.zip`,
+      44,360,302 bytes, sha256 `efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade`.
+      Extracted `deno.exe`: 101,419,296 bytes, sha256 `0c4af03c7512cd49fb3133539a75d4df13359ea4dc60fbf0029c8303ec061b88`,
+      Authenticode-signed (`Valid`) by `Deno Land Inc.`, reports `deno 2.9.9 (stable, release, x86_64-pc-windows-msvc)`,
+      `v8 15.8.62.23-rusty`, `typescript 6.0.3`.
+    - Linux: `https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip`,
+      43,134,427 bytes, sha256 `96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909`
+      (release `.sha256sum` and GitHub digest agree).
+  - **Pro-Strata concurrent batching, panel blur & outbox fixes:** ENGINE panel and Pro-Strata profiles gain `PARALLEL SLOTS` (`--batch N`, default Off/1, independent of SUBAGENTS) and strata-only `BATCH MTP` (`--batch-mtp`), enabling parallel folder tabs, parallel attachment digests, and parallel matching Pro-Strata Prop tasks (with `LLAMA_LOG` isolated per folder). Stream-privacy panel blur persists `ui.blur_{left,mid,right}` and injects `data-blur-{l,m,r}` in `serveIndex` for zero-flash reloads. Outbox release preserves distinct attachments replying to the same message and ignores fixed W3C XML namespace declarations (`xmlns="http://www.w3.org/2000/svg"`, etc.) in the outside-address hold.
+  - **For the shell & courier:** ship `deno.exe` / `deno` 2.9.9 from this build. On Windows, pause and
+    restart the courier scheduled task around replacing `%LOCALAPPDATA%\PROMPIT\deno.exe`. On Linux, replace
+    `~/.local/share/PROMPIT/deno` by atomic rename (never overwrite in place while the courier runs), restart the
+    courier, and **re-verify `deno bundle`** (experimental bundler ships inside the Deno binary).
+  - **`MIN_DENO` is 2.9.9** (`prompit_doctor.ts`, held equal to `CLAUDE.md` §4 by test); `THIRD_PARTY_NOTICES.md`
+    regenerated for `v2.9.9` (`2dd4b99c`) via `cargo-about` 0.9.3 (`rusty_v8 158.0.0`, ICU `LICENSE` updated verbatim at
+    `2a51536d`, 870 Rust crates, under `CREDITS_DOC_MAX_BYTES`); `PROMPIT_MANUAL.md` example banner updated;
+    `prompit_manifest.json` re-signed before packaging.

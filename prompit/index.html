@@ -409,6 +409,29 @@
           </span>
           <select id="strata-ram" onchange="onStrataTune().catch(oops)"><option value="auto">Auto</option><option value="0">off</option><option value="2">2 GiB</option><option value="4">4 GiB</option><option value="6">6 GiB</option></select>
         </div>
+        <!-- Concurrent batching: PARALLEL SLOTS (`--batch N`) and strata-only BATCH MTP (`--batch-mtp`). -->
+        <div class="g hidden" id="g-sbatch">
+          <span class="mb"><span class="lbl">PARALLEL SLOTS</span>
+            <span class="hw"><button class="q" onclick="toggleHelp(event)">?</button><span class="pop">
+              <h4>PARALLEL SLOTS (Pro-Strata)</h4><span class="tag restart">Needs a restart when changed</span>
+              <p>Lets one loaded Pro-Strata model handle multiple chats, subagent digests, or Prop tasks at the same time.</p>
+              <p><b>What counts as a parallel task:</b> Parallel tasks and profiles share the same loaded model, so they must match on every <b>engine launch setting</b> — the same <b>model</b>, <b>context size (CTX)</b>, <b>vision (on/off and mmproj)</b>, <b>decoding &amp; draft model</b>, <b>threads</b>, <b>KV quant</b>, <b>Pro-Strata memory tuning</b> (expert skip, cache bias, VRAM reserve, RAM cache), and <b>parallel slots / batch MTP</b>. If a task or profile changes any of these, it will not run in parallel — it waits until active runs finish, then reloads the engine.</p>
+              <p><b>What can still differ per task:</b> Per-message settings — <b>temperature</b>, <b>top-p / top-k</b>, <b>thinking effort</b>, <b>presence / DRY</b>, <b>write reserve</b>, and <b>budgets</b> — can be different on each parallel task without reloading.</p>
+              <p><b>Speed &amp; VRAM:</b> When only one task is running, Pro-Strata automatically switches back to full solo speed. Each extra slot reserves roughly 0.25–0.5 GiB of VRAM from the expert cache (recommended: <b>2</b> on 8–12 GB or shared-memory GPUs, <b>2–4</b> on 20+ GB GPUs). <b>Off (1)</b> runs solo only; dimmed if your Pro-Strata build does not support --batch.</p>
+            </span></span>
+          </span>
+          <select id="strata-batch" onchange="onStrataTune().catch(oops)"><option value="0">Off (1)</option><option value="2">2</option><option value="4">4</option><option value="6">6</option><option value="8">8</option></select>
+        </div>
+        <div class="g hidden" id="g-sbatchmtp">
+          <span class="mb"><span class="lbl">BATCH MTP</span>
+            <span class="hw"><button class="q" onclick="toggleHelp(event)">?</button><span class="pop">
+              <h4>BATCH MTP (Pro-Strata)</h4><span class="tag restart">Needs a restart when changed</span>
+              <p>Optional multi-token prediction inside concurrent batch windows (--batch-mtp). Supported only on <b>strata</b> models whose --plan reports batch-mtp yes (such as Qwen3.8 Flash-Next with MTP) when PARALLEL SLOTS is 2 or more.</p>
+              <p><b>Off</b> by default: on desktop GPUs it can boost 2-way concurrency, while plain batching is often faster at 4-way concurrency or on shared-memory GPUs. Never passed to strata-poly models.</p>
+            </span></span>
+          </span>
+          <select id="strata-batch-mtp" onchange="onStrataTune().catch(oops)"><option value="off">off</option><option value="on">on</option></select>
+        </div>
       </div>
 
       <!-- SAMPLING: applies to the next message, as each "?" below says. Always shown; it never folds. -->
@@ -1410,7 +1433,7 @@
 
     <!-- ---------- CONTEXT PANEL ---------- -->
     <section class="col c1" id="ctxcol">
-      <div class="sect"><span id="ctx-title">FILES</span><span class="grow"></span><span id="ctx-actions"></span><button class="pnlbtn" id="ctx-hide" onclick="setLeftPanel(false)" title="Hide left panel"></button></div>
+      <div class="sect"><span id="ctx-title">FILES</span><span class="grow"></span><span id="ctx-actions"></span><button class="pnlbtn" id="blur-l" type="button" onclick="togglePanelBlur('left')" title="Blur left panel (stream privacy)" aria-label="Blur left panel (stream privacy)" aria-pressed="false"></button><button class="pnlbtn" id="ctx-hide" onclick="setLeftPanel(false)" title="Hide left panel"></button></div>
 
       <!-- The list is built by renderChats(); + NEW CHAT is the first row of it,
            because it is the first item of a list of chats and not a button
@@ -1846,7 +1869,7 @@ script: test/run.js</pre>
     </section>
 
     <!-- ---------- MIDDLE: CHAT ---------- -->
-    <section class="col c2">
+    <section class="col c2" id="midcol">
       <!-- The chat column and the terminal column are siblings, one hidden.
            Switching provider is a display toggle: the chat column is never
            destroyed, so nothing it holds has to be rebuilt on the way back. -->
@@ -1871,6 +1894,7 @@ script: test/run.js</pre>
                CHATS is the first item in the rail. A second way in from this
                bar was tried and removed: the counters row has no width to
                spare and the button was clipped by the panel edge. -->
+          <button class="pnlbtn" id="blur-m" type="button" onclick="togglePanelBlur('mid')" title="Blur middle panel (stream privacy)" aria-label="Blur middle panel (stream privacy)" aria-pressed="false"></button>
           <button class="pnlbtn hidden" id="chat-open-r" onclick="setRightPanel(true)" title="Show right panel"></button>
         </div>
       </div>
@@ -2048,22 +2072,23 @@ script: test/run.js</pre>
                 </div>
               </div>
             </div>
-            <!-- Next version: how many Props may work at once while vLLM is the engine (the operator: 2 by default, up to 4). -->
+            <!-- How many Props may work at once while vLLM or batched Pro-Strata is the engine (2 by default, up to 4). -->
             <div class="btl-sec">
-              <div class="btl-sechd">vLLM PARALLEL TASKS
+              <div class="btl-sechd">PARALLEL TASKS
                 <span class="hw"><button class="q" onclick="toggleHelp(event)" title="What this does, and when it applies">?</button><span class="pop">
-                  <h4>vLLM PARALLEL TASKS</h4>
-                  <p>Sets how many Props can run simultaneously when using <b>vLLM</b> (1 to 4; default is 2). On llama.cpp and Pro-Strata, Props always take turns one at a time regardless of this setting.</p>
-                  <p>Only standard vLLM text tasks that require no engine reload run in parallel. Tasks that restart or switch models, generate images or videos, or might route to media models still run alone. One Prop never runs two tasks at once, and paired Props sharing a folder never overlap.</p>
-                  <p>Running more tasks in parallel requires enough graphics card memory (VRAM) for multiple conversations; if memory fills up, vLLM pauses and retries requests, which can slow individual tasks.</p>
+                  <h4>PARALLEL TASKS</h4>
+                  <p>Sets how many Props can run simultaneously when using <b>vLLM</b> or <b>Pro-Strata</b> with PARALLEL SLOTS set to 2 or more (1 to 4; default is 2; on Pro-Strata, also capped by the active slot count). On llama.cpp and solo Pro-Strata, Props always take turns one at a time regardless of this setting.</p>
+                  <p><b>What counts as a parallel task:</b> Only standard text tasks that share the already-loaded engine without reloading can run side by side. Profiles must match on every launch setting — <b>model</b>, <b>context size (CTX)</b>, <b>vision (on/off and mmproj)</b>, <b>decoding &amp; draft</b>, <b>threads</b>, <b>KV quant</b>, <b>Pro-Strata memory tuning</b> (expert skip, cache bias, VRAM reserve, RAM cache), and <b>parallel slots / batch MTP</b> (or for vLLM: model, CTX, and parsers). Per-task settings like <b>temperature</b>, <b>top-p / top-k</b>, <b>thinking effort</b>, and <b>budgets</b> can still differ without reloading.</p>
+                  <p>Tasks that switch models or launch settings, generate images or videos, or might route to media models wait and run alone. One Prop never runs two tasks at once, and paired Props sharing a folder never overlap.</p>
+                  <p>Running more tasks in parallel requires enough graphics card memory (VRAM) for multiple conversations; if only one task is active on Pro-Strata, it automatically runs at full solo speed.</p>
                 </span></span>
               </div>
               <div class="btl-secb">
                 <div class="crowin">
                   <button class="btn sm" id="bpar-1" onclick="setPropParallel(1)" title="One Prop task at a time">1</button>
-                  <button class="btn sm" id="bpar-2" onclick="setPropParallel(2)" title="Up to two Prop tasks at once while vLLM is the engine">2</button>
-                  <button class="btn sm" id="bpar-3" onclick="setPropParallel(3)" title="Up to three Prop tasks at once while vLLM is the engine">3</button>
-                  <button class="btn sm" id="bpar-4" onclick="setPropParallel(4)" title="Up to four Prop tasks at once while vLLM is the engine">4</button>
+                  <button class="btn sm" id="bpar-2" onclick="setPropParallel(2)" title="Up to two Prop tasks at once while vLLM or batched Pro-Strata is the engine">2</button>
+                  <button class="btn sm" id="bpar-3" onclick="setPropParallel(3)" title="Up to three Prop tasks at once while vLLM or batched Pro-Strata is the engine">3</button>
+                  <button class="btn sm" id="bpar-4" onclick="setPropParallel(4)" title="Up to four Prop tasks at once while vLLM or batched Pro-Strata is the engine">4</button>
                 </div>
               </div>
             </div>
@@ -2238,6 +2263,8 @@ script: test/run.js</pre>
                       <label class="hidden" id="prof-sskip-cell">EXPERT SKIP<select id="prof-sskip"><option value="auto">auto</option><option value="0">off</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option></select></label>
                       <label class="hidden" id="prof-sres-cell">VRAM RESERVE<select id="prof-sres"><option value="auto">auto</option><option value="512">512 MiB</option><option value="1024">1024 MiB</option><option value="2048">2048 MiB</option><option value="3072">3072 MiB</option><option value="4096">4096 MiB</option></select></label>
                       <label class="hidden" id="prof-sram-cell">RAM CACHE<select id="prof-sram"><option value="auto">auto</option><option value="0">off</option><option value="2">2 GiB</option><option value="4">4 GiB</option><option value="6">6 GiB</option></select></label>
+                      <label class="hidden" id="prof-sbatch-cell" title="How many chats or Prop tasks this loaded model can run side by side. To run in parallel without reloading, profiles must match on model, CTX, vision (on/off and mmproj), decoding/draft, threads, KV quant, Pro-Strata memory tuning (cache bias, expert skip, VRAM reserve, RAM cache), and parallel slots / batch MTP. Sampling settings (temp, top-p, top-k, thinking, budgets) can differ per task. When only one task is running, Pro-Strata automatically runs at full solo speed.">PARALLEL SLOTS<select id="prof-sbatch"><option value="0">Off (1)</option><option value="2">2</option><option value="4">4</option><option value="6">6</option><option value="8">8</option></select></label>
+                      <label class="hidden" id="prof-sbatchmtp-cell">BATCH MTP<select id="prof-sbatchmtp"><option value="off">off</option><option value="on">on</option></select></label>
                       <label>THINKING<select id="prof-effort"><option value="none">off</option><option value="low">low</option><option value="medium">medium</option><option value="high">high</option><option value="xhigh" selected>xhigh</option></select></label>
                       <label>TEMP<input id="prof-temp" class="inp mono" type="number" min="0" max="2" step="0.05" value="0.30"></label>
                       <label>TOP-P<input id="prof-topp" class="inp mono" type="number" min="0" max="1" step="0.01" value="0.95"></label>
@@ -2527,6 +2554,7 @@ script: test/run.js</pre>
             <span class="cpill hidden" id="tm-gridpill">GRID <b id="tm-gridtext">3 &times; 2</b></span>
             <span class="cpill">LIVE <b id="tm-live">0</b></span>
             <span class="cpill" id="tm-slotpill">SLOTS <b id="tm-slots">0 / 10</b></span>
+            <button class="pnlbtn" id="blur-m-term" type="button" onclick="togglePanelBlur('mid')" title="Blur middle panel (stream privacy)" aria-label="Blur middle panel (stream privacy)" aria-pressed="false"></button>
             <button class="pnlbtn hidden" id="term-open-r" onclick="setRightPanel(true)" title="Show right panel"></button>
           </div>
         </div>
@@ -2567,6 +2595,7 @@ script: test/run.js</pre>
         <span class="grow"></span>
         <span class="revlines" id="rev-lines" title="Lines in the file being viewed"></span>
         <!-- Split view: Shell and Resources as two rows, the picked tab on top (renderRight). Review always takes the whole panel. -->
+        <button class="pnlbtn" id="blur-r" type="button" onclick="togglePanelBlur('right')" title="Blur right panel (stream privacy)" aria-label="Blur right panel (stream privacy)" aria-pressed="false"></button>
         <button class="pnlbtn" id="insp-split" type="button" onclick="toggleInspSplit()" title="Split view: Shell and Resources together" aria-label="Split view" aria-pressed="false"></button>
         <button class="pnlbtn" id="insp-hide" onclick="setRightPanel(false)" title="Hide right panel"></button>
       </div>

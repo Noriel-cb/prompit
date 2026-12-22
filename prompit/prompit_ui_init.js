@@ -53,6 +53,45 @@ function inspShowContent() {
   collapseInspector(false);
 }
 
+/** Stream-privacy blur per panel ("left" | "mid" | "right"): blurs everything below that panel's header while keeping
+ *  the header sharp and the panel interactive. Driven by data-blur-{l,m,r} on <html> so serveIndex can write saved
+ *  state from the first byte (zero flash on reload), with an identical eye/slashed-eye button on all three headers. */
+const PANEL_BLUR = {
+  left:  { attr: "data-blur-l", pref: "blur_left",  label: "left panel",   ids: ["blur-l"] },
+  mid:   { attr: "data-blur-m", pref: "blur_mid",   label: "middle panel", ids: ["blur-m", "blur-m-term"] },
+  right: { attr: "data-blur-r", pref: "blur_right", label: "right panel",  ids: ["blur-r"] },
+};
+function paintPanelBlur(side) {
+  const cfg = PANEL_BLUR[side];
+  if (!cfg) return;
+  const on = document.documentElement.hasAttribute(cfg.attr);
+  const ic = on ? IC_BLUR_ON : IC_BLUR_OFF;
+  const tip = on ? "Unblur " + cfg.label : "Blur " + cfg.label + " (stream privacy)";
+  for (const id of cfg.ids) {
+    const b = $(id);
+    if (!b) continue;
+    b.innerHTML = ic;
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.setAttribute("aria-label", tip);
+    b.title = tip;
+  }
+}
+function applyPanelBlur(side, on) {
+  const cfg = PANEL_BLUR[side];
+  if (!cfg) return;
+  if (on) document.documentElement.setAttribute(cfg.attr, "1");
+  else document.documentElement.removeAttribute(cfg.attr);
+  paintPanelBlur(side);
+}
+function togglePanelBlur(side) {
+  const cfg = PANEL_BLUR[side];
+  if (!cfg) return;
+  const next = !document.documentElement.hasAttribute(cfg.attr);
+  applyPanelBlur(side, next);
+  const patch = {}; patch[cfg.pref] = next;
+  saveUiPrefs(patch);
+}
+
 /* ------------------------------ resizable seams -------------------------- */
 /* The left panel stops at 420px (v11.40): wider than that it only squeezed
    the chat column and reflowed the composer, and nothing in it needs more. */
@@ -343,6 +382,9 @@ async function init() {
       applyTheme(u.theme === "neutral" ? "neutral" : "void");
       if (u.right_tab === "files" || u.right_tab === "shell" || u.right_tab === "resources") lastRightTab = u.right_tab;
       if (typeof u.right_split === "boolean") inspSplit = u.right_split;
+      applyPanelBlur("left", u.blur_left === true);
+      applyPanelBlur("mid", u.blur_mid === true);
+      applyPanelBlur("right", u.blur_right === true);
       selectPanel(u.rail || "files");
       if (u.view === "promport") { $("view").value = "promport"; onView(); }
       // v12.85 (UI review #4): the operator's own fold or unfold, kept; with none yet, the pane starts folded while it is

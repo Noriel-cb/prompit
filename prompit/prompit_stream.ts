@@ -22,19 +22,19 @@ export const IMAGE_PROMPT_TOKENS = 1_536;
 
 /** v12.100: Unbiased Strata's speed for one reply, in the shell pane beside its own lines ([strata]), from its own
  *  figures. llama.cpp is not touched: llama-server writes its own speed lines there. */
-function strataSpeedNote(t: EngineTimings | undefined, cut: boolean): void {
+function strataSpeedNote(t: EngineTimings | undefined, cut: boolean, project = ""): void {
   const line = strataSpeedLine(t, cut);
   if (!line) return;
-  try { broadcast({ event: "LLAMA_LOG", src: "strata", severity: "info", is_error: false, payload: line }); } catch { /* nobody listening */ }
+  try { broadcast({ event: "LLAMA_LOG", src: "strata", severity: "info", is_error: false, payload: line, ...(project ? { project } : {}) }); } catch { /* nobody listening */ }
 }
 
 /** Next version: vLLM's speed for one reply in the shell pane beside its own lines ([vllm]): vLLM's own figures when it
  *  sent them for a finished reply (vllmRequestTimings, the same source as SPEED), else PROMPIT's timing, each labelled. */
-function vllmSpeedNote(box: FinishBox, cut: boolean): void {
+function vllmSpeedNote(box: FinishBox, cut: boolean, project = ""): void {
   const own = cut ? "" : vllmOwnSpeedLine(vllmRequestTimings(box, false).engine);
   const line = own || vllmSpeedLine(box.usage?.out, box.firstPieceAt, box.lastPieceAt, cut);
   if (!line) return;
-  try { broadcast({ event: "LLAMA_LOG", src: "vllm", severity: "info", is_error: false, payload: line }); } catch { /* nobody listening */ }
+  try { broadcast({ event: "LLAMA_LOG", src: "vllm", severity: "info", is_error: false, payload: line, ...(project ? { project } : {}) }); } catch { /* nobody listening */ }
 }
 
 /** Next version: said once a vLLM load when the thinking budget is refused and the request is sent again without it. */
@@ -285,8 +285,8 @@ export function makeStreamModel(
       reported = true;
       if (box.usage) onUsage?.(box.usage, true);
       else onUsage?.({ in: Math.ceil(promptChars / CHARS_PER_TOKEN), out: Math.ceil((outChars + (box.toolArgChars ?? 0)) / CHARS_PER_TOKEN) }, false);
-      if (strataAsked) strataSpeedNote(box.timings, false);
-      if (vllmAsked) vllmSpeedNote(box, false);
+      if (strataAsked) strataSpeedNote(box.timings, false, project);
+      if (vllmAsked) vllmSpeedNote(box, false, project);
     } catch (err) {
       // This branch was unreachable in v3: the abort guard matched first and
       // the user just saw DONE with no explanation.
@@ -310,8 +310,8 @@ export function makeStreamModel(
         reported = true;
         try { onUsage?.({ in: Math.ceil(promptChars / CHARS_PER_TOKEN), out: Math.ceil((outChars + (box.toolArgChars ?? 0)) / CHARS_PER_TOKEN) }, false, true); }
         catch { /* the figure must never hide why the request ended */ }
-        if (strataAsked) strataSpeedNote(box.timings, true);
-        if (vllmAsked) vllmSpeedNote(box, true);
+        if (strataAsked) strataSpeedNote(box.timings, true, project);
+        if (vllmAsked) vllmSpeedNote(box, true, project);
       }
     }
   };

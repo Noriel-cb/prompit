@@ -1666,6 +1666,12 @@ html.tb .modal::before{content:"";position:absolute;inset:52px 0 0;z-index:-1;ba
 .pnlbtn svg{width:13px;height:13px;display:block}
 /* The split button while split view is on: the look of a lit tab (.rt.on). */
 .pnlbtn[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent);border-color:var(--accent-line)}
+/* Stream-privacy panel blur: clips cleanly inside the panel, keeps headers sharp and above any blur halo, and leaves
+   blurred panels interactive without changing layout, scrollbars, or xterm dimensions. */
+html[data-blur-l] #ctxcol,html[data-blur-m] #midcol,html[data-blur-r] #insp{overflow:hidden}
+html[data-blur-m] #midcol>.colswap{overflow:hidden;background:inherit}
+html[data-blur-l] #ctxcol>.sect,html[data-blur-m] #midcol>.colswap>.chathead,html[data-blur-r] #insp>.rtabs{position:relative;z-index:2;background:inherit}
+html[data-blur-l] #ctxcol>:not(.sect),html[data-blur-m] #midcol>.colswap>:not(.chathead),html[data-blur-r] #insp>:not(.rtabs){filter:blur(14px)}
 
 /* the session strip */
 /* + NEW sits in the flow, after the last session, and moves right as more

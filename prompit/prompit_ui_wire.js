@@ -262,6 +262,49 @@ function applyRunsActive(p, haltTab) {
   renderTabs(); syncButtons();
 }
 
+/** Which open folder tab(s) receive a LLAMA_LOG line.
+ *  - Lines tagged with `m.project` (per-request Strata/vLLM speed, image/video steps) go strictly to that folder's tab.
+ *  - Untagged engine lines during startup/loading (`llama.starting`) go to the active tab so START shows load progress.
+ *  - Untagged shared-engine output goes to every open tab currently running on the local engine (Pep/Pump tabs and
+ *    working Props, both solo and in parallel), keeping idle folders clean.
+ *  - When a background Prop is running on the local engine without an open tab, idle folders stay clean.
+ *  - When nothing is running on the local engine anywhere, untagged engine lines (e.g. LLAMA SERVER ONLINE, stop/error)
+ *    go to the active tab so they are never dropped. */
+function llamaLogTargets(m) {
+  if (m && typeof m.project === "string" && m.project) {
+    for (const [, tab] of tabs) if (tab.name === m.project) return [tab];
+    return [];
+  }
+  const active = AT();
+  if (llama && llama.starting) return active ? [active] : [];
+  const propOnLocal = (name, tab) => {
+    const b = typeof propFor === "function" ? propFor(name) : null;
+    if (b && (b.profile || (b.current && b.current.profile))) return true;
+    const p = tab
+      ? providerFor(tab)
+      : (typeof PREFS !== "undefined" && PREFS && PREFS.project_prefs && PREFS.project_prefs[name] && PREFS.project_prefs[name].provider) || "";
+    return !p || isEngineProv(p);
+  };
+  const runningProps = [];
+  if (typeof propRunningAll !== "undefined" && Array.isArray(propRunningAll)) {
+    for (const name of propRunningAll) if (name && !runningProps.includes(name)) runningProps.push(name);
+  }
+  if (typeof BTL_LIVE !== "undefined" && BTL_LIVE) {
+    for (const name of Object.keys(BTL_LIVE)) {
+      if (BTL_LIVE[name] && BTL_LIVE[name].streaming && !runningProps.includes(name)) runningProps.push(name);
+    }
+  }
+  const activeEng = [];
+  for (const [, tab] of tabs) {
+    if ((tab.running && isEngineProv(providerFor(tab))) || (runningProps.includes(tab.name) && propOnLocal(tab.name, tab))) {
+      activeEng.push(tab);
+    }
+  }
+  if (activeEng.length > 0) return activeEng;
+  if (runningProps.some((name) => propOnLocal(name, null))) return [];
+  return active ? [active] : [];
+}
+
 function route(m) {
   // Terminal events are not tied to a tab, so they are handled before the
   // tab-scoped switch below and never fall through to it.
@@ -269,11 +312,12 @@ function route(m) {
   if (m.event === "LLAMA_STATUS") { llamaPushed = m.payload || {}; applyLlamaStatus(llamaPushed); return; }
   if (m.event === "RUNS_ACTIVE") { applyRunsActive(m.payload || {}, m.tab_id); return; }
   if (m.event === "LLAMA_LOG") {
-    const t = AT();
+    const targets = typeof llamaLogTargets === "function" ? llamaLogTargets(m) : (AT() ? [AT()] : []);
     // Severity comes from llama.cpp's own level letter. Everything used to be
     // painted red purely because llama.cpp logs to stderr.
     // v12.75: sd-cli's step lines come the same way, marked as the image's. v12.85: or the video's. Next version: vLLM's as vLLM's.
-    if (t) pushShell(t, (m.src === "image" ? "[image] " : m.src === "video" ? "[video] " : m.src === "strata" ? "[strata] " : m.src === "vllm" ? "[vllm] " : "[llama] ") + m.payload, m.severity === "error", false, m.severity || "info");
+    const line = (m.src === "image" ? "[image] " : m.src === "video" ? "[video] " : m.src === "strata" ? "[strata] " : m.src === "vllm" ? "[vllm] " : "[llama] ") + m.payload;
+    for (const t of targets) pushShell(t, line, m.severity === "error", false, m.severity || "info");
     return;
   }
   if (m.event === "LLAMA_CRASH") {

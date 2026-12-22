@@ -366,6 +366,18 @@ lists it greyed out and says why.
     experts it does not hold on the card in memory itself, and a START with RAM CACHE set says so.
     It needs a Pro-Strata front end whose `--help` lists `--resident-budget-gib` on its `tuning
     for strata:` line; with an older one it is not passed, and the start says so.
+  - **PARALLEL SLOTS** (`--batch N`): lets one loaded Pro-Strata model serve multiple chats,
+    subagent attachment digests, or parallel Prop tasks at once (`0` = off / 1 solo slot, `2..8`
+    per GPU up to the model's `plan: batch N`). Each slot reserves roughly 0.25–0.5 GiB of
+    KV/state VRAM from the expert cache (recommended: `2` on Steam Deck or 8–12 GB cards, `2–4`
+    on 20+ GB cards). A single active chat automatically uses the fast solo path with zero
+    overhead. **Off (1)** is the default (independent of SUBAGENTS); pick **2**–**8** to enable
+    concurrent slots. Needs a Pro-Strata build whose front end lists `--batch`
+    on `tuning for strata:` (and `strata-poly` lists `--batch`).
+  - **BATCH MTP** (`--batch-mtp`): optional speculative MTP verification inside concurrent batch
+    windows, off by default. Passed only when PARALLEL SLOTS is 2 or more, the model runs on
+    `strata`, its `--plan` reports `batch-mtp yes`, and the front end lists `--batch-mtp` (never
+    passed to `strata-poly`).
   - **An expert profile of another model is not passed.** The engine options hold one line for
     every model, so an `--expert-profile` file set for one model reaches the others, and the
     engine writes its own counts over it when it stops (a copy of the Qwen3.6 profile became
@@ -451,8 +463,9 @@ or the check before leaving trying each (see **Engine profiles**). The side engi
 EMB, DCN) are unchanged.
 
 - **Props on vLLM (next version).** A Prop in a vLLM folder runs its tasks on vLLM, one Prop
-  at a time, or up to the number under **vLLM PARALLEL TASKS** at once while vLLM is the engine
-  (see **Several Props, one engine**). A folder with a Prop opens in Prop mode only.
+  at a time, or up to the number under **PARALLEL TASKS** at once while vLLM (or Pro-Strata with
+  PARALLEL SLOTS ≥ 2) is the engine (see **Several Props, one engine**). A folder with a Prop opens
+  in Prop mode only.
   - **PROVIDER in Prop mode** is the engine the Prop's tasks run on: llama.cpp or vLLM, picked
     there while the Prop is not working (no task of its running, no load). Changing it keeps the
     queue, schedules, settings, records and audit log, writes one line in the audit log, and
@@ -633,11 +646,12 @@ priority), and the audit log says when saving works again.
 queue, and you can have as many as you have projects. But there is one engine,
 one model and one GPU, so **one works at a time, or up to N at once while vLLM is
 the engine** (next version), and the rest wait their turn — oldest task first,
-across all of them. On llama.cpp and Pro-Strata it is always one at a time.
+across all of them. On llama.cpp and solo Pro-Strata it is always one at a time.
 
-**N is vLLM PARALLEL TASKS** in the PROPS panel's setup: 1 to 4, 2 unless you change it. While
-vLLM is up (PROMPIT's own, not starting or stopping), a task starts beside others only when
-it is a vLLM text task that needs nothing started, reloaded or swapped, and fewer than N run.
+**N is PARALLEL TASKS** in the PROPS panel's setup: 1 to 4, 2 unless you change it. While
+vLLM is up — or while Pro-Strata is up with PARALLEL SLOTS ≥ 2 (capped by the active slot count) —
+a task starts beside others only when it is a text task on the already-loaded engine that needs
+nothing started, reloaded or swapped, and fewer than N run.
 Everything else keeps the old rules:
 
 * **A task that changes the engine runs alone.** Waking it, a profile's reload or swap, a
@@ -2110,7 +2124,8 @@ every profile list say llama.cpp, Pro-Strata or vLLM.
 
 **Pro-Strata profiles.** Under Pro-Strata the model list is the models folder's GGUF files, and
 GPU LAYERS, flash attention and MMAP are not shown (none is on Pro-Strata's launch line). The
-grid gains **KV QUANT**, **CACHE BIAS**, **EXPERT SKIP**, **VRAM RESERVE** and **RAM CACHE**:
+grid gains **KV QUANT**, **CACHE BIAS**, **EXPERT SKIP**, **VRAM RESERVE**, **RAM CACHE**,
+**PARALLEL SLOTS** and **BATCH MTP**:
 the ENGINE panel's settings of those names, with the same choices, kept for this profile. A
 task on the profile starts Pro-Strata with them; the ENGINE panel's own are never changed by a
 profile. Auto works out the value as the ENGINE panel's Auto does (Pro-Strata's own `--plan`
@@ -2863,7 +2878,7 @@ redact: 2 10,20,30,5 10,40,30,5
   written through the run's write rules by the sandboxed writer, which checks it whole as it
   does a print's.
 
-At most 24 infos, 24 reads, 12 renders, 12 prints and 12 edits a run. A block that is wrong in any way is answered
+At most 24 infos, 24 reads, 48 renders, 12 prints and 12 edits a run. A block that is wrong in any way is answered
 with the full form.
 
 **How it is read.** The PDF is judged by the run's read rules first (a fenced PDF is a read
@@ -5385,7 +5400,7 @@ inspector on the right.
 
   **Which version am I running?** (v12.22) The first section of **SETTINGS**, **VERSION**, says
   it in one line, for example *PROMPIT v12.22 · build 168fe3c9f18d · signed, key d7b6-88d9 ·
-  Deno 2.9.8 · windows x86_64*. The **build** is the first 12 characters of the fingerprint of the
+  Deno 2.9.9 · windows x86_64*. The **build** is the first 12 characters of the fingerprint of the
   signed file list PROMPIT checked when it started. Two installs showing the same build carry
   the same files, and re-signing a folder while PROMPIT runs does not change what that window
   says. **signed** means every file was checked at start. **unsigned** means nothing checked
@@ -6684,7 +6699,7 @@ effect.
 **Four groups (next version).** The TXT page of the engine settings is in four groups:
 **MODEL AND SIZE** (PROVIDER, MODEL, vLLM's PARSERS, CTX, MAX REPLY, GPU, THREADS, the fit
 line); **LOADING AND MEMORY** (DECODING, FLASH-ATTN, KV QUANT, MMAP, VISION, and Pro-Strata's
-EXPERT SKIP, CACHE BIAS, VRAM RESERVE and RAM CACHE); **SAMPLING** (AUTO, TEMP, TOP-P, TOP-K,
+EXPERT SKIP, CACHE BIAS, VRAM RESERVE, RAM CACHE, PARALLEL SLOTS and BATCH MTP); **SAMPLING** (AUTO, TEMP, TOP-P, TOP-K,
 PRESENCE, DRY), "next message"; and **HOW PROMPIT WORKS WITH IT** (WRITE RESERVE, PLAN STEP
 THINKING, SHOW RENDERS, CRITICAL PASSES, PEP COMPACT AT), "next message". The first two groups' headers show a yellow
 "restart to apply" only while the engine runs and a setting in that group differs from what

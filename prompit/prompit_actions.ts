@@ -1459,7 +1459,7 @@ export const PDF_FORM = "```pdf-info:docs/report.pdf, then close the fence on th
   "center, right, bottom-left, bottom, bottom-right; then optional pages), overlay: img/logo.png bottom-right 20 (a .png, where, its width " +
   "as a percent of the page; then optional pages), redact: 2 10,20,30,5 (a page of the new PDF, then boxes x,y,width,height as percents " +
   "of the page as seen, from its top left: what is under them is removed, the page becomes a picture), then close the fence. One per step; " +
-  "at most 24 infos, 24 reads, 12 renders, 12 prints and 12 edits a run";
+  "at most 24 infos, 24 reads, 48 renders, 12 prints and 12 edits a run";
 
 /** The media plan's Wave 2: `pdf_info`, `pdf_read` and `pdf_render` as native calls, offered only where the pdf verbs are
  *  (withPdfTools). Each maps to the very fence a model types (toolCallToFence). */
@@ -1653,6 +1653,19 @@ export function usedForeignToolSyntax(text: string): boolean {
 const FOREIGN_TOOL_WRAPPER_LINE_RE =
   /^[ \t]*(?:<\/?(?:tool_call|function(?:[=_>\s][^>\n]*)?|parameter(?:[=_>\s][^>\n]*)?|invoke(?:[=_>\s][^>\n]*)?|\|tool[_▁]?call\|?|tool[_▁]?call\|)>[ \t]*)+$/i;
 
+/** Strip bare tool-call open/close tags glued to the end of a single line, in strictly O(N) time. */
+function stripTrailingToolTags(line: string): string {
+  let s = line;
+  while (s.length) {
+    const t = s.trimEnd();
+    if (!t.endsWith(">")) break;
+    const next = t.replace(/(?:<\/?(?:tool_call|\|tool[_▁]?call\|?)>|<tool[_▁]?call\|>)$/i, "");
+    if (next === t) break;
+    s = next;
+  }
+  return s === line ? line : s.trimEnd();
+}
+
 /** Strip standalone foreign tool-call wrapper lines outside fenced code blocks so that when a reply's fenced actions
  *  succeeded inside `<tool_call>` wrappers, the model's conversation history does not keep repeating those wrappers
  *  in-context on every subsequent step. Code inside fenced blocks is never modified. PURE. */
@@ -1666,6 +1679,10 @@ export function stripForeignToolWrappers(text: string): string {
     if (fenceLen === 0) {
       if (f) { fenceLen = f[1].length; out.push(raw); continue; }
       if (FOREIGN_TOOL_WRAPPER_LINE_RE.test(line)) continue;
+      // Strip bare tool-call open/close tags glued to the end of a prose line (e.g. "...one by one.<tool_call>"),
+      // while leaving mid-sentence prose mentions untouched.
+      const trimmedEnd = stripTrailingToolTags(line);
+      if (trimmedEnd !== line) { if (trimmedEnd.trim()) out.push(trimmedEnd); continue; }
       out.push(raw);
     } else {
       out.push(raw);
@@ -1713,6 +1730,56 @@ export function nativeLookCallsToText(rawText: string): { text: string; n: numbe
   return { text: blocks.join("\n"), n: blocks.length, unmapped };
 }
 
+/** Schema-derived parameter types for every registered native PROMPIT tool (single source of truth for XML coercion
+ *  in extractRawToolCalls, plus aliases). Derived from the tool definitions themselves so newly added tools never drift. */
+type ToolSchemaDef = { function?: { name?: string; parameters?: { properties?: Record<string, { type?: string }> } } };
+const ALL_REGISTERED_TOOLS: readonly unknown[] = [
+  ...LOOP_TOOLS, RENDER_TOOL, RECORD_TOOL, VIDEO_INFO_TOOL, EDIT_VIDEO_TOOL,
+  ...PDF_TOOLS, ...INSPECT_TOOLS, SVG_TOOL, IMAGE_EDIT_TOOL, ...AUDIO_EDIT_TOOLS,
+];
+const TOOL_PARAM_TYPES: ReadonlyMap<string, Readonly<Record<string, string>>> = (() => {
+  const map = new Map<string, Record<string, string>>();
+  for (const raw of ALL_REGISTERED_TOOLS) {
+    const fn = (raw as ToolSchemaDef)?.function;
+    if (!fn?.name) continue;
+    const props: Record<string, string> = {};
+    for (const [k, v] of Object.entries(fn.parameters?.properties ?? {})) {
+      if (typeof v?.type === "string") props[k] = v.type;
+    }
+    map.set(fn.name.toLowerCase(), props);
+  }
+  const alias = (name: string, target: string) => { const t = map.get(target); if (t) map.set(name, { ...t }); };
+  alias("read", "read_file");
+  alias("write", "write_file");
+  alias("speak", "make_speech");
+  // `patch` accepts either patch_lines (from/to integer, content string) or patch_text (find/replace strings).
+  map.set("patch", { ...(map.get("patch_lines") ?? {}), ...(map.get("patch_text") ?? {}) });
+  return map;
+})();
+
+/** Every native tool name (and accepted alias) PROMPIT maps via toolCallToFence, for parity checks with the UI. */
+export const ALL_NATIVE_TOOL_NAMES: readonly string[] = [...TOOL_PARAM_TYPES.keys()];
+
+/** Parse a Gemma-style argument object (`{path:<|"|>a.pdf<|"|>, page:2}` or standard JSON) into a JSON string, or null. */
+function parseGemmaObject(raw: string): string | null {
+  const t = raw.trim();
+  if (!t.startsWith("{") || !t.endsWith("}")) return null;
+  try {
+    const parsed = JSON.parse(t);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return JSON.stringify(parsed);
+  } catch { /* fall through to Gemma `<|"|>` / unquoted-key parser */ }
+  // Replace Gemma's `<|"|>` delimiters with JSON quotes after escaping raw quotes inside them, then quote bare keys
+  // outside quoted strings (so JS/JSON/prose values containing `{a: 1}` or `, key: val` are never corrupted).
+  const withStrings = t.replace(/<\|"\|>([\s\S]*?)<\|"\|>/g, (_, inner: string) => JSON.stringify(inner));
+  const norm = withStrings.replace(/"(?:\\.|[^"\\])*"|([{,]\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*:)/g,
+    (m, pre, key, post) => key ? `${pre}"${key}"${post}` : m);
+  try {
+    const parsed = JSON.parse(norm);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return JSON.stringify(parsed);
+  } catch { /* unparseable */ }
+  return null;
+}
+
 /** Next version: recover cleanly-closed raw native tool calls emitted as text outside fenced code blocks
  *  (Qwen `<tool_call><function=NAME><parameter=K>V</parameter></function></tool_call>`, JSON
  *  `<tool_call>{"name":...,"arguments":...}</tool_call>`, bare `<function=NAME>...</function>`, and Gemma
@@ -1734,24 +1801,44 @@ export function extractRawToolCalls(rawText: string): {
   }
   // Collect character spans outside every fenced code block, matching extractFileFences's 3-backtick nesting
   // rule so a <tool_call> inside a written markdown file (even after an inner ```xml ... ``` block) is NEVER parsed.
+  // Only inside a CLOSED `<function=...>...<parameter=...>...</parameter>...</function>` span outside fences are
+  // backticks inside parameter values kept out of top-level fence tracking (a stray unclosed `<parameter=` in prose
+  // can NEVER suppress fence tracking for a later `file:` block).
   const outsideSpans: { start: number; end: number }[] = [];
   {
     const lines = rawText.split("\n");
-    let fenceLen = 0, isFileFence = false, depth = 0, pos = 0, segStart = -1;
+    const lowerLines = lines.map((l) => l.toLowerCase());
+    let fenceLen = 0, isFileFence = false, depth = 0, xmlFnEndLine = -1, inXmlParam = false, pos = 0, segStart = -1;
     for (let i = 0; i < lines.length; i++) {
       const raw = lines[i];
       const lineLen = raw.length + (i < lines.length - 1 ? 1 : 0);
       const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
       const f = /^[ \t]*(`{3,})([^`\n]*)$/.exec(line);
       if (fenceLen === 0) {
-        if (f) {
+        if (i > xmlFnEndLine) { xmlFnEndLine = -1; inXmlParam = false; }
+        if (f && !(xmlFnEndLine >= i && inXmlParam)) {
           if (segStart !== -1) { outsideSpans.push({ start: segStart, end: pos }); segStart = -1; }
           fenceLen = f[1].length;
           const info = f[2].trim();
           isFileFence = /^(?:file|continue):/i.test(info) || labelledFileInfo(info) !== null || nextLineFileAt(lines, i) !== null;
           depth = 0;
-        } else if (segStart === -1) {
-          segStart = pos;
+          xmlFnEndLine = -1;
+          inXmlParam = false;
+        } else {
+          if (segStart === -1) segStart = pos;
+          const lowLine = lowerLines[i];
+          if (xmlFnEndLine < i && lowLine.includes("<function=")) {
+            for (let k = i; k < lowerLines.length; k++) {
+              if (k > i && lowerLines[k].includes("<function=")) break;
+              if (lowerLines[k].includes("</function>")) { xmlFnEndLine = k; break; }
+            }
+          }
+          if (xmlFnEndLine >= i) {
+            const lastOpen = lowLine.lastIndexOf("<parameter=");
+            const lastClose = Math.max(lowLine.lastIndexOf("</parameter>"), lowLine.lastIndexOf("</function>"), lowLine.lastIndexOf("</tool_call>"));
+            if (lastOpen > lastClose) inXmlParam = true;
+            else if (lastClose > lastOpen) inXmlParam = false;
+          }
         }
       } else if (f) {
         const info = f[2].trim();
@@ -1776,19 +1863,18 @@ export function extractRawToolCalls(rawText: string): {
     return s;
   };
   const coerceXmlArg = (tool: string, key: string, val: string): unknown => {
-    const t = tool.toLowerCase();
-    const k = key.toLowerCase();
-    if (k === "from" || k === "to" || k === "count" || k === "fps") {
+    const schema = TOOL_PARAM_TYPES.get(tool.toLowerCase());
+    const typ = schema?.[key] ?? schema?.[key.toLowerCase()];
+    if (typ === "integer") {
       if (/^[ \t]*-?\d+[ \t]*$/.test(val)) return Number(val.trim());
-    }
-    if (k === "seconds") {
-      if (/^[ \t]*\d+(?:\.\d+)?[ \t]*$/.test(val)) return Number(val.trim());
-    }
-    if (k === "replace" && (t === "move" || t === "copy")) {
+    } else if (typ === "number") {
+      if (/^[ \t]*-?\d+(?:\.\d+)?[ \t]*$/.test(val)) return Number(val.trim());
+    } else if (typ === "boolean") {
       if (/^[ \t]*(?:true|false)[ \t]*$/i.test(val)) return val.trim().toLowerCase() === "true";
-    }
-    if ((k === "references" || k === "place") && val.trim().startsWith("[")) {
-      try { const parsed = JSON.parse(val); if (Array.isArray(parsed)) return parsed; } catch { /* keep string */ }
+    } else if (typ === "array") {
+      if (val.trim().startsWith("[")) {
+        try { const parsed = JSON.parse(val); if (Array.isArray(parsed)) return parsed; } catch { /* keep string */ }
+      }
     }
     return val;
   };
@@ -1893,8 +1979,9 @@ export function extractRawToolCalls(rawText: string): {
         if (close === -1) { p = next.at + 11; continue; }
         const inner = seg.slice(next.at + 11, close);
         const endPos = close + 12;
-        // Leave `<tool_call>\n```verb...\n```\n</tool_call>` untouched for wrapper stripping & FOREIGN_TOOL_BESIDE_NOTE.
-        if (/^[ \t]*`{3,}/m.test(inner)) { p = endPos; continue; }
+        // Leave `<tool_call>\n```verb...\n```\n</tool_call>` (or `<tool_call><function=...>```...```</function></tool_call>`
+        // without `<parameter=`) untouched for wrapper stripping & FOREIGN_TOOL_BESIDE_NOTE.
+        if (/^[ \t]*`{3,}/m.test(inner) && !/<parameter=/i.test(inner) && !inner.trim().startsWith("{")) { p = endPos; continue; }
         const xmlCalls = parseXmlFunctions(inner);
         if (xmlCalls.length) {
           let allOk = true;
@@ -1953,6 +2040,20 @@ export function extractRawToolCalls(rawText: string): {
           pushBlock(blk);
         }
         removeSpans.push({ start: span.start + next.at, end: span.start + endPos });
+      } else {
+        const gm = /^<\|tool[_▁]?call\|?>\s*call:([A-Za-z_][A-Za-z0-9_]*)\s*(\{[\s\S]*\})\s*<tool[_▁]?call\|>$/i.exec(piece);
+        if (gm) {
+          const gemmaJson = parseGemmaObject(gm[2]);
+          if (gemmaJson !== null) {
+            const r = toolCallToFence(gm[1], gemmaJson);
+            if ("text" in r) {
+              pushBlock(r.text);
+              removeSpans.push({ start: span.start + next.at, end: span.start + endPos });
+            } else {
+              unmapped.push(r.error);
+            }
+          }
+        }
       }
       p = endPos;
     }

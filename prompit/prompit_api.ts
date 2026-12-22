@@ -5,7 +5,7 @@
 // from prompit_server.ts: the layering only points DOWN, so module init can
 // never meet a binding in its temporal dead zone.
 
-import { chatsHomeRefusal, propWorking, propProviderSave } from "./prompit_run.ts";
+import { chatsHomeRefusal, propWorking, propProviderSave, propBroadcast, propWake } from "./prompit_run.ts";
 import { joinPath, statSafe, readTextCapped, writeFileAtomic, isFile, IS_WIN } from "./prompit_core.ts";
 import { THINK_LOG_FILE, THINK_LOG_MAX_BYTES, thinkingForChat } from "./prompit_thinking.ts";
 import { loopDirFor, auditHeads, state, projectRoot, appendAlert, ALERTS_FILE, chatKey, SKILLS_DIR, mutateState, sanitizeUiPrefs, sanitizeProjectPrefs, takeImageMigration, takeCriticalPassesReset } from "./prompit_state.ts";
@@ -842,7 +842,7 @@ export function prefsGetEndpoint(): Response {
 export async function prefsPostEndpoint(req: Request): Promise<Response> {
   const body = await req.json().catch(() => ({} as Record<string, unknown>));
   // Next version: a Prop folder's PROVIDER is the server's to check (propProviderSave), not only the page's to grey out.
-  const said: { refused: string | null; changed: [string, string] | null } = { refused: null, changed: null };
+  const said: { refused: string | null; changed: [string, string] | null; parallelChanged: boolean } = { refused: null, changed: null, parallelChanged: false };
   mutateState((st) => {
     if (body.ui && typeof body.ui === "object") {
       // v12.75 (review P8): PROMPORT sends its whole layout, and the page's copy still holds the places of folders forgotten
@@ -854,7 +854,9 @@ export async function prefsPostEndpoint(req: Request): Promise<Response> {
           .filter(([k]) => !k.startsWith("f:") || Object.hasOwn(st.projects, k.slice(2))));
       }
       // Merge, so a UI that only knows about one field cannot wipe the rest.
-      st.ui = { ...(st.ui ?? {}), ...sanitizeUiPrefs(ui) };
+      const cleanUi = sanitizeUiPrefs(ui);
+      if (cleanUi.prop_parallel !== undefined && cleanUi.prop_parallel !== st.ui?.prop_parallel) said.parallelChanged = true;
+      st.ui = { ...(st.ui ?? {}), ...cleanUi };
     }
     if (typeof body.project === "string" && body.prefs && typeof body.prefs === "object") {
       // Only for a project that exists. Otherwise a typo — or a loop of stale
@@ -874,6 +876,7 @@ export async function prefsPostEndpoint(req: Request): Promise<Response> {
       st.ui_opts = sanitizeOpts(body.opts as Record<string, unknown>);
     }
   });
+  if (said.parallelChanged) { propBroadcast(); propWake(); }
   if (said.changed) {
     const [from, to] = said.changed;
     loopAudit(String(body.project), "butler-engine-changed", `PROVIDER ${from} -> ${to}; the queue, schedules and settings are kept, and nothing was started or stopped`);

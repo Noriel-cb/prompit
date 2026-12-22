@@ -1528,27 +1528,133 @@ function renderBody(container, content, streaming, think, parts, liveTool, work,
       // tag-only fold above only catches a paragraph that is nothing but tags.
       // Only the tag line is dropped from the display; the text is untouched.
       const shown = foreign || echo ? para
-        : para.split("\n").filter((l) => !/^\s*<\/?(?:think|thinking|reasoning)>\s*$/i.test(l)).join("\n");
+        : para.split("\n").filter((l) => !/^\s*<\/?(?:think|thinking|reasoning)>\s*$/i.test(l))
+          .map(stripEndTags)
+          .join("\n");
       if (!shown.trim()) continue;
       specs.push({ kind: "para", id: "p" + paraNo++, text: shown, foreign, echo });
     }
   };
+  const KNOWN_TOOLS = "write|write_file|patch|patch_lines|patch_text|read|read_file|outline|search|find_files|list|sandbox|skill|move|copy|delete|view|tool|render|make_image|make_video|transcribe|speak|make_speech|record_page|video_info|edit_video|pdf_info|pdf_read|pdf_render|html_to_pdf|edit_pdf|data_query|archive_info|doc_read|image_info|edit_image|render_svg|audio_info|edit_audio|meaning|task_complete";
+  const KNOWN_TOOL_RE = new RegExp("^(?:" + KNOWN_TOOLS + ")$", "i");
+  const stripEndTags = (l) => {
+    let s = l;
+    while (s.length) {
+      const t = s.trimEnd();
+      if (!t.endsWith(">")) break;
+      const next = t.replace(/(?:<\/?(?:tool_call|\|tool[_▁]?call\|?)>|<tool[_▁]?call\|>)$/i, "");
+      if (next === t) break;
+      s = next;
+    }
+    return s === l ? l : s.trimEnd();
+  };
+  /** Line-count-preserving pre-cleaner for a finished piece that already holds an appended/executed PROMPIT action fence:
+   *  replaces complete known-tool raw <tool_call>/<function=...>/<|tool_call> payloads (even when their arguments hold
+   *  blank lines or nested ``` code fences) with the exact same number of newlines before scanFences runs, so seg.at
+   *  line indices for ACTION_OUTCOMES stay identical while blank lines and inner code blocks never split into fake
+   *  "PROMPIT ignores it" or "shown, not run" cards. Unknown tools and tags inside real fences stay untouched. */
+  const blankRecoveredToolCalls = (piece) => {
+    if (!/<(?:tool_call|function=|\|tool[_▁]?call)/i.test(piece)) return piece;
+    const lines = String(piece).split("\n");
+    const lowerLines = lines.map((l) => l.toLowerCase());
+    const outsideSpans = [];
+    let fenceLen = 0, isFileFence = false, depth = 0, xmlFnEndLine = -1, inXmlParam = false, pos = 0, segStart = -1, lastActPos = -1;
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      const lineLen = raw.length + (i < lines.length - 1 ? 1 : 0);
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+      const f = /^[ \t]*(`{3,})([^`\n]*)$/.exec(line);
+      if (fenceLen === 0) {
+        if (i > xmlFnEndLine) { xmlFnEndLine = -1; inXmlParam = false; }
+        if (f && !(xmlFnEndLine >= i && inXmlParam)) {
+          if (segStart !== -1) { outsideSpans.push({ start: segStart, end: pos }); segStart = -1; }
+          fenceLen = f[1].length;
+          const info = f[2].trim();
+          isFileFence = /^(?:file|continue):/i.test(info);
+          depth = 0;
+          if (/^(?:file|patch|continue|image|video|video-info|edit-video|audio-info|edit-audio|record|pdf-info|pdf-read|pdf-render|html-to-pdf|edit-pdf|speech|render-svg|data-query|archive-info|doc-read|image-info|edit-image):/i.test(info)
+            || /^(?:run|read|outline|view|transcribe|speak|tool|list|delete|skill|search|find|meaning|check|sandbox|render|move|copy)(?:[:\s]|$)/i.test(info)) lastActPos = pos;
+          xmlFnEndLine = -1;
+          inXmlParam = false;
+        } else {
+          if (segStart === -1) segStart = pos;
+          const low = lowerLines[i];
+          if (xmlFnEndLine < i && low.includes("<function=")) {
+            for (let k = i; k < lowerLines.length; k++) {
+              if (k > i && lowerLines[k].includes("<function=")) break;
+              if (lowerLines[k].includes("</function>")) { xmlFnEndLine = k; break; }
+            }
+          }
+          if (xmlFnEndLine >= i) {
+            const lo = low.lastIndexOf("<parameter=");
+            const lc = Math.max(low.lastIndexOf("</parameter>"), low.lastIndexOf("</function>"), low.lastIndexOf("</tool_call>"));
+            if (lo > lc) inXmlParam = true;
+            else if (lc > lo) inXmlParam = false;
+          }
+        }
+      } else if (f) {
+        const info = f[2].trim();
+        if (isFileFence && fenceLen === 3) {
+          if (info && !/\s/.test(info) && !/^(?:file|patch|continue):/i.test(info)) depth++;
+          else if (depth > 0) depth--;
+          else if (!info) { fenceLen = 0; isFileFence = false; }
+        } else if (f[1].length >= fenceLen && info === "") {
+          fenceLen = 0;
+          isFileFence = false;
+        }
+      }
+      pos += lineLen;
+    }
+    if (segStart !== -1) outsideSpans.push({ start: segStart, end: pos });
+    if (lastActPos < 0 || !outsideSpans.length) return piece;
+    const keepNewlines = (m) => m.replace(/[^\n]/g, "");
+    let out = "", cur = 0;
+    for (const sp of outsideSpans) {
+      if (sp.start >= lastActPos) break;
+      const end = Math.min(sp.end, lastActPos);
+      out += piece.slice(cur, sp.start);
+      let seg = piece.slice(sp.start, end);
+      const segLow = seg.toLowerCase();
+      if (segLow.includes("</function>")) {
+        seg = seg.replace(/(?:<tool_call>\s*)?<function=["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*>([\s\S]*?)<\/function>(?:\s*<\/tool_call>)?/gi,
+          (m, name, inner) => {
+            if (!KNOWN_TOOL_RE.test(name)) return m;
+            if (/^[ \t]*`{3,}/m.test(inner) && !/<parameter=/i.test(inner)) return m;
+            return keepNewlines(m);
+          });
+      }
+      if (segLow.includes("</tool_call>")) {
+        seg = seg.replace(/<tool_call>\s*(\{[\s\S]*?\})\s*<\/tool_call>/gi, (m, body) => {
+          const nm = /"name"\s*:\s*"([A-Za-z_][A-Za-z0-9_]*)"/.exec(body);
+          return nm && KNOWN_TOOL_RE.test(nm[1]) ? keepNewlines(m) : m;
+        });
+      }
+      if (/<tool[_▁]?call\|>/i.test(seg)) {
+        seg = seg.replace(/<\|tool[_▁]?call\|?>\s*call:([A-Za-z_][A-Za-z0-9_]*)[\s\S]*?<tool[_▁]?call\|>/gi,
+          (m, name) => KNOWN_TOOL_RE.test(name) ? keepNewlines(m) : m);
+      }
+      out += seg;
+      cur = end;
+    }
+    return out + piece.slice(cur);
+  };
   // Each reply is read on its own, as the server read it (v11.99). Every reply
   // but the last is finished, so its strays are dropped and an unclosed block
   // in it was cut off; only the reply still streaming can be arriving.
-  const pieces = replyPieces(content, parts);
+  const rawPieces = replyPieces(content, parts);
+  const pieces = rawPieces.map(blankRecoveredToolCalls);
   for (let pi = 0; pi < pieces.length; pi++) {
     const live = streaming && pi === pieces.length - 1;
     const segs = scanFences(pieces[pi], !live);
     // Next version: a handoff note is ONE folded card in place of its paragraphs (handoffNoteOf). Every line of the
     // reply is inside it; a reply in any other shape is drawn as before.
-    const note = handoffNoteOf(pieces[pi], segs, live);
+    const note = handoffNoteOf(rawPieces[pi], segs, live);
     if (note) {
       // Pump: Handoff note drawn like the Compacted card: one title, "Handoff note: " and the counts that are not zero, in
       // the note's order ("Handoff note: 4 done, 5 next, 1 learned"); while it arrives, and with no counts, "Handoff note".
       const counts = ["done", "next", "learned", "blocked"].filter((k) => note[k] > 0).map((k) => note[k] + " " + k).join(", ");
       specs.push({ kind: "handoff", id: "h" + pi, key: fk ? fk + ":h" + pi : "", label: "Handoff note" + (!live && counts ? ": " + counts : ""),
-                   text: pieces[pi].replace(/^\n+|\n+$/g, ""), sum: "", streaming: live });
+                   text: rawPieces[pi].replace(/^\n+|\n+$/g, ""), sum: "", streaming: live });
       continue;
     }
     const pa = acts ? actsForPiece(acts, pi, pieces.length) : [];
@@ -1616,10 +1722,32 @@ function renderBody(container, content, streaming, think, parts, liveTool, work,
   {
     const openOnly = /^(?:\s*<(?:tool_call|function(?:[=_>\s][^>\n]*)?|parameter(?:[=_>\s][^>\n]*)?|invoke(?:[=_>\s][^>\n]*)?|\|tool[_▁]?call\|?)>\s*)+$/i;
     const closeOnly = /^(?:\s*<\/(?:tool_call|function|parameter|invoke|\|tool[_▁]?call\|?|tool[_▁]?call\|)>\s*)+$/i;
-    const KNOWN_TOOLS = "write|write_file|patch|patch_lines|patch_text|read|read_file|outline|search|list|sandbox|skill|move|copy|delete|view|tool|render|make_image|make_video|transcribe|speak|make_speech|record_page|video_info|edit_video|meaning|task_complete";
-    const recoveredXml = new RegExp("^\\s*(?:<tool_call>\\s*)?<function=[\"']?(?:" + KNOWN_TOOLS + ")[\"']?\\s*>[\\s\\S]*<\\/function>(?:\\s*<\\/tool_call>)?\\s*$", "i");
-    const recoveredJson = new RegExp("^\\s*<tool_call>\\s*\\{[\\s\\S]*\"name\"\\s*:\\s*\"(?:" + KNOWN_TOOLS + ")\"[\\s\\S]*\\}\\s*<\\/tool_call>\\s*$", "i");
-    const recoveredGemma = /^\s*<\|tool[_▁]?call\|?>\s*call:(?:read|outline|list|search|sandbox|render)\b[\s\S]*<tool[_▁]?call\|>\s*$/i;
+    const stripRecoveredCalls = (txt) => {
+      const s = String(txt || "").trim();
+      if (!s) return null;
+      let count = 0, ok = true, rest = s;
+      const sLow = s.toLowerCase();
+      if (sLow.includes("</function>")) {
+        rest = rest.replace(/(?:<tool_call>\s*)?<function=["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*>[\s\S]*?<\/function>(?:\s*<\/tool_call>)?/gi,
+          (_, name) => { count++; if (!KNOWN_TOOL_RE.test(name)) ok = false; return ""; });
+      }
+      if (sLow.includes("</tool_call>")) {
+        rest = rest.replace(/<tool_call>\s*(\{[\s\S]*?\})\s*<\/tool_call>/gi, (_, body) => {
+          count++;
+          const m = /"name"\s*:\s*"([A-Za-z_][A-Za-z0-9_]*)"/.exec(body);
+          if (!m || !KNOWN_TOOL_RE.test(m[1])) ok = false;
+          return "";
+        });
+      }
+      if (/<tool[_▁]?call\|>/i.test(rest)) {
+        rest = rest.replace(/<\|tool[_▁]?call\|?>\s*call:([A-Za-z_][A-Za-z0-9_]*)[\s\S]*?<tool[_▁]?call\|>/gi,
+          (_, name) => { count++; if (!KNOWN_TOOL_RE.test(name)) ok = false; return ""; });
+      }
+      if (!count || !ok) return null;
+      rest = rest.split("\n").map(stripEndTags).join("\n").trim();
+      if (/^\s*<\/?(?:tool_call|function[=_>]|\|tool[_▁]?call\|)/im.test(rest)) return null;
+      return rest;
+    };
     const realAct = (s) => !!(s && s.kind === "agrp" && s.items.some((c) => !c.shown));
     const kept = /** @type {any[]} */ ([]);
     for (let i = 0; i < shaped.length; i++) {
@@ -1631,8 +1759,11 @@ function renderBody(container, content, streaming, think, parts, liveTool, work,
         if (openOnly.test(sp.text) && realAct(next)) continue;
         if (closeOnly.test(sp.text) && (realAct(prev) || (prev && prev.kind === "para" && prev.foreign)
             || (prev && prev.kind === "agrp" && prev2 && prev2.kind === "para" && prev2.foreign))) continue;
-        if ((recoveredXml.test(sp.text) || recoveredJson.test(sp.text) || recoveredGemma.test(sp.text))
-            && shaped.slice(i + 1).some(realAct)) continue;
+        if (shaped.slice(i + 1).some(realAct)) {
+          const rest = stripRecoveredCalls(sp.text);
+          if (rest === "") continue;
+          if (rest !== null) { kept.push({ ...sp, text: rest, foreign: false }); continue; }
+        }
       }
       kept.push(sp);
     }

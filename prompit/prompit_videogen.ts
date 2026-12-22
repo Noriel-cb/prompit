@@ -618,7 +618,7 @@ export function sdCrashWords(code: number | null): string | null {
  *  -v) are sampling steps: before them a start frame's VAE encode draws one, after them the VAE decode draws its tiles
  *  (1/15 to 15/15 at 768x512). So: "loading" before, the steps between, "decoding" after. Step 1 includes moving the
  *  model to the card (64 s of it, measured), and is said so. sdProgressOf is left as it is: pictures use it too. */
-export function videoProgressReader(job: Pick<ImageJob, "stage" | "step" | "of" | "secsPerStep">, rel: string, say: (frame: Record<string, unknown>) => void = broadcast, changed: () => void = cardChanged): (line: string) => void {
+export function videoProgressReader(job: Pick<ImageJob, "stage" | "step" | "of" | "secsPerStep">, rel: string, say: (frame: Record<string, unknown>) => void = broadcast, changed: () => void = cardChanged, project = ""): (line: string) => void {
   let phase: "before" | "sampling" | "after" = "before";
   return (line: string) => {
     if (phase === "before") {
@@ -628,14 +628,14 @@ export function videoProgressReader(job: Pick<ImageJob, "stage" | "step" | "of" 
     if (phase === "sampling" && /\bsampling completed\b/.test(line)) {
       phase = "after";
       job.stage = "decoding"; job.secsPerStep = null; changed();
-      say({ event: "LLAMA_LOG", src: "video", severity: "info", is_error: false, payload: `${rel}: sampling done, decoding the frames` });
+      say({ event: "LLAMA_LOG", src: "video", severity: "info", is_error: false, payload: `${rel}: sampling done, decoding the frames`, ...(project ? { project } : {}) });
       return;
     }
     if (phase !== "sampling") return;
     const p = sdProgressOf(line);
     if (p && (p.step !== job.step || job.of !== p.of || job.stage !== "drawing")) {
       job.stage = "drawing"; job.step = p.step; job.of = p.of; job.secsPerStep = p.secs; changed();
-      say({ event: "LLAMA_LOG", src: "video", severity: "info", is_error: false, payload: `${rel}: step ${p.step}/${p.of}${p.secs ? ` · ${p.secs.toFixed(2)} s/it` : ""}${p.step === 1 ? " (step 1 includes moving the model to the card)" : ""}` });
+      say({ event: "LLAMA_LOG", src: "video", severity: "info", is_error: false, payload: `${rel}: step ${p.step}/${p.of}${p.secs ? ` · ${p.secs.toFixed(2)} s/it` : ""}${p.step === 1 ? " (step 1 includes moving the model to the card)" : ""}`, ...(project ? { project } : {}) });
     }
   };
 }
@@ -886,7 +886,7 @@ export async function makeVideo(project: string | null, root: string, profile: {
       job.stage = "loading"; cardChanged();
       const audio = videoHasAudio(o);
       deps.say?.(`● making ${rel} (${size.size}${size.from ? `, the nearest size on the list to the ${size.from} asked` : ""}, ${len.seconds} s${len.from !== undefined ? ` (${len.from} s asked, held to the 1 to ${videoMaxSeconds(o.family, o.fps)} s ${VIDEO_FAMILIES[o.family].label} makes at ${o.fps} fps)` : ""}, ${len.frames} frames at ${len.fps} fps, ${o.steps} steps, ${audio ? "with sound" : "silent"}${start ? (end ? ", from a start and an end frame" : ", from a start frame") : ""}) with ${VIDEO_FAMILIES[o.family].label}`);
-      const progress = videoProgressReader(job, rel);
+      const progress = videoProgressReader(job, rel, broadcast, cardChanged, project ?? "");
       const onLine = (line: string) => { logLines.push(line); if (logLines.length > VIDEO_LOG_LINES) logLines.shift(); progress(line); };
       ranSd = true;
       const ran = await runSd(bin, args, work, o.minutes * 60_000, controller.signal, onLine, "video");

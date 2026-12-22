@@ -14,7 +14,7 @@ import { readOutFileWith, readPlainWith, docSource, FILE_READ_MAX_BYTES, PACK_LI
 import { recordForRequest, gifRecordingFor, carryGifRecording, gifWriteRefusal, type GifImage } from "./prompit_gif.ts";
 import { PROP_TAB, lastLoopWorkShare, propRoster, saveProp, propStepCut, cappedPush, PROP_STEPS_MAX, PROP_TOUCHED_KEEP_MAX, touchedForRecord, RulesUnsealed, type PropDone, saveTaskRecord, taskRecordHash, propWritesSettled } from "./prompit_propstore.ts";
 import { sanitizeSampling, type FinishBox, budgetIgnored, budgetIgnoredNote, type ReplyLimit, effortWord, effortSend, effortRecord, effectiveSampling, strataTimingsAsked, engineHoldsToolCalls, engineSpeed, toolDraftTarget, stepFigures, vllmRequestTimings, vllmLiveSpeed } from "./prompit_request.ts";
-import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown } from "./prompit_engine.ts";
+import { SAMPLING, llama, probeExternalCtx, llamaManaged, llamaPort, modelContextTokens, MIN_REPLY_TOKENS, CTX_SAFETY_TOKENS, autoHandoffTokens, LOOP_WORK_RESERVE_MIN, modelsDir, stopLlama, startLlama, llamaAuthHeaders, LLAMA_LOAD_TIMEOUT_MS, kvPassedFor, engineParked, loadedModelSampling, engineMismatch, engineAskUrl, engineKindOf, vllmFreezeAsk, queryFreeVramMib, engineInFlight, engineLastUsedAt, engineKindForProvider, ENGINE_KIND_NAME, vllmStartPlan, engineLastStartBy, engineOperatorOpts, restartFreezeAsk, type FreezeGate, vllmUnsupported, strataKvFormatsKnown, strataBatchSlotsActive } from "./prompit_engine.ts";
 import { claimProjectRun, ownsProjectRun, releaseProjectRun, runningProjects, projectRunHeld, projectRuns, readyHeld } from "./prompit_runs.ts";
 import { chatGeneration, type ChatMsg, type ChatImage, noteSettings, loadChat, CHARS_PER_TOKEN, chatBudgetChars, CHAT_MAX_CHARS, MIN_HISTORY_CHARS, normalizeTranscript, chatWriteScope, saveChat, stripImages, engineLine, type SettingsSnapshot, keptFigures, chatForPage, cleanLooked } from "./prompit_chats.ts";
 import { readPrompit, rulesBlockForModel, modelViewOf, scriptFenceFor, rulesCopyRefusal, parseEnforce, parseDoneChecks, parseTestScript, hasPrompitSection, canaryRefusal, denyWriteRefusal, persistenceRefusal, enforceRefusal, denyReadRefusal, denyReadChangeRefusal, denyReadMoveRefusal, FencedMoves, evaluateDone, projectRulesPath, type EnforceRules, unrunTestsIn, testsRunIn } from "./prompit_rules.ts";
@@ -4626,7 +4626,7 @@ export async function propSwitchEngine(p: LlamaProfile, signal: AbortSignal): Pr
  *  project's name), or null when nothing does. */
 export function propLoadBusy(): string | null {
   return propWorkingAny() ? "a Prop task" : propLoading ? "another load" : runningProjects().length ? "a run in PROMPIT"
-    : readyHeld() ? "the check before leaving" : null;
+    : readyHeld() ? "the check before leaving" : engineInFlight() > 0 ? "an engine request" : null;
 }
 
 /** v12.44: a hall's /load: the engine to profile `p` NOW, under the same rules a task's switch has (propSwitchEngine), while
@@ -5082,8 +5082,8 @@ export const propClaims = new Set<string>();
 /** Next version: the Prop whose turn runs alone: it may start, reload or swap the engine, make a picture or a video, or be routed
  *  to one, or it runs on llama.cpp or Pro-Strata. Nothing starts beside it. Null while every claimed turn is a vLLM text task. */
 let propAlone: string | null = null;
-// v12.70: a status line says "waiting its turn" while any task runs; the claims are what say so.
-progressBusyFrom(() => propClaims.size > 0);
+// v12.70: a status line says "waiting its turn" when every Prop slot is occupied (or a solo turn holds the engine).
+progressBusyFrom(() => propAlone !== null || propClaims.size >= propParallelNow());
 
 /**
  * A task in flight, and the handle that stops it.
@@ -5123,11 +5123,14 @@ export function propParallelSetting(): number {
   return typeof n === "number" && Number.isInteger(n) && n >= 1 && n <= PROP_PARALLEL_MAX ? n : PROP_PARALLEL_DEFAULT;
 }
 
-/** Next version: how many may run at once NOW: the setting while the engine running is vLLM (PROMPIT's own, up, neither starting
- *  nor stopping); one on llama.cpp and Pro-Strata, and while vLLM is not up. */
+/** How many Prop tasks may run at once NOW: the setting while vLLM is up, or `min(setting, strataBatchSlots)` while
+ *  Pro-Strata is up with concurrent batching (`--batch >= 2`); one on llama.cpp, solo Pro-Strata, or while starting/stopping. */
 export function propParallelNow(): number {
-  if (!llama.child || llama.starting || llama.stopping || engineKindOf(llama.opts) !== "vllm") return 1;
-  return propParallelSetting();
+  if (!llama.child || llama.starting || llama.stopping) return 1;
+  const kind = engineKindOf(llama.opts);
+  if (kind === "vllm") return propParallelSetting();
+  if (kind === "strata" && strataBatchSlotsActive() >= 2) return Math.min(propParallelSetting(), strataBatchSlotsActive());
+  return 1;
 }
 
 /** Next version (Planning, 14 November 2026, option A): may the decision model send this task to a picture or a video? Prop
@@ -5142,9 +5145,10 @@ export function propMayRouteToMedia(task: PropTask, st: PropState, profile: Llam
   return !!(imageProfileForModels() || videoProfileForModels());
 }
 
-/** Next version: may this task run beside other Prop tasks? Only a vLLM text task with vLLM up (propParallelNow above one) that
- *  needs no start, reload, swap or swap back, that no refusal or picture waits for, and that the decision model cannot send to a
- *  picture or a video. Anything else runs alone, and only when no Prop task runs (propPick). Pure but for the engine's state. */
+/** May this task run beside other Prop tasks? Only a vLLM text task with vLLM up, or a Pro-Strata text task
+ *  with Pro-Strata up in concurrent batch mode (`propParallelNow() >= 2`), that needs no start, reload, swap or swap
+ *  back, that no refusal or picture waits for, and that the decision model cannot send to a picture or a video.
+ *  Anything else runs alone, and only when no Prop task runs (propPick). Pure but for the engine's state. */
 export function propMayJoin(project: string, st: PropState, task: PropTask): boolean {
   if (propParallelNow() < 2) return false;
   if (task.src === "image" || task.src === "video") return false;
@@ -5152,8 +5156,16 @@ export function propMayJoin(project: string, st: PropState, task: PropTask): boo
   const profile = name ? profileByName(name) : null;
   if (name && !profile) return false;
   if (profile && (profile.kind === "image" || profile.kind === "video")) return false;
-  if (propTaskProvider(project, profile) !== VLLM_PROVIDER) return false;
-  if (profile && (propProfileFolderRefusal(project, profile) || engineKindOf(profile.engine) === "strata")) return false;
+  const liveKind = engineKindOf(llama.opts);
+  const taskProv = propTaskProvider(project, profile);
+  if (liveKind === "vllm") {
+    if (taskProv !== VLLM_PROVIDER) return false;
+    if (profile && (propProfileFolderRefusal(project, profile) || engineKindOf(profile.engine) === "strata")) return false;
+  } else if (liveKind === "strata") {
+    if (!profile || taskProv !== STRATA_PROVIDER || engineKindOf(profile.engine) !== "strata") return false;
+  } else {
+    return false;
+  }
   if (taskNeedsSwitch(task, st) || propSwapBackTo(project, st, task) || propStartTarget(project, st, task)) return false;
   return !propMayRouteToMedia(task, st, profile);
 }
@@ -5459,8 +5471,12 @@ export function propStatus(): Record<string, unknown> {
         minutes: p.budget.minutes, cycles: p.budget.cycles, tokens: p.budget.tokens,
         // v12.69 (U4): what the card says, as the full list says it (a status frame used to drop "sees images").
         vision: !!p.engine.mmproj, decoding: p.engine.decoding, draft: p.engine.draft ?? "",
-        // Next version: the engine it runs on, and vLLM's two parsers, for the card.
+        // Next version: the engine it runs on, vLLM's two parsers, and Pro-Strata's parallel slots, for the card.
         engine_kind: engineKindOf(p.engine), parsers: engineKindOf(p.engine) === "vllm" ? p.engine.parsers ?? null : null,
+        ...(engineKindOf(p.engine) === "strata" ? {
+          strata_batch: typeof p.engine.strataSet?.tune?.batch === "number" && p.engine.strataSet.tune.batch >= 2 ? p.engine.strataSet.tune.batch : 0,
+          strata_batch_mtp: p.engine.strataSet?.tune?.batchMtp === true,
+        } : {}),
         loaded: !!(llama.child && engineMatches(llama.opts, p.engine)),
       }),
     // v12.72: the image being made now, if one is (IMAGE_STATUS says the same as it moves; the IMAGE window went in v12.73).
@@ -5761,11 +5777,14 @@ export function propRelease(project: string): void {
   if (propAlone === project) propAlone = null;
 }
 
-/** Next version: once a turn that ran alone has its engine up and is a vLLM text task (its wake, switch or swap done, its routing
- *  asked), others may start beside it. */
+/** Once a turn that ran alone has its engine up and is a text task on a parallel-capable engine (vLLM, or Pro-Strata
+ *  with concurrent batching active), others may start beside it. */
 export function propJoinable(project: string, profile: LlamaProfile | null): void {
   if (propAlone !== project) return;
-  if (propParallelNow() < 2 || propTaskProvider(project, profile) !== VLLM_PROVIDER) return;
+  if (propParallelNow() < 2) return;
+  const prov = propTaskProvider(project, profile);
+  const live = engineKindOf(llama.opts);
+  if (!((live === "vllm" && prov === VLLM_PROVIDER) || (live === "strata" && prov === STRATA_PROVIDER))) return;
   propAlone = null;
   propWake();
 }

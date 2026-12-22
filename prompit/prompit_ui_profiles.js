@@ -193,6 +193,7 @@ function profFacts(p) {
     vllm ? ["Parsers", ["tools " + String((p.parsers && p.parsers.tool) || "none"), "thinking " + String((p.parsers && p.parsers.reasoning) || "none")]]
       : ["Decoding", profDecodingText(p)],
     ["Engine", profEngineWord(p)],
+    ...(p.engine_kind === "strata" ? [["Parallel slots", Number(p.strata_batch) >= 2 ? [String(p.strata_batch), ...(p.strata_batch_mtp ? ["batch MTP"] : [])] : "Off (1)"]] : []),
   ];
 }
 
@@ -236,6 +237,10 @@ async function loadProfiles() {
       minutes: p.budget.minutes, cycles: p.budget.cycles, tokens: p.budget.tokens, loaded: !!p.loaded,
       vision: !!p.engine.mmproj, decoding: p.engine.decoding, draft: p.engine.draft || "",
       engine_kind: p.engine.engine === "vllm" ? "vllm" : p.engine.engine === "strata" ? "strata" : "llama", parsers: p.engine.parsers || null,
+      ...(p.engine.engine === "strata" ? {
+        strata_batch: p.engine.strataSet && p.engine.strataSet.tune && typeof p.engine.strataSet.tune.batch === "number" && p.engine.strataSet.tune.batch >= 2 ? p.engine.strataSet.tune.batch : 0,
+        strata_batch_mtp: !!(p.engine.strataSet && p.engine.strataSet.tune && p.engine.strataSet.tune.batchMtp === true),
+      } : {}),
       full: p,
     }));
     fillProfilePicker();
@@ -371,8 +376,8 @@ function profPaintEngine() {
   $("prof-parsers-row").classList.toggle("hidden", !vllm);
 }
 
-/** Part D: a Pro-Strata profile's own cells: KV QUANT, then the ENGINE panel's four Pro-Strata settings. */
-const PROF_STRATA_CELLS = ["prof-kv", "prof-sbias", "prof-sskip", "prof-sres", "prof-sram"];
+/** Part D: a Pro-Strata profile's own cells: KV QUANT, then the ENGINE panel's Pro-Strata settings. */
+const PROF_STRATA_CELLS = ["prof-kv", "prof-sbias", "prof-sskip", "prof-sres", "prof-sram", "prof-sbatch", "prof-sbatchmtp"];
 /** Part D: fill them: a Pro-Strata profile's own values, else the ENGINE panel's as they stand (a new profile starts from
  *  the panel, as every other field does). A value not in a menu is added, as the panel adds it (paintTuneSelect). */
 function profFillStrata(set) {
@@ -383,6 +388,7 @@ function profFillStrata(set) {
   $("prof-kv").value = ["f16", "q8_0", "q4_0", "q8_0/q4_0"].includes(kv) ? kv : "f16";
   for (const [id, k, unit] of [["prof-sbias", "bias", ""], ["prof-sskip", "skip", ""], ["prof-sres", "reserve", " MiB"], ["prof-sram", "ram", " GiB"]]) {
     const sel = $(id), v = tune[k];
+    if (!sel) continue;
     const want = typeof v === "number" && Number.isFinite(v) ? String(v) : "auto";
     if (![...sel.options].some((o) => o.value === want)) {
       const o = document.createElement("option");
@@ -391,11 +397,33 @@ function profFillStrata(set) {
     }
     sel.value = want;
   }
+  const bsel = $("prof-sbatch");
+  if (bsel) {
+    const wantBatch = typeof tune.batch === "number" && Number.isFinite(tune.batch) && tune.batch >= 2 ? String(tune.batch) : "0";
+    if (![...bsel.options].some((o) => o.value === wantBatch)) {
+      const o = document.createElement("option");
+      o.value = wantBatch; o.textContent = wantBatch;
+      bsel.appendChild(o);
+    }
+    bsel.value = wantBatch;
+  }
+  const mtp = $("prof-sbatchmtp");
+  if (mtp) mtp.value = tune.batchMtp === true ? "on" : "off";
 }
-/** Part D: the four as saved: null for auto, else the number. */
+/** Part D: the Pro-Strata settings as saved: null for auto, 0/2..N for batch, and true/null for batchMtp. */
 function profStrataTune() {
-  const v = (id) => ($(id).value === "auto" ? null : Number($(id).value));
-  return { skip: v("prof-sskip"), bias: v("prof-sbias"), reserve: v("prof-sres"), ram: v("prof-sram") };
+  const v = (id) => { const el = $(id); return !el || el.value === "auto" ? null : Number(el.value); };
+  const bsel = $("prof-sbatch");
+  const bn = bsel ? Number(bsel.value) : 0;
+  const mtp = $("prof-sbatchmtp");
+  return {
+    skip: v("prof-sskip"),
+    bias: v("prof-sbias"),
+    reserve: v("prof-sres"),
+    ram: v("prof-sram"),
+    batch: Number.isInteger(bn) && bn >= 2 ? bn : 0,
+    batchMtp: mtp && mtp.value === "on" ? true : null,
+  };
 }
 
 /** Next version: the engine picked in the editor: its model list and rows. Back on the engine the profile was opened with,

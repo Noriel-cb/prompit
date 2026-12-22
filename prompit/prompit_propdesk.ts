@@ -1106,7 +1106,7 @@ export async function profilesSaveEndpoint(req: Request): Promise<Response> {
   loopAudit("_profiles", "profile-saved", vp
     ? `${p.name}: vLLM ${p.engine.model} ctx ${p.engine.ctx} parsers ${vp.tool}/${vp.reasoning} effort ${p.sampling.reasoning_effort} budget ${p.budget.minutes}m/${p.budget.cycles}c/${p.budget.tokens}t`
     : ss
-    ? `${p.name}: Pro-Strata ${p.engine.model} ctx ${p.engine.ctx} kv ${ss.kv} skip ${auto(ss.tune.skip)} bias ${auto(ss.tune.bias)} reserve ${auto(ss.tune.reserve)} ram ${auto(ss.tune.ram)} effort ${p.sampling.reasoning_effort} decoding ${p.engine.decoding}${p.engine.draft ? " " + p.engine.draft : ""} budget ${p.budget.minutes}m/${p.budget.cycles}c/${p.budget.tokens}t`
+    ? `${p.name}: Pro-Strata ${p.engine.model} ctx ${p.engine.ctx} kv ${ss.kv} skip ${auto(ss.tune.skip)} bias ${auto(ss.tune.bias)} reserve ${auto(ss.tune.reserve)} ram ${auto(ss.tune.ram)} batch ${typeof ss.tune.batch === "number" && ss.tune.batch >= 2 ? ss.tune.batch : "off"}${ss.tune.batchMtp === true ? " batch-mtp" : ""} effort ${p.sampling.reasoning_effort} decoding ${p.engine.decoding}${p.engine.draft ? " " + p.engine.draft : ""} budget ${p.budget.minutes}m/${p.budget.cycles}c/${p.budget.tokens}t`
     : `${p.name}: ${p.engine.model} ctx ${p.engine.ctx} ngl ${p.engine.ngl} load ${p.engine.load ?? "auto"} effort ${p.sampling.reasoning_effort} decoding ${p.engine.decoding}${p.engine.draft ? " " + p.engine.draft : ""} budget ${p.budget.minutes}m/${p.budget.cycles}c/${p.budget.tokens}t`);
   propBroadcast();
   return profilesListEndpoint();

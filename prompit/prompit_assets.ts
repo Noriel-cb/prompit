@@ -85,9 +85,27 @@ export function pageWithTheme(html: string, theme: string | undefined): string {
   return i < 0 ? html : html.slice(0, i) + '<html lang="en" data-theme="neutral">' + html.slice(i + tag.length);
 }
 
+/** Stream-privacy panel blur written onto the root element from the first byte so a reload never flashes blurred panels.
+ *  When no panel is blurred, returns the HTML unchanged byte-for-byte. */
+export function pageWithBlur(
+  html: string,
+  ui: { blur_left?: boolean; blur_mid?: boolean; blur_right?: boolean } | null | undefined,
+): string {
+  if (!ui) return html;
+  const attrs = (ui.blur_left === true ? ' data-blur-l="1"' : "")
+    + (ui.blur_mid === true ? ' data-blur-m="1"' : "")
+    + (ui.blur_right === true ? ' data-blur-r="1"' : "");
+  if (!attrs) return html;
+  const m = /<html lang="en"(?: data-theme="neutral")?>/.exec(html);
+  if (!m) return html;
+  const end = m.index + m[0].length - 1;
+  return html.slice(0, end) + attrs + html.slice(end);
+}
+
 export function serveIndex(): Response {
   try {
-    const html = pageWithTheme(Deno.readTextFileSync(FRONTEND_FILE), state().ui?.theme);
+    const ui = state().ui;
+    const html = pageWithBlur(pageWithTheme(Deno.readTextFileSync(FRONTEND_FILE), ui?.theme), ui);
     return new Response(html, {
       headers: {
         "content-type": "text/html; charset=utf-8",

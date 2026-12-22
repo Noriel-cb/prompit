@@ -9,7 +9,7 @@ import { HOST, DEFAULT_LOCAL_REPLY_TOKENS, PORT, AUDIO_PORT, AUDIO_FALLBACK_PORT
 import { loadPty, systemRoot, unixWallDetect } from "./prompit_sandbox.ts";
 import { statSafe, sha256HexBytes, IS_WIN, joinPath, isFile, isDir, programName } from "./prompit_core.ts";
 import { isInsideRoot } from "./prompit_paths.ts";
-import { state, LOOP_HANDOFF_FLOOR, type SamplingPrefs, type LlamaOpts, mutateState, SKILLS_DIR, appendAlert, roundTo1024, cleanPathInput, ENGINE_LOADS_MAX, type EngineLoad, type SaverFault, type State, type KvChoice, KV_CHOICES, KV_TYPE_BYTES, kvChoiceOf, kvChoiceFor, isKvChoice, STRATA_PROVIDER, VLLM_PROVIDER, VLLM_PARSERS_MAX, STRATA_TUNE, type StrataTune, type StrataTuneKey, strataTuneValue, type ReasoningEffort, REASONING_EFFORTS } from "./prompit_state.ts";
+import { state, LOOP_HANDOFF_FLOOR, type SamplingPrefs, type LlamaOpts, mutateState, SKILLS_DIR, appendAlert, roundTo1024, cleanPathInput, ENGINE_LOADS_MAX, type EngineLoad, type SaverFault, type State, type KvChoice, KV_CHOICES, KV_TYPE_BYTES, kvChoiceOf, kvChoiceFor, isKvChoice, STRATA_PROVIDER, VLLM_PROVIDER, VLLM_PARSERS_MAX, STRATA_TUNE, type StrataTune, type StrataTuneKey, strataTuneValue, strataBatchMtpValue, type ReasoningEffort, REASONING_EFFORTS } from "./prompit_state.ts";
 import { type GgufInfo, type ModelSampling, ggufInfoCached, hasOwnMtp, isMtpHead, mtpHeadFits, mtpHeadMisfit, isDflashDrafter, isVisionEncoder, isImageModel, isAudioOnlyEncoder, isDecisionModel, isEmbeddingModel } from "./prompit_gguf.ts";
 import { json, broadcast } from "./prompit_wire.ts";
 import { redactSecrets, rememberSecret, secretHoldBack, windowsTool, WINDOWS_PROGRAMS, nvidiaSmiProgram } from "./prompit_secrets.ts";
@@ -273,6 +273,17 @@ export function dropSlots2(): void { llamaSlots2 = false; }
 /** v12.75 (review g2 E8): the 2-slot layout is set only when an engine spawns, and a test has none; this is its door (as
  *  setMachineRamMibForTest is for the RAM figure). */
 export function setSlots2ForTest(v: boolean): void { llamaSlots2 = v; }
+
+/** Live concurrent slot count on the running Pro-Strata instance (1 when solo or stopped; 2..32 when launched with
+ *  `--batch N`, updated from `/props.total_slots` once ready). Pro-Strata schedules slots itself without `id_slot`, so
+ *  `llamaSlots2` stays false for Strata. */
+export let strataBatchSlots = 1;
+export function strataBatchSlotsActive(): number {
+  return !!llama.child && engineKindOf(llama.opts) === "strata" ? strataBatchSlots : 1;
+}
+export function setStrataBatchSlotsForTest(n: number): void {
+  strataBatchSlots = Number.isInteger(n) && n >= 1 && n <= 32 ? n : 1;
+}
 
 export function wantSlots2(): boolean {
   return !!state().subagents && hasFlag("--parallel") && hasFlag("--kv-unified");
@@ -626,7 +637,7 @@ export interface LlamaStatus {
   engine: TextEngineKind;
   /** Unbiased Strata's paths and options as set, and whether it can run here. `available`: both binaries set and
    *  runnable, outside every project, on a system it runs on. `problem`: what stops it, in words, or "". */
-  strata: { frontend: string; engine: string; options: string; supported: boolean; available: boolean; problem: string; tune: StrataTune };
+  strata: { frontend: string; engine: string; options: string; supported: boolean; available: boolean; problem: string; tune: StrataTune; batchSlots: number };
   /** Next version, vLLM's: its program, models folder and options as set, whether it can run here (`available`: Linux,
    *  bubblewrap, program and folder set and checked), what stops it in words, the parsers picked per model folder, and
    *  whether the running vLLM is sent the thinking budget. */
@@ -3024,16 +3035,26 @@ export function strataReadsGguf(engine: string): boolean {
 /** What PROMPIT passes after `--` itself, refused in the operator's options so a launch never carries two. v12.103: and,
  *  to strata-poly, KV QUANT's and DECODING's own flags (strataPlan), so the switches are the one place they are set. Pure. */
 export function strataOwnOptions(engine: string): string[] {
-  return ["--serve", "--max-context", ...(strataReadsGguf(engine) ? ["--model", "--threads", ...STRATA_PLAN_FLAGS, ...STRATA_TUNE_FLAGS] : [])];
+  return ["--serve", "--max-context", ...(strataReadsGguf(engine) ? ["--model", "--threads", ...STRATA_PLAN_FLAGS, ...STRATA_TUNE_FLAGS, ...STRATA_TUNE_ALIASES] : [])];
 }
 
 /** v12.103: the strata-poly flags KV QUANT and DECODING set (strataPlan), never the operator's options. */
 export const STRATA_PLAN_FLAGS: readonly string[] = ["--kv", "--no-draft", "--draft-model"];
 
 /** v12.115: the strata-poly flags the ENGINE panel's Pro-Strata settings set (strataTuneFor), never the operator's options. */
-export const STRATA_TUNE_FLAGS: readonly string[] = Object.values(STRATA_TUNE).map((r) => r.flag);
+export const STRATA_TUNE_FLAGS: readonly string[] = [...Object.values(STRATA_TUNE).map((r) => r.flag), "--batch-mtp"];
+/** Aliases of STRATA_TUNE_FLAGS refused in the operator's options so a launch never carries duplicates. */
+const STRATA_TUNE_ALIASES: readonly string[] = ["--slots"];
 /** The ENGINE panel's name for each of them. */
-const STRATA_TUNE_NAMES: Readonly<Record<string, string>> = { "--tail-skip": "EXPERT SKIP", "--cache-bias": "CACHE BIAS", "--vram-reserve-mib": "VRAM RESERVE", "--resident-budget-gib": "RAM CACHE" };
+const STRATA_TUNE_NAMES: Readonly<Record<string, string>> = {
+  "--tail-skip": "EXPERT SKIP",
+  "--cache-bias": "CACHE BIAS",
+  "--vram-reserve-mib": "VRAM RESERVE",
+  "--resident-budget-gib": "RAM CACHE",
+  "--batch": "PARALLEL SLOTS",
+  "--slots": "PARALLEL SLOTS",
+  "--batch-mtp": "BATCH MTP",
+};
 
 /** The refusal for one of PROMPIT's own flags in the engine options, naming the control that sets it. Pure. */
 function strataOwnRefusal(flag: string): string {
@@ -3201,6 +3222,10 @@ export interface StrataModelPlan {
   /** Next version: the kinds of separate draft file it takes for this model ("dflash": a DFlash or DSpark drafter); absent
    *  where the plan names none, as every older build's does. */
   draft?: string[];
+  /** Concurrent batching: max slots per GPU from `plan: batch N` (2..32); absent when unsupported. */
+  batch?: number;
+  /** Concurrent batching: `plan: batch-mtp yes` (`strata` only); absent when unsupported. */
+  batchMtp?: boolean;
   /** The engine's own words where the given options would be refused at load; null otherwise. */
   refuse: string | null;
 }
@@ -3226,7 +3251,10 @@ export function strataModelPlanIn(text: string): StrataModelPlan | null {
   // Next version: a draft line not as written names no draft file, so Draft model stays refused (never a guess that it works).
   const drafts = (got.get("draft") ?? "").split(/\s+/).filter(Boolean);
   const draft = drafts.length && drafts.every((w) => name.test(w)) ? { draft: drafts } : {};
-  return { arch: model[1], engine: model[2], kv, kv8: kv8 || null, cacheBias: bias === "yes", ...draft, refuse };
+  const batchRaw = Number(got.get("batch") ?? "");
+  const batch = Number.isInteger(batchRaw) && batchRaw >= 2 && batchRaw <= 32 ? { batch: batchRaw } : {};
+  const batchMtp = got.get("batch-mtp") === "yes" ? { batchMtp: true } : {};
+  return { arch: model[1], engine: model[2], kv, kv8: kv8 || null, cacheBias: bias === "yes", ...draft, ...batch, ...batchMtp, refuse };
 }
 
 /** Whether a build is asked for its plan: strata-poly is the engine, and the front end's --help lists `--plan` (it is the
@@ -3444,14 +3472,14 @@ export interface StrataTunePlan { flags: string[]; said: string; notes: string[]
 /** The front end's tuning flags PROMPIT passes for a model it hands to strata only where its `tuning for strata:` line
  *  names them: an older front end would drop them (`... strata-poly's option, not passed to strata`) while the start
  *  said they ran. The others it has passed on since 13 November 2026. */
-const STRATA_FRONT_TUNE_LISTED: readonly string[] = ["--cache-bias", "--resident-budget-gib"];
+const STRATA_FRONT_TUNE_LISTED: readonly string[] = ["--cache-bias", "--resident-budget-gib", "--batch", "--batch-mtp"];
 /** The first front end whose tuning line names each of them, for the notice. --resident-budget-gib has none yet: every
  *  front end built until RAM CACHE's own change (23 November 2026, not yet in a release) leaves it out, so its notice
  *  names no date. */
 const STRATA_FRONT_TUNE_SINCE: Readonly<Record<string, string>> = { "--cache-bias": "16 November 2026" };
 
-/** The four settings for one start, by the model's type, what the build lists, and whether the card is shared graphics
- *  memory (`shared`: vramKind "amd-shared"). Pure. */
+/** The Pro-Strata settings for one start, by the model's type, what the build lists, whether the card is shared graphics
+ *  memory (`shared`: vramKind "amd-shared"), and the model's `--plan`. Pure. */
 export function strataTuneFor(main: GgufInfo | null, tune: StrataTune, formats: StrataKvFormats = STRATA_NO_FORMATS, shared = false, plan: StrataModelPlan | null = null): StrataTunePlan {
   const arch = main?.arch ?? null;
   const auto = strataTuneAutoOf(main);
@@ -3459,17 +3487,17 @@ export function strataTuneFor(main: GgufInfo | null, tune: StrataTune, formats: 
   const routed = plan ? plan.engine === "strata" : !!arch && STRATA_ROUTED_ARCHS.includes(arch);
   const flags: string[] = [], notes: string[] = [], said: string[] = [];
   // A model the front end hands to strata: it passes --tail-skip and --vram-reserve-mib on as it always has, and
-  // --cache-bias and --resident-budget-gib only where its tuning line says so. Any other: what strata-poly's --help
-  // lists, or anything unasked.
+  // --cache-bias, --resident-budget-gib, --batch and --batch-mtp only where its tuning line says so. Any other: what
+  // strata-poly's --help lists, or anything unasked.
   const lists = (flag: string) => routed ? !STRATA_FRONT_TUNE_LISTED.includes(flag) || formats.frontTune?.has(flag) === true : formats.polyFlags?.has(flag) ?? true;
-  const why = (k: StrataTuneKey) => tune[k] === null ? " (Auto)" : "";
+  const why = (k: StrataTuneKey) => (tune[k] ?? null) === null ? " (Auto)" : "";
   const notListed = (name: string, v: string, flag: string) => routed
     ? `${name} ${v} is not passed: this Pro-Strata front end does not pass ${flag} on to strata (its --help has no tuning line naming it${STRATA_FRONT_TUNE_SINCE[flag] ? `; builds from ${STRATA_FRONT_TUNE_SINCE[flag]} do` : ""}).`
     : `${name} ${v} is not passed: this strata-poly's --help does not list ${flag}.`;
   // A value the operator set and the build cannot take is a notice; Auto's own value is only named in the log line, so
   // an older build is not warned about at every start for a setting nobody chose.
   const notPassed = (k: StrataTuneKey, name: string, v: string, flag: string, off: string) => {
-    if (tune[k] === null) said.push(`${off} (Auto's ${v} is not passed: this build does not take ${flag})`);
+    if ((tune[k] ?? null) === null) said.push(`${off} (Auto's ${v} is not passed: this build does not take ${flag})`);
     else { notes.push(notListed(name, v, flag)); said.push(off); }
   };
   // EXPERT SKIP
@@ -3506,12 +3534,62 @@ export function strataTuneFor(main: GgufInfo | null, tune: StrataTune, formats: 
     notes.push(notListed("RAM CACHE", ramWords, "--resident-budget-gib"));
     said.push("RAM cache the front end's own");
   } else { flags.push("--resident-budget-gib", String(ram)); said.push(ram === 0 ? "RAM cache off" : `RAM cache ${ram} GiB`); }
+  // PARALLEL SLOTS (`--batch N`): null or 0 is off (1 solo slot); explicit 2..32 values are clamped to `plan.batch`
+  // (or 8 without a plan). Independent of SUBAGENTS. Older front ends without `--batch` in `tuning for strata:`
+  // (or strata-poly without `--batch`) never receive the flag.
+  const tuneBatch = tune.batch ?? null;
+  let batch = tuneBatch !== null && tuneBatch >= 2 ? tuneBatch : 0;
+  const maxSlots = plan?.batch ?? 8;
+  if (batch >= 2 && batch > maxSlots) {
+    notes.push(`PARALLEL SLOTS ${tuneBatch} exceeds ${plan?.batch !== undefined ? `this model's limit (${plan.batch})` : "the 8-slot per-GPU limit"}; clamped to ${maxSlots}.`);
+    batch = maxSlots;
+  }
+  // Concurrent batching needs support in the front end (whose `tuning for strata:` line advertises `--batch`) AND, for
+  // strata-poly models, `--batch` in strata-poly's own `--help`.
+  const frontHasBatch = formats.frontTune === undefined || formats.frontTune === null ? !routed : formats.frontTune.has("--batch");
+  const canBatch = routed ? lists("--batch") : lists("--batch") && frontHasBatch;
+  let activeBatch = 0;
+  if (batch === 0) {
+    if (tuneBatch === 0) said.push("parallel slots off");
+  } else if (!canBatch) {
+    notes.push(!frontHasBatch && !routed
+      ? `PARALLEL SLOTS ${batch} is not passed: this Pro-Strata front end does not support --batch (its --help tuning line does not list it).`
+      : notListed("PARALLEL SLOTS", String(batch), "--batch"));
+    said.push("parallel slots off");
+  } else {
+    flags.push("--batch", String(batch));
+    said.push(`parallel slots ${batch}`);
+    activeBatch = batch;
+    if (shared && batch > 2) {
+      notes.push(`PARALLEL SLOTS ${batch} on shared graphics memory reserves extra KV/state VRAM (~0.25-0.5 GiB per slot); 2 is recommended on shared-memory GPUs.`);
+    }
+  }
+  // BATCH MTP (`--batch-mtp`): strata-only optional flag, only when activeBatch >= 2 and `plan: batch-mtp yes`.
+  if (tune.batchMtp === true) {
+    if (activeBatch < 2) {
+      notes.push("BATCH MTP is not passed: it requires PARALLEL SLOTS of 2 or more.");
+    } else if (!routed || !plan?.batchMtp) {
+      notes.push(`BATCH MTP is not passed: Pro-Strata supports --batch-mtp only on strata models whose plan lists batch-mtp yes${plan ? ` (this model is ${plan.arch} on ${plan.engine})` : ""}.`);
+    } else if (!lists("--batch-mtp")) {
+      notes.push(notListed("BATCH MTP", "on", "--batch-mtp"));
+    } else {
+      flags.push("--batch-mtp");
+      said.push("batch MTP on");
+    }
+  }
   return { flags, said: `Pro-Strata tuning: ${said.join(", ")}.`, notes };
 }
 
-/** The four settings as stored. */
-export function strataTuneOf(st: Pick<State, "strata_skip" | "strata_bias" | "strata_reserve" | "strata_ram"> = state()): StrataTune {
-  return { skip: st.strata_skip ?? null, bias: st.strata_bias ?? null, reserve: st.strata_reserve ?? null, ram: st.strata_ram ?? null };
+/** The Pro-Strata tuning settings as stored. */
+export function strataTuneOf(st: Pick<State, "strata_skip" | "strata_bias" | "strata_reserve" | "strata_ram" | "strata_batch" | "strata_batch_mtp"> = state()): StrataTune {
+  return {
+    skip: st.strata_skip ?? null,
+    bias: st.strata_bias ?? null,
+    reserve: st.strata_reserve ?? null,
+    ram: st.strata_ram ?? null,
+    batch: st.strata_batch ?? null,
+    batchMtp: st.strata_batch_mtp ?? null,
+  };
 }
 
 /** Part D: the KV QUANT choice a Pro-Strata start of these settings takes: a profile's own (strataSet), else the ENGINE
@@ -3522,31 +3600,49 @@ export function strataKvOf(o: Pick<LlamaOpts, "strataSet"> | null | undefined): 
   return set && typeof set === "object" ? kvChoiceOf(set.kv) : kvChoiceOf(state().kv_quant);
 }
 
-/** Part D: the four Pro-Strata settings a start of these settings takes: a profile's own (strataSet, each held to its
- *  range, anything else Auto), else the ENGINE panel's (strataTuneOf). Pure but for the state. */
+/** Part D: the Pro-Strata settings a start of these settings takes: a profile's own (strataSet, each held to its
+ *  range, anything else Auto/off), else the ENGINE panel's (strataTuneOf). Pure but for the state. */
 export function strataTuneOfOpts(o: Pick<LlamaOpts, "strataSet"> | null | undefined): StrataTune {
   const set = o?.strataSet;
   if (!set || typeof set !== "object") return strataTuneOf();
   const t = (set.tune && typeof set.tune === "object" ? set.tune : {}) as Record<string, unknown>;
-  return { skip: strataTuneValue("skip", t.skip), bias: strataTuneValue("bias", t.bias), reserve: strataTuneValue("reserve", t.reserve), ram: strataTuneValue("ram", t.ram) };
+  return {
+    skip: strataTuneValue("skip", t.skip),
+    bias: strataTuneValue("bias", t.bias),
+    reserve: strataTuneValue("reserve", t.reserve),
+    ram: strataTuneValue("ram", t.ram),
+    batch: strataTuneValue("batch", t.batch),
+    batchMtp: strataBatchMtpValue(t.batchMtp),
+  };
 }
 
 /** The ENGINE panel's words for one model, from strataTuneFor itself so they cannot say what a START does not run: `auto`
  *  is what Auto passes through these programs (a value an older build does not take is left out, and the page then says
- *  "the engine's own" or "off"), `bias` whether a set CACHE BIAS would be passed (the page dims it, never disables it).
- *  Next version: `ram`, the same for a set RAM CACHE (Auto passes nothing, so it has no `auto` value). */
-export function strataTuneListing(main: GgufInfo | null, formats: StrataKvFormats, shared = false, plan: StrataModelPlan | null = null): { auto: { skip?: number; bias?: number; reserve?: number }; bias: boolean; ram: boolean } {
+ *  "the engine's own" or "off"), `bias` whether a set CACHE BIAS would be passed (the page dims it, never disables it),
+ *  `ram` the same for RAM CACHE, `batch` the max concurrent slots (0 if unsupported), and `batchMtp` whether `--batch-mtp`
+ *  would be passed when batching is active. */
+export function strataTuneListing(main: GgufInfo | null, formats: StrataKvFormats, shared = false, plan: StrataModelPlan | null = null): {
+  auto: { skip?: number; bias?: number; reserve?: number };
+  bias: boolean;
+  ram: boolean;
+  batch: number;
+  batchMtp: boolean;
+} {
   const at = (flags: string[], f: string) => { const i = flags.indexOf(f); return i >= 0 ? Number(flags[i + 1]) : undefined; };
-  const a = strataTuneFor(main, { skip: null, bias: null, reserve: null, ram: null }, formats, shared, plan).flags;
+  const a = strataTuneFor(main, { skip: null, bias: null, reserve: null, ram: null, batch: null, batchMtp: null }, formats, shared, plan).flags;
   const auto: { skip?: number; bias?: number; reserve?: number } = {};
   const skip = at(a, "--tail-skip"), bias = at(a, "--cache-bias"), reserve = at(a, "--vram-reserve-mib");
   if (skip !== undefined) auto.skip = skip;
   if (bias !== undefined) auto.bias = bias;
   if (reserve !== undefined) auto.reserve = reserve;
+  const batchSupported = strataTuneFor(main, { skip: null, bias: null, reserve: null, ram: null, batch: 2, batchMtp: null }, formats, shared, plan).flags.includes("--batch");
+  const batchMtpSupported = strataTuneFor(main, { skip: null, bias: null, reserve: null, ram: null, batch: 2, batchMtp: true }, formats, shared, plan).flags.includes("--batch-mtp");
   return {
     auto,
     bias: strataTuneFor(main, { skip: null, bias: 1, reserve: null, ram: null }, formats, shared, plan).flags.includes("--cache-bias"),
     ram: strataTuneFor(main, { skip: null, bias: null, reserve: null, ram: 4 }, formats, shared, plan).flags.includes("--resident-budget-gib"),
+    batch: batchSupported ? (plan?.batch ?? 8) : 0,
+    batchMtp: batchMtpSupported,
   };
 }
 
@@ -4693,11 +4789,13 @@ export function strataStatus(): LlamaStatus["strata"] {
     supported: !no, available: !no && !b?.error, problem: no ?? b?.error ?? "",
     // v12.115: the ENGINE panel's Pro-Strata settings (null = Auto).
     tune: strataTuneOf(st),
+    batchSlots: strataBatchSlotsActive(),
   };
 }
 
-/** v12.115: the ENGINE panel's Pro-Strata settings (next version: four, with RAM CACHE). Each is "auto" (stored null) or
- *  a number in its range (STRATA_TUNE); a key not sent is kept. Applies at the next START, as the panel says. */
+/** v12.115: the ENGINE panel's Pro-Strata settings (including RAM CACHE, PARALLEL SLOTS and BATCH MTP). Each numeric
+ *  setting is "auto" (stored null) or a number in its range (STRATA_TUNE); batchMtp is "on"/"off"/boolean/null; a key
+ *  not sent is kept. Applies at the next START, as the panel says. */
 export async function strataTuneEndpoint(req: Request): Promise<Response> {
   const raw = await req.json().catch(() => null);
   const body = (raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}) as Record<string, unknown>;
@@ -4708,14 +4806,31 @@ export async function strataTuneEndpoint(req: Request): Promise<Response> {
     if (v === "auto" || v === null) { next[k] = null; continue; }
     const n = strataTuneValue(k, v);
     const r = STRATA_TUNE[k];
-    if (n === null) return json({ error: `${STRATA_TUNE_NAMES[r.flag]} takes Auto or ${r.int ? "a whole number" : "a number"} from ${r.lo} to ${r.hi}.` }, 400);
+    if (n === null) {
+      return json({
+        error: k === "batch"
+          ? `${STRATA_TUNE_NAMES[r.flag]} takes Auto, 0 (off), or a whole number from 2 to ${r.hi}.`
+          : `${STRATA_TUNE_NAMES[r.flag]} takes Auto or ${r.int ? "a whole number" : "a number"} from ${r.lo} to ${r.hi}.`,
+      }, 400);
+    }
     next[k] = n;
+  }
+  if (Object.hasOwn(body, "batchMtp")) {
+    const v = body.batchMtp;
+    if (v === "auto" || v === null) next.batchMtp = null;
+    else {
+      const b = strataBatchMtpValue(v);
+      if (b === null) return json({ error: "BATCH MTP takes on or off." }, 400);
+      next.batchMtp = b;
+    }
   }
   mutateState((st) => {
     if (next.skip !== undefined) st.strata_skip = next.skip;
     if (next.bias !== undefined) st.strata_bias = next.bias;
     if (next.reserve !== undefined) st.strata_reserve = next.reserve;
     if (next.ram !== undefined) st.strata_ram = next.ram;
+    if (next.batch !== undefined) st.strata_batch = next.batch;
+    if (next.batchMtp !== undefined) st.strata_batch_mtp = next.batchMtp;
   });
   broadcastLlama();
   return json({ ok: true, status: llamaStatus() });
@@ -5117,8 +5232,13 @@ export async function startLlama(o: LlamaOpts, how: { freezeOk?: boolean; by?: E
     llama.keyed = strata || vllm || hasFlag("--api-key");
     // What THIS process was actually launched with. The setting can change
     // while it runs; the slots cannot.
-    // Strata's front end takes one request at a time: no second slot to pin a digest to.
+    // Strata schedules slots itself (no id_slot); keep llamaSlots2 false for Strata and track its live slot count separately.
     llamaSlots2 = !strata && !vllm && wantSlots2();
+    {
+      const bf = strata && tplan ? tplan.flags.lastIndexOf("--batch") : -1;
+      const bn = bf >= 0 ? Number(tplan!.flags[bf + 1]) : 1;
+      strataBatchSlots = strata && Number.isInteger(bn) && bn >= 2 && bn <= 32 ? bn : 1;
+    }
     llama.orphanPid = null;
     // A new process is a new incident: the tail window and the count of what was
     // hidden from it both belong to the engine that is starting, not to the one
@@ -5581,6 +5701,7 @@ export async function superviseLlama(child: Deno.ChildProcess, o: LlamaOpts, gen
     // which made Start say "already running" forever.
     if (llama.gen === gen && llama.child === child) {
       llama.child = null;
+      strataBatchSlots = 1;
       llama.effortTop = "high";   // v12.55: the model is gone, and its word for the top level with it
       llama.keepsThinking = false;
       llama.effortLevels = null;
@@ -5600,6 +5721,7 @@ export async function superviseLlama(child: Deno.ChildProcess, o: LlamaOpts, gen
   }
   if (llama.gen !== gen || llama.child !== child) return; // superseded
   llama.child = null;
+  strataBatchSlots = 1;
   llama.effortTop = "high";   // v12.55: the model is gone, and its word for the top level with it
   llama.keepsThinking = false;
   llama.effortLevels = null;
@@ -5736,6 +5858,7 @@ export async function stopLlama(reason: "operator" | "idle" | "restart" = "opera
   if (llama.restartWake) { const wake = llama.restartWake; llama.restartWake = null; wake(); }
   const child = llama.child;
   llama.child = null;
+  strataBatchSlots = 1;
   llama.starting = false;
   llama.autoReload = false;
   llama.restarts = 0;
@@ -6026,6 +6149,7 @@ export async function probeLlamaCaps(gen: number): Promise<void> {
       if (!propsReady(res.status, props)) continue;
       const tmpl = String(props?.chat_template ?? "");
       const nCtx = Number(props?.default_generation_settings?.n_ctx ?? props?.n_ctx ?? 0) || 0;
+      const totalSlots = Number(props?.total_slots ?? 0);
       let vision = false;
       try {
         // v12.69 (B31): the same five seconds /props gets. Without one, an engine that accepted the connection and
@@ -6055,6 +6179,9 @@ export async function probeLlamaCaps(gen: number): Promise<void> {
       llama.effortTop = templateTopEffort(props);
       llama.keepsThinking = templateKeepsThinking(props);
       llama.effortLevels = templateEffortLevels(props);
+      if (engineKindOf(llama.opts) === "strata" && Number.isInteger(totalSlots) && totalSlots >= 1 && totalSlots <= 32) {
+        strataBatchSlots = totalSlots;
+      }
       llama.starting = false;
       markEngineUp(gen);
       // It answered, so nothing logged during load was fatal after all. A
@@ -6148,6 +6275,7 @@ export async function probeLlamaCaps(gen: number): Promise<void> {
       {
         const secs = loadedMs ? (loadedMs / 1000).toFixed(1) + "s" : "";
         const model = llama.opts?.model ? llama.opts.model.split(/[\\/]/).pop() : "";
+        const slotsNote = engineKindOf(llama.opts) === "strata" && strataBatchSlots >= 2 ? `, ${strataBatchSlots} parallel slots` : "";
         broadcast({
           event: "LLAMA_LOG",
           severity: "info",
@@ -6155,6 +6283,7 @@ export async function probeLlamaCaps(gen: number): Promise<void> {
           payload: "[prompit] LLAMA SERVER ONLINE" +
             (model ? " — " + model : "") +
             (nCtx ? ", " + nCtx.toLocaleString("en-US") + " token context" : "") +
+            slotsNote +
             (secs ? ", loaded in " + secs : ""),
         });
       }
@@ -6323,7 +6452,7 @@ export async function llamaModelsEndpoint(): Promise<Response> {
       // is not the choice (strataKvTable, the plan's own rule); null when unread, or when the engine is not strata-poly.
       strata_kv: polyEngine ? strataKvTable(info, formats, plan) : null,
       // v12.115: what Auto passes for this model through these programs on the ENGINE panel's Pro-Strata settings, and
-      // whether a set CACHE BIAS would be passed (strataTuneFor's own result); null when the engine is not strata-poly.
+      // whether each setting would be passed (strataTuneFor's own result); null when the engine is not strata-poly.
       strata_tune: polyEngine ? strataTuneListing(info, formats, shared, plan) : null,
     };
   });

@@ -765,7 +765,9 @@ export function outboxRequestCheck(
       const cap = parsed.item.kind === "telegram" ? g.telegram?.cap ?? mineDailyCap : parsed.item.kind === "email" ? g.email?.cap ?? mineDailyCap : mineDailyCap;
       if (got.link) {
         return {
-          note: `[OUTBOX ${rel}: ${s}, ${size}. Its ${what} holds an outside address (http://, https:// or www.), so it waits for the operator's approval. Nothing more to do for it.${tail}]`,
+          note: held
+            ? `[OUTBOX ${rel}: ${s}, ${size}; held until this task ends. Its ${what} holds an outside address (http://, https:// or www.), so it waits for the operator's approval.${heldTail}${tail}]`
+            : `[OUTBOX ${rel}: ${s}, ${size}. Its ${what} holds an outside address (http://, https:// or www.), so it waits for the operator's approval. Nothing more to do for it.${tail}]`,
           audit: `${name}: ${s}, ${size}, ${sha}: its ${what} holds an outside address: waits for approval`,
         };
       }
@@ -1357,15 +1359,28 @@ export function releasePlan(root: string, project: string, task: number, since =
   // rest stay held, for the operator to send or reject in OUTBOX like any unfinished reply. On 8 October 2026 a task wrote one
   // reply in its first cycle and another, under another name, in its second, and the person got two answers to one message.
   // A message with no reply_to, a note and an email are never grouped: two of those may well say two different things.
+  // Replies to the same message that carry DIFFERENT attachments (such as a preview image and a source file, or two distinct
+  // files) are not grouped either, because one request carries at most one attachment ("send the other in a request of its
+  // own"); two text-only replies or two replies naming the same attachment still deduplicate so only the newest goes.
   const newest = new Map<string, HeldItem>();
+  const attachmentOf = (item: OutboxItem): string => {
+    if (item.kind === "notify" || item.kind === "slack" || item.kind === "reminder" || item.kind === "schedule") return "";
+    if (item.image) return `image:${item.image.toLowerCase()}`;
+    if (item.video) return `video:${item.video.toLowerCase()}`;
+    if (item.gif) return `gif:${item.gif.toLowerCase()}`;
+    const doc = docOf(item);
+    return doc ? `doc:${doc.toLowerCase()}` : "";
+  };
   const keyOf = (text: string): string | null => {
     const p = parseOutboxItem(text);
+    if (!("item" in p)) return null;
+    const att = attachmentOf(p.item);
     // v12.50: a Telegram reply to one message likewise.
-    if ("item" in p && p.item.kind === "telegram" && p.item.reply_to) return `\u0001telegram\u0000${p.item.reply_to}`;
-    if ("item" in p && p.item.kind === "slack" && p.item.reply_to) return `\u0001slack\u0000${p.item.reply_to}`;
+    if (p.item.kind === "telegram" && p.item.reply_to) return `\u0001telegram\u0000${p.item.reply_to}\u0000${att}`;
+    if (p.item.kind === "slack" && p.item.reply_to) return `\u0001slack\u0000${p.item.reply_to}\u0000${att}`;
     // v12.50: and an email to one of the operator's emails.
-    if ("item" in p && p.item.kind === "email" && p.item.in_reply_to) return `\u0001email\u0000${p.item.in_reply_to}`;
-    return "item" in p && p.item.kind === "message" && p.item.reply_to ? `${p.item.to}\u0000${p.item.reply_to}` : null;
+    if (p.item.kind === "email" && p.item.in_reply_to) return `\u0001email\u0000${p.item.in_reply_to}\u0000${att}`;
+    return p.item.kind === "message" && p.item.reply_to ? `${p.item.to}\u0000${p.item.reply_to}\u0000${att}` : null;
   };
   for (const [h, text] of texts) { const k = keyOf(text); if (k) newest.set(k, h); }   // heldItems is oldest first: the last wins
   for (const h of mine) {
@@ -1374,7 +1389,11 @@ export function releasePlan(root: string, project: string, task: number, since =
     const k = keyOf(text);
     if (k && newest.get(k) !== h) { superseded.push(h.name); continue; }
     let name = h.name;
-    for (let n = 2; busy(name) && n < 100; n++) name = h.name.replace(/\.json$/, `-${n}.json`);
+    for (let n = 2; busy(name) && n < 100; n++) {
+      const next = h.name.replace(/\.json$/, `-${n}.json`);
+      if (!OUTBOX_NAME_RE.test(next)) break;
+      name = next;
+    }
     if (busy(name)) { failed.push({ name: h.name, error: "no free name in outbox/" }); continue; }
     taken.add(name.toLowerCase());
     plan.push({ held: h, name, text });
@@ -1480,7 +1499,11 @@ export function heldDecide(
   if (!dstDir) return { ok: false, error: "the decided folder resolves outside the project" };
   try { Deno.mkdirSync(dstDir, { recursive: true }); } catch (e) { return { ok: false, error: `could not create ${folder}/: ${(e as Error).message}` }; }
   let dst = joinPath(dstDir, name);
-  for (let n = 2; exists(dst) && n < 100; n++) dst = joinPath(dstDir, name.replace(/\.json$/, `-${n}.json`));
+  for (let n = 2; exists(dst) && n < 100; n++) {
+    const next = name.replace(/\.json$/, `-${n}.json`);
+    if (!OUTBOX_NAME_RE.test(next)) break;
+    dst = joinPath(dstDir, next);
+  }
   if (exists(dst)) return { ok: false, error: `no free name in ${folder}/` };
   const stamp = { decided: decision, decided_at: new Date().toISOString(), decided_by: "operator", note: note.slice(0, 500), request_sha256: sha256HexSync(raw), held_task: task };
   const record = "item" in parsed ? { ...parsed.item, ...(pic.frozen ?? {}), ...(clip.frozen ?? {}), ...(doc.frozen ?? {}), ...stamp } : { kind: "malformed", error: parsed.error, ...stamp, original: raw.slice(0, 4000) };

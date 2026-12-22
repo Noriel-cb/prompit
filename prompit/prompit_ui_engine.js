@@ -566,7 +566,7 @@ function paintStrataNa() {
  *  CACHE BIAS dimmed for a model whose type does not take it. Never disabled. */
 function paintStrataTune() {
   const strata = $("provider").value === "strata";
-  for (const id of ["g-sskip", "g-sbias", "g-sres", "g-sram"]) { const el = $(id); if (el) el.classList.toggle("hidden", !strata); }
+  for (const id of ["g-sskip", "g-sbias", "g-sres", "g-sram", "g-sbatch", "g-sbatchmtp"]) { const el = $(id); if (el) el.classList.toggle("hidden", !strata); }
   if (!strata) return;
   const tune = llama.strata && llama.strata.tune && typeof llama.strata.tune === "object" ? llama.strata.tune : {};
   const m = models.find((x) => x.name === $("mdl").value);
@@ -578,9 +578,37 @@ function paintStrataTune() {
   // Next version: RAM CACHE. Auto passes nothing (Pro-Strata's own); dimmed for a model it does not reach (the listing's
   // ram: strataTuneFor's own result).
   paintTuneSelect("strata-ram", tune.ram, t && t.ram === false ? "not used" : "Pro-Strata's own");
+  // Concurrent batching: PARALLEL SLOTS (`--batch N`, Off (1) or 2..8, independent of SUBAGENTS) and strata-only BATCH MTP (`--batch-mtp`).
+  const batchMax = t && typeof t.batch === "number" ? t.batch : null;
+  const bsel = $("strata-batch");
+  if (bsel) {
+    bsel.options[0].textContent = batchMax === 0 ? "Off (1 · not supported)" : "Off (1)";
+    const wantBatch = typeof tune.batch === "number" && Number.isFinite(tune.batch) && tune.batch >= 2 ? String(tune.batch) : "0";
+    if (![...bsel.options].some((o) => o.value === wantBatch)) {
+      const o = document.createElement("option");
+      o.value = wantBatch; o.textContent = wantBatch;
+      bsel.appendChild(o);
+    }
+    if (document.activeElement !== bsel) bsel.value = wantBatch;
+    if (batchMax !== null && batchMax >= 2) {
+      for (const opt of bsel.options) {
+        const n = Number(opt.value);
+        if (Number.isInteger(n) && n >= 2) opt.hidden = n > batchMax && opt.value !== bsel.value;
+      }
+    } else {
+      for (const opt of bsel.options) { opt.hidden = false; }
+    }
+  }
+  const msel = $("strata-batch-mtp");
+  if (msel && document.activeElement !== msel) msel.value = tune.batchMtp === true ? "on" : "off";
+  const effBatch = typeof tune.batch === "number" && tune.batch >= 2 ? tune.batch : 0;
   $("g-sbias").classList.toggle("dim", !!t && t.bias === false);
   const gr = $("g-sram");
   if (gr) gr.classList.toggle("dim", !!t && t.ram === false);
+  const gb = $("g-sbatch");
+  if (gb) gb.classList.toggle("dim", batchMax === 0);
+  const gm = $("g-sbatchmtp");
+  if (gm) gm.classList.toggle("dim", (!!t && t.batchMtp === false) || effBatch < 2);
 }
 
 /** One Pro-Strata setting's picker: its stored value picked (one not in the list is added), "Auto (<what it runs>)". */
@@ -597,10 +625,20 @@ function paintTuneSelect(id, v, autoWords) {
   if (document.activeElement !== sel) sel.value = want;
 }
 
-/** A Pro-Strata setting changed: all four saved as shown (Auto or a number). The status that comes back repaints them. */
+/** A Pro-Strata setting changed: all Pro-Strata settings saved as shown (Auto or a value). The status that comes back repaints them. */
 async function onStrataTune() {
-  const val = (id) => ($(id).value === "auto" ? "auto" : Number($(id).value));
-  const r = await post("/api/llama/strata-tune", { skip: val("strata-skip"), bias: val("strata-bias"), reserve: val("strata-reserve"), ram: val("strata-ram") });
+  const val = (id) => { const el = $(id); return !el || el.value === "auto" ? "auto" : Number(el.value); };
+  const batchEl = $("strata-batch");
+  const batchN = batchEl ? Number(batchEl.value) : 0;
+  const mtpEl = $("strata-batch-mtp");
+  const r = await post("/api/llama/strata-tune", {
+    skip: val("strata-skip"),
+    bias: val("strata-bias"),
+    reserve: val("strata-reserve"),
+    ram: val("strata-ram"),
+    batch: Number.isInteger(batchN) && batchN >= 2 ? batchN : 0,
+    batchMtp: mtpEl && mtpEl.value === "on" ? true : null,
+  });
   if (r && r.data && r.data.error) prompitAlert(r.data.error);
   // Next version: a save that went through waits for RESTART while the engine runs (strataTuneWaits).
   else if (r && r.ok) { strataTuneWaits = true; paintRestartHint(); }
@@ -959,6 +997,7 @@ function applyLlamaStatus(st) {
   // v12.85 (UI review #9): SETTINGS' switch, from the server's answer.
   const sb = $("subagents-sw");
   if (sb) sb.checked = !!st.subagents;
+  paintStrataTune();
   // Next version: KV QUANT's menu follows the stored choice, assigned only when it differs (an open menu is not closed by
   // every status) and never while one of its own saves is on its way; its lines and the hint are worked out again.
   {
